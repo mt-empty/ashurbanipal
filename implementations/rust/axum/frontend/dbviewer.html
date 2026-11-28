@@ -1885,11 +1885,11 @@ function tryParseFilterDsl(input2, aliases) {
 }
 var quoted = (value) => `'${value.replace(/'/g, "''")}'`;
 function quoteFilterValue(value) {
-  if (value !== "" && !/[\s']/.test(value) && !RESERVED_WORD_RE.test(value)) return value;
+  if (value !== "" && !/[\s']/.test(value) && !RESERVED_WORD_RE.test(value) && !/^NULL$/i.test(value)) return value;
   return quoted(value);
 }
 function quoteListItem(value) {
-  return /[,()]/.test(value) || /^NULL$/i.test(value) ? quoted(value) : quoteFilterValue(value);
+  return /[,()]/.test(value) ? quoted(value) : quoteFilterValue(value);
 }
 function filterClause(column, op, value) {
   return value === void 0 ? `${column} ${op}` : `${column} ${op} ${quoteFilterValue(value)}`;
