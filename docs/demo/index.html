@@ -138,6 +138,7 @@
       let escaped = false;
       i++;
       while (i < text.length && text[i] !== '"') {
+        if (text[i] < " ") throw new ScanError();
         if (text[i] === "\\") escaped = true;
         i += text[i] === "\\" ? 2 : 1;
       }
@@ -6646,6 +6647,7 @@ function scanJson(text) {
     let escaped = false;
     i++;
     while (i < text.length && text[i] !== '"') {
+      if (text[i] < " ") throw new ScanError();
       if (text[i] === "\\") escaped = true;
       i += text[i] === "\\" ? 2 : 1;
     }
