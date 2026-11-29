@@ -19,7 +19,10 @@ Gap IDs use letters so they don't clash with story 33's `B` items.
 | Conformance kit, behavior | `seed.sql`, `seed.mysql.sql`, `seed.sqlite.sql` | see §3 C | — | each `*-conformance.yml` |
 | Conformance kit, schema (schemathesis) | `seed.sql` | Postgres only | — | `_conformance-schema.yml` |
 | Playwright e2e, full suite | `seed.sql` | Postgres, axum only | 3 | `frontend-e2e.yml` `test-e2e` |
-| Playwright e2e, other engines | `seed.sqlite.sql`, `seed.mysql.sql` | SQLite, MySQL 8 | Chromium | `frontend-e2e.yml` `test-e2e-backend` |
+| Playwright e2e, other engines | `seed.sqlite.sql`, `seed.mysql.sql` | SQLite, MySQL 8.4 | Chromium | `frontend-e2e.yml` `test-e2e-backend` |
+| Bombadil exploration | `seed.sql` | Postgres, node-express | Chromium | `frontend-explore.yml`, nightly |
+| Shared spec fixtures | `spec/fixtures/*.json` | per port, as its tests run them | — | frontend unit tests and each port's tests |
+| Property tests (fast-check) | generated input | — | — | `frontend:test-unit`, `node:test`; 20,000-case runs on demand only |
 | Port tests | each test builds its own tables | Postgres; MySQL + MariaDB and SQLite per port | — | each port's build-and-test job |
 
 The demo seeds are checked only by the 5 smoke tests in
@@ -61,7 +64,7 @@ that needs it. "n/a" means the engine has no such thing.
 | Wide table | 7 columns max | 7 max | 9 max | 9 max | 9 max |
 | Long text | — | — | thin: 1,321 chars max | 51 chars max | 51 chars max |
 | Large JSON value | — | — | thin: 136 chars max | 18 chars max | 18 chars max |
-| Non-ASCII text | — | — | thin: one em dash (`seed.sql:53022`) | em dash | em dash |
+| Non-ASCII text | — | — | thin: em dashes only (`seed.sql:53068`) | em dash | em dash |
 | Mixed-case, quoted or spaced identifier | — | — | — | — | — |
 | Reserved-word name | — | — | thin: `feature_flags.key` (reserved in MySQL only) | same | same |
 | Table and column comments | yes | yes | yes | yes | n/a |
@@ -95,7 +98,8 @@ checks it against a port.** `frontend/src/demo/synthetic/serve.ts`
 re-implements `/tables/data` in JS. Its typed comparison approximates
 §5.4.2 (numbers and dates by value), but it skips the value check, so a
 bad value matches nothing instead of a 400. It also hard-codes a page cap of 100
-(`serve.ts:147`) and always rejects joins (`serve.ts:167`). The live-backend
+(`serve.ts:178`) and always rejects joins (`serve.ts:198`). It has its own
+JSON path matching too (`serve.ts:155`). The live-backend
 conformance job tests node-express's handlers on PGlite, not `serve.ts`
 (`frontend/src/demo/build/conformance-server.ts:17`). *Why it matters:* the
 synthetic demo can show behavior no port has, and a bug there is invisible
@@ -104,19 +108,19 @@ requests through `serve.ts` and through the live backend on the same seed,
 and accepts only the documented differences.
 
 **D4. The snapshot caps every table at 200 rows and clamps its count.**
-`ROW_CAP = 200` (`frontend/src/demo/build/snapshot.ts:10`) and
-`approxRows: Math.min(approx, rows.length)` (`snapshot.ts:37`).
+`ROW_CAP = 200` (`frontend/src/demo/build/snapshot.ts:11`) and
+`approxRows: Math.min(approx, data.rows.length)` (`snapshot.ts:37`).
 `tracker.location_pings` has 20,000 rows (`tracker.sql:67-71`), but the
 synthetic page shows 200. Paging deep into a table, large `total_approx`
-figures and the count display can't be shown there. The snapshot also sorts
-by the first column whose `key` is `pk` (`snapshot.ts:26`). Two limits
-follow for D1:
-- a PK-less table gets no `ORDER BY`, so its snapshot order is not fixed and
-  `frontend:build-demo-check` could fail between builds;
-- a composite PK sorts on its first column only, so the same risk applies
-  when that column repeats.
+figures and the count display can't be shown there. The snapshot takes
+the first rows in the server's default order (`snapshot.ts:8-10`): the full
+primary key, or else the unique index with the fewest key columns
+(`spec/protocol.md:295-296`). A table with neither has no fixed order, so
+its snapshot could change between builds and fail
+`frontend:build-demo-check`. That limits D1: a new PK-less demo table needs
+a unique index, or the snapshot must sort it by every column.
 
-*Size:* S to document; S to sort by every PK column, or every column, when
+*Size:* S to document; S to sort a keyless table by every column when
 building the snapshot.
 
 **D5. Only 5 smoke tests cover both demos.** They browse, filter `status`,
@@ -154,7 +158,7 @@ would change every port's exact table list.
 
 **S2. Several column classes are never asserted.**
 `table_data::columns_report_their_column_class`
-(`conformance/runner/table_data.rs:538`) checks `number`, `uuid`, `enum`,
+(`conformance/runner/table_data.rs:752`) checks `number`, `uuid`, `enum`,
 `text`, `json`, `float`, `array` and `other`.
 `filter_dsl::a_typed_cells_own_text_filters_back_to_its_row` asserts
 `temporal` and `time` on `typed_samples`. No runner file names `boolean`,
@@ -162,7 +166,7 @@ would change every port's exact table list.
 without a declared type). No seed has a domain, so the case where `type` and `enum_type`
 differ (spec §5.4.1) is untested. No seed has an explicit collation or a
 type without ordering, so `P5.11-COLLATION` and `P5.4-UNSORTABLE` are left
-to port tests (`conformance/runner/COVERAGE.md:234-235`). *Why it matters:*
+to port tests (`conformance/runner/COVERAGE.md:264-265`). *Why it matters:*
 `class` drives the join check and the UI's type-aware rendering. *Size:* M.
 
 **S3. MySQL and SQLite seeds miss engine-specific types.** `seed.mysql.sql`
@@ -173,20 +177,20 @@ generated column (`typed_samples` covers `TIMESTAMP`, `TIME` and
 `REAL` and `TEXT`, plus `typed_samples`' `NUMERIC`, `DATE`, `DATETIME` and
 `TIME`: no `BLOB`, no untyped column, no
 `WITHOUT ROWID` or `STRICT` table. The conformance runner also lacks
-MySQL expression indexes on purpose (`conformance/runner/backend.rs:228-231`),
-though MySQL 8.0.13+ has them (`docs/adapter-decisions.md:259`). *Size:* M.
+MySQL expression indexes on purpose (`conformance/runner/backend.rs:103-104`),
+though MySQL 8.0.13+ has them (`docs/adapter-decisions.md:404`). *Size:* M.
 
-**S4. Edge-case identifiers are tested only as string functions.** No seed
+**S4. Edge-case identifiers are never tested end to end.** No seed
 has a table or column with mixed case, a space, a quote, non-ASCII letters,
 or an SQL reserved word on Postgres. Quoting is unit-tested (Rust
-`core/src/db/mod.rs:514`, Node `test/errors.test.ts:5`, Spring
-`IdentifierQuotingTest.kt`), but never end to end: catalog lookup, SQL,
-URL encoding, the column chips and the filter text. The filter grammar's
-`name` rule has no quoted form for a column (`spec/filter-dsl.md:56`).
-What click-to-filter, FK navigation and the common-values menu do for a
-column outside that rule was not checked. *Why it matters:* real schemas have
-such names, and the frontend builds filter text from column names. *Size:*
-M (new fixture plus a few e2e checks).
+`core/src/db/mod.rs:605`, Node `test/db/types.test.ts:5`, Spring
+`IdentifierQuotingTest.kt`). The filter box takes a double-quoted column
+name (`quoted_name`, `spec/filter-dsl.md:56`), and `quoted-columns.spec.ts`
+tests it by renaming `products.name` to `product name` in a mocked response.
+No real column like that reaches the catalog lookup, the SQL, URL encoding,
+FK navigation or the common-values menu. *Why it matters:* real schemas have
+such names. *Size:* M (new fixture, in a new schema (see §3 S), plus a few
+e2e checks).
 
 **S5. No self-referencing or cyclic FK.** `references` metadata, FK
 navigation and "referenced by" all have a case where a table points to
@@ -201,7 +205,7 @@ combining marks reach the grid, the filter or `LIKE`. *Size:* S on
 Postgres; M on all three.
 
 **S7. The only PK-less table has one row.** `_conformance_meta`
-(`seed.sql:214`) has no primary key but a single row. That can't show paging
+(`seed.sql:260`) has no primary key but a single row. That can't show paging
 order with no key, record previous/next, or the refresh highlight's row
 keying (story 55 lists "PK-less table" in its tests). It also can't show the
 unstable paging that `spec/protocol.md` §5.4 allows for a table with no
@@ -214,7 +218,7 @@ tie-break key. *Size:* S.
 
 **S8. The role always reads everything.** Conformance, e2e and both demos
 connect as a role that can read every table. The privilege cases
-(`P5.2-SELECT-PRIVILEGE`, `COVERAGE.md:65`) and story 33 B5's MySQL "listed,
+(`P5.2-SELECT-PRIVILEGE`, `COVERAGE.md:79`) and story 33 B5's MySQL "listed,
 then 400 on click" exist only in port tests. The UI has never been tested
 against a table it lists but can't read. *Size:* M (a second, limited role
 in the seed and one e2e spec on MySQL).
@@ -224,14 +228,14 @@ in the seed and one e2e spec on MySQL).
 **C1. actix-web never runs conformance on MySQL, MariaDB or SQLite.**
 `rust-actix-web-conformance.yml` has Postgres, two-source and schema jobs,
 but no `other-backend-conformance` job (axum has one at
-`rust-axum-conformance.yml:157`). The actix demo reads only `DATABASE_URL`
-(`implementations/rust/actix-web/examples/demo.rs:35`) and has no
+`rust-axum-conformance.yml:197`). The actix demo reads only `DATABASE_URL`
+(`implementations/rust/actix-web/examples/demo.rs:38`) and has no
 `DB_BACKEND` switch. actix ships `sqlite` and `mysql` features
 (`actix-web/Cargo.toml`) that no CI job builds into a running server. The
 shared `core/` lowers the risk, but the adapter's own glue is untested on
 those engines. *Size:* S to M.
 
-**C2. Schemathesis runs on Postgres only.** `_conformance-schema.yml:66,86`
+**C2. Schemathesis runs on Postgres only.** `_conformance-schema.yml:71,91`
 starts Postgres and applies `seed.sql`, for every port. No port's MySQL or
 SQLite responses are fuzzed against `spec/openapi.yaml`, and neither is the
 live demo backend. *Size:* M.
@@ -242,10 +246,10 @@ MySQL or SQLite next to a Postgres one is tested only by Rust's
 `tests/mixed_backends.rs`. *Size:* M.
 
 **C4. MariaDB and MySQL share one backend in the runner.**
-`conformance/runner/backend.rs:122` maps both to `Backend::Mysql`. Where the
+`conformance/runner/backend.rs:142` maps both to `Backend::Mysql`. Where the
 engines differ (FK default action `NO ACTION` vs `RESTRICT`, expression
-indexes, `adapter-decisions.md:259`; JSON as a checked `longtext` and a
-native `uuid` on MariaDB, line 274) the
+indexes, `adapter-decisions.md:404`; JSON as a checked `longtext` and a
+native `uuid` on MariaDB, line 419) the
 kit can only accept either answer. *Size:* S per difference.
 
 **C7. MariaDB has no read-only conformance run, and its structure route
@@ -266,7 +270,7 @@ to `_conformance-behavior.yml`. *Size:* M.
 axum's demo on Postgres (`tools/e2e-tests/playwright.config.ts:10,16`). On
 SQLite and MySQL it runs only `default-scope.spec.ts` — 2 tests, Chromium
 only (`playwright.config.ts:19,87`; `frontend-e2e.yml:102-109`). MariaDB
-never runs in e2e (`frontend-e2e.yml:119` starts `mysql:8`). *Why it
+never runs in e2e (`frontend-e2e.yml:119` starts `mysql:8.4.13`). *Why it
 matters:* the UI's engine-specific paths — no schema picker, no common
 values, `-1` counts everywhere, MySQL type spellings — are seen in e2e only
 through mocks. *Size:* M to run a chosen subset of specs per engine, with
@@ -279,18 +283,21 @@ conformance checks the page bytes and gzip. Headers a browser cares about
 (CSP, caching) and mount-prefix handling are seen in a browser only on
 axum. *Size:* S for one smoke spec per port.
 
-**E3. Many specs mock `/api` with hand-written payloads.** About 20 specs
+**E3. Many specs mock `/api` with hand-written payloads.** 23 specs
 use `page.route` or `fulfill`. `cross-engine-types.spec.ts` checks MySQL and
 SQLite rendering from a hand-written payload, not real port output. Nothing
 checks the mocks against `spec/openapi.yaml`, so a mock can drift from the
-wire contract. Story 31 §1 covers the same drift on the frontend's own
+wire contract. `problem()` (`tools/e2e-tests/tests/support/helpers.ts:176`)
+builds error bodies in the spec's shape, but nothing validates any body. Story 31 §1 covers the same drift on the frontend's own
 types. *Size:* M (validate each mocked body against the OpenAPI schema in a
 fixture helper).
 
 **E5. The e2e suite can't change data.** `tools/e2e-tests/package.json` has
-no database client. Story 55's "update a seed row, then refresh" test has no
-way to run yet, and neither has any test of live data change. *Size:* S
-(add a client and a helper that writes through `DATABASE_URL`).
+no database client. Story 55 shipped with mocked refreshes
+(`refresh-highlight.spec.ts`), so no test sees a real row change between
+two fetches. `showcase.spec.ts:14` reads `DATABASE_URL` only to record the
+showcase. *Size:* S (add a client and a helper that writes through
+`DATABASE_URL`).
 
 ### P — Port tests
 
@@ -311,11 +318,10 @@ not audited.
 **P3. Engine coverage per port is uneven.** Each port tests its own
 engines, but the topics differ. Partitioned tables: Rust, Go, Node, Flask,
 Spring (Postgres only; InnoDB has no FKs on partitioned tables,
-`adapter-decisions.md:242`). NUL byte in an identifier or value: Rust
+`adapter-decisions.md:387`). NUL byte in an identifier or value: Rust
 (`nul_byte_identifiers.rs`), Go, Node, Flask, Spring. The undecodable
-sentinel: only Flask's tests name it. Rust has the code path
-(`core/src/db/postgres.rs:628`, `sqlite.rs:299`, `mysql.rs:487`) but no
-test, and a search of Go, Node and Spring tests finds none. *Size:* S per
+sentinel: only Flask's tests name it. Rust has the code path,
+shared by its three backends (`core/src/db/mod.rs:517`), but no test, and a search of Go, Node and Spring tests finds none. *Size:* S per
 missing case. A per-topic matrix in `PORTING.md` would make this visible;
 one was not built here.
 
@@ -341,7 +347,7 @@ library, Go `modernc.org/sqlite`, Spring `xerial` sqlite-jdbc, Node the
 `sqlite3` package, and Flask the Python build's own `sqlite3`
 (`implementations/flask-python/pyproject.toml:26`). The SQLite adapter uses
 `pragma_foreign_key_list` as a table-valued function, which needs 3.16+
-(`adapter-decisions.md:243`). Flask's version depends on the runner image.
+(`adapter-decisions.md:30`). Flask's version depends on the runner image.
 *Size:* S (log the SQLite version in each port's tests).
 
 **V4. `mise run check` leaves out several CI jobs.** `rust:backends` is
@@ -368,9 +374,9 @@ and in `.devcontainer/docker-compose.yml`.
 
 **Q1. Nothing checks that catalog-only routes stay catalog-only.**
 `/api/table-counts` must use the catalog estimate, never `COUNT(*)`
-(`spec/protocol.md:199-202`). `/tables/common-values` reads planner
-statistics (`spec/protocol.md:499`), and `/tables/structure` is catalog-only
-(`spec/protocol.md:745`). A port that ran `COUNT(*)` on `audit_log` (30,000
+(`spec/protocol.md:246-249`). `/tables/common-values` reads planner
+statistics (`spec/protocol.md:598`), and `/tables/structure` is catalog-only
+(`spec/protocol.md:845-846`). A port that ran `COUNT(*)` on `audit_log` (30,000
 rows) would return the right answer and pass. *Size:* S once
 `pg_stat_statements` is set up: assert that no captured statement reads a
 seeded table.
@@ -378,16 +384,16 @@ seeded table.
 **Q2. Nothing checks how many queries a request sends.** A loop that sends
 one query per table or per column returns the right body and passes.
 Ports differ in setup statements (Rust's `set local statement_timeout`,
-`core/src/db/postgres.rs:103`), so assert an upper bound per route, not an
+`core/src/db/postgres.rs:147`), so assert an upper bound per route, not an
 exact count. *Size:* M.
 
 **Q3. Nothing checks the query plan for paging.** With no `sort`, rows come
-in key order (`spec/protocol.md:246`), so paging `audit_log` should use its
+in key order (`spec/protocol.md:306`), so paging `audit_log` should use its
 primary key index, not a full scan and sort. A filter on a `number`,
 `float`, `temporal` or `time` column compares in the column's own type
-(`spec/protocol.md:397-402`), so an index on it can serve the filter and
+(`spec/protocol.md:457-461`), so an index on it can serve the filter and
 the plan check should assert that. Every other class is compared through
-a text cast (`spec/protocol.md:403-406`) and scans by design; the check
+a text cast (`spec/protocol.md:462-465`) and scans by design; the check
 must accept that and not count it as a regression. Deep `OFFSET`
 pages also cost more by design ([[64-cursor-paging]]). *Size:* M (plan of the
 captured statement, or `auto_explain`).
@@ -421,16 +427,15 @@ for before-and-after checks on a change. *Size:* M.
 - `seed.mysql.sql` was not loaded into a server; its figures in §2 come
   from the file.
 - No suite was run. Claims about what a test asserts come from reading it.
-- What the UI does with a column name outside the filter grammar (S4).
 - Every port's test teardown (P2), and the full per-topic port matrix (P3).
 
 ## 5. Suggested order
 
 Postgres ranks first: it is Rust's default feature
-(`implementations/rust/core/Cargo.toml:28`), the devcontainer and demo
+(`implementations/rust/core/Cargo.toml:34`), the devcontainer and demo
 engine (`.devcontainer/docker-compose.yml:17`,
 `frontend/src/demo/sources.ts:6`), and the first quick start
-(`readme.md:57`). Every page load calls sources, schemas, tables, table
+(`readme.md:66`). Every page load calls sources, schemas, tables, table
 counts and table data (`frontend/src/bootstrap/boot-prefetch.ts:18-25`),
 while structure, common values and joins run only on demand
 (`frontend/src/features/structure.ts:81`,
@@ -447,17 +452,18 @@ another; size breaks ties.
    a browser.
 5. **S7** and **S6** on Postgres, in a new schema (see §3 S). They
    test paging, the grid and filter text on `/tables/data`, the route behind
-   every table view. They unblock stories 55 and 51.
+   every table view. They unblock story 51.
 6. **Q3**, then **Q2**: the paging plan on `/tables/data`, then a query
    bound per route, boot routes included. Both reuse Q1's set-up.
-7. **S4**: edge-case identifiers end to end. Catalog lookup and the filter
-   text sit on the core browse path, and real schemas have such names.
+7. **S4**: a real edge-case identifier end to end. The filter box quotes
+   such names already; the catalog lookup, SQL and URL encoding have never
+   seen one.
 8. **D4**'s sort fix, then **D1**: richer demo seeds. Visitors see the demo
-   first (`readme.md:9`), but no host runs it. D1's new PK-less and
-   composite tables need D4's fix first.
+   first (`readme.md:11`), but no host runs it. D1's new PK-less tables
+   need D4's fix first.
 9. **E5**, then **E1**: a database client for e2e, then a chosen subset of
    specs on SQLite and MySQL, the second and third quick starts
-   (`readme.md:113,174`).
+   (`readme.md:122,183`).
 10. **V2** — DONE. **S2**: the column classes the grid renders but no test
     asserts.
 11. **S5** and **Q4**: self-referencing FKs for FK navigation and "referenced

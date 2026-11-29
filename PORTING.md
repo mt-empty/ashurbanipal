@@ -336,6 +336,11 @@ following are true — green CI is necessary, not sufficient:
   round-trip test and the coverage-matrix check
   (`conformance/runner/COVERAGE.md`).
 - **Protocol versioning.** `spec/protocol.md` §7 owns the policy.
+- **Shared behaviour goes in fixtures, not shared code.** Logic every port
+  must agree on is pinned by fixtures that every port runs
+  (`spec/fixtures/*.json`). A shared library would make one port canonical
+  and need a native runtime in each host language
+  (`docs/feature-backlog/11-wasm-core-for-multi-language-ports.md`).
 - **Second framework, same language.** A port that adds a second web
   framework first splits into a framework-agnostic core package plus one
   thin adapter package per framework, as Rust's `core/` + `axum/` +
