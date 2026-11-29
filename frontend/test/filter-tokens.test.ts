@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { filterDslErrorAt } from "../src/lib/filter-dsl.ts";
-import { completionAt, endsInUnfinishedWord, tokenizeFilterDsl } from "../src/lib/filter-tokens.ts";
+import { completionAt, endsInUnfinishedWord, nameOf, tokenizeFilterDsl } from "../src/lib/filter-tokens.ts";
 
 interface ParserCase {
   name: string;
@@ -208,4 +208,13 @@ test("completion knows the column and the path steps so far", () => {
     column: "metadata",
     path: ["role"],
   });
+});
+
+test("nameOf reads a typed column with its quotes taken off, closed or not", () => {
+  assert.equal(nameOf("fir"), "fir");
+  assert.equal(nameOf('"fir'), "fir");
+  assert.equal(nameOf('"first name"'), "first name");
+  assert.equal(nameOf('"a""b'), 'a"b');
+  assert.equal(nameOf('o."un'), "o.un");
+  assert.equal(nameOf('"my o"."unit price"'), "my o.unit price");
 });

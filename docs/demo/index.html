@@ -138,6 +138,7 @@
       let escaped = false;
       i++;
       while (i < text.length && text[i] !== '"') {
+        if (text[i] < " ") throw new ScanError();
         if (text[i] === "\\") escaped = true;
         i += text[i] === "\\" ? 2 : 1;
       }
@@ -1782,6 +1783,18 @@ function populateSelect(select, values, selected) {
   );
   select.value = selected;
 }
+function viewTransition(update2) {
+  if (!document.startViewTransition) {
+    update2();
+    return Promise.resolve();
+  }
+  const transition = document.startViewTransition(update2);
+  transition.ready.catch(() => {
+  });
+  transition.finished.catch(() => {
+  });
+  return transition.updateCallbackDone;
+}
 function flashIcon(el2, glyph) {
   if (el2.dataset.rest === void 0) el2.dataset.rest = el2.textContent ?? "";
   const rest = el2.dataset.rest ?? "";
@@ -2124,13 +2137,13 @@ function parseFilterDsl(input2, aliases) {
     }
     return input2.slice(start, pos);
   };
-  const parseQuotedQualifier = () => {
+  const parseQuotedName = () => {
     const start = pos;
     pos += 1;
     let name = "";
     for (; ; ) {
       const c = peek();
-      if (c === null) throw err("unterminated quoted table alias", start);
+      if (c === null) throw err("unterminated quoted name", start);
       if (c === '"') {
         pos += 1;
         if (peek() === '"') {
@@ -2142,18 +2155,24 @@ function parseFilterDsl(input2, aliases) {
         pos += c.length;
       }
     }
-    if (name === "") throw err("empty table alias", start);
+    if (name === "") throw err("a quoted name can't be empty", start);
+    return name;
+  };
+  const parseNamePart = () => {
+    if (peek() === '"') return parseQuotedName();
+    const start = pos;
+    const name = parseName();
+    if (/^NOT$/i.test(name))
+      throw err(`bare ${name} is always a keyword; quote it to use it as a column: "${name}"`, start);
     return name;
   };
   const parseColumnName = () => {
     const start = pos;
-    const quoted2 = aliases !== void 0 && peek() === '"';
-    const first = quoted2 ? parseQuotedQualifier() : parseName();
-    if (!quoted2 && peek() !== ".") return { column: first, ...aliases ? { join: 0 } : {} };
+    const first = parseNamePart();
+    if (peek() !== ".") return { column: first, ...aliases ? { join: 0 } : {} };
     if (!aliases) throw err("qualified column names are only allowed in a join view; a JSON key takes ->", start);
-    if (peek() !== ".") throw err("expected . after the table alias", pos);
     pos += 1;
-    const column = parseName();
+    const column = parseNamePart();
     if (peek() === ".") throw err("a column takes one table alias only", pos);
     const join = aliases.indexOf(first);
     if (join < 0) throw err(`unknown table alias ${first}`, start);
@@ -2327,6 +2346,7 @@ function parseFilterDsl(input2, aliases) {
       pos += 3;
       skipWsRequired();
       not = true;
+      if (matchKeyword("NOT")) throw err("double negation: NOT can't be repeated", pos);
     }
     const simple = parseSimpleCondition();
     if (not && simple.not) throw err("double negation", notStart);
@@ -2362,11 +2382,11 @@ function tryParseFilterDsl(input2, aliases) {
 }
 var quoted = (value) => `'${value.replace(/'/g, "''")}'`;
 function quoteFilterValue(value) {
-  if (value !== "" && !/[\s']/.test(value) && !RESERVED_WORD_RE.test(value)) return value;
+  if (value !== "" && !/[\s']/.test(value) && !RESERVED_WORD_RE.test(value) && !/^NULL$/i.test(value)) return value;
   return quoted(value);
 }
 function quoteListItem(value) {
-  return /[,()]/.test(value) || /^NULL$/i.test(value) ? quoted(value) : quoteFilterValue(value);
+  return /[,()]/.test(value) ? quoted(value) : quoteFilterValue(value);
 }
 function filterClause(column, op, value) {
   return value === void 0 ? `${column} ${op}` : `${column} ${op} ${quoteFilterValue(value)}`;
@@ -2396,8 +2416,11 @@ function pathEqClause(column, path, raw) {
   const lhs = pathText(column, path);
   return lhs === null ? null : eqClause(lhs, raw);
 }
+function columnText(name) {
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !/^NOT$/i.test(name) ? name : `"${name.replace(/"/g, '""')}"`;
+}
 function filterClauses(pairs) {
-  return pairs.map((p) => filterClause(p.column, "=", p.value)).join(" AND ");
+  return pairs.map((p) => filterClause(columnText(p.column), "=", p.value)).join(" AND ");
 }
 function filterDslErrorAt(input2, aliases) {
   try {
@@ -3996,9 +4019,12 @@ function expectsValue(expect) {
   return expect === "value" || expect === "listItem" || expect === "lowBound";
 }
 var SYMBOLS = [">=", "<=", "!=", ">", "<", "="];
-var IDENT = /(?:[A-Za-z_][A-Za-z0-9_]*|"(?:[^"]|"")+")\.[A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*/y;
+var IDENT = /(?:[A-Za-z_][A-Za-z0-9_]*|"(?:[^"]|"")*")\.(?:"(?:[^"]|"")*"?|[A-Za-z0-9_]*)|[A-Za-z_][A-Za-z0-9_]*|"(?:[^"]|"")*"?/y;
 var WORD_CHAR = /[\p{L}\p{N}_]/u;
 var STEP = /[A-Za-z_][A-Za-z0-9_]*|[0-9]+|'(?:[^']|'')*'?/y;
+function nameOf(text) {
+  return text.replace(/"((?:[^"]|"")*)"?/g, (_, inner) => inner.replace(/""/g, '"'));
+}
 function stepOf(text) {
   if (/^[0-9]+$/.test(text)) return Number(text);
   if (!text.startsWith("'")) return text;
@@ -4193,9 +4219,14 @@ function columnKey(col, def = joinInView()?.def) {
   if (!def || col.join === void 0 || col.column === void 0) return col.name;
   return `${filterQualifier(effectiveName(def.tables[col.join]))}.${col.column}`;
 }
+function filterColumn(col, def = joinInView()?.def) {
+  if (!def || col.join === void 0 || col.column === void 0) return columnText(col.name);
+  return `${filterQualifier(effectiveName(def.tables[col.join]))}.${columnText(col.column)}`;
+}
 function columnNamed(name) {
   if (name === null) return void 0;
-  return columnsInView()?.find((c) => columnKey(c) === name || c.join === 0 && c.column === name);
+  const [c] = tryParseFilterDsl(`${name} IS NULL`, joinInView()?.def.tables.map(effectiveName)) ?? [];
+  return c === void 0 ? void 0 : conditionColumn(c);
 }
 function conditionNames(c, col) {
   return c.join === void 0 ? col.join === void 0 && col.name === c.column : col.join === c.join && col.column === c.column;
@@ -5943,7 +5974,7 @@ function fkLink(col, raw, row2, meta) {
   const owner = columnTable(col);
   if (owner === null) return null;
   if (ref) {
-    const clause2 = filterClause(ref.column, "=", raw);
+    const clause2 = filterClause(columnText(ref.column), "=", raw);
     if (filterTooLong(clause2)) return null;
     return { title: `go to ${refTarget(ref)} = ${raw}`, target: near(owner, ref.schema, ref.table), clause: clause2 };
   }
@@ -6646,6 +6677,7 @@ function scanJson(text) {
     let escaped = false;
     i++;
     while (i < text.length && text[i] !== '"') {
+      if (text[i] < " ") throw new ScanError();
       if (text[i] === "\\") escaped = true;
       i += text[i] === "\\" ? 2 : 1;
     }
@@ -6823,7 +6855,7 @@ function docsOf(data, col) {
 }
 function filterName(c) {
   const col = conditionColumn(c);
-  const column = col ? columnKey(col) : c.column;
+  const column = col ? filterColumn(col) : columnText(c.column);
   return (c.path && pathText(column, c.path)) ?? column;
 }
 function pathColumnProblem(ast) {
@@ -6919,10 +6951,8 @@ function msg2(text) {
   const p = el("p", "refby-empty", text);
   return p;
 }
-function drillIn(target, entry, row2, dismiss) {
-  const clauses = entry.columns.map((c) => ({ column: c.from, value: row2[c.to] }));
-  dismiss();
-  navigateWithSeededFilter(near(target, entry.schema, entry.table), filterClauses(clauses));
+function drillInClause(entry, row2) {
+  return filterClauses(entry.columns.map((c) => ({ column: c.from, value: row2[c.to] })));
 }
 function renderList(container, target, entries, row2, dismiss) {
   if (entries.length === 0) {
@@ -6940,9 +6970,16 @@ function renderList(container, target, entries, row2, dismiss) {
       if (nullPair) {
         btn.disabled = true;
         btn.title = nullPair.to in row2 ? `${nullPair.to} is null in this row \u2014 no filter is expressible` : "this table has no primary key \u2014 no filter is expressible";
+      } else if (filterTooLong(drillInClause(entry, row2))) {
+        btn.disabled = true;
+        btn.title = "this row's values are too long for a filter \u2014 no filter is expressible";
       } else {
-        btn.title = `go to ${label2} where ${entry.columns.map((c) => `${c.from} = ${row2[c.to]}`).join(" AND ")}`;
-        btn.onclick = () => drillIn(target, entry, row2, dismiss);
+        const clause = drillInClause(entry, row2);
+        btn.title = `go to ${label2} where ${clause}`;
+        btn.onclick = () => {
+          dismiss();
+          navigateWithSeededFilter(near(target, entry.schema, entry.table), clause);
+        };
       }
       return btn;
     })
@@ -7156,11 +7193,11 @@ function commonValueSource(col) {
   const column = col.join === void 0 ? col.name : col.column;
   return table === null || column === void 0 ? null : { table, column };
 }
-function commonValuesButton(table, column, filterName2) {
+function commonValuesButton(table, column, filterName2, label2) {
   const btn = el("button");
   btn.type = "button";
   btn.className = "common-values-btn";
-  btn.setAttribute("aria-label", `common values for ${filterName2}`);
+  btn.setAttribute("aria-label", `common values for ${label2}`);
   btn.textContent = "\u25BE";
   if (emptyCommonValues.has(refKey(table, column))) markNoCommonValues(btn);
   btn.onclick = (e) => {
@@ -7186,7 +7223,8 @@ function commonValuesFor(table, column) {
   return values;
 }
 function showFilterSuggestions(ctx, all, heading) {
-  const partial = (ctx.expect === "pathKey" ? String(stepOf(ctx.partial)) : ctx.partial).toLowerCase();
+  const typed = ctx.expect === "pathKey" ? String(stepOf(ctx.partial)) : ctx.expect === "column" ? nameOf(ctx.partial) : ctx.partial;
+  const partial = typed.toLowerCase();
   const matches = all.filter((s) => s.label.toLowerCase().startsWith(partial));
   if (ctx.expect === "column" && partial !== "") {
     matches.push(
@@ -7241,7 +7279,7 @@ function updateFilterSuggestions() {
       ctx,
       columns.map((c) => ({
         label: columnKey(c),
-        insert: columnKey(c),
+        insert: filterColumn(c),
         note: truncateType(c.type),
         key: keyDescriptionOf(c, meta)
       }))
@@ -7860,7 +7898,7 @@ function fieldValue(col, raw, row2, { def, meta, act }) {
   const dd = el("dd");
   if (rendersAsJson(col, raw)) {
     try {
-      dd.appendChild(jsonTreeOf(col, raw, jsonLeafActions(col, columnKey(col, def), act)));
+      dd.appendChild(jsonTreeOf(col, raw, jsonLeafActions(col, filterColumn(col, def), act)));
       dd.classList.add("json-tree");
     } catch (e) {
       warnBadJsonCell(col, e);
@@ -7892,7 +7930,7 @@ function nullValue() {
 function fieldActions(col, raw, { def, act }) {
   const acts = el("span", "record-acts");
   const fromTree = raw != null && col.class === "json" && /^\s*[[{]\s*[^\s\]}]/.test(raw);
-  const eq = fromTree ? null : eqClause(columnKey(col, def), raw);
+  const eq = fromTree ? null : eqClause(filterColumn(col, def), raw);
   if (eq !== null)
     acts.appendChild(
       eqButton(
@@ -7995,7 +8033,7 @@ function openRecordView(columns, rows, index, def) {
   };
   show(index);
   const open2 = () => dialog2().showModal();
-  document.startViewTransition ? document.startViewTransition(open2) : open2();
+  viewTransition(open2).catch((e) => console.warn("ashurbanipal: opening the record view failed", e));
 }
 
 // src/features/grid.ts
@@ -8051,7 +8089,7 @@ function renderHeader(columns) {
       const sourceMeta = tableMeta(source.table);
       const pkAlone = col.join === void 0 ? singlePk : sourceMeta === void 0;
       const unique = col.key === "pk" && pkAlone || sourceMeta?.uniqueColumns.has(source.column);
-      if (!unique) head.appendChild(commonValuesButton(source.table, source.column, columnKey(col)));
+      if (!unique) head.appendChild(commonValuesButton(source.table, source.column, filterColumn(col), fullName));
     }
     th.append(head, typeChip(col));
     tr.appendChild(th);
@@ -8089,7 +8127,7 @@ function showCellPop(e, text, col) {
         $("cell-pop").hidePopover();
         run();
       };
-      $("cell-json").replaceChildren(jsonTreeOf(col, text, jsonLeafActions(col, columnKey(col), close)));
+      $("cell-json").replaceChildren(jsonTreeOf(col, text, jsonLeafActions(col, filterColumn(col), close)));
     } catch (err) {
       isJson = false;
       warnBadJsonCell(col, err);
@@ -8131,7 +8169,7 @@ function buildCell(col, row2, { hidden, meta }, changed = false) {
     const span = el("span", "cell-text cell-null", "\u2205");
     span.title = "null";
     td.appendChild(span);
-    const clause = filterClause(columnKey(col), "IS NULL");
+    const clause = filterClause(filterColumn(col), "IS NULL");
     const actions = el("span", "cell-actions");
     actions.appendChild(
       eqButton(true, (e) => {
@@ -8150,7 +8188,7 @@ function buildCell(col, row2, { hidden, meta }, changed = false) {
     e.stopPropagation();
     copyText(raw, btn);
   };
-  const eq = eqClause(columnKey(col), raw);
+  const eq = eqClause(filterColumn(col), raw);
   if (eq === null) filterBtn.remove();
   else {
     filterBtn.onclick = (e) => {
@@ -8364,9 +8402,15 @@ function updatePager(data) {
 }
 
 // src/bootstrap/controller.ts
-function setTableBusy(busy) {
-  if (busy) tableEl.setAttribute("aria-busy", "true");
-  else tableEl.removeAttribute("aria-busy");
+var busyHolds = 0;
+function holdBusy() {
+  if (busyHolds++ === 0) tableEl.setAttribute("aria-busy", "true");
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    if (--busyHolds === 0) tableEl.removeAttribute("aria-busy");
+  };
 }
 var inFlightFetches = 0;
 var NEXT_PAGE_TTL_MS = 3e4;
@@ -8440,18 +8484,18 @@ async function fetchViewData(req, auto) {
   }
   if (inFlightFetches++ === 0) {
     setFetching(true);
-    setTableBusy(true);
     slowTimer = setTimeout(() => setSlow(true, !auto), LOADING_DELAY_MS);
   }
+  const releaseBusy = holdBusy();
   if (table !== null) setTableChipLoading(table, true);
   try {
     return await api(await dataPath(view, params));
   } finally {
     if (table !== null) setTableChipLoading(table, false);
+    releaseBusy();
     if (--inFlightFetches === 0) {
       clearTimeout(slowTimer);
       setSlow(false);
-      setTableBusy(false);
       setFetching(false);
     }
   }
@@ -8569,12 +8613,11 @@ async function runLoad({
     syncGridLock();
     restoreTableFocus(focusCapture);
   };
-  if (document.startViewTransition) {
-    setTableBusy(true);
-    await document.startViewTransition(renderTable).updateCallbackDone;
-    setTableBusy(false);
-  } else {
-    renderTable();
+  const releaseBusy = holdBusy();
+  try {
+    await viewTransition(renderTable);
+  } finally {
+    releaseBusy();
   }
   if (superseded()) return;
   updatePager(data);

@@ -2,14 +2,10 @@ import { always, eventually, type Formula, next, now, Pure } from "@antithesishq
 import { lastAction } from "@antithesishq/bombadil/browser/defaults/actions";
 import { busy, consoleErrors, errorText, pageSize, rowCount, settled, uncaught, url, viewKey } from "./state.ts";
 
-// Known gap: a view transition interrupted by the next one rejects its `ready` promise, which
-// bootstrap/controller.ts and features/record-view.ts leave unhandled.
-const SKIPPED_TRANSITION = /AbortError: Transition was skipped/;
+export const noConsoleErrors = always(() => consoleErrors.current.length === 0);
 
-export const noConsoleErrors = always(() => consoleErrors.current.every((m) => SKIPPED_TRANSITION.test(m)));
-
-export const noUnhandledRejections = always(() =>
-  uncaught.current.filter((t) => t.startsWith("Uncaught (in promise)")).every((t) => SKIPPED_TRANSITION.test(t)),
+export const noUnhandledRejections = always(
+  () => uncaught.current.filter((t) => t.startsWith("Uncaught (in promise)")).length === 0,
 );
 
 // Every fetch and redraw finishes, so the grid never stays busy.

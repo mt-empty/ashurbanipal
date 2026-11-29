@@ -14,11 +14,11 @@ import {
 } from "../core/state.js";
 import type { Column, CommonValue, FilterCondition, TableRef } from "../core/types.js";
 import { filterClause, parseFilterDsl, pathStepText, quoteFilterValue, quoteListItem } from "../lib/filter-dsl.js";
-import { type Completion, completionAt, expectsValue, optionsFor, stepOf } from "../lib/filter-tokens.js";
+import { type Completion, completionAt, expectsValue, nameOf, optionsFor, stepOf } from "../lib/filter-tokens.js";
 import { truncateType } from "../lib/join-types.js";
 import { type Doc, keysAt, valuesAt } from "../lib/json-doc.js";
 import { refKey, tableParams } from "../lib/table-ref.js";
-import { columnKey, columnNamed } from "./join-view.js";
+import { columnKey, columnNamed, filterColumn } from "./join-view.js";
 import { docsOf, numberFilterable, pathColumnProblem } from "./json-path.js";
 import { createSuggestList, type Suggestion } from "./suggest-list.js";
 import { keyDescriptionOf, tableMeta } from "./table-meta.js";
@@ -196,11 +196,17 @@ export function commonValueSource(col: Column): { table: TableRef; column: strin
 // A focusable control nested in the sortable th — stopPropagation so
 // opening it doesn't also toggle sort. `filterName` is what a picked value
 // filters on: the column's `alias.column` in a join view.
-export function commonValuesButton(table: TableRef, column: string, filterName: string): HTMLButtonElement {
+// `filterName` is the column as the filter box writes it; `label` is how the header names it.
+export function commonValuesButton(
+  table: TableRef,
+  column: string,
+  filterName: string,
+  label: string,
+): HTMLButtonElement {
   const btn = el("button");
   btn.type = "button";
   btn.className = "common-values-btn";
-  btn.setAttribute("aria-label", `common values for ${filterName}`);
+  btn.setAttribute("aria-label", `common values for ${label}`);
   btn.textContent = "▾";
   if (emptyCommonValues.has(refKey(table, column))) markNoCommonValues(btn);
   btn.onclick = (e) => {
@@ -231,8 +237,14 @@ function commonValuesFor(table: TableRef, column: string): Promise<string[]> {
 }
 
 function showFilterSuggestions(ctx: Completion, all: Suggestion[], heading?: string): void {
-  // A quoted key is matched on what is inside the quote.
-  const partial = (ctx.expect === "pathKey" ? String(stepOf(ctx.partial)) : ctx.partial).toLowerCase();
+  // A quoted key or column is matched on what is inside the quotes.
+  const typed =
+    ctx.expect === "pathKey"
+      ? String(stepOf(ctx.partial))
+      : ctx.expect === "column"
+        ? nameOf(ctx.partial)
+        : ctx.partial;
+  const partial = typed.toLowerCase();
   const matches = all.filter((s) => s.label.toLowerCase().startsWith(partial));
   // A column also matches mid-name (`at` finds created_at), after the prefix matches.
   if (ctx.expect === "column" && partial !== "") {
@@ -304,7 +316,7 @@ function updateFilterSuggestions(): void {
       ctx,
       columns.map((c) => ({
         label: columnKey(c),
-        insert: columnKey(c),
+        insert: filterColumn(c),
         note: truncateType(c.type),
         key: keyDescriptionOf(c, meta),
       })),

@@ -14,8 +14,7 @@ const validText = (alias?: fc.Arbitrary<string>) =>
     )
     .filter((text) => !filterTooLong(text));
 
-// Known gap: the parser reads NOT NOT != 0 as a negated column named NOT; the tokenizer does not.
-const accepted = anyFilterText.filter((t) => tryParseFilterDsl(t) !== null && !/(^|\s)NOT\s+NOT\b/i.test(t));
+const accepted = anyFilterText.filter((t) => tryParseFilterDsl(t) !== null);
 
 test("property: the tokens tile any input exactly, with no gaps or empty tokens", () => {
   fc.assert(
@@ -57,20 +56,15 @@ test("property: whatever the parser accepts has no plain token and ends ready fo
 
 test("property: while a valid filter is being typed, only the word under the cursor can be plain", () => {
   fc.assert(
-    fc.property(
-      // Known gap: an unclosed quoted alias with whitespace in it is plain until it is closed.
-      validText(fc.string({ unit: "binary", minLength: 1, maxLength: 6 }).filter((a) => !/\s/.test(a))),
-      fc.nat(),
-      (text, n) => {
-        const prefix = text.slice(0, n % (text.length + 1));
-        const { tokens } = tokenizeFilterDsl(prefix);
-        const settled = tokens.slice(0, -1).filter((t) => t.kind === "plain");
-        assert.deepEqual(
-          settled.map((t) => prefix.slice(t.start, t.end)),
-          [],
-          JSON.stringify(prefix),
-        );
-      },
-    ),
+    fc.property(validText(), fc.nat(), (text, n) => {
+      const prefix = text.slice(0, n % (text.length + 1));
+      const { tokens } = tokenizeFilterDsl(prefix);
+      const settled = tokens.slice(0, -1).filter((t) => t.kind === "plain");
+      assert.deepEqual(
+        settled.map((t) => prefix.slice(t.start, t.end)),
+        [],
+        JSON.stringify(prefix),
+      );
+    }),
   );
 });
