@@ -51,8 +51,6 @@ app.use("/__ashurbanipal", (req, res, next) => {
 app.use(viewer);
 ```
 
-If you changed `basePath`, use that path instead.
-
 ## MySQL, MariaDB, or SQLite
 
 Import these sources from their own paths:
@@ -84,19 +82,30 @@ createRouter(config, [
 
 ## Configuration
 
+Pass these to `createRouter`:
+
+| Option | Default | What it does |
+|--------|---------|--------------|
+| `enabled` | `false` | Turns the viewer on. |
+| `basePath` | `/__ashurbanipal` | Where the viewer is served. |
+| `limits.defaultPageSize` | `50` | Rows per page when the request doesn't say. |
+| `limits.maxPageSize` | `100` | The most rows a page can have. |
+| `limits.queryTimeoutSecs` | `5` | How long one query may run, in seconds. |
+| `allowedHosts` | empty (no check) | Host names the viewer answers to, as `name` or `name:port`. Other hosts get a 404. |
+| `instance` | none | This service's `name` and `label`. |
+| `siblings` | none | Other services to show. Each has `name`, `baseUrl`, `healthPath` and an optional `label`. |
+
 ```ts
 createRouter(
   {
     enabled: true,
-    basePath: "/__ashurbanipal", // optional
     allowedHosts: ["localhost"],
-    limits: { defaultPageSize: 50, maxPageSize: 100, queryTimeoutSecs: 5 }, // optional; the defaults
+    instance: { name: "orders", label: "dev" },
+    siblings: [{ name: "billing", baseUrl: "https://billing.dev.example.com", healthPath: "/health", label: "dev" }],
   },
   sources,
 );
 ```
-
-The other options are `instance` and `siblings` (each sibling has `name`, `baseUrl`, `healthPath` and `label`). The [configuration table](https://github.com/mt-empty/ashurbanipal#configuration) lists them all.
 
 ## See also
 

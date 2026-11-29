@@ -116,17 +116,35 @@ Set fields on `Config`, or load them from TOML:
 let config = Config::from_toml(&std::fs::read_to_string("ashurbanipal.toml")?)?;
 ```
 
+| Option | Default | What it does |
+|--------|---------|--------------|
+| `enabled` | `false` | Turns the viewer on. |
+| `limits.default_page_size` | `50` | Rows per page when the request doesn't say. |
+| `limits.max_page_size` | `100` | The most rows a page can have. |
+| `limits.query_timeout_secs` | `5` | How long one query may run, in seconds. |
+| `allowed_hosts` | empty (no check) | Host names the viewer answers to, as `name` or `name:port`. Other hosts get a 404. |
+| `instance` | none | This service's `name` and `label`. |
+| `siblings` | none | Other services to show. Each has `name`, `base_url`, `health_path` and an optional `label`. |
+
 ```toml
 enabled = true
 allowed_hosts = ["localhost"]
 
-[limits]               # optional; these are the defaults
+[limits]
 default_page_size = 50
 max_page_size = 100
 query_timeout_secs = 5
-```
 
-The other options are `instance` and `siblings`. The [configuration table](https://github.com/mt-empty/ashurbanipal#configuration) lists them all.
+[instance]
+name = "orders"
+label = "dev"
+
+[[siblings]]
+name = "billing"
+base_url = "https://billing.dev.example.com"
+health_path = "/health"
+label = "dev"
+```
 
 ## Serving under a prefix
 

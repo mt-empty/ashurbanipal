@@ -93,19 +93,31 @@ router(
 
 ## Configuration
 
+Pass these to `Config`. `mount` is an argument to `router()`.
+
+| Option | Default | What it does |
+|--------|---------|--------------|
+| `enabled` | `False` | Turns the viewer on. |
+| `mount` | `/__ashurbanipal` | Where the viewer is served. |
+| `limits.default_page_size` | `50` | Rows per page when the request doesn't say. |
+| `limits.max_page_size` | `100` | The most rows a page can have. |
+| `limits.query_timeout_secs` | `5` | How long one query may run, in seconds. |
+| `allowed_hosts` | empty (no check) | Host names the viewer answers to, as `name` or `name:port`. Other hosts get a 404. |
+| `instance` | none | This service's `name` and `label`. |
+| `siblings` | none | Other services to show. Each has `name`, `base_url`, `health_path` and an optional `label`. |
+
 ```python
-from ashurbanipal import Config, Limits
+from ashurbanipal import Config, Instance, Sibling
 
 config = Config(
     enabled=True,
     allowed_hosts=["localhost"],
-    limits=Limits(default_page_size=50, max_page_size=100, query_timeout_secs=5),  # optional; the defaults
+    instance=Instance(name="orders", label="dev"),
+    siblings=[Sibling(name="billing", base_url="https://billing.dev.example.com", health_path="/health", label="dev")],
 )
 
-app.register_blueprint(router(config, sources, mount="/__ashurbanipal"))  # mount is optional
+app.register_blueprint(router(config, sources, mount="/__ashurbanipal"))
 ```
-
-The other options are `instance` and `siblings`. Import `Instance` and `Sibling` from `ashurbanipal`. The [configuration table](https://github.com/mt-empty/ashurbanipal#configuration) lists them all.
 
 ## See also
 

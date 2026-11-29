@@ -54,8 +54,6 @@ http.authorizeHttpRequests {
 }
 ```
 
-If you changed `base-path`, match that path instead.
-
 ## MySQL, MariaDB, or SQLite
 
 Set the backend on a source. `mysql` covers MariaDB too:
@@ -86,18 +84,33 @@ ashurbanipal:
 
 ## Configuration
 
+Set these under `ashurbanipal:`:
+
+| Option | Default | What it does |
+|--------|---------|--------------|
+| `enabled` | `false` | Turns the viewer on. |
+| `base-path` | `/__ashurbanipal` | Where the viewer is served. |
+| `sources` | one Postgres source | Databases to browse. Each has a `name`, a `backend` (`postgres`, `mysql` or `sqlite`) and an optional `data-source-bean`. |
+| `limits.default-page-size` | `50` | Rows per page when the request doesn't say. |
+| `limits.max-page-size` | `100` | The most rows a page can have. |
+| `limits.query-timeout-secs` | `5` | How long one query may run, in seconds. |
+| `allowed-hosts` | empty (no check) | Host names the viewer answers to, as `name` or `name:port`. Other hosts get a 404. |
+| `instance` | none | This service's `name` and `label`. |
+| `siblings` | none | Other services to show. Each has `name`, `base-url`, `health-path` and an optional `label`. |
+
 ```yaml
 ashurbanipal:
   enabled: true
-  base-path: /__ashurbanipal   # optional
   allowed-hosts: [localhost]
-  limits:                      # optional; these are the defaults
-    default-page-size: 50
-    max-page-size: 100
-    query-timeout-secs: 5
+  instance:
+    name: orders
+    label: dev
+  siblings:
+    - name: billing
+      base-url: https://billing.dev.example.com
+      health-path: /health
+      label: dev
 ```
-
-The other options are `instance` and `siblings` (each sibling has `name`, `base-url`, `health-path` and `label`). The [configuration table](https://github.com/mt-empty/ashurbanipal#configuration) lists them all.
 
 ## See also
 

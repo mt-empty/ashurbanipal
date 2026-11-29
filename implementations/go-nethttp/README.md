@@ -117,16 +117,29 @@ viewer := ashurbanipal.Router(cfg, []ashurbanipal.NamedSource{
 
 ## Configuration
 
+Fill in the `Config` struct:
+
+| Option | Default | What it does |
+|--------|---------|--------------|
+| `Enabled` | `false` | Turns the viewer on. |
+| `BasePath` | `/__ashurbanipal` | Where the viewer is served. |
+| `Limits.DefaultPageSize` | `50` | Rows per page when the request doesn't say. |
+| `Limits.MaxPageSize` | `100` | The most rows a page can have. |
+| `Limits.QueryTimeoutSecs` | `5` | How long one query may run, in seconds. |
+| `AllowedHosts` | empty (no check) | Host names the viewer answers to, as `name` or `name:port`. Other hosts get a 404. |
+| `Instance` | none | This service's `Name` and `Label`. |
+| `Siblings` | none | Other services to show. Each has `Name`, `BaseURL`, `HealthPath` and an optional `Label`. |
+
 ```go
 cfg := ashurbanipal.Config{
 	Enabled:      true,
-	BasePath:     "/__ashurbanipal", // optional
 	AllowedHosts: []string{"localhost"},
-	Limits:       ashurbanipal.Limits{DefaultPageSize: 50, MaxPageSize: 100, QueryTimeoutSecs: 5}, // optional; the defaults
+	Instance:     &ashurbanipal.Instance{Name: "orders", Label: "dev"},
+	Siblings: []ashurbanipal.Sibling{
+		{Name: "billing", BaseURL: "https://billing.dev.example.com", HealthPath: "/health", Label: "dev"},
+	},
 }
 ```
-
-The other options are `Instance` and `Siblings`. The [configuration table](https://github.com/mt-empty/ashurbanipal#configuration) lists them all.
 
 ## See also
 
