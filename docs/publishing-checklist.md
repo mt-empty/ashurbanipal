@@ -62,6 +62,13 @@ strings in `readme.md`, and commit the result. A human miss then fails CI on the
 next PR — `tools/check-doc-versions.sh` (in `mise run check`) diffs the table
 against those strings and against the highest matching git tag.
 
+Before you tag, check that each `*-publish.yml` schema check has the same
+`with:` settings as that port's conformance workflow. They can drift: at 0.16.0
+Node's publish failed on a check that its conformance workflow excludes. If a
+publish fails before the registry step, fix it on `main`, delete the remote tag
+(`git push origin :refs/tags/<tag>`), and tag the fix commit. Re-running the
+failed job does not help, because it uses the workflow from the tagged commit.
+
 Per port, given the target version:
 
 1. Bump `version` in the port's manifest, on `main`:
@@ -79,14 +86,28 @@ Per port, given the target version:
 3. Commit steps 1–2 to `main`, in the same commit that sets the **Latest** column
    of the table above and runs `mise run docs:check-versions --fix`.
 4. Tag that commit `<prefix>-vX.Y.Z` (the prefix from the table above), matching
-   the manifest version exactly.
-5. Push the tag. The publish workflow runs build + test + conformance, asserts
+   the manifest version exactly. Use a signed annotated tag:
+   `git tag -s <prefix>-vX.Y.Z -m "<package> X.Y.Z"`. The `pre-push` hook
+   rejects any other kind.
+5. Push the tag on its own: `git push origin <prefix>-vX.Y.Z`. GitHub sends no
+   tag-push event when more than three tags arrive in one push, so no publish
+   workflow starts. Wait for the port's `*-publish.yml` run to appear before
+   you push the next tag. Push the Rust core tag first. Push the axum and
+   actix-web tags only once the core is on crates.io, because each adapter
+   depends on `ashurbanipal = "X.Y"` from there. The other ports need not
+   wait. Each registry publish waits until the repository owner approves it
+   in GitHub Actions.
+
+   The publish workflow runs build + test + conformance, asserts
    the tag is on `main` and equals the manifest version, publishes to the
    registry, then its `post-release` job creates the GitHub Release, using the
    `## [X.Y.Z]` section of that port's `CHANGELOG.md` (from step 2) as the body
    (Go's workflow does the same, minus the registry step). If the section is
    missing the job fails loudly — the registry publish is already done, so
    create the Release by hand from the CHANGELOG section.
+6. After the last tag, check that `gh release list` shows all seven Releases.
+   Create a missing one with `gh release create <tag> --title '<package> X.Y.Z'
+   --notes-file <CHANGELOG section> --verify-tag`.
 
 ## Go — release mechanics
 
@@ -96,7 +117,8 @@ resolve for `go get`, so Go is the one port that did not move to the
 `ashurbanipal-<name>-v*` scheme:
 
 ```sh
-git tag implementations/go-nethttp/vX.Y.Z && git push --tags
+git tag -s implementations/go-nethttp/vX.Y.Z -m "ashurbanipal-go-nethttp X.Y.Z"
+git push origin implementations/go-nethttp/vX.Y.Z
 ```
 
 `proxy.golang.org` indexes on the first `go get`. The install snippets in

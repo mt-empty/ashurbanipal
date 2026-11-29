@@ -10,6 +10,15 @@
    git config core.hooksPath .githooks
    ```
 
+   The `pre-push` hook rejects a commit whose signature git cannot check.
+   After you rebase onto `main`, your branch carries GitHub's squash-merge
+   commits, which GitHub signs with its web-flow key. If a push fails with
+   `status: E`, import that key once, and do not bypass the hook:
+
+   ```sh
+   curl -fsSL https://github.com/web-flow.gpg | gpg --import
+   ```
+
 ## Run a port
 
 ```sh
@@ -36,6 +45,13 @@ mise run check
 
 This runs everything CI runs. `mise tasks` lists the smaller tasks, such as
 `mise run rust` or `mise run frontend:test-e2e-quick`.
+
+`frontend:build-check` and `frontend:build-demo-check` compare the built pages
+with the last commit, and on a mismatch they restore the committed copy. Run
+them after you commit, or they discard your rebuild. If one ran first, rebuild
+with `node build.mjs` in `frontend/`, then run `mise run frontend:sync-ports`.
+`mise run frontend:build` may skip the rebuild, because the restored file is
+newer than `frontend/src/`.
 
 Commit subjects and pull request titles are
 [Conventional Commits](https://www.conventionalcommits.org): `type(scope): summary`.

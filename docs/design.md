@@ -44,6 +44,9 @@ design.
   trait-based, so a new one is additive.
 - In-app authentication/authorization — access control is perimeter-based
   (see §6).
+- Anything a host's framework already does easily, such as response headers,
+  CSP, framing policy or authentication. The host adds it around the mount,
+  and Ashurbanipal ships no default that restricts the host.
 
 ## 3. Architecture
 

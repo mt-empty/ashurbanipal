@@ -95,7 +95,9 @@ should block on.
 - **R5 — Stale or malformed local state must never wedge the UI.** Already
   the rule for `localStorage` (unknown table → default view, bad JSON →
   discard and rewrite); it generalizes to any future persisted client
-  state. A corrupted local value is a reset, never a dead end.
+  state. A corrupted local value is a reset, never a dead end. When a stored
+  shape or the filter or join DSL changes, old stored values, saved joins
+  included, are dropped, not migrated.
   *(Derives from: error prevention, recovery.)*
 - **R6 — Persisted client-side state is the user's own view intent, never
   row data.** The lettered clauses below are the individually-citable parts
