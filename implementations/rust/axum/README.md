@@ -87,7 +87,7 @@ let pool = sqlx::SqlitePool::connect("sqlite://app.db").await?;
 let viewer = ashurbanipal_axum::router(config, vec![("primary".to_string(), SqliteSource::new(pool))]);
 ```
 
-Column comments and common-value stats are empty on MySQL and SQLite.
+Column comments are empty on SQLite, and common-value stats are empty on MySQL and SQLite.
 
 ## More than one database
 

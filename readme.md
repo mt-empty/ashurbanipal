@@ -31,12 +31,14 @@ Ashurbanipal skips the whole chain by not needing a new connection: it runs insi
 ## What it does
 
 - Browse tables: paginated rows, click-to-sort columns, primary/foreign-key and column-comment hints.
-- Filter rows with a subset of SQL `WHERE` syntax (no subqueries, no CTEs, no DML).
+- Filter rows with a subset of SQL `WHERE` syntax (no subqueries, no CTEs, no DML), including paths into JSON columns (`metadata->status = failed`).
+- See a table's indexes and constraints, and which tables point at it.
+- Highlight cells that changed since the last refresh.
 - Join up to four tables with `INNER` or `LEFT` equality joins, built in a form or typed as restricted SQL text; the result is read-only and paged without a total.
 - Works with Postgres, MySQL/MariaDB, and SQLite ([supported versions](#supported-databases)).
 - Register more than one database, even of different types, and switch between them; browse across schemas where the engine has them.
 - Link sibling instances and see which are reachable.
-- Ships as one static file compiled into your binary; nothing extra to host or deploy.
+- Ships as one static page inside the package; nothing extra to host or deploy.
 
 ## What it doesn't do
 
@@ -45,33 +47,14 @@ Ashurbanipal skips the whole chain by not needing a new connection: it runs insi
 
 ## Security
 
-Ashurbanipal ships no authentication or authorization. Access is a perimeter concern: run the host service behind your corporate VPN, reachable by you and your team but not the outside world. If you want a login or per-user rules, add that in front of the mounted router.
+Ashurbanipal has no login and no permissions of its own. Anyone who can reach the page can read what your app's database user can read. So keep your service where only you and your team can reach it, such as behind your company VPN. If you want a login or per-user rules, put them in front of the viewer.
 
-Three things back that up:
+It also protects you in three ways:
 
-- **Host check (recommended)**: list the names the viewer is reached at in `allowed_hosts`. A request with any other `Host` gets a 404, so a web page can't read the viewer through DNS rebinding ([`spec/protocol.md`](spec/protocol.md) §3.1). Without the list, the viewer logs a warning at startup.
-- **Fail-safe default**: the `enabled` flag defaults to off. Ashurbanipal has no concept of "environment"; where to turn it on is the host's call.
-- **Read-only by construction**: `SELECT` only, no DDL or DML. On Postgres and MySQL/MariaDB every query that reads a table or the catalog also runs in a read-only transaction, so the database refuses a write even if one slips through.
+- **It is off until you turn it on.** The `enabled` setting starts as `false`. Ashurbanipal never guesses which environment it runs in. You decide where to turn it on.
+- **It can't change your data.** It only runs `SELECT` queries. On Postgres and MySQL/MariaDB, each query also runs in a read-only transaction, so the database itself would refuse a write.
+- **It can check the host name (recommended).** List the names you use to reach the viewer in `allowed_hosts`. 
 
-For a second wall, give Ashurbanipal its own pool that logs in with a `SELECT`-only account, and pass that pool as its source instead of the app's (Spring: `dataSourceBean`). This is recommended, not required.
-
-```sql
--- Postgres
-create role viewer login password '…';
-grant usage on schema public to viewer;
-grant select on all tables in schema public to viewer;
--- Default privileges cover only tables the named role creates: name the role
--- your migrations run as.
-alter default privileges for role app_owner in schema public grant select on tables to viewer;
-
--- MySQL / MariaDB
-CREATE USER 'viewer'@'%' IDENTIFIED BY '…';
-GRANT SELECT ON app.* TO 'viewer'@'%';
-```
-
-SQLite has no accounts: where the driver allows, open the viewer's connection read-only with a `file:` URI ending in `?mode=ro`. SQLite reads that option only when the driver turns URI filenames on. On MariaDB a `SELECT`-only account sees no constraints in Structure ([`docs/adapter-decisions.md`](docs/adapter-decisions.md), §5.10).
-
-The viewer adds no `Content-Security-Policy`, `X-Frame-Options` or other policy headers of its own, so it never overrides yours. Add them with your framework's usual middleware. A CSP must allow the page's inline script ([`PORTING.md`](PORTING.md), "CSP and inline scripts").
 
 ## Supported databases
 
@@ -126,7 +109,7 @@ viewer := ashurbanipal.Router(cfg, []ashurbanipal.NamedSource{{Name: "primary", 
 <details><summary>Node / Express</summary>
 
 ```ts
-// pnpm install ashurbanipal-node-express
+// npm install ashurbanipal-node-express pg
 import { createRouter, PostgresSource } from "ashurbanipal-node-express";
 const viewer = createRouter(config, [{ name: "primary", source: new PostgresSource(pool) }]);
 ```
@@ -186,7 +169,7 @@ viewer := ashurbanipal.Router(cfg, []ashurbanipal.NamedSource{{Name: "primary", 
 <details><summary>Node / Express</summary>
 
 ```ts
-// pnpm install ashurbanipal-node-express mysql2
+// npm install ashurbanipal-node-express mysql2
 import { createRouter } from "ashurbanipal-node-express";
 import { MySqlSource } from "ashurbanipal-node-express/dist/src/db/mysql.js";
 const viewer = createRouter(config, [{ name: "primary", source: new MySqlSource(pool) }]);
@@ -247,7 +230,7 @@ viewer := ashurbanipal.Router(cfg, []ashurbanipal.NamedSource{{Name: "primary", 
 <details><summary>Node / Express</summary>
 
 ```ts
-// pnpm install ashurbanipal-node-express sqlite3
+// npm install ashurbanipal-node-express sqlite3
 import { createRouter } from "ashurbanipal-node-express";
 import { SqliteSource } from "ashurbanipal-node-express/dist/src/db/sqlite.js";
 const viewer = createRouter(config, [{ name: "primary", source: new SqliteSource(new Database("app.db")) }]);
@@ -267,15 +250,22 @@ Once mounted, the viewer is served under `/__ashurbanipal` (the default mount pa
 
 ## Configuration
 
-| Option | Default | Purpose |
-|--------|---------|---------|
-| `enabled` | `false` | Master on/off. Absent or malformed config means off. |
-| `limits.default_page_size` | `50` | Rows per page when the request doesn't specify. |
-| `limits.max_page_size` | `100` | Hard, server-enforced page-size cap. |
-| `limits.query_timeout_secs` | `5` | Per-query timeout. |
-| `siblings` | none | Other instances to show reachability for; each has `name`, `base_url`, `health_path`, and an optional `label`, typically an environment (dev, int) or a region (eu, us). Use one shared list, in the same order, on every instance, so the grid looks the same everywhere. A mistake (two siblings with the same `name` and `label`, an empty label, an incomplete `instance`) never breaks anything: every entry is still shown, and Other services lists a warning for each. |
-| `allowed_hosts` | none (no check) | Names the viewer is reached at, each `name` or `name:port` (IPv6 in brackets: `[::1]:4000`). An entry without a port matches any port. A request with any other `Host` gets a 404; `X-Forwarded-Host` is never read, so behind a proxy that rewrites `Host`, list the name the app receives. A sibling opened from the grid is reached under its `base_url`'s name, so that sibling's list must include it. |
-| `instance` | none | This instance's own `name` and `label`, so the UI can mark it and link the same view elsewhere ([`spec/protocol.md`](spec/protocol.md) §5.6). |
+The names below use `snake_case`. Each port spells them its own way: `camelCase` in Node (`allowedHosts`), `PascalCase` in Go (`AllowedHosts`), and `kebab-case` under `ashurbanipal:` in Spring (`allowed-hosts`). Each port's README shows the exact shape.
+
+| Option | Default | What it does |
+|--------|---------|--------------|
+| `enabled` | `false` | Turns the viewer on. If it is missing or can't be read, the viewer stays off. |
+| mount path | `/__ashurbanipal` | Where the viewer lives. It can't be `/`. Go, Node and Spring call it `base_path`. Flask takes `mount=` when you build the router. Rust has no setting: use axum's `.nest` or an Actix `scope` to add a prefix. |
+| `limits.default_page_size` | `50` | Rows per page when the request doesn't say. |
+| `limits.max_page_size` | `100` | The most rows a page can have. |
+| `limits.query_timeout_secs` | `5` | How long one query may run. `0` means the default. |
+| `allowed_hosts` | empty (no check) | The names you use to reach the viewer, as `name` or `name:port`. Put IPv6 addresses in brackets: `[::1]:4000`. A name without a port matches any port. Any other `Host` gets a 404. The viewer never reads `X-Forwarded-Host`, so behind a proxy that rewrites `Host`, list the name your app receives. |
+| `instance` | none | This service's own `name` and `label`. The viewer uses it to mark itself in the list of other services and to open the same view there ([`spec/protocol.md`](spec/protocol.md) §5.6). |
+| `siblings` | none | Other services to show, with whether each one is reachable. Each has a `name`, `base_url`, `health_path`, and an optional `label`, such as an environment (`dev`, `int`) or a region (`eu`, `us`). Give every service the same list in the same order, so the list looks the same everywhere. If a sibling is opened from the list, its own `allowed_hosts` must include the name in its `base_url`. |
+
+A mistake in `instance` or `siblings` never stops the viewer. Every entry still shows, and the Other services panel lists a warning for each problem, such as two siblings with the same name and label, an empty label, or an `instance` missing its name or label.
+
+You pass your databases to the viewer in code, except in Spring. There, list them under `ashurbanipal.sources`, each with a `name`, a `backend` (`postgres`, `mysql` or `sqlite`; default `postgres`), and a `data-source-bean` when your app has more than one `DataSource`.
 
 ## Implementations
 
@@ -292,6 +282,7 @@ Once mounted, the viewer is served under `/__ashurbanipal` (the default mount pa
 
 - [`spec/protocol.md`](spec/protocol.md): the normative endpoint contract every port implements.
 - [`spec/filter-dsl.md`](spec/filter-dsl.md): the filter grammar and its test table.
+- [`spec/join-dsl.md`](spec/join-dsl.md): the join grammar and its test table.
 - [`PORTING.md`](PORTING.md): how to add or review a language port.
 
 <!-- ## The name

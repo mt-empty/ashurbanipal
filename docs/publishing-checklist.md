@@ -1,10 +1,8 @@
 # Publishing checklist
 
 Status (2026-11-24): all six packaged ports are live on their registries and,
-since the 0.3.0 reset, share one `major.minor` version line. The table below is
-staged at 0.15.0 ahead of tagging; each port goes live when its
-`<prefix>-v0.15.0` tag is pushed (0.14.0 was the last release to reach every
-registry).
+since the 0.3.0 reset, share one `major.minor` version line. All seven 0.15.0 tags are pushed, and
+the table below shows that release.
 
 This doc governs *distribution* — whether a port's artifact can leave this repo
 and install from a public registry. `PORTING.md` governs *correctness*
