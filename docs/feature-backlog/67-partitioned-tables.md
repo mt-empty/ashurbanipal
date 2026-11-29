@@ -28,8 +28,9 @@ parent, and a foreign key that points at it disappears with no message.
   the parent to be hidden.
 - `docs/adapter-decisions.md` §5.4.1 drops a foreign key whose target is a
   partitioned parent, so a child table's reference to it is lost silently.
-- `docs/feature-backlog/25-list-views-and-materialized-views.md` §7 asks the
-  same question and leaves it open.
+- [[25-list-views-and-materialized-views]] §8 widens the same `relkind`
+  predicate in the same functions, so land one story before starting the
+  other.
 
 ## 3. What the other tools do
 
