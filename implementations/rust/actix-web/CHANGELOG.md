@@ -5,6 +5,36 @@ Notable changes to the `ashurbanipal-actix-web` adapter. Format follows
 version is tracked separately in `spec/CHANGELOG.md`. Changes before 0.3.0 are
 not tracked here — see the git history.
 
+## [0.16.0] - 2026-11-29
+
+### Features
+
+- Optional Host allow-list against DNS rebinding (#317)
+
+### Bug Fixes
+
+- *(frontend)* Stop the change chips from wrapping the toolbar (#315)
+- Never let the viewer change a host route (#321)
+- Harden SQLite catalog lookups, query timeouts and referrer privileges (#329)
+- Describe an inheritance parent's children in its estimate, keys and stats on Postgres (#332)
+- *(mysql)* Compare text columns by their own collation (#337)
+- *(frontend)* Quote column names in filters and fix five smaller bugs (#338)
+
+### Security
+
+- Run every query in a read-only transaction (#316)
+- Stop leaking database errors and close three red-team gaps (#318)
+
+### Refactor
+
+- Share per-port backend helpers (#330)
+- Finish the backend helper sharing PR #330 left out (#333)
+- Group unique-key parts with mergeRuns; add story 67 (#334)
+
+### Documentation
+
+- Bring the readmes up to date with the ports (#339)
+
 ## [0.15.0] - 2026-11-24
 
 ### Features

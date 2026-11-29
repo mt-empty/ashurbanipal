@@ -197,7 +197,7 @@ dependencies = [
 
 [[package]]
 name = "ashurbanipal"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "flate2",
  "futures-util",
@@ -213,7 +213,7 @@ dependencies = [
 
 [[package]]
 name = "ashurbanipal-actix-web"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "actix-web",
  "ashurbanipal",
@@ -227,7 +227,7 @@ dependencies = [
 
 [[package]]
 name = "ashurbanipal-axum"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "ashurbanipal",
  "axum",
