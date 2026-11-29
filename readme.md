@@ -274,6 +274,7 @@ Option names and the mount path vary by port. See the port's README.
 - [`spec/filter-dsl.md`](spec/filter-dsl.md): the filter grammar and its test table.
 - [`spec/join-dsl.md`](spec/join-dsl.md): the join grammar and its test table.
 - [`PORTING.md`](PORTING.md): how to add or review a language port.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md): how to set up, run and test the repository.
 
 <!-- ## The name
 
