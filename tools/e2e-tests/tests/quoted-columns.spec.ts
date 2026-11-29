@@ -58,3 +58,17 @@ test("a typed quoted column filters, and the box colours it as a column", async 
   await expect(page.locator("#error")).toBeEmpty();
   expect(sent.at(-1)).toEqual([{ column: SHOWN, op: "LIKE", value: "T%" }]);
 });
+
+test("a column typed with an open quote is suggested, and Tab completes it quoted", async ({ page }) => {
+  await openProducts(page);
+  const filter = page.locator("#filter");
+  await filter.fill('"prod');
+  await expect(page.locator("#filter-suggest-list .sg-label")).toHaveText([SHOWN]);
+  await filter.press("Tab");
+  await expect(filter).toHaveValue(new RegExp(`^"${SHOWN}" ?$`));
+});
+
+test("the common-values button is named after the column, not its filter spelling", async ({ page }) => {
+  await openProducts(page);
+  await expect(page.locator(`.common-values-btn[aria-label="common values for ${SHOWN}"]`)).toHaveCount(1);
+});

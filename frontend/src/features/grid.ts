@@ -117,7 +117,7 @@ export function renderHeader(columns: Column[]): void {
       const sourceMeta = tableMeta(source.table);
       const pkAlone = col.join === undefined ? singlePk : sourceMeta === undefined;
       const unique = (col.key === "pk" && pkAlone) || sourceMeta?.uniqueColumns.has(source.column);
-      if (!unique) head.appendChild(commonValuesButton(source.table, source.column, filterColumn(col)));
+      if (!unique) head.appendChild(commonValuesButton(source.table, source.column, filterColumn(col), fullName));
     }
     th.append(head, typeChip(col));
     tr.appendChild(th);

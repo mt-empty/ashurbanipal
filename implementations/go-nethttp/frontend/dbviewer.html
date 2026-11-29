@@ -1313,6 +1313,8 @@ function viewTransition(update2) {
   const transition = document.startViewTransition(update2);
   transition.ready.catch(() => {
   });
+  transition.finished.catch(() => {
+  });
   return transition.updateCallbackDone;
 }
 function flashIcon(el2, glyph) {
@@ -1866,6 +1868,7 @@ function parseFilterDsl(input2, aliases) {
       pos += 3;
       skipWsRequired();
       not = true;
+      if (matchKeyword("NOT")) throw err("double negation: NOT can't be repeated", pos);
     }
     const simple = parseSimpleCondition();
     if (not && simple.not) throw err("double negation", notStart);
@@ -3541,6 +3544,9 @@ var SYMBOLS = [">=", "<=", "!=", ">", "<", "="];
 var IDENT = /(?:[A-Za-z_][A-Za-z0-9_]*|"(?:[^"]|"")*")\.(?:"(?:[^"]|"")*"?|[A-Za-z0-9_]*)|[A-Za-z_][A-Za-z0-9_]*|"(?:[^"]|"")*"?/y;
 var WORD_CHAR = /[\p{L}\p{N}_]/u;
 var STEP = /[A-Za-z_][A-Za-z0-9_]*|[0-9]+|'(?:[^']|'')*'?/y;
+function nameOf(text) {
+  return text.replace(/"((?:[^"]|"")*)"?/g, (_, inner) => inner.replace(/""/g, '"'));
+}
 function stepOf(text) {
   if (/^[0-9]+$/.test(text)) return Number(text);
   if (!text.startsWith("'")) return text;
@@ -6467,10 +6473,8 @@ function msg2(text) {
   const p = el("p", "refby-empty", text);
   return p;
 }
-function drillIn(target, entry, row2, dismiss) {
-  const clauses = entry.columns.map((c) => ({ column: c.from, value: row2[c.to] }));
-  dismiss();
-  navigateWithSeededFilter(near(target, entry.schema, entry.table), filterClauses(clauses));
+function drillInClause(entry, row2) {
+  return filterClauses(entry.columns.map((c) => ({ column: c.from, value: row2[c.to] })));
 }
 function renderList(container, target, entries, row2, dismiss) {
   if (entries.length === 0) {
@@ -6488,9 +6492,16 @@ function renderList(container, target, entries, row2, dismiss) {
       if (nullPair) {
         btn.disabled = true;
         btn.title = nullPair.to in row2 ? `${nullPair.to} is null in this row \u2014 no filter is expressible` : "this table has no primary key \u2014 no filter is expressible";
+      } else if (filterTooLong(drillInClause(entry, row2))) {
+        btn.disabled = true;
+        btn.title = "this row's values are too long for a filter \u2014 no filter is expressible";
       } else {
-        btn.title = `go to ${label2} where ${entry.columns.map((c) => `${c.from} = ${row2[c.to]}`).join(" AND ")}`;
-        btn.onclick = () => drillIn(target, entry, row2, dismiss);
+        const clause = drillInClause(entry, row2);
+        btn.title = `go to ${label2} where ${clause}`;
+        btn.onclick = () => {
+          dismiss();
+          navigateWithSeededFilter(near(target, entry.schema, entry.table), clause);
+        };
       }
       return btn;
     })
@@ -6704,11 +6715,11 @@ function commonValueSource(col) {
   const column = col.join === void 0 ? col.name : col.column;
   return table === null || column === void 0 ? null : { table, column };
 }
-function commonValuesButton(table, column, filterName2) {
+function commonValuesButton(table, column, filterName2, label2) {
   const btn = el("button");
   btn.type = "button";
   btn.className = "common-values-btn";
-  btn.setAttribute("aria-label", `common values for ${filterName2}`);
+  btn.setAttribute("aria-label", `common values for ${label2}`);
   btn.textContent = "\u25BE";
   if (emptyCommonValues.has(refKey(table, column))) markNoCommonValues(btn);
   btn.onclick = (e) => {
@@ -6734,7 +6745,8 @@ function commonValuesFor(table, column) {
   return values;
 }
 function showFilterSuggestions(ctx, all, heading) {
-  const partial = (ctx.expect === "pathKey" ? String(stepOf(ctx.partial)) : ctx.partial).toLowerCase();
+  const typed = ctx.expect === "pathKey" ? String(stepOf(ctx.partial)) : ctx.expect === "column" ? nameOf(ctx.partial) : ctx.partial;
+  const partial = typed.toLowerCase();
   const matches = all.filter((s) => s.label.toLowerCase().startsWith(partial));
   if (ctx.expect === "column" && partial !== "") {
     matches.push(
@@ -7543,7 +7555,7 @@ function openRecordView(columns, rows, index, def) {
   };
   show(index);
   const open2 = () => dialog2().showModal();
-  void viewTransition(open2);
+  viewTransition(open2).catch((e) => console.warn("ashurbanipal: opening the record view failed", e));
 }
 
 // src/features/grid.ts
@@ -7599,7 +7611,7 @@ function renderHeader(columns) {
       const sourceMeta = tableMeta(source.table);
       const pkAlone = col.join === void 0 ? singlePk : sourceMeta === void 0;
       const unique = col.key === "pk" && pkAlone || sourceMeta?.uniqueColumns.has(source.column);
-      if (!unique) head.appendChild(commonValuesButton(source.table, source.column, filterColumn(col)));
+      if (!unique) head.appendChild(commonValuesButton(source.table, source.column, filterColumn(col), fullName));
     }
     th.append(head, typeChip(col));
     tr.appendChild(th);

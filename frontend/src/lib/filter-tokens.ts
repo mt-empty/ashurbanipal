@@ -59,6 +59,11 @@ const WORD_CHAR = /[\p{L}\p{N}_]/u;
 // A path step: a bare key, digits (an index), or a 'quoted' key, closed or not.
 const STEP = /[A-Za-z_][A-Za-z0-9_]*|[0-9]+|'(?:[^']|'')*'?/y;
 
+// A column's typed text decoded: each "quoted" part unquoted (closed or not).
+export function nameOf(text: string): string {
+  return text.replace(/"((?:[^"]|"")*)"?/g, (_, inner: string) => inner.replace(/""/g, '"'));
+}
+
 // A step's typed text decoded: digits as an index, a quoted key unquoted (closed or not).
 export function stepOf(text: string): PathStep {
   if (/^[0-9]+$/.test(text)) return Number(text);

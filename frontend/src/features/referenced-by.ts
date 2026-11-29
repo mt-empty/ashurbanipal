@@ -3,7 +3,7 @@ import { $, el } from "../core/dom.js";
 import { tableInView } from "../core/state.js";
 import type { ReferencedByEntry, Row, TableRef } from "../core/types.js";
 import { fkTarget } from "../lib/column-key.js";
-import { filterClauses } from "../lib/filter-dsl.js";
+import { filterClauses, filterTooLong } from "../lib/filter-dsl.js";
 import { createPromiseCache } from "../lib/promise-cache.js";
 import { near, refKey, tableParams } from "../lib/table-ref.js";
 import { navigateWithSeededFilter } from "./view-history.js";
@@ -47,13 +47,9 @@ function msg(text: string): HTMLParagraphElement {
   return p;
 }
 
-// A referrer's `schema` is relative to the table it references (spec/protocol.md §5.9).
-function drillIn(target: TableRef, entry: ReferencedByEntry, row: Row, dismiss: () => void): void {
-  // Buttons with a null-valued `to` are rendered disabled, so every pair
-  // here has an expressible `=` clause.
-  const clauses = entry.columns.map((c) => ({ column: c.from, value: row[c.to] as string }));
-  dismiss();
-  navigateWithSeededFilter(near(target, entry.schema, entry.table), filterClauses(clauses));
+// Only called when no `to` value is null, so every pair has an expressible `=` clause.
+function drillInClause(entry: ReferencedByEntry, row: Row): string {
+  return filterClauses(entry.columns.map((c) => ({ column: c.from, value: row[c.to] as string })));
 }
 
 function renderList(
@@ -86,9 +82,17 @@ function renderList(
           nullPair.to in row
             ? `${nullPair.to} is null in this row — no filter is expressible`
             : "this table has no primary key — no filter is expressible";
+      } else if (filterTooLong(drillInClause(entry, row))) {
+        btn.disabled = true;
+        btn.title = "this row's values are too long for a filter — no filter is expressible";
       } else {
-        btn.title = `go to ${label} where ${entry.columns.map((c) => `${c.from} = ${row[c.to]}`).join(" AND ")}`;
-        btn.onclick = () => drillIn(target, entry, row, dismiss);
+        const clause = drillInClause(entry, row);
+        btn.title = `go to ${label} where ${clause}`;
+        btn.onclick = () => {
+          dismiss();
+          // A referrer's `schema` is relative to the table it references (spec/protocol.md §5.9).
+          navigateWithSeededFilter(near(target, entry.schema, entry.table), clause);
+        };
       }
       return btn;
     }),

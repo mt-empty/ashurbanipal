@@ -237,5 +237,5 @@ export function openRecordView(columns: Column[], rows: Row[], index: number, de
   };
   show(index);
   const open = () => dialog().showModal();
-  void viewTransition(open);
+  viewTransition(open).catch((e) => console.warn("ashurbanipal: opening the record view failed", e));
 }

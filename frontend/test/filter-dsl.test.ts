@@ -176,4 +176,6 @@ test("the parser's path errors point where BU underlines", () => {
   assert.equal(errorAt("p->a->b->c->d->e->f->g->h->i = 1"), "a path has at most 8 steps at position 27");
   assert.equal(errorAt(`metadata->'say "hi"' = yes`), "a key can't contain \" or \\ at position 10");
   assert.equal(errorAt('data["k"] = 1'), "write a JSON path with -> at position 4");
+  assert.equal(errorAt("NOT NOT status = 1"), "double negation: NOT can't be repeated at position 4");
+  assert.equal(errorAt("NOT not = 1"), "double negation: NOT can't be repeated at position 4");
 });

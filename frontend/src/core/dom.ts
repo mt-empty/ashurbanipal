@@ -56,7 +56,8 @@ export function populateSelect(select: HTMLSelectElement, values: string[], sele
 
 // Runs `update` inside a view transition where the browser has them; resolves once it has run.
 // A transition the next one interrupts is skipped and its `ready` rejects with an AbortError,
-// though `update` still runs, so that rejection is expected and dropped.
+// though `update` still runs, so that rejection is expected and dropped. An error `update`
+// throws also rejects `finished`; it is dropped there because the returned promise carries it.
 export function viewTransition(update: () => void): Promise<void> {
   if (!document.startViewTransition) {
     update();
@@ -64,6 +65,7 @@ export function viewTransition(update: () => void): Promise<void> {
   }
   const transition = document.startViewTransition(update);
   transition.ready.catch(() => {});
+  transition.finished.catch(() => {});
   return transition.updateCallbackDone;
 }
 

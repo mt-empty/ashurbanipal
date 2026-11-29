@@ -344,6 +344,7 @@ export function parseFilterDsl(input: string, aliases?: readonly string[]): Filt
       pos += 3;
       skipWsRequired();
       not = true;
+      if (matchKeyword("NOT")) throw err("double negation: NOT can't be repeated", pos);
     }
     const simple = parseSimpleCondition();
     if (not && simple.not) throw err("double negation", notStart);
