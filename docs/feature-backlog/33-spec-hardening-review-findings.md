@@ -10,26 +10,6 @@ expected.
 
 ## Behavior / wire contract
 
-### B2 — Offset-only pagination
-
-`OFFSET n` reads and discards n rows on Postgres and MySQL. A deep page
-can hit §6's query timeout and return 500 `query_timeout`. §5.4 puts no
-upper bound on `offset`, and nothing says where it gets slow. There is no
-keyset (cursor) alternative.
-
-§5.4's tie-break key already gives a total order for any table with a
-primary key or a qualifying unique index, which keyset paging needs. A
-table with neither has no total order, so it must keep offset paging.
-
-Fix:
-1. Document the cost of a deep `offset` in §5.4 and §6.
-2. Add an optional `after=<opaque cursor>` parameter for tables with a
-   tie-break key. The cursor holds the last row's sort value and key. It
-   is a new optional parameter, so v1 stands (§7). It must keep working if
-   [[05-multi-column-sort]] lands.
-
-Story: [[64-cursor-paging]].
-
 ### B4 — `<undecodable>` is an in-band sentinel
 
 §5.4.3 replaces a cell that can't be decoded with the string
@@ -67,26 +47,6 @@ Options:
 
 SQLite has no access control on tables, so there is nothing to filter.
 
-### B6 — The spec forbids defense in depth
-
-§3: implementations "MUST NOT add authentication inside the mount". There
-is also no audit log of what was browsed, no rate limit, and no app-level
-table allowlist, only the database role's grants and one global `enabled`
-switch. If the perimeter is misconfigured, anyone who reaches the mount
-can silently read everything the connection role can see.
-
-`docs/design.md` §6 already names a host-injected bearer check as "the
-natural next step", which the spec's MUST NOT rules out.
-
-Fix:
-- Change §3 so the host MAY add an authentication check inside the
-  mount. The spec still defines none of its own.
-- Consider an optional access-log hook (who read which table, with which
-  filter).
-- Consider a config-level table allowlist. It must use the same rule for
-  the table list and for the per-request table check (§5.2), so the two
-  never disagree.
-
 ## Sharp edges (lower priority)
 
 ### S2 — No filter grouping
@@ -114,3 +74,10 @@ Fix:
    metadata per source with a short TTL. The TTL bounds how long a schema
    change or a revoked grant stays unseen, so the spec should cap it.
 3. Note in §6 how catalog cost scales with catalog size.
+
+## Moved or declined
+
+- **B2 — offset-only paging:** moved to [[64-cursor-paging]].
+- **B6 — no auth, access log or table allow-list inside the mount:**
+  declined 2026-11-29. A host adds these with its own middleware in front
+  of the mount, or with database grants.

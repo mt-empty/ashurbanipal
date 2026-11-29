@@ -1,6 +1,6 @@
 # AI-suggested join names
 
-> **Status:** OPEN · **Area:** frontend, docs, e2e
+> **Status:** DECLINED · **Area:** frontend, docs, e2e · **Ref:** 2026-11-29 — works only in desktop Chrome with the model already downloaded, for a small gain
 
 ## 1. The ask
 

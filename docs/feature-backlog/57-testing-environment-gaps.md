@@ -7,7 +7,7 @@ seed data, because every other layer can only test what a seed holds. Each
 gap gives what is missing, why it matters, and a rough size: **S** is under
 a day, **M** is one to three days, **L** is more.
 
-Gap IDs use letters so they don't clash with story 33's `B1`–`B6`.
+Gap IDs use letters so they don't clash with story 33's `B` items.
 
 ## 1. The test layers today
 
@@ -90,13 +90,6 @@ cells (story 49) and the binary rendering never appear in the demo.
 place a reviewer can try a feature without a devcontainer. *Size:* M, but see
 D4 for limits.
 
-**D2. Both demos run Postgres only.** `DEMO_ENGINE` is fixed to `postgres`
-(`frontend/src/demo/sources.ts:6`), and PGlite is Postgres 18.6. MySQL and
-SQLite type spellings, the hidden schema picker on SQLite, and "no common
-values" on MySQL are never shown. *Why it matters:* only for demo fidelity;
-the e2e mocks in E3 cover the rendering. *Size:* L (it would need a second
-engine in the browser). Record as accepted unless someone asks.
-
 **D3. The synthetic demo has its own filter, sort and paging, and nothing
 checks it against a port.** `frontend/src/demo/synthetic/serve.ts`
 re-implements `/tables/data` in JS. Its typed comparison approximates
@@ -141,6 +134,12 @@ that deploys.
 
 Story 35 owns FK parity between the three conformance seeds. These gaps are
 about what all three lack.
+
+Adding a table to the conformance seed is costly. `SEEDED_TABLES`
+(`conformance/runner/tables.rs:5`) and
+`tools/e2e-tests/tests/table-listing.spec.ts:5` both assert the exact table
+list, and `conformance/seed/VERSION` must change. A new schema is cheaper:
+the schemas test only checks that the expected schemas are present.
 
 **S1. No view or materialized view in any seed — DONE.** Each conformance
 seed now defines an `active_users` view, and the Postgres seed also defines
@@ -205,7 +204,8 @@ Postgres; M on all three.
 (`seed.sql:214`) has no primary key but a single row. That can't show paging
 order with no key, record previous/next, or the refresh highlight's row
 keying (story 55 lists "PK-less table" in its tests). It also can't show the
-unstable paging story 33 B1 describes. *Size:* S.
+unstable paging that `spec/protocol.md` §5.4 allows for a table with no
+tie-break key. *Size:* S.
 
 **S7a. No test pages across a non-unique sort — DONE.** PR #279 added
 `paging_over_a_repeated_sort_column_returns_every_row_once`
@@ -218,9 +218,6 @@ connect as a role that can read every table. The privilege cases
 then 400 on click" exist only in port tests. The UI has never been tested
 against a table it lists but can't read. *Size:* M (a second, limited role
 in the seed and one e2e spec on MySQL).
-
-**S9. Two SQLite seeds exist and nothing compares them.** Folded into
-[[35-conformance-seed-dialect-parity]], which owns it.
 
 ### C — Conformance runs
 
@@ -250,17 +247,6 @@ engines differ (FK default action `NO ACTION` vs `RESTRICT`, expression
 indexes, `adapter-decisions.md:259`; JSON as a checked `longtext` and a
 native `uuid` on MariaDB, line 274) the
 kit can only accept either answer. *Size:* S per difference.
-
-**C5. Known gaps already listed in `COVERAGE.md`.** The undecodable-value
-sentinel, query timeout, sibling health semantics and source drift are in
-`conformance/runner/COVERAGE.md` from line 279. Not repeated here.
-
-**C6. Adding a table to the conformance seed is costly.**
-`SEEDED_TABLES` (`conformance/runner/tables.rs:5`) and
-`tools/e2e-tests/tests/table-listing.spec.ts:5` both assert the exact table
-list, and `conformance/seed/VERSION` must change. A new schema is cheaper:
-the schemas test only checks that the expected schemas are present. This
-is a constraint on S1–S8, not a bug. *Size:* none on its own.
 
 **C7. MariaDB has no read-only conformance run, and its structure route
 fails one.** Each port's `readonly-conformance` job runs the suite as a
@@ -301,28 +287,10 @@ wire contract. Story 31 §1 covers the same drift on the frontend's own
 types. *Size:* M (validate each mocked body against the OpenAPI schema in a
 fixture helper).
 
-**E4. Two specs run on Chromium only** (`playwright.config.ts:24`).
-`inspection-affordances.spec.ts` needs clipboard permissions, which
-Playwright grants on Chromium only (`playwright.config.ts:120-121`).
-`scrollbar-gutter.spec.ts` needs scrollbars with layout width, which only
-Chromium gives headless (`scrollbar-gutter.spec.ts:4-5`). Copy buttons and
-the gutter are untested on Firefox and WebKit. *Size:* none; both limits
-are the tools'. Recorded so the gap is known.
-
 **E5. The e2e suite can't change data.** `tools/e2e-tests/package.json` has
 no database client. Story 55's "update a seed row, then refresh" test has no
 way to run yet, and neither has any test of live data change. *Size:* S
 (add a client and a helper that writes through `DATABASE_URL`).
-
-**E6. Seed facts the suite needs are thin.** Wide tables (column widths,
-column menu, horizontal scroll) top out at 9 columns. Long values stop at
-1,321 characters, just above the 1,024-byte filter cap that
-`click-to-filter.spec.ts:100` relies on. See S4–S7. *Size:* follows S.
-
-**E7. CI retries hide flaky tests.** `retries: process.env.CI ? 2 : 0`
-(`playwright.config.ts:89`). A test that passes on retry counts as green. A
-report upload for flaky runs was declined in PR #191, so it is not
-re-proposed here. Recorded so the retry count is a known trade-off.
 
 ### P — Port tests
 
@@ -421,14 +389,14 @@ primary key index, not a full scan and sort. A filter on a `number`,
 the plan check should assert that. Every other class is compared through
 a text cast (`spec/protocol.md:403-406`) and scans by design; the check
 must accept that and not count it as a regression. Deep `OFFSET`
-pages also cost more by design (story 33, line 94). *Size:* M (plan of the
+pages also cost more by design ([[64-cursor-paging]]). *Size:* M (plan of the
 captured statement, or `auto_explain`).
 
 **Q4. The seed is too small to show catalog cost.** The devcontainer
 database has 30 base tables. Catalog queries grow with table and column
 count, not row count, so a slow listing or structure query can't show
 here. A generated schema of about 2,000 tables, opt-in and outside the
-conformance seed to avoid C6, with a loose time limit, would catch the
+conformance seed (see §3 S), with a loose time limit, would catch the
 worst cases. *Size:* M.
 
 **Q5. No tool times backend routes.** There is no backend equivalent of
@@ -477,7 +445,7 @@ another; size breaks ties.
 4. **E2**: one browser smoke spec per port. Five more ports serve the page
    on every load, and only axum's CSP, caching and mount prefix are seen in
    a browser.
-5. **S7** and **S6** on Postgres, in a new schema to avoid C6's churn. They
+5. **S7** and **S6** on Postgres, in a new schema (see §3 S). They
    test paging, the grid and filter text on `/tables/data`, the route behind
    every table view. They unblock stories 55 and 51.
 6. **Q3**, then **Q2**: the paging plan on `/tables/data`, then a query
@@ -508,6 +476,17 @@ another; size breaks ties.
 16. **Q5** and **V4**: a backend timing tool and `mise run check`'s scope.
     Both are tooling only.
 
-No work is planned for D2 (accepted), C5 (in `COVERAGE.md`), C6 (a
-constraint), E4 and E7 (recorded limits), E6 (follows S) or S9 (folded into
-story 35).
+## 6. Accepted limits
+
+Known and left as they are, so a later review need not raise them again:
+
+- **Both demos run Postgres only.** A second engine in the browser is
+  large work for demo fidelity alone; the e2e mocks cover the rendering.
+- **Two specs run on Chromium only.** `inspection-affordances.spec.ts`
+  needs clipboard permissions and `scrollbar-gutter.spec.ts` needs
+  scrollbars with layout width; Playwright gives both on Chromium only.
+- **CI retries hide flaky tests.** `retries: process.env.CI ? 2 : 0`
+  (`playwright.config.ts`). A report upload for flaky runs was declined in
+  PR #191.
+- **Known conformance gaps live in `conformance/runner/COVERAGE.md`**, not
+  here.

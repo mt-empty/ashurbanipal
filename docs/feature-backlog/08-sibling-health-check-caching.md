@@ -1,6 +1,6 @@
 # Sibling health-check caching / background polling
 
-> **Status:** OPEN · **Area:** spec, ports
+> **Status:** DECLINED · **Area:** spec, ports · **Ref:** 2026-11-29 — no deployment has shown the load; `docs/design.md` §9 keeps the deferral
 
 **What it is:** `/api/siblings` checks every sibling on each request, with
 no cache (`docs/design.md` §4.1, "Siblings are checked on request";

@@ -4,8 +4,7 @@
 
 Page a table by "the rows after this row" instead of "skip n rows", for
 every table that has a tie-break key. Tables without one keep offset
-paging. This is the fix for
-[[33-spec-hardening-review-findings]] B2.
+paging, because they have no total order.
 
 ## 1. The ask
 
@@ -39,6 +38,9 @@ data changes.
   through. No reverse cursor on the wire.
 - **Shared links:** the URL carries the cursor in place of `offset`, so a
   link opens "after this row", not "rows 101–150 as they are now".
+- **Spec text:** state the cost of a deep `offset` in §5.4 and §6. Today
+  §5.4 puts no upper bound on `offset` and says nothing about where it
+  gets slow.
 - **Not in scope:** joins (§5.11). They can follow once tables work.
 
 ## 4. Open questions

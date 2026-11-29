@@ -1,8 +1,8 @@
 # Shared WASM core for the filter, join and response logic across language ports
 
-> **Status:** OPEN · **Area:** ports
+> **Status:** DECLINED · **Area:** ports · **Ref:** 2026-11-29 — the shared golden-SQL fixtures (stories 59, 60) pin behaviour across ports instead; reopen if ports still drift
 
-**Deferred (2026-11-18)** in favour of shared golden-SQL fixtures
+**Declined (2026-11-29)** in favour of shared golden-SQL fixtures
 ([[59-join-builder-golden-sql-fixtures]], [[60-per-engine-filter-builder-fixtures]]).
 More ports in popular languages are planned, but the likely targets
 (C#/.NET, PHP, Ruby) would all need a native WASM runtime
