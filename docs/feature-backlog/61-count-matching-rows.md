@@ -187,4 +187,4 @@ The response is the same `{ "count": 1234 }`.
 
 - Counts per value: story 62.
 - Counting automatically on every filter change.
-- Counts on referenced-by entries (story 36 covers a cheaper yes/no flag).
+- Counts on referenced-by entries (story 50 §6 covers a cheaper yes/no flag).

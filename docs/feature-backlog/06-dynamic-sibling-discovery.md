@@ -1,6 +1,6 @@
 # Dynamic sibling discovery
 
-> **Status:** OPEN · **Area:** ports, spec
+> **Status:** DECLINED · **Area:** ports, spec · **Ref:** 2026-11-29 — a host can already build the sibling list in code before it mounts the router
 
 **Where logged:** `docs/design.md` §2 (non-goal), §9 (deferred).
 

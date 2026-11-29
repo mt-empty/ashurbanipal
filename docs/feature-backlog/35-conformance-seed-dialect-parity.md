@@ -20,8 +20,8 @@ MySQL and SQLite return 7. So
 `referenced_by::lists_incoming_fk_constraints_with_explicit_column_pairs`
 (`conformance/runner/referenced_by.rs`) checks only three FKs that all
 seeds share, never the full list or its length. Any feature built on the
-FK graph inherits this limit, for example
-[[36-referenced-by-row-presence-indicator]].
+FK graph inherits this limit, for example the row-presence flag in
+[[50-referenced-by-view-improvements]] §6.
 
 **Options:**
 - Teach `tools/seed-gen` to emit the MySQL and SQLite seeds too, and
@@ -42,7 +42,7 @@ FK graph inherits this limit, for example
 - Adding the four FKs changes no table, so `conformance/seed/VERSION`,
   `SEEDED_TABLES` (`conformance/runner/tables.rs`) and
   `tools/e2e-tests/tests/table-listing.spec.ts` stay as they are. Adding a
-  table touches all three (story 57 C6).
+  table touches all three (story 57 §3 S).
 - The seeds differ on purpose in other ways. `seed.sqlite.sql` has no
   `other_schema` or `warehouse`, and row counts differ. Parity here means
   the FK graph within the schemas each seed defines, not identical files.

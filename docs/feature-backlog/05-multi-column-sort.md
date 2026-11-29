@@ -18,8 +18,8 @@ column (`spec/protocol.md` §5.4; joins add `sort_join`, §5.11), and one
   and `order_by_clause()` (`implementations/rust/core/src/join.rs`, mirrored
   in each port's join module) take one column and one direction. New cases
   go in `spec/fixtures/join-builder-tests.json` and the conformance suite.
-- **Keyset paging.** [[33-spec-hardening-review-findings]] B2's cursor must
-  carry every sort column's value.
+- **Keyset paging.** [[64-cursor-paging]]'s cursor must carry every sort
+  column's value.
 - **Frontend.** The store's `sort`/`order` and the per-table remembered
   sort (`sortByTable`, `core/store.ts`; `docs/ui-guidelines.md` R11), the
   header click, and three places that show the sort: the dimmed `↑`/`↓`
