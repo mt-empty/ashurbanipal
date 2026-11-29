@@ -2,7 +2,7 @@
 
 The shared core behind [Ashurbanipal](https://github.com/mt-empty/ashurbanipal)'s Rust adapters. It holds the config, the database backends, and the filter parser.
 
-**You probably want an adapter instead:**
+Use an adapter instead:
 
 - [`ashurbanipal-axum`](https://crates.io/crates/ashurbanipal-axum) for axum
 - [`ashurbanipal-actix-web`](https://crates.io/crates/ashurbanipal-actix-web) for Actix Web

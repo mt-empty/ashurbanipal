@@ -1,27 +1,21 @@
 # Ashurbanipal — Design Doc
 
 Status: living
-Scope: the Rust/Axum reference implementation. `spec/protocol.md` +
-`spec/openapi.yaml` are the cross-port contract; `PORTING.md` covers the
-four other language ports. Postgres by default; opt-in SQLite and MySQL
-backends (`docs/adapter-decisions.md`).
+Scope: why Ashurbanipal is built the way it is. `spec/protocol.md` and
+`spec/openapi.yaml` are the contract, `PORTING.md` is the porting
+workflow, and `docs/adapter-decisions.md` records per-backend mechanisms.
 
 ## 1. Summary
 
 Ashurbanipal is a self-contained, embeddable, read-only database browser.
-A service embeds the Ashurbanipal crate, mounts its routes, and gets a
-web UI for browsing its own database tables — no separate DB client, no
-extra credentials, no build step.
+A service embeds it, mounts its routes, and gets a web UI for browsing its
+own database tables — no separate DB client, no extra credentials, no
+build step.
 
-This document is written against the Rust reference — Axum, and Postgres
-by default (SQLite and MySQL are opt-in backends, see
-`docs/adapter-decisions.md`). A second framework adapter,
-`ashurbanipal-actix-web` (`implementations/rust/actix-web/`),
-exists alongside the Axum one — everywhere this document describes
-framework-coupled behavior (the router/handler layer), it's describing
-Axum specifically; config, `DbSource`, the filter DSL, and the kill
-switch are framework-agnostic (`implementations/rust/core/`) and apply
-unchanged to both adapters.
+Code paths below name the Rust implementation, where config, `DbSource`,
+the filter AST and the kill switch live in `implementations/rust/core/`
+and the router layer in each adapter. Every other port follows the same
+design.
 
 ## 2. Goals / Non-goals
 
@@ -46,264 +40,86 @@ unchanged to both adapters.
 - Dynamic sibling discovery (service registry, k8s, etc.) — static config only.
 - Diff viewer for two rows — deferred to a later iteration
   (`docs/feature-backlog/04-diff-viewer-for-rows.md`).
-- Non-Postgres backends beyond SQLite and MySQL — the DB layer is
-  trait-based so these are additive changes later, not a rewrite. A SQLite
-  `DbSource` (`implementations/rust/core/src/db/sqlite.rs`, opt-in `sqlite`
-  Cargo feature) and a MySQL/MariaDB `DbSource`
-  (`implementations/rust/core/src/db/mysql.rs`, opt-in `mysql` Cargo feature)
-  have both been reviewed and merged; see `docs/adapter-decisions.md` for
-  the per-clause decisions each makes where Postgres-specific catalog/stats
-  mechanisms have no equivalent.
+- Backends beyond Postgres, SQLite and MySQL/MariaDB. The DB layer is
+  trait-based, so a new one is additive.
 - In-app authentication/authorization — access control is perimeter-based
   (see §6).
 
 ## 3. Architecture
 
-Two components, same as the original concept:
-
 ### 3.1 Frontend — `dbviewer.html`
 
-- Single static HTML file: markup, CSS, and JS in one file, framework-agnostic.
-  Generated (`mise run frontend:build`) from TypeScript/CSS sources in
-  `frontend/src/`, bundled with esbuild and inlined back into one file —
-  the shipped artifact and everything downstream of it (vendoring, CSP,
-  each port's vendoring checksum) sees no difference from a hand-edited file; see
-  `docs/frontend-style-guide.md` §1 for the source layout.
-- No CDN dependency is wired in. `jsonb` tree rendering (collapsible via
-  a hand-rolled fold toggle, preserving JSON's actual `{}`/`[]`/`,`/`:`
-  shape rather than a generic tree-widget look) and per-type coloring
-  (JSON scalars, plus
-  `uuid`/`boolean`/numeric/date columns) are hand-rolled directly in
-  `dbviewer.html` rather than pulled from a CDN — the original
-  `@alenaksu/json-viewer`/Prism.js plan was superseded once building a
-  working plain-text fallback (required anyway by `ui-guidelines.md` R3)
-  turned out to be most of the implementation work either way.
-  The deferred row diff viewer (§9) follows the same rule: its diff logic
-  ships inside the bundle.
-- Embedded into the Rust binary at compile time via `include_str!`, so the
-  crate ships as one artifact — no separate static file to build, deploy, or
-  whitelist per environment.
-- Served by the backend as its own route, gated by the same kill switch as
-    the API routes.
-- Talks to the backend exclusively through the REST endpoints in §4.
-- **Stable column widths** — a column's min-width only grows while you stay
-  on a table, so a sort, filter or page change can widen it but never
-  shrinks it and shifts the columns after it. The refresh button, or
-  switching table, schema or source, starts over from the content's widths
-  (`features/column-widths.ts`).
-- **Inspection affordances** (native elements, no library):
-  - *Raw payload viewer* — a "payload" button opens a native `<dialog>`
-    (`showModal()`: backdrop, Esc-to-close, focus trap for free) showing the
-    pretty-printed JSON response for the current table view.
-  - *Per-cell copy* — a small copy button on the right of every non-null
-    cell, revealed on hover; Clipboard API with an `execCommand` fallback
-    for plain-http internal hosts (Clipboard API needs a secure context).
-  - *Cell marks* — null shows a grey `∅`, empty text a faint `''` in the
-    interface font, and leading or trailing whitespace stays as real text on
-    a shaded background, with a CSS-drawn `↵` for a newline (so a selection
-    never picks it up). Each mark's title names it ("2 leading spaces");
-    whitespace inside a value is left alone, and copy takes the raw value.
-  - *Cell preview* — clicking a `jsonb` cell, or any cell truncated by the
-    max cell width (~24rem), opens a native Popover API popup
-    (`popover` attribute: non-modal, light-dismiss) near the cell with the
-    full content; JSON-shaped values pretty-print. A popover always renders
-    in the top layer, so scrolling with it open draws it over the pinned
-    table header (the referenced-by popover too). Accepted: keeping the
-    native light-dismiss, Escape handling and popover stacking is worth
-    more than avoiding the overlap.
-  - *Record / vertical view* — a per-row button opens that row as a stacked
-    `column: value` list, reusing the same `<dialog>` chrome as the payload
-    viewer. Each field shows the grid header's key icon and type chip, its
-    comment on a muted line, and a foreign key value as a link that closes
-    the dialog; `=` and copy sit beside the value, plus whole-row JSON and
-    INSERT copies. Previous / next step through the page's rows and stop
-    at its ends rather than fetching another page.
-  - *API reference for AI agents* — a fixed "?" button in the corner opens
-    a native `<dialog>` (same chrome as the payload viewer) showing a
-    static, hand-maintained JSON document describing every route in `spec/protocol.md`
-    (method, params, an example request/response) plus the filter AST
-    wire format and its limits (`spec/protocol.md` §5.4.2), with a copy
-    button. Deliberately not its own endpoint — the
-    doc doesn't vary per request, so it's meant for a human to copy and
-    paste into an agent's context, not to be machine-fetched. Lives in the
-    frontend JS; route descriptions are kept in sync with the spec by hand, while
-    its operator list and filter limits are held to `spec/openapi.yaml` by
-    `tools/check-frontend-api-reference.sh`.
-- **Navigation and filtering affordances**:
-  - *Click-to-filter* — a button on a cell (or a dedicated button for null
-    cells) composes an exact-match `column = value` (or `IS NULL`) clause
-    into the filter box and submits it. Always **replaces** the current
-    filter for now — composing with an already-applied filter is a known
-    open design question, not yet built
-    (`docs/feature-backlog/01-click-to-filter-compose-vs-replace.md`).
-  - *Common-values dropdown* — a header affordance lists a column's most
-    frequent values, fetched on demand from `/tables/common-values` (§4),
-    as one-click filter shortcuts; empty when the column has no planner
-    statistics yet. Not offered on a column unique on its own (a
-    single-column primary key or unique constraint), and dimmed once an
-    answer comes back empty. In a join view each join column reads its
-    source table's statistics, so the frequencies describe that table, not
-    the join's rows, and a note under them says so. The pick
-    filters `alias.column`.
-  - *Foreign-key navigation* — a cell in an FK column (per the `key`/
-    `references` column metadata, §4) is clickable: it switches to the
-    referenced table and filters it to the matching row. Per §2's
-    non-goal carve-out, this is two sequential single-table queries, never
-    a join; it leaves a join view, if one is open. A composite FK, which
-    the column metadata omits, comes from the table's structure (§4) and
-    filters on every column pair. A PK cell opens what references the row,
-    offered only when the table has referrers; both lookups are sent
-    beside the row fetch, and the grid redraws if they land after it.
-  - *Filter autocomplete* — the filter input suggests whatever the grammar
-    allows next, via a hand-rolled, caret-anchored list that stays open
-    while typing and scrolls with the page, passing behind the sticky table
-    header (`frontend/src/features/filter-ui.ts`): a column at
-    condition-start boundaries (empty, or after `AND `/`OR `/`NOT `), an
-    operator after a column, the column's common values (§4, same endpoint
-    as the header ▾, a join column's from its source table) after an operator, and `AND`/`OR` once a letter is
-    typed after a finished condition. Accepting a row adds a space, so the
-    next list follows. Every list opens with no row highlighted, so Enter
-    still submits what is typed (Tab or an arrow key picks a row). What is
-    allowed next comes from
-    a lenient tokenizer (`lib/filter-tokens.ts`) that only looks at the text
-    before the caret; `parseFilterDsl` (`spec/filter-dsl.md`) alone decides
-    what is accepted.
-  - *Join builder* — the `⋈ join` button opens one overlay with a Form mode
-    and a SQL mode that edit the same definition
-    (`frontend/src/features/join-dialog.ts`). The Form lists each table's
-    columns with their types, greys the ones that cannot pair with the other
-    side (by the `class`, `enum_type` and `collation` each column reports, the
-    server's own type check) and says why, and suggests a foreign key match. The SQL mode is a
-    restricted subset (`spec/join-dsl.md`) with the filter box's colouring and
-    suggestions; it is parsed in the browser into the structured `join` object
-    of `GET /tables/join`, so no SQL text reaches the server. The result is the
-    normal grid with a band per table, paged by `has_more` with no total; the
-    filter box takes `alias.column` and a header sort sends `sort_join`. A
-    join lives in the URL as its canonical text, and can be saved by name in
-    `localStorage` per source and schema (`features/join-saved.ts`).
-  - *Filter colouring* — the typed text is coloured by part (column,
-    operator, keyword, value), and the part where `parseFilterDsl` stops
-    accepting it is underlined once the text has moved past that point
-    (`features/filter-highlight.ts`). It is a copy of the text drawn behind
-    a transparent-text input, so caret, selection, IME and copy/paste stay
-    native. An earlier overlay was removed for three bugs: a layer
-    positioned by anchor positioning that desynced on scroll, a z-index
-    clash with the then-sticky toolbar, and not following the input's own
-    horizontal scroll. This one is plainly positioned inside the field's
-    wrapper (the toolbar is no longer sticky), and when the text overflows
-    the field the copy is dropped and the input shows its own text, because
-    WebKit does not report a text field's horizontal scroll.
-  - *Table/column comments* — `COMMENT ON TABLE`/`COMMENT ON COLUMN` text
-    (§4) is surfaced as native `title` tooltips on the table chips
-    and column headers.
-  - *PK/FK header icons* — a column's `key` role (§4) gets a small icon in
-    its header, with a text alternative (not color-only).
-- **Grid customization**:
-  - *Column show/hide* — a header popover toggles per-column visibility,
-    scoped per table within its source and schema (hiding a column on one
-    table never hides a same-named column on another). The popover lists
-    columns under a heading per table (one in a table view, one per joined
-    table, named and coloured like its band), each with *all* / *none*.
-    The toolbar shows the hidden count, the header line reads "7 of 9
-    columns" and names the sort column (tagged in the popover too), with
-    a *show it* button while that column is hidden and a ✕ that clears
-    the sort (and the table's remembered one, R11), and hiding every
-    column leaves a message with *Show all* in place of an empty grid.
-    A join shows each column's own name; the band above it names the
-    table, and `alias.column` is the title. Hidden names a table no longer
-    has are dropped after each load. Column reorder/resize are researched but not built
-    (`docs/feature-backlog/09-column-reorder-and-resize.md`).
-  - *Sticky table header* — the header row stays pinned while scrolling a
-    long result set vertically.
-  - *Table list* — a side panel left of the filter and grid, one table per
-    row with its count right-aligned, then the saved joins. It scrolls on
-    its own and stays at the left over a table scrolled sideways. A button
-    hides it, and the tables come back as chips above the filter; a narrow
-    window (under 900 px) starts that way. Among the chips, a list that
-    wraps past three lines collapses behind a "+ N more" control that
-    expands it in place. The control is the last item in the list, right-aligned
-    on the last row; when collapsed, chips at the end of row three make room
-    for it, so the rows above never move. The active table stays visible when
-    collapsed: it is shown right after the last visible chip, with a divider
-    when that moves it out of alphabetical order. The panel choice and the
-    expanded state are remembered across reloads. There is no table search box.
-- **UI state persistence**: `localStorage` remembers lightweight UI state
-  across visits — currently selected source, schema (remembered per
-  source), table, sort column/direction (remembered per table, like
-  hidden columns), page size, and per-table hidden-column sets, both
-  keyed by source, schema and table — and the
-  same state (except hidden columns and the filter) is mirrored into the
-  URL's query params, one browser-history entry per applied change
-  (ui-guidelines R16), so the address bar is
-  always a shareable link for the current view. Properties:
-  - The view state is one `localStorage` key, `ashurbanipal_view`, value a
-    small JSON object. Saved joins (`ashurbanipal_saved_joins`) and the display
-    preferences — theme (`ashurbanipal_theme`), the table panel shown or
-    hidden (`ashurbanipal_tables_panel`) and the expanded table list
-    (`ashurbanipal_tables_expanded`) — each have their own key, outside
-    the URL mirror. Nothing sensitive ever goes in any of them — table/column names only,
-    no row data, no filters. The *applied* filter is the one exception,
-    and it's asymmetric by design: it's carried in the URL (as the raw DSL
-    text the user typed, verbatim — no JSON-AST param, no separate
-    serializer) but never written to `localStorage`, so returning to a
-    table later never silently reapplies a filter this visit didn't type.
-  - A URL's query params win over `localStorage` on load, so opening a
-    shared/bookmarked link reproduces that link's view rather than the
-    visitor's own saved preferences.
-  - Read and written entirely by the frontend JS; nothing is transmitted
-    to the backend, so it adds no server-side attack surface or parsing
-    obligation. (localStorage over a cookie precisely because the server
-    never needs it.)
-  - Scope caveat: localStorage is per-origin, not per-path — siblings on
-    different hosts each get their own state, but if two services were
-    ever served from one origin they'd share the key. Acceptable for v1.
-  - On load: if the stored state names a table that no longer exists in
-    `/tables`, fall back to the default view silently (stale state must
-    never wedge the UI). Malformed JSON in the key → discard and rewrite.
-    A `?filter=` the current database can't satisfy gets the same
-    treatment — whether it fails to parse, names a column the table lacks,
-    or was written against a table that isn't here, it silently resets to
-    no filter, never an error or a wedge. Where a stale stored sort and a
-    URL filter are both in play, they're dropped one at a time (sort
-    first, so the link's filtered view still renders — `ui-guidelines.md`
-    R11).
-  - A view switch commits only once its data arrives, or locks the old
-    grid when it cannot wait (`ui-guidelines.md` R14).
-  Detailed behavioral rules for all of the above (what may/may not be
-  persisted, how affordances must degrade, no-client-parsing constraints)
-  live in `ui-guidelines.md` and `frontend-style-guide.md` — this section
-  specs *what* exists, those spec the rules a change to it must not break.
+- One static HTML file with its markup, CSS and JS, generated from
+  `frontend/src/` (`docs/frontend-style-guide.md` §1). Every port serves the
+  same bytes, so vendoring, checksums and CSP work the same way everywhere
+  (`PORTING.md`).
+- No CDN. JSON trees and per-type colouring are hand-rolled: a plain-text
+  fallback was required anyway (`ui-guidelines.md` R3), and it turned out
+  to be most of the work a library would have saved. The deferred row diff
+  (§9) follows the same rule.
+- Embedded in the package (`include_str!` in Rust), so there is no static
+  file to deploy or allow-list per environment. It is served behind the
+  same kill switch as the API, and talks to the backend only through the
+  routes in `spec/protocol.md`.
+- Native elements over libraries: `<dialog>` for the payload, record and
+  API-reference views, and the Popover API for cell previews, so focus
+  traps, Esc and light-dismiss come from the browser. A popover draws over
+  the sticky header when the page scrolls; keeping the native behaviour is
+  worth that overlap.
+- Copy falls back to `execCommand`, because the Clipboard API needs a
+  secure context and internal hosts are often plain HTTP.
+- Column widths only grow while you stay on a table, so a sort, filter or
+  page change never shifts the columns after it.
+- The API reference for AI agents is a static document in the page, not an
+  endpoint: it doesn't vary per request and is meant to be pasted into an
+  agent's context. `tools/check-frontend-api-reference.sh` holds its
+  operators and limits to `spec/openapi.yaml`.
+- Click-to-filter replaces the current filter. Composing is an open
+  question (`docs/feature-backlog/01-click-to-filter-compose-vs-replace.md`).
+- Foreign-key navigation is two single-table queries, never a join (§2).
+- Common values are not offered on a column that is unique on its own
+  (§4.1 has why they are fetched on demand). In a join they describe the
+  source table, not the join's rows.
+- Filter suggestions come from a lenient tokenizer that looks only at the
+  text before the caret (`lib/filter-tokens.ts`); `parseFilterDsl` alone
+  decides what is accepted. Lists open with no row highlighted, so Enter
+  still submits what was typed.
+- The join builder's Form and SQL modes edit one definition. Both produce
+  the structured `join` object of `GET /tables/join`, so no SQL text reaches
+  the server.
+- Filter colouring is a copy of the text drawn behind a transparent-text
+  input, so caret, selection, IME and copy/paste stay native. An earlier
+  overlay desynced on scroll and clashed with the toolbar. When the text
+  overflows the field the copy is dropped, because WebKit does not report a
+  text field's horizontal scroll.
+- Hidden columns are scoped per table within its source and schema, so
+  hiding a column never hides a same-named column on another table.
+- UI state (what may persist and where: `ui-guidelines.md` R6):
+  - View state is mirrored into the URL, so the address bar is always a
+    shareable link. URL params win on load, so a shared link shows the
+    sender's view.
+  - `localStorage` rather than a cookie, because the server never needs it
+    and so gains no parsing surface.
+  - `localStorage` is per-origin, so two services on one origin would share
+    state. Accepted.
 
-### 3.2 Backend — Rust crate
+The rules a change must not break are in `ui-guidelines.md` and
+`frontend-style-guide.md`.
 
-- Built for Axum: exposes a `Router` (self-prefixed, not relative) that the
-  host service merges into its own app, e.g.:
+### 3.2 Backend
 
-  ```rust
-  app.merge(ashurbanipal_axum::router(config, db_source));
-  ```
-
-- Does not open its own DB connection. Takes a `DbSource` (see §5) backed by
-  the host's existing `sqlx::PgPool`.
-- Stateless beyond the injected config and pool — no background tasks, no
-  caches (health check polling is per-request; see §4.1).
+- Exposes a self-prefixed router that the host merges into its own app.
+  Each port's README shows how.
+- Does not open its own DB connection. It takes a `DbSource` (§5) backed by
+  the host's existing pool.
+- Stateless beyond the injected config and pool: no background tasks, no
+  caches (sibling health checks run per request, §4.1).
 
 ### 3.3 Routes
 
-All routes live under the fixed `/__ashurbanipal` prefix, so the crate owns
-its full path space and the host doesn't need to pick a mount point.
-
-| Method | Path                          | Purpose                                              |
-|--------|-------------------------------|-------------------------------------------------------|
-| GET    | `/__ashurbanipal`              | Serves the embedded `dbviewer.html`.                   |
-| GET    | `/__ashurbanipal/api/sources`      | List selectable source names.                          |
-| GET    | `/__ashurbanipal/api/schemas`      | List selectable schema names.                          |
-| GET    | `/__ashurbanipal/api/tables`       | List table names in the resolved schema.               |
-| GET    | `/__ashurbanipal/api/table-counts` | Approximate row counts via `pg_class.reltuples`.       |
-| GET    | `/__ashurbanipal/api/tables/data`  | Paginated, filtered, sorted rows for a single table.   |
-| GET    | `/__ashurbanipal/api/tables/common-values` | Most-common values for one column, from `pg_stats`. |
-| GET    | `/__ashurbanipal/api/tables/join`  | Paged rows of up to four tables joined server-side (`spec/protocol.md` §5.11). |
-| GET    | `/__ashurbanipal/api/siblings`     | Sibling services with live health status.              |
+All routes live under one mount, `/__ashurbanipal` by default, so the
+viewer owns its path space and never takes the host's `/`. The routes are
+listed in `spec/protocol.md` §5.
 
 ## 4. API contract
 
@@ -345,6 +161,10 @@ binding.
   filter working across uuid, JSON, enums and the rest; MySQL/MariaDB
   `utf8mb4` text columns are the exception and compare bare, so their
   collation decides case. There is no nesting.
+  The grammar stays close to RSQL's `field op value` shape, so nothing in
+  it is novel. RSQL/FIQL crates and `postgrest-parser` were considered and
+  not used: the parser is small (a dozen operators, no nesting), and owning
+  the security-critical path outweighs a dependency.
 - **Siblings are checked on request.** `/siblings` health-checks the other
   instances in parallel when it is called, with no background polling or
   server-side cache (§9 has when to revisit). The frontend polls it only
@@ -484,62 +304,36 @@ controlled entirely by:
 2. **Network perimeter** — the host services are only reachable from inside
    the company VPN. There is no additional bearer token, session, or login
    inside Ashurbanipal.
+3. **Host allow-list** — the optional `allowed_hosts`, for what the
+   perimeter does not stop (`spec/protocol.md` §3.1).
 
 This is a deliberate v1 choice, not an oversight: it trades defense-in-depth
 for zero setup cost. If that tradeoff changes (e.g. VPN perimeter loosens,
 or lower environments start holding sensitive data), the natural next step
 is a bearer-token check the host app injects, not a rewrite.
 
-## 7. Configuration (TOML)
+## 7. Configuration
 
-```toml
-[ashurbanipal]
-# off unless set to true — see §6. The host decides when/where.
-enabled = true
-
-[ashurbanipal.limits]
-default_page_size = 50
-max_page_size = 100
-query_timeout_secs = 5
-
-# optional: who this instance is, so the UI can mark "you are here"
-[ashurbanipal.instance]
-name = "orders"
-label = "dev"
-
-[[ashurbanipal.siblings]]
-name = "orders"
-label = "int"          # optional
-base_url = "https://orders-int.internal.vpn/__ashurbanipal"
-health_path = "/health"
-
-[[ashurbanipal.siblings]]
-name = "billing"
-label = "dev"
-base_url = "https://billing-dev.internal.vpn/__ashurbanipal"
-health_path = "/health"
-```
+The options are listed in `readme.md` and each port's README. The reasons
+behind the sibling settings:
 
 - `health_path` is resolved against the sibling's origin (scheme + host +
   port of `base_url`), not the `base_url` path, to hit its conventional
   health endpoint.
-- Config is loaded once at startup; sibling list is static for v1 (no
+- Config is loaded once at startup, and the sibling list is static (no
   service-registry integration).
 - `instance` and `label` are opaque strings the host writes, so one shared
   sibling list can describe every service in every environment; the rules
   (validation, the self entry reported without a probe) are
-  `spec/protocol.md` §5.6. Use one shared list, in the same order, on every
-  instance, so every instance shows the same grid.
+  `spec/protocol.md` §5.6. One shared list, in the same order, on every
+  instance means every instance shows the same grid.
 
-## 8. Safety properties (carried over from the original concept)
+## 8. Safety properties
 
-- Read-only: `SELECT` only; uses a read replica/data source where the host
-  app provides one.
-- SQL-injection safe: table names validated against live schema, filter
-  operators allow-listed, all values parameterized.
+- Read-only and SQL-injection safe (`spec/protocol.md` §6).
 - Embedded: runs inside the host process, no sidecar, no separate
   container, no separate credentials.
-- Single artifact: frontend is compiled into the binary; nothing to deploy
+- Single artifact: the frontend ships inside the package; nothing to deploy
   or version separately.
 
 ## 9. Deferred / explicitly out of scope for v1
@@ -551,9 +345,7 @@ health_path = "/health"
   diff; see `docs/feature-backlog/04-diff-viewer-for-rows.md`.
 - **Multi-column sort.**
 - **Dynamic sibling discovery.**
-- **Non-Postgres `DbSource` implementations beyond SQLite and MySQL** — a
-  SQLite adapter and a MySQL/MariaDB adapter are now in (§2,
-  `docs/adapter-decisions.md`); further backends remain deferred.
+- **Backends beyond Postgres, SQLite and MySQL/MariaDB.**
 - **Health check caching/background polling** — if per-request parallel
   health checks on `/siblings` turn out to be too chatty or slow with many
   siblings, move to a background-polled cache with the same 15s cadence

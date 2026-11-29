@@ -1,11 +1,8 @@
 # Porting Ashurbanipal
 
-Status: the full checklist — what a port is, what it reuses, what it
+The checklist every port clears: what a port is, what it reuses, what it
 implements, what it must not do, how to run conformance, the listing bar,
-and governance — is written below, informed by four actual ports (Spring
-Boot, Go, Node/Express, Flask). Sidecar guidance (a non-port alternative for unsupported
-stacks, e.g. pgweb) is deliberately out of scope for this document —
-see `readme.md`'s sidecar section instead.
+and governance.
 
 ## What a port is
 
@@ -15,8 +12,8 @@ that:
 1. Serves the canonical `frontend/dbviewer.html` artifact, vendored (see
    below), unmodified. Sending it gzip-compressed (`spec/protocol.md`
    §5.1) is not a modification.
-2. Implements the ten API routes + the HTML route exactly as
-   `spec/protocol.md` and `spec/openapi.yaml` specify them.
+2. Implements every route exactly as `spec/protocol.md` and
+   `spec/openapi.yaml` specify them.
 3. Passes both conformance layers (behavior + shape) in its own CI.
 
 No implementation — the Rust one included — is structurally privileged;
@@ -117,10 +114,8 @@ by reusing the frontend and fixtures above:
    item 2, and needs its own port-level test — the conformance kit can't
    observe it; see "How to run conformance" below).
 2. **The HTML route** (§5.1) serving the vendored frontend, and **the
-   ten API routes** (§5.2–§5.11): `tables`, `table-counts`, `tables/data`,
-   `tables/common-values`, `siblings`, `schemas`, `sources`,
-   `tables/referenced-by`, `tables/structure`, `tables/join`. Response
-   shapes exactly as `spec/openapi.yaml` declares.
+   API routes** (§5.2 onward), with response shapes exactly as
+   `spec/openapi.yaml` declares.
 3. **Catalog queries** — table/column introspection, PK/FK metadata with
    composite FKs omitted (§5.4.1), `current_schema()` scoping throughout,
    `pg_class.reltuples` counts, `pg_stats`-based common values. An endpoint
@@ -188,27 +183,18 @@ by reusing the frontend and fixtures above:
 
 ## Conformance is two layers, both required
 
-A listed port needs its own CI running two independent checks against
-`spec/openapi.yaml` and `spec/protocol.md` (`docs/design.md` §4.2) — no
-port is exempt from either, and this applies to the Rust implementation
-too, not just ports:
+Every port, Rust included, runs two checks in its own CI against
+`spec/openapi.yaml` and `spec/protocol.md`. They are layers 2 and 3 in
+`docs/design.md` §4.2, which has why both are needed.
 
 1. **Behavior conformance** — the golden-fixture runner in
    `conformance/runner`, pointed at the port via `ASHURBANIPAL_CONFORMANCE_URL`.
 2. **Shape conformance** — schemathesis fired at the port's own running
    instance via `conformance/runner/schema-check.sh`, asserting every
    response matches `spec/openapi.yaml`'s declared types, nullability,
-   and status codes. This is language-agnostic on the target side —
-   schemathesis only speaks HTTP — so every current implementation
-   reuses the same script rather than each
-   wiring its own OpenAPI-validation tool; a port in an environment where
-   installing Python/schemathesis is genuinely impractical may substitute
-   an equivalent tool, but reusing `schema-check.sh` as-is is the default,
-   not a Rust-only convenience.
-
-Both checks passing is a listing prerequisite, the same bar the Rust
-implementation itself has to clear — a green behavior-conformance run
-alone does not prove response shape is right, and vice versa.
+   and status codes. Reuse `schema-check.sh` as-is; a port where
+   installing Python/schemathesis is impractical may substitute an
+   equivalent tool.
 
 ### How to run conformance locally
 
@@ -286,7 +272,8 @@ port that serves the HTML route hits it identically:
   likely failure mode in practice, not a hypothetical one.
 - Ashurbanipal does not, and MUST NOT, weaken a host's CSP on its own
   behalf — that would be a global side effect of mounting one router.
-- A port has two honest options, and must document which one it takes:
+- A port has two honest options, and records its choice in
+  `docs/adapter-decisions.md` (§5.1, CSP and the inline script):
   1. **Carve out an exception** for the mount's own response only (e.g. a
      per-response CSP header override, or a nonce the port injects into
      the served HTML and into its own response header) — scoped to the
@@ -296,12 +283,6 @@ port that serves the HTML route hits it identically:
      inline script at `{mount}` (e.g. via a nonce/hash the host adds to its
      policy for that route, or an explicit CSP exception for the mount
      path) before the UI will run under a strict CSP.
-- The Spring Boot starter (`implementations/spring-boot-starter`) takes
-  option 2: it sets no CSP header of its own and injects no nonce, so a
-  host running under a strict CSP must extend it for `${ashurbanipal.base-path}`
-  itself before the UI will execute client-side. This matches the Rust
-  reference's behavior (also no CSP handling) — consistent across ports,
-  not a Spring-specific gap.
 
 ## Request-boundary rejections
 
@@ -317,26 +298,9 @@ handling mirrors CSP:
 1. **Do not reach below the framework's request-dispatch layer** to
    re-wrap these responses.
 2. **Where a server default rejects input the protocol considers valid,
-   document it here** as a known per-port deviation, with the host-side
-   setting that lifts it.
-
-Known deviation — **Spring Boot / embedded Tomcat, request header size.**
-Tomcat's default `server.max-http-request-header-size` is 8 KiB, and that
-budget covers the whole request line. `spec/protocol.md` §5.4.2 suggests
-capping the `filter` param at 8192 URL-*decoded* bytes, the bound every
-port uses; URL-encoding inflates a dense
-filter's on-the-wire form well past that (measured worst case ~14.6x, for a
-many-short-conditions filter at the frontend's own 1024-byte DSL limit), so
-a filter the spec accepts can overrun Tomcat's request-line budget and draw
-Tomcat's stock `text/html` 400 — no protocol header — instead of the spec's
-`application/problem+json` 400 `invalid_filter`. The other four ports' server layers
-(hyper, `net/http`, llhttp, Werkzeug) sit far above this limit and are
-unaffected. A Spring host that needs full filter-size conformance raises
-`server.max-http-request-header-size`. The starter does not ship that
-setting, since it changes the host's Tomcat connector globally. The demo
-app sets it (`demo/src/main/resources/application.yml`), and the
-schema-conformance CI job sets it via an env var
-(`spring-boot-conformance.yml`).
+   record it in `docs/adapter-decisions.md`** as a known per-port
+   deviation, with the host-side setting that lifts it. Spring's Tomcat
+   request-line limit is under §5.4.2, request size limits.
 
 ## Listing bar
 
@@ -348,8 +312,8 @@ following are true — green CI is necessary, not sufficient:
 2. Public CI runs the schemathesis shape check (above) on every commit.
 3. The requirement neither layer can observe over HTTP — that
    absent/malformed config MUST mean disabled, never enabled with
-   defaults — is covered by the port's own linked implementation tests
-   (its kill-switch test file), referenced from its README.
+   defaults — is covered by the port's own kill-switch test, named in the
+   sign-off log below.
 4. The port ships its own unit and integration test suite (adapter/catalog
    queries, filter-AST validation, config parsing) beyond the conformance
    kit — conformance proves protocol compliance over HTTP, it doesn't prove
@@ -371,28 +335,19 @@ following are true — green CI is necessary, not sufficient:
   generated) from drifting silently: CI enforces it via the fixture
   round-trip test and the coverage-matrix check
   (`conformance/runner/COVERAGE.md`).
-- **Protocol versioning.** Additive-optional changes (a new optional
-  field, a new allow-listed value) keep the same major version. Anything
-  behavioral or shape-changing bumps the version and gets a migration
-  note in `spec/CHANGELOG.md`, except under `spec/protocol.md` §7's alpha
-  exception (every port pre-1.0, all changed together).
+- **Protocol versioning.** `spec/protocol.md` §7 owns the policy.
 - **Second framework, same language.** A port that adds a second web
   framework first splits into a framework-agnostic core package plus one
   thin adapter package per framework, as Rust's `core/` + `axum/` +
   `actix-web/` does. Don't split before a second framework is real. Go is
   exempt: its router already returns `http.Handler`. Per-language notes:
   `docs/feature-backlog/15-core-lib-plus-per-framework-adapter-per-port.md`.
-- **Registry staleness.** Each port pins the protocol version it
-  implements. When the version moves, the `readme.md` registry marks any
-  row still on the old version as stale until that port updates.
 
 ### Cross-port hardening checklist (listing prerequisite)
 
-A green CI run only proves two things: response shape matches
-`spec/openapi.yaml`, and behavior matches the golden fixtures on the
-inputs those fixtures happen to cover. Neither layer can observe the
-eight properties below — they need a named reviewer to actually read the
-port's source, once per port, before it's added to the registry.
+Neither conformance layer can observe the eight properties below. A named
+reviewer reads the port's source for them, once per port, before it is
+added to the registry.
 
 1. **Cast in SQL, never in application code.** Every value-serialization
    cast (`column::text`) MUST happen in the query text itself, not by
@@ -446,7 +401,7 @@ port's source, once per port, before it's added to the registry.
    "reimplemented."** The `information_schema`/`pg_stats` queries are
    hand-copied per language, in each language's own SQL dialect quirks.
    Require the port's catalog-query section of its PR to include a
-   side-by-side diff against the reference's actual queries in
+   side-by-side diff against the queries in
    `implementations/rust/core/src/db/postgres.rs`, not just a description
    of what it does — the fixture-driven conformance kit catches
    *behavioral* drift here but doesn't make this review step optional.
@@ -467,7 +422,7 @@ above against the port's actual CI config and served HTML); items 1, 2,
 
 | Port | 1. cast-in-SQL | 2. fail-closed default | 3. vendoring re-hash | 4. CSP documented | 5. kill-switch test read | 6. no injection | 7. catalog diffed vs `postgres.rs` | 8. read-only transaction | Reviewer |
 |------|----------------|-------------------------|-----------------------|--------------------|----------------------------|-------------------|-------------------------------|--------------------------|----------|
-| `implementations/rust` | n/a — reference | ✅ (see note) | n/a — nothing to vendor | n/a — origin of the requirement | ✅ | ✅ | n/a — reference | ✅ (2026-11-25) | Claude (AI-assisted), 2026-07-25 |
+| `implementations/rust` | n/a — origin of the rule | ✅ | n/a — nothing to vendor | n/a — origin of the requirement | ✅ | ✅ | n/a — is `postgres.rs` | ✅ (2026-11-25) | Claude (AI-assisted), 2026-07-25 |
 | `implementations/spring-boot-starter` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (2026-11-25) | Claude (AI-assisted), 2026-07-25 |
 | `implementations/go-nethttp` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (2026-11-25) | Claude (AI-assisted), 2026-07-25 |
 | `implementations/node-express` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (2026-11-25) | MT (human review, merged PR #12); Claude (AI-assisted re-verification), 2026-08-04 |
@@ -477,15 +432,17 @@ Item 8 was added on 2026-11-25 and checked in every port that day
 (Claude, AI-assisted): each port's own test fails with its read-only
 setting removed.
 
-Note on the Rust row, item 2: at the time of this sign-off, the reference
-had no test for the specific "config key absent from the TOML text
-entirely" case (only for an explicitly empty value, constructed directly
-in Rust) — added a test to close that gap. The kill switch was later
-redesigned from an `environment`/`enabled_for` allow-list to a bare
-`enabled: bool` (`spec/protocol.md` §4); the surviving test covering this
-same absent-key case is `config::tests::disabled_when_config_absent`.
-
 These rows are AI-assisted, not a substitute for the human sign-off item
 5 itself calls for — a named human reviewer should still read and run
 each port's kill-switch test before treating any port as listed under
 the bar above.
+
+Kill-switch tests (item 5):
+
+| Port | Test |
+|------|------|
+| Rust | `config::tests::disabled_when_config_absent` (`implementations/rust/core/src/config.rs`) |
+| Spring Boot | `src/test/kotlin/io/github/mtempty/ashurbanipal/AshurbanipalKillSwitchTest.kt` |
+| Go | `killswitch_test.go` |
+| Node | `test/killswitch.test.ts` |
+| Flask | `tests/test_killswitch.py` |

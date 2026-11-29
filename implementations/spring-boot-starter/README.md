@@ -1,8 +1,8 @@
 # Ashurbanipal Spring Boot starter
 
-A read-only database browser for your own Spring Boot app. It reuses your app's `DataSource`, so there are no extra credentials and nothing extra to deploy. Part of [Ashurbanipal](https://github.com/mt-empty/ashurbanipal).
+A read-only database browser for your Spring Boot app. Part of [Ashurbanipal](https://github.com/mt-empty/ashurbanipal).
 
-Requires Java 21+ and Spring Boot 4 (Spring MVC). It does not work on Spring Boot 3.
+Requires Java 21+ and Spring Boot 4.
 
 ## Install
 
@@ -22,7 +22,7 @@ Maven:
 </dependency>
 ```
 
-Your app must be a Spring MVC app (`spring-boot-starter-web`) with a `DataSource` bean and a JDBC driver on the classpath. The starter adds no driver of its own.
+Your app needs `spring-boot-starter-web`, a `DataSource` bean and a JDBC driver.
 
 ## Quick start
 
@@ -33,32 +33,33 @@ ashurbanipal:
   enabled: true
 ```
 
-Start your app and open `http://localhost:8080/__ashurbanipal`. That's it: the starter uses your app's `DataSource` and assumes Postgres.
+Start your app and open `http://localhost:8080/__ashurbanipal`. The default backend is Postgres.
 
-## Turn it on only where you want it
+## Turn it on
 
-`enabled` defaults to `false`. When it is off, the starter registers nothing, so the path returns 404. Decide where to enable it, for example from an environment variable:
+`enabled` defaults to `false`. To read it from an environment variable:
 
 ```yaml
 ashurbanipal:
   enabled: ${ASHURBANIPAL_ENABLED:false}
 ```
 
-## Protect it
+## Add auth
 
-Ashurbanipal has no login. Anyone who can reach `/__ashurbanipal` can read every table your app's database user can read. Put your own auth in front, and check a role, not just a login. With Spring Security:
+Ashurbanipal has no login. Anyone who can reach `/__ashurbanipal` can read every table your app's database user can read. Add your own auth in front of the viewer. With Spring Security:
 
 ```kotlin
+@Value("\${ashurbanipal.base-path:/__ashurbanipal}")
+lateinit var basePath: String
+
 http.authorizeHttpRequests {
-    it.requestMatchers("/__ashurbanipal/**").hasRole("ADMIN")
+    it.requestMatchers("$basePath/**").hasRole("ADMIN")
 }
 ```
 
-If you changed `base-path`, match that path instead. Without Spring Security, a `OncePerRequestFilter` that matches only that path does the same job.
-
 ## MySQL, MariaDB, or SQLite
 
-Name the backend on a source. `mysql` covers MariaDB too:
+Set the backend on a source. `mysql` covers MariaDB too:
 
 ```yaml
 ashurbanipal:
@@ -68,13 +69,11 @@ ashurbanipal:
       backend: mysql   # or sqlite
 ```
 
-Add the driver yourself, for example `com.mysql:mysql-connector-j`, `org.mariadb.jdbc:mariadb-java-client`, or `org.xerial:sqlite-jdbc`. The starter never guesses the backend from the driver on your classpath.
-
-Column comments are empty on SQLite, and common-value stats are empty on MySQL and SQLite.
+Add the driver yourself, for example `com.mysql:mysql-connector-j`, `org.mariadb.jdbc:mariadb-java-client`, or `org.xerial:sqlite-jdbc`.
 
 ## More than one database
 
-List each source. The first one is the default, and the UI lets you switch between them. When your app has more than one `DataSource` bean, name the bean for each source:
+List each source. The first one is the default. If your app has more than one `DataSource` bean, name the bean for each source:
 
 ```yaml
 ashurbanipal:
@@ -88,22 +87,33 @@ ashurbanipal:
 
 ## Configuration
 
+Set these under `ashurbanipal:`:
+
+| Option | Default | What it does |
+|--------|---------|--------------|
+| `enabled` | `false` | Turns the viewer on. |
+| `base-path` | `/__ashurbanipal` | Where the viewer is served. |
+| `limits.default-page-size` | `50` | Rows per page when the request doesn't say. |
+| `limits.max-page-size` | `100` | The most rows a page can have. |
+| `limits.query-timeout-secs` | `5` | How long one query may run, in seconds. |
+| `allowed-hosts` | empty (no check) | Host names the viewer answers to, as `name` or `name:port`. Other hosts get a 404. |
+| `instance` | none | This service's `name` and `label`. |
+| `siblings` | none | Other services to show. Each has `name`, `base-url`, `health-path` and an optional `label`. |
+| `sources` | one Postgres source | Databases to browse. Each has a `name`, a `backend` (`postgres`, `mysql` or `sqlite`) and an optional `data-source-bean`. |
+
 ```yaml
 ashurbanipal:
   enabled: true
-  base-path: /__ashurbanipal   # optional; change the URL path (not /)
-  limits:                      # optional; these are the defaults
-    default-page-size: 50
-    max-page-size: 100
-    query-timeout-secs: 5
+  allowed-hosts: [localhost]
+  instance:
+    name: orders
+    label: dev
+  siblings:
+    - name: billing
+      base-url: https://billing.dev.example.com
+      health-path: /health
+      label: dev
 ```
-
-The [configuration table](https://github.com/mt-empty/ashurbanipal#configuration) lists every option, including `instance` and `siblings`. Those let the UI show which of your other services are reachable. In YAML, write the names in kebab-case (`base-url`, `health-path`). Set `ashurbanipal.allowed-hosts` to the names the viewer is reached at, so a DNS-rebinding page can't read it; without it, the starter logs a warning at startup. The check is a servlet filter registered only for the viewer's own paths, so your routes beside or under the mount are never checked. A `base-path` of `/` fails startup: it would take `/` and `/api/...` from your app.
-
-## Troubleshooting
-
-- **The UI loads but shows no data.** Your `Content-Security-Policy` probably blocks inline scripts. The page runs one inline `<script type="module">`, so allow it for the viewer's path.
-- **Large filters return Tomcat's own 400 page.** A long filter can go over Tomcat's 8 KB header limit. Raise `server.max-http-request-header-size`, for example to `64KB`.
 
 ## See also
 

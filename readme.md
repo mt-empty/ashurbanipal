@@ -34,7 +34,7 @@ Ashurbanipal skips the whole chain by not needing a new connection: it runs insi
 - Filter rows with a subset of SQL `WHERE` syntax (no subqueries, no CTEs, no DML), including paths into JSON columns (`metadata->status = failed`).
 - See a table's indexes and constraints, and which tables point at it.
 - Highlight cells that changed since the last refresh.
-- Join up to four tables with `INNER` or `LEFT` equality joins, built in a form or typed as restricted SQL text; the result is read-only and paged without a total.
+- Join up to four tables with `INNER` or `LEFT` joins, from a form or typed as SQL.
 - Works with Postgres, MySQL/MariaDB, and SQLite ([supported versions](#supported-databases)).
 - Register more than one database, even of different types, and switch between them; browse across schemas where the engine has them.
 - Link sibling instances and see which are reachable.
@@ -43,18 +43,13 @@ Ashurbanipal skips the whole chain by not needing a new connection: it runs insi
 ## What it doesn't do
 
 - No write access, no migrations, no schema changes.
-- At the moment, this is not a replacement for a full-featured DB client like DBeaver, pgcli, however I do plan to support some of that functionality in the future
+- Not a replacement for a full DB client like DBeaver or pgcli.
 
 ## Security
 
-Ashurbanipal has no login and no permissions of its own. Anyone who can reach the page can read what your app's database user can read. So keep your service where only you and your team can reach it, such as behind your company VPN. If you want a login or per-user rules, put them in front of the viewer.
+Ashurbanipal has no login. Run it behind a VPN, or add auth in front of the router.
 
-It also protects you in three ways:
-
-- **It is off until you turn it on.** The `enabled` setting starts as `false`. Ashurbanipal never guesses which environment it runs in. You decide where to turn it on.
-- **It can't change your data.** It only runs `SELECT` queries. On Postgres and MySQL/MariaDB, each query also runs in a read-only transaction, so the database itself would refuse a write.
-- **It can check the host name (recommended).** List the names you use to reach the viewer in `allowed_hosts`. 
-
+It is off by default, so enable it per environment. It runs only `SELECT` queries, inside a read-only transaction on Postgres and MySQL/MariaDB. Set `allowed_hosts` to limit which host names it answers.
 
 ## Supported databases
 
@@ -246,26 +241,21 @@ app.register_blueprint(router(config, [("primary", SqliteSource(path="./demo.db"
 ```
 </details>
 
-Once mounted, the viewer is served under `/__ashurbanipal` (the default mount path; it's implementation-defined but never `/`, see [`spec/protocol.md`](spec/protocol.md) §3). It answers only its own page and API routes, so your routes beside or under the mount keep working.
+Once mounted, the viewer is at `/__ashurbanipal`.
 
 ## Configuration
 
-The names below use `snake_case`. Each port spells them its own way: `camelCase` in Node (`allowedHosts`), `PascalCase` in Go (`AllowedHosts`), and `kebab-case` under `ashurbanipal:` in Spring (`allowed-hosts`). Each port's README shows the exact shape.
+Option names and the mount path vary by port. See the port's README.
 
 | Option | Default | What it does |
 |--------|---------|--------------|
-| `enabled` | `false` | Turns the viewer on. If it is missing or can't be read, the viewer stays off. |
-| mount path | `/__ashurbanipal` | Where the viewer lives. It can't be `/`. Go, Node and Spring call it `base_path`. Flask takes `mount=` when you build the router. Rust has no setting: use axum's `.nest` or an Actix `scope` to add a prefix. |
+| `enabled` | `false` | Turns the viewer on. |
 | `limits.default_page_size` | `50` | Rows per page when the request doesn't say. |
 | `limits.max_page_size` | `100` | The most rows a page can have. |
-| `limits.query_timeout_secs` | `5` | How long one query may run. `0` means the default. |
-| `allowed_hosts` | empty (no check) | The names you use to reach the viewer, as `name` or `name:port`. Put IPv6 addresses in brackets: `[::1]:4000`. A name without a port matches any port. Any other `Host` gets a 404. The viewer never reads `X-Forwarded-Host`, so behind a proxy that rewrites `Host`, list the name your app receives. |
-| `instance` | none | This service's own `name` and `label`. The viewer uses it to mark itself in the list of other services and to open the same view there ([`spec/protocol.md`](spec/protocol.md) §5.6). |
-| `siblings` | none | Other services to show, with whether each one is reachable. Each has a `name`, `base_url`, `health_path`, and an optional `label`, such as an environment (`dev`, `int`) or a region (`eu`, `us`). Give every service the same list in the same order, so the list looks the same everywhere. If a sibling is opened from the list, its own `allowed_hosts` must include the name in its `base_url`. |
-
-A mistake in `instance` or `siblings` never stops the viewer. Every entry still shows, and the Other services panel lists a warning for each problem, such as two siblings with the same name and label, an empty label, or an `instance` missing its name or label.
-
-You pass your databases to the viewer in code, except in Spring. There, list them under `ashurbanipal.sources`, each with a `name`, a `backend` (`postgres`, `mysql` or `sqlite`; default `postgres`), and a `data-source-bean` when your app has more than one `DataSource`.
+| `limits.query_timeout_secs` | `5` | How long one query may run, in seconds. |
+| `allowed_hosts` | empty (no check) | Host names the viewer answers to, as `name` or `name:port`. Other hosts get a 404. |
+| `instance` | none | This service's `name` and `label`. |
+| `siblings` | none | Other services to show. Each has `name`, `base_url`, `health_path` and an optional `label`. |
 
 ## Implementations
 
@@ -284,6 +274,7 @@ You pass your databases to the viewer in code, except in Spring. There, list the
 - [`spec/filter-dsl.md`](spec/filter-dsl.md): the filter grammar and its test table.
 - [`spec/join-dsl.md`](spec/join-dsl.md): the join grammar and its test table.
 - [`PORTING.md`](PORTING.md): how to add or review a language port.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md): how to set up, run and test the repository.
 
 <!-- ## The name
 

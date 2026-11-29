@@ -54,16 +54,12 @@ outlives that specific bug: any page with its own async bootstrapping
 needs a helper that waits for it, not an assumption that `goto()` was
 enough.
 
-## 4. (Historical) Screenshot baselines were dropped for flakiness
+## 4. No screenshot baselines
 
-The suite has no visual-regression assertions — they were removed
-project-wide (commit `157fc12`). Kept here as the reason
-why: a baseline was once captured mid-race (before the `loadData`
-staleness guard existed) and never actually looked at after generating
-it, so it silently baked in a broken render. `--update-snapshots`
-produces a file that *matches itself* by construction; it says nothing
-about whether what it captured was correct. If screenshot tests are ever
-reintroduced, a human must eyeball each new baseline before it lands.
+The suite has no visual-regression assertions. A baseline made with
+`--update-snapshots` matches itself by construction, so it says nothing
+about whether the render it captured was correct. If screenshot tests come
+back, a human checks each new baseline before it lands.
 
 ## 5. Run the suite in tiers
 

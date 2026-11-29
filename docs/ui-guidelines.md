@@ -2,8 +2,8 @@
 
 Status: agreed
 Scope: applies to all work on `frontend/dbviewer.html` (built from
-`frontend/src/`), present and future. Companion to `design.md` §3.1 (which
-specs *what* the frontend does) — this doc specs the behavioral rules a
+`frontend/src/`), present and future. Companion to `design.md` §3.1 (the
+reasons behind the frontend's choices) — this doc specs the behavioral rules a
 change must not violate regardless of what feature it's implementing.
 
 Written proactively, not in response to an incident — the goal is to give

@@ -25,4 +25,4 @@ show/hide already shipped, `docs/design.md` §3.1).
 - Both need a keyboard path, not drag alone
   (`docs/frontend-style-guide.md` §5).
 - A saved order or width would be per-table state, like hidden columns
-  (`docs/design.md` §3.1, UI state persistence).
+  (`docs/ui-guidelines.md` R6).

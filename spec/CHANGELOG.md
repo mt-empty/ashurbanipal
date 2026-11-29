@@ -3,11 +3,8 @@
 This file tracks the wire-contract version only. Implementation-level changes
 per published port live in each port's own `implementations/<port>/CHANGELOG.md`.
 
-Versioning policy (`PORTING.md`'s Governance section): additive-optional
-changes keep the same major version; anything behavioral or
-shape-changing bumps the version and gets an entry here, except under
-`spec/protocol.md` §7's alpha exception (every port pre-1.0, all changed
-together), which lands in place and is still listed here.
+The versioning policy is `spec/protocol.md` §7. A version bump, or an
+in-place change under its alpha exception, gets an entry here.
 
 ## 1 (current)
 

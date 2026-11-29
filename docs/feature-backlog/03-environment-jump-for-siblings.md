@@ -24,7 +24,7 @@ and every port.
 ## 2. State before this story
 
 - Config: each sibling has `name`, `base_url`, `health_path` and nothing
-  else (`implementations/rust/core/src/config.rs:31`, `docs/design.md` §7).
+  else (`implementations/rust/core/src/config.rs:31`, the port READMEs' Configuration sections).
   An instance does not know its own name.
 - Wire: `GET /api/siblings` returns `name`, `base_url`, `healthy`
   (`spec/protocol.md` §5.6, `spec/openapi.yaml:917`).
@@ -59,7 +59,7 @@ Two additions, both optional. A host that sets neither sees no change.
   `label` are both required and non-empty.
 - `label` on each sibling — optional, non-empty when present.
 
-Reference shape (TOML, as in `docs/design.md` §7):
+Reference shape (TOML, as in the Rust READMEs' Configuration section):
 
 ```toml
 [ashurbanipal.instance]
@@ -300,7 +300,7 @@ Spec and docs:
 - `spec/protocol.md` §5.6 — W1–W4, plus one sentence pointing at §4's rule.
 - `spec/openapi.yaml:917` — `SiblingsResponse` as in §4.2.
 - `spec/CHANGELOG.md` — additive v1 entry.
-- `docs/design.md` §7 — config example with `instance` and `label`.
+- `implementations/rust/*/README.md` — TOML example with `instance` and `label`.
 - `readme.md:240` and each port's README — config table rows for
   `instance` and `label`.
 

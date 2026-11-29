@@ -112,14 +112,12 @@ commit and creates the GitHub Release; it does not touch any registry.
   and bumps it together for any feature or behavioral change — they're one spec at
   one protocol version, and features land across all ports in one PR. The patch
   component is per-port: a port takes a solo `X.Y.Z+1` for an out-of-band fix
-  without moving the others. The protocol version (`spec/CHANGELOG.md`, `readme.md`
-  table) stays the hard compatibility signal, independent of the package number.
+  without moving the others. The protocol version (`spec/protocol.md` §7) stays
+  the hard compatibility signal, independent of the package number.
 - **Tags stay per-port**, prefixed with the package name (`ashurbanipal-axum-v*`,
   `ashurbanipal-node-express-v*`, …; Go keeps `implementations/go-nethttp/v*`).
-  There is no shared `v*` tag. Each registry needs its own publish trigger; the
-  package-name prefix also lets a consumer's Dependabot attach the right port's
-  GitHub Release (Dependabot matches on the tag, not the Release title).
-  Independent tags, shared version number.
+  There is no shared `v*` tag; each registry needs its own publish trigger. See
+  "Tag prefixes" above for why the prefix is the package name.
 - **Release titles are `<package> <version>`** — every `*-publish.yml` passes its
   package name as `_post-release.yml`'s `title-prefix` (e.g. `ashurbanipal-axum
   0.4.0`), so seven same-version Releases stay distinguishable in the list. The
