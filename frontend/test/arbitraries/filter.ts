@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import type { FilterCondition, FilterOp, PathStep } from "../../src/core/types.ts";
-import { pathStepText, pathText, quoteFilterValue, quoteListItem } from "../../src/lib/filter-dsl.ts";
+import { columnText, pathStepText, pathText, quoteFilterValue, quoteListItem } from "../../src/lib/filter-dsl.ts";
 import { fc, keywordSpelling, TRICKY_CHARS } from "../support/property.ts";
 
 // Generators for spec/filter-dsl.md text and the wire AST it parses to (spec/protocol.md §5.4.2).
@@ -18,7 +18,8 @@ export const value = fc.oneof(
   { weight: 1, arbitrary: fc.constantFrom("", "'", "''", "a b", ",", "(x)", "->", "-1", "%_", ...TRICKY_CHARS) },
 );
 
-const notNull = value.filter((v) => !/^NULL$/i.test(v));
+// Any column name, including ones the box must double-quote.
+export const columnName = fc.oneof(name, fc.string({ unit: "binary", minLength: 1, maxLength: 8 }));
 
 // Only keys the box can write: pathStepText is the module's own rule for that.
 export const pathStep: fc.Arbitrary<PathStep> = fc.oneof(
@@ -33,8 +34,7 @@ const comparison = fc.constantFrom<FilterOp>("=", "!=", ">", ">=", "<", "<=", "L
 export const predicate: fc.Arbitrary<Pick<FilterCondition, "op" | "value">> = fc.oneof(
   fc.record({ op: comparison, value }),
   fc.record({ op: fc.constant<FilterOp>("IN"), value: fc.array(value, { minLength: 1, maxLength: 4 }) }),
-  // Known gap: quoteFilterValue leaves NULL bare, which the parser refuses as a BETWEEN bound.
-  fc.record({ op: fc.constant<FilterOp>("BETWEEN"), value: fc.tuple(notNull, notNull) }),
+  fc.record({ op: fc.constant<FilterOp>("BETWEEN"), value: fc.tuple(value, value) }),
   fc.record({ op: fc.constantFrom<FilterOp>("IS NULL", "IS NOT NULL") }),
 );
 
@@ -50,8 +50,7 @@ export function filterAst(aliasCount: number): fc.Arbitrary<FilterCondition[]> {
   const condition = fc.record({
     not: fc.boolean(),
     join: aliasCount > 0 ? fc.nat({ max: aliasCount - 1 }) : fc.constant(0),
-    // Known gap: outside a join view, a column named NOT reads as the NOT prefix.
-    column: aliasCount > 0 ? name : name.filter((n) => n.toUpperCase() !== "NOT"),
+    column: columnName,
     path: fc.array(pathStep, { maxLength: 8 }),
     predicate,
     logic: fc.constantFrom<"AND" | "OR">("AND", "OR"),
@@ -83,7 +82,7 @@ export function joinViewFilter(
 export function printFilter(conditions: FilterCondition[], aliasNames?: readonly string[]): string {
   return conditions
     .map((c) => {
-      const column = pathText(c.column, c.path ?? []);
+      const column = pathText(columnText(c.column), c.path ?? []);
       assert.ok(column !== null, `generator made an unwritable path: ${JSON.stringify(c.path)}`);
       const qualifier = c.join !== undefined && aliasNames ? `"${aliasNames[c.join].replace(/"/g, '""')}".` : "";
       const lhs = qualifier + column;

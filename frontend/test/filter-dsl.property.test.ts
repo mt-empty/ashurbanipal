@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  columnText,
   eqClause,
   filterClause,
   filterDslErrorAt,
@@ -10,7 +11,15 @@ import {
   pathText,
   tryParseFilterDsl,
 } from "../src/lib/filter-dsl.ts";
-import { anyFilterText, filterAst, joinViewFilter, name, pathStep, printFilter, value } from "./arbitraries/filter.ts";
+import {
+  anyFilterText,
+  columnName,
+  filterAst,
+  joinViewFilter,
+  pathStep,
+  printFilter,
+  value,
+} from "./arbitraries/filter.ts";
 import { fc } from "./support/property.ts";
 
 const utf8 = new TextEncoder();
@@ -68,28 +77,22 @@ const cellValue = fc.oneof(
 
 test("property: an = button writes a clause that parses to that one condition, or nothing past the cap", () => {
   fc.assert(
-    fc.property(
-      // Known gap: outside a join view, a column named NOT reads as the NOT prefix.
-      name.filter((n) => n.toUpperCase() !== "NOT"),
-      fc.array(pathStep, { maxLength: 8 }),
-      cellValue,
-      (column, path, raw) => {
-        const clause = path.length > 0 ? pathEqClause(column, path, raw) : eqClause(column, raw);
-        if (clause === null) {
-          const lhs = pathText(column, path);
-          assert.ok(lhs !== null, "pathStep only makes writable keys");
-          assert.ok(raw !== null && filterTooLong(filterClause(lhs, "=", raw)), "refused below the cap");
-          return;
-        }
-        assert.ok(!filterTooLong(clause), clause);
-        assert.deepEqual(parseFilterDsl(clause), [
-          {
-            column,
-            ...(path.length > 0 ? { path } : {}),
-            ...(raw === null ? { op: "IS NULL" } : { op: "=", value: raw }),
-          },
-        ]);
-      },
-    ),
+    fc.property(columnName, fc.array(pathStep, { maxLength: 8 }), cellValue, (column, path, raw) => {
+      const clause = path.length > 0 ? pathEqClause(columnText(column), path, raw) : eqClause(columnText(column), raw);
+      if (clause === null) {
+        const lhs = pathText(columnText(column), path);
+        assert.ok(lhs !== null, "pathStep only makes writable keys");
+        assert.ok(raw !== null && filterTooLong(filterClause(lhs, "=", raw)), "refused below the cap");
+        return;
+      }
+      assert.ok(!filterTooLong(clause), clause);
+      assert.deepEqual(parseFilterDsl(clause), [
+        {
+          column,
+          ...(path.length > 0 ? { path } : {}),
+          ...(raw === null ? { op: "IS NULL" } : { op: "=", value: raw }),
+        },
+      ]);
+    }),
   );
 });

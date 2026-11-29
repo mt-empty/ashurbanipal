@@ -38,23 +38,9 @@ const parses = (text: string): boolean => {
   }
 };
 
-// Is there a raw U+0000–U+001F inside a string literal, which JSON forbids?
-function rawControlInString(text: string): boolean {
-  let inString = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (inString && c < " ") return true;
-    if (c === '"') inString = !inString;
-    else if (inString && c === "\\") i++;
-  }
-  return false;
-}
-
 test("property: scanJson accepts exactly what JSON.parse accepts", () => {
   fc.assert(
     fc.property(fc.oneof(jsonText, mutated, fc.string({ unit: "binary", maxLength: 12 })), (text) => {
-      // Known gap: scanJson accepts a raw control character inside a string or key.
-      fc.pre(!rawControlInString(text));
       assert.equal(scanJson(text) !== null, parses(text), JSON.stringify(text));
     }),
   );
