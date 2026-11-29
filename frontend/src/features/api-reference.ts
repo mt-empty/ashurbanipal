@@ -45,7 +45,7 @@ function buildApiReference() {
         method: "GET",
         path: `${base}/tables`,
         summary:
-          "List table names in the resolved schema — also the allow-list for every other endpoint's `table` param.",
+          "List the tables, views and materialized views in the resolved schema — also the allow-list for every other endpoint's `table` param. `kind` is `table`, `view` or `materialized_view`; treat an unknown value as `table`. A view has no keys, no row estimate and no structure.",
         params: [
           { name: "source", required: false, notes: "same as GET /schemas" },
           {
@@ -54,7 +54,13 @@ function buildApiReference() {
             notes: "must be a name returned by GET /schemas; omit to use the connection's default schema",
           },
         ],
-        example_response: { tables: [{ name: "users", comment: "Registered accounts." }, { name: "sessions" }] },
+        example_response: {
+          tables: [
+            { name: "users", kind: "table", comment: "Registered accounts." },
+            { name: "sessions", kind: "table" },
+            { name: "active_users", kind: "view" },
+          ],
+        },
       },
       {
         method: "GET",

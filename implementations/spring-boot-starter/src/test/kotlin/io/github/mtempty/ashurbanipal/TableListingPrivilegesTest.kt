@@ -75,6 +75,19 @@ class TableListingPrivilegesTest {
                     st.execute("create table $SCHEMA.no_grant (id int primary key)")
                     st.execute("grant select on $SCHEMA.readable to $ROLE")
                     st.execute("grant insert on $SCHEMA.write_only to $ROLE")
+                    st.execute("create view $SCHEMA.readable_view as select id from $SCHEMA.readable")
+                    st.execute("create view $SCHEMA.no_grant_view as select id from $SCHEMA.readable")
+                    st.execute("create materialized view $SCHEMA.readable_mv as select id from $SCHEMA.readable")
+                    st.execute("create materialized view $SCHEMA.unpopulated_mv as select id from $SCHEMA.readable with no data")
+                    st.execute(
+                        "create function $SCHEMA.not_ready() returns int language plpgsql as " +
+                            "'begin raise exception using errcode = ''55000''; end'",
+                    )
+                    st.execute("create view $SCHEMA.not_ready_view as select $SCHEMA.not_ready() as x")
+                    st.execute(
+                        "grant select on $SCHEMA.readable_view, $SCHEMA.readable_mv, " +
+                            "$SCHEMA.unpopulated_mv, $SCHEMA.not_ready_view to $ROLE",
+                    )
                 }
             }
 
@@ -83,23 +96,42 @@ class TableListingPrivilegesTest {
                 val opts = QueryOpts(limit = 10, offset = 0, sort = null, descending = false, filter = null)
 
                 assertEquals(
-                    listOf("readable"),
-                    source.listTables(SCHEMA).map { it.name },
-                    "listTables must omit write_only (INSERT only) and no_grant (no privilege)",
+                    listOf(
+                        TableInfo("not_ready_view", kind = TableKind.VIEW),
+                        TableInfo("readable", kind = TableKind.TABLE),
+                        TableInfo("readable_mv", kind = TableKind.MATERIALIZED_VIEW),
+                        TableInfo("readable_view", kind = TableKind.VIEW),
+                    ),
+                    source.listTables(SCHEMA),
+                    "listTables must omit write_only (INSERT only), no_grant and no_grant_view (no privilege) " +
+                        "and unpopulated_mv (never refreshed)",
                 )
                 assertEquals(
-                    listOf("readable"),
+                    listOf("not_ready_view", "readable", "readable_mv", "readable_view"),
                     source.tableCounts(SCHEMA).map { it.table },
                     "tableCounts must track the same set as listTables",
                 )
 
-                source.queryTable(SCHEMA, "readable", opts)
-
-                assertThrows<NotAllowedException>("an INSERT-only table must be rejected, not reach a permission-denied 500") {
-                    source.queryTable(SCHEMA, "write_only", opts)
+                for (table in listOf("readable", "readable_view", "readable_mv")) {
+                    val data = source.queryTable(SCHEMA, table, opts)
+                    assertEquals(2, data.rows.size, "$table rows")
+                    assertEquals("id", data.columns.first().name, "$table columns")
                 }
-                assertThrows<NotAllowedException>("a table the role has no privilege on must be rejected") {
-                    source.queryTable(SCHEMA, "no_grant", opts)
+                // Outside the allow-list: write_only (INSERT only), no_grant and
+                // no_grant_view (no privilege), unpopulated_mv (never refreshed). A
+                // 55000 from not_ready_view at the fetch is not_readable, not a 500.
+                for ((table, kind) in listOf(
+                    "write_only" to NotAllowedKind.TABLE,
+                    "no_grant" to NotAllowedKind.TABLE,
+                    "no_grant_view" to NotAllowedKind.TABLE,
+                    "unpopulated_mv" to NotAllowedKind.TABLE,
+                    "not_ready_view" to NotAllowedKind.NOT_READABLE,
+                )) {
+                    assertEquals(
+                        kind,
+                        assertThrows<NotAllowedException>(table) { source.queryTable(SCHEMA, table, opts) }.kind,
+                        table,
+                    )
                 }
 
                 // Postgres text can never hold a NUL byte, so this can never

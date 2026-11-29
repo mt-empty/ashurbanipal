@@ -117,6 +117,8 @@ export function renderSavedChips(actions: ChipActions): void {
       title: "name this join and keep it in this browser",
       className: "save-link muted",
       active: false,
+      // Stays beside the unsaved join, which is the active chip.
+      keepVisible: true,
       run: actions.saveCurrent,
     });
   }

@@ -29,7 +29,7 @@ class RecordingSource implements DbSource {
   }
   async listTables(schema: string | undefined): Promise<TableInfo[]> {
     this.record("listTables", [schema]);
-    return [{ name: "t" }];
+    return [{ name: "t", kind: "table" }];
   }
   async tableCounts(): Promise<CountEntry[]> {
     return [{ table: "t", approx_rows: 1 }];

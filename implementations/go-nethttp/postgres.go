@@ -161,14 +161,73 @@ func (c *PostgresSource) resolveSchemaAmong(ctx context.Context, db queryer, sch
 	return pickSchema(schemas, requested, func() (*string, error) { return c.defaultSchema(ctx, db) })
 }
 
-// readableTableOID resolves table to its OID iff it's a readable base
-// table in schema — the single existence-and-privilege check every
-// table-scoped operation needs before touching request-supplied SQL.
-// Mirrors ListTables' own pg_class/relkind = 'r' predicate, not
-// information_schema.tables' broader BASE TABLE (which also matches
-// partitioned tables) — keeps this gate and ListTables in lockstep
-// (docs/adapter-decisions.md §5.2/§5.3). One targeted row instead of
-// fetching every table name in the schema to check membership of one.
+// pgListedRelkindSQL is the relations GET /api/tables lists, and so the
+// allow-list every route checks (spec/protocol.md §5.2): base tables, views
+// and populated materialized views. Reading a materialized view created
+// `with no data` fails until it is refreshed.
+const pgListedRelkindSQL = `c.relkind in ('r', 'v', 'm') and (c.relkind <> 'm' or c.relispopulated)`
+
+func pgTableKind(relkind string) TableKind {
+	switch relkind {
+	case "v":
+		return KindView
+	case "m":
+		return KindMaterializedView
+	}
+	return KindTable
+}
+
+// pgReadableColumnsSQL lists each column of the relation $1 (an OID) the role
+// can see, in table order: name, then data_type, udt_schema and udt_name
+// spelled as information_schema.columns spells them, then extra's columns
+// over pg_attribute a. Read from pg_attribute because
+// information_schema.columns leaves out materialized views; the privilege
+// filter is that view's own.
+func pgReadableColumnsSQL(extra string) string {
+	return `select a.attname::text,
+	        case when t.typtype = 'd' then
+	          case when bt.typelem <> 0 and bt.typlen = -1 then 'ARRAY'
+	               when nbt.nspname = 'pg_catalog' then format_type(t.typbasetype, null)
+	               else 'USER-DEFINED' end
+	        else
+	          case when t.typelem <> 0 and t.typlen = -1 then 'ARRAY'
+	               when nt.nspname = 'pg_catalog' then format_type(a.atttypid, null)
+	               else 'USER-DEFINED' end
+	        end,
+	        coalesce(nbt.nspname, nt.nspname)::text,
+	        coalesce(bt.typname, t.typname)::text` + extra + `
+	 from pg_attribute a
+	 join pg_class c on c.oid = a.attrelid
+	 join pg_type t on t.oid = a.atttypid
+	 join pg_namespace nt on nt.oid = t.typnamespace
+	 left join (pg_type bt join pg_namespace nbt on nbt.oid = bt.typnamespace)
+	        on t.typtype = 'd' and t.typbasetype = bt.oid
+	 where a.attrelid = $1 and a.attnum > 0 and not a.attisdropped
+	   and (pg_has_role(c.relowner, 'USAGE')
+	        or has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))
+	 order by a.attnum`
+}
+
+var (
+	pgColumnTypesSQL = pgReadableColumnsSQL("")
+	// The default collation (oid 100) is left out: it yields to an explicit
+	// one in a comparison, so it never clashes.
+	pgTableMetaColumnsSQL = pgReadableColumnsSQL(`,
+		        coalesce(bt.typtype, t.typtype) = 'e',
+		        format_type(a.atttypid, a.atttypmod),
+		        col_description(a.attrelid, a.attnum::int),
+		        (select case when n.nspname = 'pg_catalog' then co.collname
+		                     else n.nspname || '.' || co.collname end
+		           from pg_collation co
+		           join pg_namespace n on n.oid = co.collnamespace
+		          where co.oid = a.attcollation and a.attcollation not in (0, 100))`)
+)
+
+// readableTableOID resolves table to its OID iff ListTables would list it as
+// readable in schema — the single existence-and-privilege check every
+// table-scoped operation needs before touching request-supplied SQL. Shares
+// ListTables' pgListedRelkindSQL, so the gate and the listing stay in
+// lockstep (docs/adapter-decisions.md §5.2/§5.3).
 func (c *PostgresSource) readableTableOID(ctx context.Context, db queryer, schema, table string) (int, error) {
 	// Postgres text can never hold a NUL byte, so no real relname could ever
 	// match one; short-circuit before it reaches the driver, which otherwise
@@ -183,7 +242,7 @@ func (c *PostgresSource) readableTableOID(ctx context.Context, db queryer, schem
 	if err := db.QueryRowContext(ctx,
 		`select c.oid from pg_class c
 		 join pg_namespace n on n.oid = c.relnamespace
-		 where n.nspname = $1 and c.relname = $2 and c.relkind = 'r'
+		 where n.nspname = $1 and c.relname = $2 and `+pgListedRelkindSQL+`
 		   and has_table_privilege(c.oid, 'SELECT')`, schema, table).Scan(&oid); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return 0, &NotAllowedError{Kind: NotAllowedTable, What: fmt.Sprintf("table %q", table)}
@@ -194,20 +253,18 @@ func (c *PostgresSource) readableTableOID(ctx context.Context, db queryer, schem
 }
 
 // columnType returns the data_type of column, which must exactly match a
-// readable column of table.
-func (c *PostgresSource) columnType(ctx context.Context, db queryer, schema, table, column string) (string, error) {
+// readable column of the table oid.
+func (c *PostgresSource) columnType(ctx context.Context, db queryer, oid int, column string) (string, error) {
 	ctx, cancel := c.bounded(ctx)
 	defer cancel()
-	rows, err := db.QueryContext(ctx,
-		`select column_name, data_type from information_schema.columns
-		 where table_schema = $1 and table_name = $2`, schema, table)
+	rows, err := db.QueryContext(ctx, pgColumnTypesSQL, oid)
 	if err != nil {
 		return "", err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var name, dataType string
-		if err := rows.Scan(&name, &dataType); err != nil {
+		var name, dataType, udtSchema, udtName string
+		if err := rows.Scan(&name, &dataType, &udtSchema, &udtName); err != nil {
 			return "", err
 		}
 		if name == column {
@@ -285,28 +342,7 @@ func (c *PostgresSource) keyMetadata(ctx context.Context, db queryer, schema str
 func (c *PostgresSource) tableMeta(ctx context.Context, tx queryer, schema, table string, oid int) (tableMeta, error) {
 	metaCtx, cancel := c.bounded(ctx)
 	defer cancel()
-	// information_schema.columns drives the list (column privileges, order);
-	// pg_attribute adds the full type spelling, comment and collation, keyed by
-	// attnum, which can diverge from ordinal_position after a drop. The default
-	// collation (oid 100) is left out: it yields to an explicit one in a
-	// comparison, so it never clashes.
-	rows, err := tx.QueryContext(metaCtx,
-		`select c.column_name, c.data_type, c.udt_schema, c.udt_name,
-		        exists (select 1 from pg_type t
-		                join pg_namespace n on n.oid = t.typnamespace
-		                where n.nspname = c.udt_schema and t.typname = c.udt_name
-		                  and t.typtype = 'e'),
-		        format_type(a.atttypid, a.atttypmod),
-		        col_description(a.attrelid, a.attnum::int),
-		        (select case when n.nspname = 'pg_catalog' then co.collname
-		                     else n.nspname || '.' || co.collname end
-		           from pg_collation co
-		           join pg_namespace n on n.oid = co.collnamespace
-		          where co.oid = a.attcollation and a.attcollation not in (0, 100))
-		 from information_schema.columns c
-		 join pg_attribute a on a.attrelid = $3 and a.attname = c.column_name
-		 where c.table_schema = $1 and c.table_name = $2
-		 order by c.ordinal_position`, schema, table, oid)
+	rows, err := tx.QueryContext(metaCtx, pgTableMetaColumnsSQL, oid)
 	if err != nil {
 		return tableMeta{}, err
 	}
@@ -505,10 +541,10 @@ func (c *PostgresSource) ListTables(ctx context.Context, schema *string) ([]Tabl
 	ctx, cancel := c.bounded(ctx)
 	defer cancel()
 	rows, err := tx.QueryContext(ctx,
-		`select c.relname::text, obj_description(c.oid, 'pg_class')
+		`select c.relname::text, c.relkind::text, obj_description(c.oid, 'pg_class')
 		 from pg_class c
 		 join pg_namespace n on n.oid = c.relnamespace
-		 where n.nspname = $1 and c.relkind = 'r'
+		 where n.nspname = $1 and `+pgListedRelkindSQL+`
 		   and has_table_privilege(c.oid, 'SELECT')
 		 order by c.relname`, realSchema)
 	if err != nil {
@@ -516,13 +552,13 @@ func (c *PostgresSource) ListTables(ctx context.Context, schema *string) ([]Tabl
 	}
 	var out []TableInfo
 	for rows.Next() {
-		var name string
+		var name, relkind string
 		var comment sql.NullString
-		if err := rows.Scan(&name, &comment); err != nil {
+		if err := rows.Scan(&name, &relkind, &comment); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		t := TableInfo{Name: name}
+		t := TableInfo{Name: name, Kind: pgTableKind(relkind)}
 		if comment.Valid {
 			t.Comment = &comment.String
 		}
@@ -560,7 +596,7 @@ func (c *PostgresSource) TableCounts(ctx context.Context, schema *string) ([]Cou
 		`select c.relname::text, `+pgApproxRowsSQL+`
 		 from pg_class c
 		 join pg_namespace n on n.oid = c.relnamespace
-		 where n.nspname = $1 and c.relkind = 'r'
+		 where n.nspname = $1 and `+pgListedRelkindSQL+`
 		   and has_table_privilege(c.oid, 'SELECT')
 		 order by c.relname`, realSchema)
 	if err != nil {
@@ -588,8 +624,8 @@ func (c *PostgresSource) TableCounts(ctx context.Context, schema *string) ([]Cou
 
 // mapSelectDenied turns a residual "permission denied" (SQLSTATE 42501) at
 // the row fetch into a NotAllowedError (400) — the allow-list already
-// rejects tables the role can't SELECT, so this only catches the edge. It
-// also maps a filter value Postgres rejects (a bad-value SQLSTATE, only when
+// rejects tables the role can't SELECT, so this only catches the edge — as
+// does SQLSTATE 55000 (docs/adapter-decisions.md §5.2/§5.3). It also maps a filter value Postgres rejects (a bad-value SQLSTATE, only when
 // values were bound: a NUL byte, or a value a typed comparison's cast
 // refuses) to a FilterError, also 400, never a raw 500
 // (docs/adapter-decisions.md §5.4.2 has the cross-backend rationale). When the
@@ -603,7 +639,7 @@ func mapSelectDenied(err error, table string, sort *string, filtered bool) error
 			if sort != nil {
 				return &UnsortableError{Column: *sort}
 			}
-		case "42501":
+		case "42501", "55000":
 			return &NotAllowedError{Kind: NotAllowedNotReadable, What: fmt.Sprintf("table %q", table)}
 		}
 		if filtered && isBadValueSQLState(pgErr.Code) {
@@ -733,7 +769,7 @@ func (c *PostgresSource) CommonValues(ctx context.Context, schema *string, table
 	if err != nil {
 		return nil, err
 	}
-	dataType, err := c.columnType(ctx, tx, realSchema, table, column)
+	dataType, err := c.columnType(ctx, tx, oid, column)
 	if err != nil {
 		return nil, err
 	}
@@ -819,11 +855,10 @@ func (c *PostgresSource) ReferencedBy(ctx context.Context, schema *string, table
 	// conparentid = 0 excludes a partitioned referrer's per-partition
 	// constraint copies (Postgres clones the parent's FK onto each
 	// partition) — without it, one logical FK fans out into one entry per
-	// partition plus the parent. relkind = 'r' gates the referrer itself the
-	// same way targetOID above gates the target: a partitioned table's own
-	// (non-inherited) FK constraint survives conparentid = 0 and would
-	// otherwise be reported as a referrer name that queryTable/commonValues/
-	// referencedBy-as-target then all reject, since none accept relkind = 'p'.
+	// partition plus the parent. relkind = 'r' drops a partitioned referrer:
+	// its own (non-inherited) FK constraint survives conparentid = 0, but
+	// ListTables doesn't list relkind = 'p', so every route would reject that
+	// name. Views can't hold a foreign key.
 	rows, err := tx.QueryContext(qctx,
 		`select rn.nspname, rc.relname, con.conname, fa.attname as from_col, ta.attname as to_col
 		 from pg_constraint con

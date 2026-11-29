@@ -50,6 +50,15 @@ function runSuiteFor(label: string, envVar: "MYSQL_TEST_URL" | "MARIADB_TEST_URL
         `create table ${SCHEMA}.no_grant (id int primary key)`,
         `grant select on ${SCHEMA}.readable to '${USER}'@'%'`,
         `grant insert on ${SCHEMA}.write_only to '${USER}'@'%'`,
+        `create view ${SCHEMA}.readable_view as select id from ${SCHEMA}.readable`,
+        `create view ${SCHEMA}.no_grant_view as select id from ${SCHEMA}.readable`,
+        `grant select on ${SCHEMA}.readable_view to '${USER}'@'%'`,
+        `create table ${SCHEMA}.scratch (id int primary key)`,
+        `create view ${SCHEMA}.stale_view as select id from ${SCHEMA}.scratch`,
+        `drop table ${SCHEMA}.scratch`,
+        `create definer = 'ashurbanipal_gone'@'%' view ${SCHEMA}.orphan_view as select id from ${SCHEMA}.readable`,
+        `grant select on ${SCHEMA}.stale_view to '${USER}'@'%'`,
+        `grant select on ${SCHEMA}.orphan_view to '${USER}'@'%'`,
       ]) {
         await adminPool.query(stmt);
       }
@@ -72,15 +81,34 @@ function runSuiteFor(label: string, envVar: "MYSQL_TEST_URL" | "MARIADB_TEST_URL
       // If write_only ever stops being listed, update docs/adapter-decisions.md.
       expect(names).toContain("write_only");
       expect(names).not.toContain("no_grant");
+      expect(names).not.toContain("no_grant_view");
     });
 
-    it("queryTable works on the selectable table", async () => {
-      const data = await source.queryTable(SCHEMA, "readable", opts, TIMEOUT_MS);
-      expect(data.rows.length).toBe(2);
+    it("lists a selectable view as kind view, with no comment", async () => {
+      const tables = await source.listTables(SCHEMA, TIMEOUT_MS);
+      // A view's table_comment is the server's VIEW, not a user comment.
+      expect(tables.find((t) => t.name === "readable_view")).toEqual({ name: "readable_view", kind: "view" });
+    });
+
+    it("queryTable works on the selectable table and view", async () => {
+      for (const table of ["readable", "readable_view"]) {
+        const data = await source.queryTable(SCHEMA, table, opts, TIMEOUT_MS);
+        expect(data.rows.length).toBe(2);
+      }
     });
 
     it("an INSERT-only table is rejected as NotAllowed, not a permission-denied 500", async () => {
       await expect(source.queryTable(SCHEMA, "write_only", opts, TIMEOUT_MS)).rejects.toBeInstanceOf(NotAllowedError);
+    });
+
+    it("a listed view that no longer resolves is not_readable, not a 500", async () => {
+      const names = (await source.listTables(SCHEMA, TIMEOUT_MS)).map((t) => t.name);
+      for (const table of ["stale_view", "orphan_view"]) {
+        expect(names).toContain(table);
+        await expect(source.queryTable(SCHEMA, table, opts, TIMEOUT_MS)).rejects.toMatchObject({
+          kind: "not_readable",
+        });
+      }
     });
 
     it("a table absent from the allow-list is rejected as NotAllowed", async () => {

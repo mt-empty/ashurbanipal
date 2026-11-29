@@ -147,9 +147,9 @@ the schemas test only checks that the expected schemas are present.
 
 **S1. No view or materialized view in any seed — DONE.** Each conformance
 seed now defines an `active_users` view, and the Postgres seed also defines
-an `order_totals_by_status` materialized view. The exact table-list checks
-(`conformance/runner/tables.rs`, `schemas.rs`) fail if a port lists either,
-and `table_data::a_view_is_not_an_allowed_table` checks the allow-list.
+an `order_totals_by_status` materialized view. Since story 25, the exact
+table-list checks (`conformance/runner/tables.rs`, `schemas.rs`) expect both
+with their `kind`, and `table_data.rs` reads them.
 Partitioned tables stay port-local (Rust `referenced_by_partitioning.rs`,
 `structure_partitioning.rs`; Go `referenced_by_partitioning_test.go`;
 Spring `StructureIntegrationTest.kt:48`; Node and Flask in their Postgres

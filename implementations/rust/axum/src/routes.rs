@@ -317,6 +317,7 @@ mod tests {
         async fn list_tables(&self, _schema: Option<&str>) -> Result<Vec<TableInfo>, DbError> {
             Ok(vec![TableInfo {
                 name: self.0.to_string(),
+                kind: ashurbanipal::TableKind::Table,
                 comment: None,
             }])
         }
@@ -679,7 +680,7 @@ mod tests {
                     &format!("/__ashurbanipal/api/tables?source={source}")
                 )
                 .await,
-                serde_json::json!({ "tables": [{ "name": table }] })
+                serde_json::json!({ "tables": [{ "name": table, "kind": "table" }] })
             );
         }
     }

@@ -91,7 +91,7 @@ async fn one_router_serves_a_sqlite_and_a_mysql_source() {
 
     assert_eq!(
         get_json(&app, "/__ashurbanipal/api/tables").await,
-        serde_json::json!({"tables": [{"name": "probe_sqlite"}]})
+        serde_json::json!({"tables": [{"name": "probe_sqlite", "kind": "table"}]})
     );
     let local_rows = get_json(&app, "/__ashurbanipal/api/tables/data?table=probe_sqlite").await;
     assert_eq!(local_rows["rows"][0]["marker"], serde_json::json!("SQLITE"));
@@ -102,7 +102,7 @@ async fn one_router_serves_a_sqlite_and_a_mysql_source() {
             &format!("/__ashurbanipal/api/tables?source=remote&schema={MYSQL_DB}"),
         )
         .await,
-        serde_json::json!({"tables": [{"name": "probe_mysql"}]})
+        serde_json::json!({"tables": [{"name": "probe_mysql", "kind": "table"}]})
     );
     let remote_rows = get_json(
         &app,

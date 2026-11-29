@@ -41,11 +41,13 @@ class AshurbanipalIntegrationTest : AshurbanipalHttpTestBase() {
     @Test
     fun `lists exactly the seeded tables in alphabetical order`() {
         val body = getJson("/api/tables")
-        val names = (body["tables"] as Iterable<JsonNode>).map { it["name"].asText() }
+        val names = (body["tables"] as Iterable<JsonNode>).map { "${it["name"].asText()}:${it["kind"].asText()}" }
         val expected = listOf(
-            "_conformance_meta", "audit_log", "events", "feature_flags", "inventory_counts",
-            "inventory_locations", "json_docs", "order_extra", "orders", "page_hits", "payments", "products", "reviews",
-            "saved_reports", "sessions", "support_tickets", "typed_samples", "users",
+            "_conformance_meta:table", "active_users:view", "audit_log:table", "events:table",
+            "feature_flags:table", "inventory_counts:table", "inventory_locations:table", "json_docs:table",
+            "order_extra:table", "order_totals_by_status:materialized_view", "orders:table", "page_hits:table",
+            "payments:table", "products:table", "reviews:table", "saved_reports:table", "sessions:table",
+            "support_tickets:table", "typed_samples:table", "users:table",
         )
         assertEquals(expected, names)
     }

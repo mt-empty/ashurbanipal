@@ -18,13 +18,15 @@ from ashurbanipal.db import (
     FilterParseError,
     KeyKind,
     NotAllowed,
+    NotAllowedKind,
     QueryOpts,
     QueryTimeout,
     SchemaListing,
+    TableInfo,
     wrap_driver_errors,
 )
 from ashurbanipal.db.sqlite import SqliteSource, _bound, _execute_filtered, partial_index_predicate
-from ashurbanipal.routes import _column_to_dict
+from ashurbanipal.routes import _column_to_dict, _table_to_dict
 
 
 @pytest.fixture
@@ -307,6 +309,42 @@ def test_common_values_rejects_unknown_column(seeded_path) -> None:
         source.common_values(None, "users", "nope")
 
 
+def test_table_info_keeps_name_then_comment_positionally() -> None:
+    # A host DbSource may build TableInfo positionally; kind defaults to table.
+    assert _table_to_dict(TableInfo("users", "Registered accounts")) == {
+        "name": "users",
+        "kind": "table",
+        "comment": "Registered accounts",
+    }
+
+
+def test_a_view_named_by_a_foreign_key_has_no_referrers(seeded_path) -> None:
+    conn = sqlite3.connect(seeded_path)
+    conn.executescript(
+        "create view adults as select id from users where age >= 18;"
+        "create table badges (adult_id integer references adults(id));"
+    )
+    conn.close()
+    assert SqliteSource(seeded_path).referenced_by(None, "adults") == []
+
+
+def test_a_view_over_a_dropped_table_is_not_readable(seeded_path) -> None:
+    conn = sqlite3.connect(seeded_path)
+    conn.executescript(
+        "create table scratch (id integer); create view stale as select id from scratch; drop table scratch;"
+    )
+    conn.close()
+    source = SqliteSource(seeded_path)
+    for call in (
+        lambda: source.query_table(None, "stale", QueryOpts(limit=10, offset=0, timeout_secs=5)),
+        lambda: source.structure(None, "stale"),
+        lambda: source.common_values(None, "stale", "id"),
+    ):
+        with pytest.raises(NotAllowed) as exc:
+            call()
+        assert exc.value.kind == NotAllowedKind.NOT_READABLE
+
+
 def test_list_tables_is_bounded_by_the_catalog_timeout(seeded_path, monkeypatch) -> None:
     """Regression test: catalog lookups (list_tables/table_counts/
     common_values, and query_table's own catalog phase) must actually be
@@ -323,7 +361,7 @@ def test_list_tables_is_bounded_by_the_catalog_timeout(seeded_path, monkeypatch)
 
     monkeypatch.setattr(sqlite_module, "CATALOG_TIMEOUT_SECS", 1)
 
-    def slow_allowed_tables(self, cur):
+    def slow_listed_tables(self, cur):
         cur.execute(
             "with recursive slow(x) as ("
             "  select 1 union all select x + 1 from slow where x < 100000000"
@@ -331,7 +369,7 @@ def test_list_tables_is_bounded_by_the_catalog_timeout(seeded_path, monkeypatch)
         )
         return []
 
-    monkeypatch.setattr(sqlite_module.SqliteSource, "_allowed_tables", slow_allowed_tables)
+    monkeypatch.setattr(sqlite_module.SqliteSource, "_listed_tables", slow_listed_tables)
 
     source = SqliteSource(seeded_path)
     start = time.monotonic()

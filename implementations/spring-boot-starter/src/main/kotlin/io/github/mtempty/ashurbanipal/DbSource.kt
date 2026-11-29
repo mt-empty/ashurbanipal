@@ -2,6 +2,8 @@ package io.github.mtempty.ashurbanipal
 
 import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.annotation.JsonProperty
+import com.fasterxml.jackson.annotation.JsonPropertyOrder
+import com.fasterxml.jackson.annotation.JsonValue
 
 /** A source's database engine; `wire` is what `/api/sources` reports (`spec/protocol.md` §5.8). MariaDB is [MYSQL]. */
 enum class Engine(val wire: String) {
@@ -57,7 +59,20 @@ internal fun pickSchema(schemas: List<String>, requested: String?, defaultSchema
 // String?> entries) elsewhere, which spec/protocol.md §5.4.3 requires to stay
 // present as JSON null — optional metadata fields and row nulls need opposite
 // treatment, so the mapper's default (include nulls) stays the baseline.
-data class TableInfo(val name: String, @JsonInclude(JsonInclude.Include.NON_NULL) val comment: String? = null)
+// `kind` comes last so a host's own `TableInfo(name, comment)` keeps compiling.
+@JsonPropertyOrder("name", "kind", "comment")
+data class TableInfo(
+    val name: String,
+    @JsonInclude(JsonInclude.Include.NON_NULL) val comment: String? = null,
+    val kind: TableKind = TableKind.TABLE,
+)
+
+/** What a `/api/tables` entry is (`spec/protocol.md` §5.2). */
+enum class TableKind(@get:JsonValue val wire: String) {
+    TABLE("table"),
+    VIEW("view"),
+    MATERIALIZED_VIEW("materialized_view"),
+}
 
 /**
  * A source's browsable schemas plus the one an absent `schema` param resolves

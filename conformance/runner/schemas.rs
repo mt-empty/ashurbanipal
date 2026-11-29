@@ -5,7 +5,7 @@
 use crate::assert::{assert_exact, assert_problem_code, assert_status};
 use crate::backend::{Backend, SchemaModel};
 use crate::common::TestServer;
-use crate::tables::SEEDED_TABLES;
+use crate::tables::seeded_names;
 
 #[tokio::test]
 async fn lists_the_default_schema_and_the_seed_s_second_one_excluding_system_namespaces() {
@@ -237,11 +237,7 @@ async fn unrecognized_schema_values_are_rejected_cleanly_on_every_route() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_exact(
-        names,
-        SEEDED_TABLES.to_vec(),
-        "table list after injection attempts",
-    );
+    assert_exact(names, seeded_names(), "table list after injection attempts");
 }
 
 #[tokio::test]

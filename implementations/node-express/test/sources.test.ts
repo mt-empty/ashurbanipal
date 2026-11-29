@@ -32,7 +32,7 @@ class FakeDbSource implements DbSource {
   }
 
   async listTables(): Promise<TableInfo[]> {
-    return [{ name: `${this.label}-table` }];
+    return [{ name: `${this.label}-table`, kind: "table" }];
   }
 
   async tableCounts(): Promise<CountEntry[]> {

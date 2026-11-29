@@ -3,7 +3,8 @@ use crate::assert::{
 };
 use crate::backend::{Backend, Comments, NotJoinableColumns};
 use crate::common::TestServer;
-use crate::tables::SEEDED_TABLES;
+use crate::filter_dsl::texts;
+use crate::tables::seeded_names;
 use serde_json::Value;
 
 #[tokio::test]
@@ -650,22 +651,92 @@ async fn table_param_match_is_case_sensitive() {
     .await;
 }
 
-/// spec/protocol.md §5.2: the allow-list holds base tables only, so a seeded
-/// view is an unknown table. The materialized view exists only in the
-/// Postgres seed.
+async fn view_page(srv: &TestServer, table: &str, query: &[(&str, &str)]) -> Value {
+    let resp = srv
+        .client()
+        .get(srv.url("/api/tables/data"))
+        .query(&[("table", table)])
+        .query(query)
+        .send()
+        .await
+        .unwrap();
+    assert_status(&resp, 200, &format!("table={table} {query:?}"));
+    resp.json().await.unwrap()
+}
+
+/// spec/protocol.md §5.2: a view is on the allow-list, so §5.4 reads it like
+/// a table. It has no keys and no row estimate.
 #[tokio::test]
-async fn a_view_is_not_an_allowed_table() {
+async fn a_view_is_browsable_sortable_and_filterable() {
     let srv = TestServer::spawn().await;
-    for view in ["active_users", "order_totals_by_status"] {
-        let resp = srv
-            .client()
-            .get(srv.url("/api/tables/data"))
-            .query(&[("table", view)])
-            .send()
-            .await
-            .unwrap();
-        assert_problem_code(resp, 400, "unknown_table", &format!("table={view}")).await;
+    let body = view_page(&srv, "active_users", &[("limit", "100")]).await;
+    let columns: Vec<&str> = body["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_exact(
+        columns,
+        vec!["id", "email", "full_name"],
+        "active_users columns",
+    );
+    for col in body["columns"].as_array().unwrap() {
+        assert!(col.get("key").is_none(), "a view column has no key: {col}");
     }
+    assert_exact(
+        body["total_approx"].as_i64().unwrap(),
+        -1,
+        "active_users total_approx (a view)",
+    );
+    assert!(
+        !body["rows"].as_array().unwrap().is_empty(),
+        "active_users has rows"
+    );
+
+    // `email` is unique, so descending is ascending reversed whatever the collation.
+    let emails = |page: &Value| texts(page["rows"].as_array().unwrap(), "email");
+    let asc =
+        emails(&view_page(&srv, "active_users", &[("sort", "email"), ("limit", "100")]).await);
+    let mut desc = emails(
+        &view_page(
+            &srv,
+            "active_users",
+            &[("sort", "email"), ("order", "desc"), ("limit", "100")],
+        )
+        .await,
+    );
+    desc.reverse();
+    assert_exact(&asc, &desc, "active_users sorted by email, asc vs desc");
+
+    let filter = serde_json::json!([{"column": "email", "op": "=", "value": asc[0]}]).to_string();
+    let filtered = view_page(&srv, "active_users", &[("filter", filter.as_str())]).await;
+    assert_exact(
+        emails(&filtered),
+        vec![asc[0].clone()],
+        "active_users filtered on one email",
+    );
+}
+
+/// spec/protocol.md §5.2: a materialized view is on the allow-list too. Only
+/// the Postgres seed has one.
+#[tokio::test]
+async fn a_materialized_view_is_browsable() {
+    let srv = TestServer::spawn().await;
+    let Some((name, _)) = Backend::current()
+        .seeded_views()
+        .iter()
+        .find(|(_, kind)| *kind == "materialized_view")
+    else {
+        eprintln!("table_data: skipping — this seed has no materialized view");
+        return;
+    };
+    let body = view_page(&srv, name, &[("sort", "status")]).await;
+    assert!(
+        !body["rows"].as_array().unwrap().is_empty(),
+        "{name} has rows"
+    );
+    assert_row_estimate(&body["total_approx"], &format!("{name} total_approx"));
 }
 
 /// The crux of this suite: no unvalidated identifier ever reaches SQL.
@@ -704,7 +775,7 @@ async fn malicious_table_values_are_rejected_cleanly_and_do_no_damage() {
         .unwrap();
     assert_exact(
         body["tables"].as_array().unwrap().len(),
-        SEEDED_TABLES.len(),
+        seeded_names().len(),
         "table count after injection attempts",
     );
 }

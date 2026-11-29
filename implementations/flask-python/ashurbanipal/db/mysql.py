@@ -59,6 +59,7 @@ from . import (
     Structure,
     TableData,
     TableInfo,
+    TableKind,
     column_key,
     concat_columns,
     group_referenced_by,
@@ -68,6 +69,10 @@ from . import (
     same_name,
     wrap_driver_errors,
 )
+
+# The relations GET /api/tables lists, and so the allow-list every route checks
+# (spec/protocol.md §5.2): base tables and views.
+_LISTED_TABLE_TYPE_SQL = "table_type in ('BASE TABLE', 'VIEW')"
 
 _MYSQL = "mysql"
 _MARIADB = "mariadb"
@@ -150,12 +155,14 @@ _BAD_VALUE_ERRNOS = frozenset({1264, 1292, 1367, 1441, 1690})
 
 @contextlib.contextmanager
 def _select_errors(table: str, filtered: bool) -> Iterator[None]:
-    """MySQL has no SELECT privilege gate, so a residual 1142 is NotAllowed; a bad
-    value in a filtered query (a cast out of range) is the filter's (`spec/protocol.md` §5.4.2)."""
+    """MySQL has no SELECT privilege gate, so a residual 1142 is NotAllowed, as is a
+    view that no longer resolves (1356) or whose definer is gone (1449, reported as
+    1045 to a role without SET_USER_ID); a bad value in a filtered query (a cast
+    out of range) is the filter's (`spec/protocol.md` §5.4.2)."""
     try:
         yield
     except pymysql.Error as exc:
-        if exc.args and exc.args[0] == 1142:
+        if exc.args and exc.args[0] in (1045, 1142, 1356, 1449):
             raise NotAllowed(f"table {table!r}", kind=NotAllowedKind.NOT_READABLE) from exc
         if filtered and exc.args and exc.args[0] in _BAD_VALUE_ERRNOS:
             raise FilterParseError(f"value invalid for this backend: {exc.args[-1]}") from exc
@@ -268,7 +275,7 @@ class MySqlSource(DbSource):
                 variant,
                 timeout_secs,
                 "table_name from information_schema.tables "
-                "where table_schema = %s and table_type = 'BASE TABLE' "
+                f"where table_schema = %s and {_LISTED_TABLE_TYPE_SQL} "
                 "order by cast(table_name as binary)",
             ),
             (schema,),
@@ -355,15 +362,22 @@ class MySqlSource(DbSource):
                         variant,
                         CATALOG_TIMEOUT_SECS,
                         # Byte order: MariaDB's catalog collation folds case, so `_` sorts after letters.
-                        "table_name, table_comment from information_schema.tables "
-                        "where table_schema = %s and table_type = 'BASE TABLE' "
+                        "table_name, table_type, table_comment from information_schema.tables "
+                        f"where table_schema = %s and {_LISTED_TABLE_TYPE_SQL} "
                         "order by cast(table_name as binary)",
                     ),
                     (resolved,),
                 )
                 rows = cur.fetchall()
-            # Empty comments are omitted (`spec/protocol.md` §5.2).
-            return [TableInfo(name=name, comment=(comment or None)) for name, comment in rows]
+            # Empty comments are omitted (`spec/protocol.md` §5.2). A view's
+            # table_comment is the server's own text (VIEW, or an invalid-view
+            # error), never a user comment.
+            return [
+                TableInfo(name=name, kind=TableKind.VIEW, comment=None)
+                if table_type == "VIEW"
+                else TableInfo(name=name, kind=TableKind.TABLE, comment=(comment or None))
+                for name, table_type, comment in rows
+            ]
 
     @wrap_driver_errors(pymysql.Error)
     def table_counts(self, schema: str | None) -> list[tuple[str, int]]:
@@ -377,7 +391,7 @@ class MySqlSource(DbSource):
                         variant,
                         CATALOG_TIMEOUT_SECS,
                         "table_name, cast(table_rows as signed) from information_schema.tables "
-                        "where table_schema = %s and table_type = 'BASE TABLE' "
+                        f"where table_schema = %s and {_LISTED_TABLE_TYPE_SQL} "
                         "order by cast(table_name as binary)",
                     ),
                     (resolved,),
@@ -465,6 +479,10 @@ class MySqlSource(DbSource):
             (schema, table),
         )
         column_rows = cur.fetchall()
+        # Every table has a column, so none means a view whose definition no
+        # longer resolves, or a table the role holds no column privilege on.
+        if not column_rows:
+            raise NotAllowed(f"table {table!r}", kind=NotAllowedKind.NOT_READABLE)
         pk_columns, fk_columns = self._key_metadata(cur, variant, schema, table, timeout_secs)
         json_columns = self._mariadb_json_columns(cur, variant, schema, table, timeout_secs)
         columns = [

@@ -11,7 +11,7 @@ import pytest
 from _env import require_env
 from psycopg.conninfo import make_conninfo
 
-from ashurbanipal.db import NotAllowed, QueryOpts
+from ashurbanipal.db import NotAllowed, NotAllowedKind, QueryOpts, TableKind
 from ashurbanipal.db.postgres import PgSource
 
 DATABASE_URL = require_env("DATABASE_URL")
@@ -27,7 +27,7 @@ ROLE = "ashb_test_table_privileges_role"
 @pytest.fixture
 def limited_source():
     """A PgSource whose sessions run as ROLE — USAGE on SCHEMA, SELECT on
-    only one of its three tables."""
+    only one of its three tables, one of its two views and its materialized view."""
     with psycopg.connect(DATABASE_URL, autocommit=True) as admin, admin.cursor() as cur:
         cur.execute(f"drop schema if exists {SCHEMA} cascade")
         cur.execute(f"drop role if exists {ROLE}")
@@ -42,6 +42,21 @@ def limited_source():
         cur.execute(f"create table {SCHEMA}.no_grant (id int primary key)")
         cur.execute(f"grant select on {SCHEMA}.readable to {ROLE}")
         cur.execute(f"grant insert on {SCHEMA}.write_only to {ROLE}")
+        cur.execute(f"create view {SCHEMA}.readable_view as select id from {SCHEMA}.readable")
+        cur.execute(f"create view {SCHEMA}.no_grant_view as select id from {SCHEMA}.readable")
+        cur.execute(f"create materialized view {SCHEMA}.readable_mv as select id from {SCHEMA}.readable")
+        cur.execute(
+            f"create materialized view {SCHEMA}.unpopulated_mv as select id from {SCHEMA}.readable with no data"
+        )
+        cur.execute(
+            f"create function {SCHEMA}.not_ready() returns int language plpgsql as "
+            "'begin raise exception using errcode = ''55000''; end'"
+        )
+        cur.execute(f"create view {SCHEMA}.not_ready_view as select {SCHEMA}.not_ready() as x")
+        cur.execute(
+            f"grant select on {SCHEMA}.readable_view, {SCHEMA}.readable_mv, "
+            f"{SCHEMA}.unpopulated_mv, {SCHEMA}.not_ready_view to {ROLE}"
+        )
         try:
             yield PgSource(make_conninfo(DATABASE_URL, options=f"-c role={ROLE}"))
         finally:
@@ -54,20 +69,41 @@ def _opts() -> QueryOpts:
 
 
 def test_list_tables_and_counts_omit_non_selectable(limited_source) -> None:
-    assert [t.name for t in limited_source.list_tables(SCHEMA)] == ["readable"]
-    assert [row[0] for row in limited_source.table_counts(SCHEMA)] == ["readable"]
+    assert [(t.name, t.kind) for t in limited_source.list_tables(SCHEMA)] == [
+        ("not_ready_view", TableKind.VIEW),
+        ("readable", TableKind.TABLE),
+        ("readable_mv", TableKind.MATERIALIZED_VIEW),
+        ("readable_view", TableKind.VIEW),
+    ]
+    assert [row[0] for row in limited_source.table_counts(SCHEMA)] == [
+        "not_ready_view",
+        "readable",
+        "readable_mv",
+        "readable_view",
+    ]
 
 
-def test_selectable_table_queries(limited_source) -> None:
-    data = limited_source.query_table(SCHEMA, "readable", _opts())
+@pytest.mark.parametrize("table", ["readable", "readable_view", "readable_mv"])
+def test_selectable_relation_queries(limited_source, table: str) -> None:
+    data = limited_source.query_table(SCHEMA, table, _opts())
     assert len(data.rows) == 2
+    assert [c.name for c in data.columns] == (["id", "name"] if table == "readable" else ["id"])
 
 
-def test_insert_only_table_rejected_as_not_allowed(limited_source) -> None:
-    with pytest.raises(NotAllowed):
-        limited_source.query_table(SCHEMA, "write_only", _opts())
-
-
-def test_no_privilege_table_rejected_as_not_allowed(limited_source) -> None:
-    with pytest.raises(NotAllowed):
-        limited_source.query_table(SCHEMA, "no_grant", _opts())
+# Outside the allow-list: write_only (INSERT only), no_grant and no_grant_view
+# (no privilege), unpopulated_mv (never refreshed). A 55000 from not_ready_view
+# at the fetch is not_readable, not a 500.
+@pytest.mark.parametrize(
+    ("table", "kind"),
+    [
+        ("write_only", NotAllowedKind.TABLE),
+        ("no_grant", NotAllowedKind.TABLE),
+        ("no_grant_view", NotAllowedKind.TABLE),
+        ("unpopulated_mv", NotAllowedKind.TABLE),
+        ("not_ready_view", NotAllowedKind.NOT_READABLE),
+    ],
+)
+def test_unreadable_relation_rejected_as_not_allowed(limited_source, table: str, kind: NotAllowedKind) -> None:
+    with pytest.raises(NotAllowed) as exc:
+        limited_source.query_table(SCHEMA, table, _opts())
+    assert exc.value.kind == kind

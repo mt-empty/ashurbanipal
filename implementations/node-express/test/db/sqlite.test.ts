@@ -38,6 +38,12 @@ function seededDb(): Promise<Database> {
   });
 }
 
+function exec(db: Database, sql: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    db.exec(sql, (err) => (err ? reject(err) : resolve()));
+  });
+}
+
 function closeDb(db: Database): Promise<void> {
   return new Promise((resolve, reject) => {
     db.close((err) => (err ? reject(err) : resolve()));
@@ -300,6 +306,32 @@ describe("SqliteSource", () => {
     db = await seededDb();
     const source = new SqliteSource(db);
     await expect(source.commonValues(undefined, "users", "nope", 5000)).rejects.toBeInstanceOf(NotAllowedError);
+  });
+
+  it("a view named by a foreign key has no referrers", async () => {
+    db = await seededDb();
+    await exec(
+      db,
+      `create view adults as select id from users where age >= 18;
+       create table badges (adult_id integer references adults(id));`,
+    );
+    const source = new SqliteSource(db);
+    expect(await source.referencedBy(undefined, "adults", 5000)).toEqual([]);
+  });
+
+  it("a view over a dropped table is not_readable", async () => {
+    db = await seededDb();
+    await exec(
+      db,
+      `create table scratch (id integer);
+       create view stale as select id from scratch;
+       drop table scratch;`,
+    );
+    const source = new SqliteSource(db);
+    const notReadable = { kind: "not_readable" };
+    await expect(source.queryTable(undefined, "stale", baseOpts, 5000)).rejects.toMatchObject(notReadable);
+    await expect(source.structure(undefined, "stale", 5000)).rejects.toMatchObject(notReadable);
+    await expect(source.commonValues(undefined, "stale", "id", 5000)).rejects.toMatchObject(notReadable);
   });
 
   it("ILIKE maps to SQLite's already-case-insensitive LIKE", async () => {

@@ -32,7 +32,7 @@ pub use ashurbanipal::SqliteSource;
 pub use ashurbanipal::{
     ColumnInfo, ColumnPair, ConstraintCheck, ConstraintFk, ConstraintPk, ConstraintUnique,
     Constraints, DbError, DbSource, IndexInfo, QueryOpts, ReferencedBy, Structure, TableData,
-    TableInfo,
+    TableInfo, TableKind,
 };
 pub use ashurbanipal::{Condition, FilterError, FilterOp, FilterValue, Logic};
 pub use ashurbanipal::{Config, ConfigError, Instance, Limits, Sibling};

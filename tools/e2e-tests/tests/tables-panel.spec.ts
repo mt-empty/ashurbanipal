@@ -90,7 +90,7 @@ for (const mode of ["open", "hidden"]) {
     await page.keyboard.press("Tab");
     await expect(row(page, "_conformance_meta")).toBeFocused();
     await page.keyboard.press("Tab");
-    await expect(row(page, "audit_log")).toBeFocused();
+    await expect(row(page, "active_users")).toBeFocused();
   });
 
   test(`the load bar, grid and pager line up with the filter (${mode})`, async ({ page }) => {

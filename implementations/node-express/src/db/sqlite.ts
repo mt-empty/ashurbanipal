@@ -117,24 +117,46 @@ function bounded<T>(db: Database, timeoutMs: number, fn: () => Promise<T>): Prom
   });
 }
 
-// The caller owns the deadline (queryJoin runs every lookup under one).
-async function allowedTablesUnbounded(db: Database): Promise<string[]> {
-  const rows = await dbAll<{ name: string }>(
+// The tables and views GET /api/tables lists, and so the allow-list every
+// route checks (spec/protocol.md §5.2). The caller owns the deadline (queryJoin
+// runs every lookup under one).
+async function listedTablesUnbounded(db: Database): Promise<TableInfo[]> {
+  const rows = await dbAll<{ name: string; type: string }>(
     db,
-    "select name from sqlite_master where type = 'table' and name not like 'sqlite\\_%' escape '\\' order by name",
+    "select name, type from sqlite_master where type in ('table', 'view') and name not like 'sqlite\\_%' escape '\\' order by name",
   );
-  return rows.map((r) => r.name);
+  return rows.map((r) => ({ name: r.name, kind: r.type === "view" ? "view" : "table" }));
+}
+
+async function allowedTablesUnbounded(db: Database): Promise<string[]> {
+  return (await listedTablesUnbounded(db)).map((t) => t.name);
 }
 
 async function allowedTables(db: Database, timeoutMs: number): Promise<string[]> {
   return bounded(db, timeoutMs, () => allowedTablesUnbounded(db));
 }
 
+async function listedTables(db: Database, timeoutMs: number): Promise<TableInfo[]> {
+  return bounded(db, timeoutMs, () => listedTablesUnbounded(db));
+}
+
 async function allowedColumns(db: Database, table: string, timeoutMs: number): Promise<string[]> {
   const rows = await bounded(db, timeoutMs, () =>
     dbAll<{ cid: number; name: string }>(db, "select cid, name from pragma_table_info(?) order by cid", [table]),
-  );
+  ).catch((e: unknown) => {
+    throw mapUnresolvedView(e, table);
+  });
   return rows.map((r) => r.name);
+}
+
+/**
+ * pragma_table_info on a listed name fails with a plain SQLITE_ERROR only when
+ * it is a view whose definition no longer resolves (a dropped table or
+ * column), which spec/protocol.md §2 reports as not_readable.
+ */
+function mapUnresolvedView(err: unknown, table: string): unknown {
+  const code = typeof err === "object" && err !== null ? (err as { code?: unknown }).code : undefined;
+  return code === "SQLITE_ERROR" ? new NotAllowedError(`table "${table}"`, "not_readable") : err;
 }
 
 // Composite FKs are omitted rather than risk mislabeling columns (spec/protocol.md
@@ -147,7 +169,9 @@ async function keyMetadata(
     db,
     "select cid, name, pk from pragma_table_info(?) order by cid",
     [table],
-  );
+  ).catch((e: unknown) => {
+    throw mapUnresolvedView(e, table);
+  });
   // (id, seq, table, from, to) — `id` groups columns belonging to the
   // same constraint (composite FKs share an id). The quoted
   // "table"/"from"/"to" are pragma_foreign_key_list's own fixed output
@@ -237,7 +261,9 @@ async function tableMeta(db: Database, table: string): Promise<TableMeta> {
     db,
     "select cid, name, type from pragma_table_info(?) order by cid",
     [table],
-  );
+  ).catch((e: unknown) => {
+    throw mapUnresolvedView(e, table);
+  });
   const { pkColumns, fkColumns } = await keyMetadata(db, table);
   const columns = declared.map((ct): ColMeta => {
     const col: ColMeta = {
@@ -293,9 +319,8 @@ export class SqliteSource implements DbSource {
 
   async listTables(schema: string | undefined, timeoutMs: number): Promise<TableInfo[]> {
     checkSchema(schema);
-    const names = await allowedTables(this.db, timeoutMs);
     // No obj_description equivalent in SQLite — comments unsupported.
-    return names.map((name) => ({ name }));
+    return listedTables(this.db, timeoutMs);
   }
 
   async tableCounts(schema: string | undefined, timeoutMs: number): Promise<CountEntry[]> {
@@ -398,14 +423,22 @@ export class SqliteSource implements DbSource {
 
   async referencedBy(schema: string | undefined, table: string, timeoutMs: number): Promise<ReferencedByEntry[]> {
     checkSchema(schema);
-    requireExact(await allowedTables(this.db, timeoutMs), table, "table");
+    const listed = await listedTables(this.db, timeoutMs);
+    requireExact(
+      listed.map((t) => t.name),
+      table,
+      "table",
+    );
+    // SQLite accepts REFERENCES some_view in DDL, but no row can satisfy it,
+    // so a view has no referrers (spec/protocol.md §5.9).
+    if (listed.some((t) => t.name === table && t.kind === "view")) return [];
 
     // No reverse-FK index and no information_schema: walk every table's
     // pragma_foreign_key_list (the schema is parsed in memory on open).
     // The TVF argument m.name is a column reference — not spliced;
     // fkl."table" is bound. COLLATE NOCASE because the pragma returns the
     // referenced name as written in the DDL, which SQLite resolves
-    // case-insensitively. The sqlite_master predicate here matches
+    // case-insensitively. The sqlite_master predicate here keeps a subset of
     // allowedTables(), so every referrer is already allow-listed.
     //
     // "REFERENCES parent" with no parenthesised column list is valid DDL
@@ -488,7 +521,9 @@ export class SqliteSource implements DbSource {
 
     const pk = await bounded(this.db, timeoutMs, () =>
       dbAll<{ name: string }>(this.db, "select name from pragma_table_info(?) where pk > 0 order by pk", [table]),
-    );
+    ).catch((e: unknown) => {
+      throw mapUnresolvedView(e, table);
+    });
     if (pk.length > 0) out.constraints.primary_key = { columns: pk.map((r) => r.name) };
 
     // "to" is NULL for REFERENCES parent shorthand; ppk resolves it from the

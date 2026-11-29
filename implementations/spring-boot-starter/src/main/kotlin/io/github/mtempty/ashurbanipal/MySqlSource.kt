@@ -92,6 +92,15 @@ internal fun mysqlTypedCompare(dataType: String): TypedCompare? = when (dataType
     else -> null
 }
 
+/**
+ * The relations `/api/tables` lists, and so the allow-list every route checks
+ * (`spec/protocol.md` §5.2): base tables and views.
+ */
+private const val LISTED_TABLE_TYPE_SQL = "table_type in ('BASE TABLE', 'VIEW')"
+
+/** Errors that mean the relation can't be read; see [MySqlSource.mapSelectError]. */
+private val NOT_READABLE_ERRNOS = setOf(1045, 1142, 1356, 1449)
+
 /** Matches the column check MariaDB adds to every JSON column exactly, so a user's own json_valid check on another column doesn't count. */
 private const val MARIADB_JSON_COLUMNS_SQL =
     "constraint_name from information_schema.check_constraints " +
@@ -181,7 +190,7 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
                 variant,
                 queryTimeoutSecs,
                 "table_name from information_schema.tables " +
-                    "where table_schema = ? and table_type = 'BASE TABLE' " +
+                    "where table_schema = ? and $LISTED_TABLE_TYPE_SQL " +
                     "order by cast(table_name as binary)",
             ),
             listOf(schema),
@@ -266,12 +275,20 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
                 variant,
                 queryTimeoutSecs,
                 // Byte order: MariaDB's catalog collation folds case, so `_` sorts after letters.
-                "table_name, table_comment from information_schema.tables " +
-                    "where table_schema = ? and table_type = 'BASE TABLE' " +
+                "table_name, table_type, table_comment from information_schema.tables " +
+                    "where table_schema = ? and $LISTED_TABLE_TYPE_SQL " +
                     "order by cast(table_name as binary)",
             ),
             listOf(realSchema),
-        ) { rs -> TableInfo(rs.getString(1), rs.getString(2)?.takeIf { it.isNotEmpty() }) }
+        ) { rs ->
+            // A view's table_comment is the server's own text (VIEW, or an
+            // invalid-view error), never a user comment.
+            if (rs.getString(2) == "VIEW") {
+                TableInfo(rs.getString(1), kind = TableKind.VIEW)
+            } else {
+                TableInfo(rs.getString(1), rs.getString(3)?.takeIf { it.isNotEmpty() })
+            }
+        }
     }
 
     override fun tableCounts(schema: String?): List<CountEntry> = inReadOnlyTransaction {
@@ -284,7 +301,7 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
                 variant,
                 queryTimeoutSecs,
                 "table_name, cast(table_rows as signed) from information_schema.tables " +
-                    "where table_schema = ? and table_type = 'BASE TABLE' " +
+                    "where table_schema = ? and $LISTED_TABLE_TYPE_SQL " +
                     "order by cast(table_name as binary)",
             ),
             listOf(realSchema),
@@ -321,6 +338,9 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
             ),
             listOf(schema, table),
         ) { rs -> Col(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5)) }
+        // Every table has a column, so none means a view whose definition no
+        // longer resolves, or a table the role holds no column privilege on.
+        if (columns.isEmpty()) throw NotAllowedException("not allowed: table $table", NotAllowedKind.NOT_READABLE)
         val (pkColumns, fkColumns) = keyMetadata(variant, schema, table)
         val jsonColumns = mariadbJsonColumns(variant, schema, table)
         val colMetas = columns.map { c ->
@@ -394,11 +414,13 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
     }
 
     /**
-     * MySQL has no SELECT privilege gate, so a residual 1142 is NotAllowed; a bad
-     * value in a filtered query (a cast out of range) is a filter error.
+     * MySQL has no SELECT privilege gate, so a residual 1142 is NotAllowed, as is a
+     * view that no longer resolves (1356) or whose definer is gone (1449, reported
+     * as 1045 to a role without SET_USER_ID); a bad value in a filtered query (a
+     * cast out of range) is a filter error.
      */
     private fun mapSelectError(e: SQLException, table: String, filtered: Boolean): Exception = when {
-        e.errorCode == 1142 -> NotAllowedException("not allowed: table $table", NotAllowedKind.NOT_READABLE)
+        e.errorCode in NOT_READABLE_ERRNOS -> NotAllowedException("not allowed: table $table", NotAllowedKind.NOT_READABLE)
         filtered && e.sqlState in MYSQL_BAD_VALUE_SQLSTATES -> FilterException("value invalid for this backend: ${e.message}")
         else -> e
     }

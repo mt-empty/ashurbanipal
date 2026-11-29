@@ -8,7 +8,8 @@ use super::{
     column_key, filter_value_error, group_referenced_by, merge_runs, no_default_schema,
     row_to_json, ColumnInfo, ColumnPair, ColumnRef, ConstraintCheck, ConstraintFk, ConstraintPk,
     ConstraintUnique, Constraints, DbError, DbSource, Engine, Ident, IndexInfo, NotAllowedKind,
-    QueryOpts, ReferencedBy, SchemaListing, Structure, TableData, TableInfo, CATALOG_TIMEOUT_SECS,
+    QueryOpts, ReferencedBy, SchemaListing, Structure, TableData, TableInfo, TableKind,
+    CATALOG_TIMEOUT_SECS,
 };
 use crate::filter::ValueForm;
 use crate::join::{
@@ -64,6 +65,14 @@ fn json_path(
         "CASE WHEN JSON_TYPE(JSON_EXTRACT({column}, {first})) = CONVERT('NULL' USING utf8mb4) \
          THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT({column}, {second})) END"
     )
+}
+
+/// The relations `/api/tables` lists, and so the allow-list every route checks
+/// (`spec/protocol.md` §5.2): base tables and views.
+macro_rules! listed_table_type_sql {
+    () => {
+        "table_type in ('BASE TABLE', 'VIEW')"
+    };
 }
 
 const DIALECT: Dialect = Dialect {
@@ -243,9 +252,11 @@ impl MySqlSource {
         let rows = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(timed_select(
             variant,
             timeout_secs,
-            "table_name from information_schema.tables \
-             where table_schema = ? and table_type = 'BASE TABLE' \
-             order by cast(table_name as binary)",
+            concat!(
+                "table_name from information_schema.tables where table_schema = ? and ",
+                listed_table_type_sql!(),
+                " order by cast(table_name as binary)"
+            ),
         )))
         .bind(schema)
         .fetch_all(&mut **tx)
@@ -297,6 +308,14 @@ impl MySqlSource {
         .bind(table.as_str())
         .fetch_all(&mut **tx)
         .await?;
+        // Every table has a column, so none means a view whose definition no
+        // longer resolves, or a table the role holds no column privilege on.
+        if columns.is_empty() {
+            return Err(DbError::not_allowed(
+                NotAllowedKind::NotReadable,
+                format!("table {:?}", table.as_str()),
+            ));
+        }
         let (pk_columns, fk_columns) = self
             .key_metadata_in_tx(tx, variant, schema.as_str(), table.as_str(), timeout_secs)
             .await?;
@@ -450,14 +469,16 @@ impl MySqlSource {
     }
 }
 
-/// MySQL has no SELECT privilege gate; map residual error 1142 to `NotAllowed`
-/// (`spec/protocol.md` §2), and a bad value in a filtered query (a cast out of
-/// range) to a filter error.
+/// MySQL has no SELECT privilege gate; map residual error 1142, and a view
+/// that no longer resolves (1356) or whose definer is gone (1449, reported as
+/// 1045 to a role without SET_USER_ID), to `NotAllowed` (`spec/protocol.md`
+/// §2), and a bad value in a filtered query (a cast out of range) to a filter
+/// error.
 fn map_select_denied(e: sqlx::Error, table: &str, filtered: bool) -> DbError {
     if let sqlx::Error::Database(db) = &e {
         if db
             .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
-            .is_some_and(|m| m.number() == 1142)
+            .is_some_and(|m| matches!(m.number(), 1045 | 1142 | 1356 | 1449))
         {
             return DbError::not_allowed(NotAllowedKind::NotReadable, format!("table {table:?}"));
         }
@@ -494,24 +515,38 @@ impl DbSource for MySqlSource {
         let schema = self
             .resolve_schema_in_tx(&mut tx, variant, schema, CATALOG_TIMEOUT_SECS)
             .await?;
-        let rows = sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(timed_select(
-            variant,
-            CATALOG_TIMEOUT_SECS,
-            // Byte order: MariaDB's catalog collation folds case, so `_` sorts after letters.
-            "table_name, table_comment from information_schema.tables \
-             where table_schema = ? and table_type = 'BASE TABLE' \
-             order by cast(table_name as binary)",
-        )))
-        .bind(schema.as_str())
-        .fetch_all(&mut *tx)
-        .await?;
+        let rows =
+            sqlx::query_as::<_, (String, String, String)>(sqlx::AssertSqlSafe(timed_select(
+                variant,
+                CATALOG_TIMEOUT_SECS,
+                // Byte order: MariaDB's catalog collation folds case, so `_` sorts after letters.
+                concat!(
+                    "table_name, table_type, table_comment from information_schema.tables \
+                 where table_schema = ? and ",
+                    listed_table_type_sql!(),
+                    " order by cast(table_name as binary)"
+                ),
+            )))
+            .bind(schema.as_str())
+            .fetch_all(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(rows
             .into_iter()
-            .map(|(name, comment)| TableInfo {
-                name,
-                // Empty comments are omitted (`spec/protocol.md` §5.2).
-                comment: (!comment.is_empty()).then_some(comment),
+            .map(|(name, table_type, comment)| {
+                let kind = if table_type == "VIEW" {
+                    TableKind::View
+                } else {
+                    TableKind::Table
+                };
+                // A view's `table_comment` is the server's own text (`VIEW`, or
+                // an invalid-view error), never a user comment.
+                let comment = (kind == TableKind::Table && !comment.is_empty()).then_some(comment);
+                TableInfo {
+                    name,
+                    kind,
+                    comment,
+                }
             })
             .collect())
     }
@@ -526,9 +561,12 @@ impl DbSource for MySqlSource {
         let rows = sqlx::query_as::<_, (String, Option<i64>)>(sqlx::AssertSqlSafe(timed_select(
             variant,
             CATALOG_TIMEOUT_SECS,
-            "table_name, cast(table_rows as signed) from information_schema.tables \
-             where table_schema = ? and table_type = 'BASE TABLE' \
-             order by cast(table_name as binary)",
+            concat!(
+                "table_name, cast(table_rows as signed) from information_schema.tables \
+                 where table_schema = ? and ",
+                listed_table_type_sql!(),
+                " order by cast(table_name as binary)"
+            ),
         )))
         .bind(schema.as_str())
         .fetch_all(&mut *tx)

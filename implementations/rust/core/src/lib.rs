@@ -24,7 +24,7 @@ pub use db::{
     default_source, resolve_source, ColumnInfo, ColumnPair, ConstraintCheck, ConstraintFk,
     ConstraintPk, ConstraintUnique, Constraints, DbError, DbSource, Engine, IndexInfo,
     NotAllowedDetail, NotAllowedKind, ProblemDetails, QueryOpts, ReferencedBy, SchemaListing,
-    Source, Structure, TableData, TableInfo,
+    Source, Structure, TableData, TableInfo, TableKind,
 };
 pub use filter::{Condition, FilterError, FilterOp, FilterValue, Logic};
 pub use host_allow_list::HostAllowList;

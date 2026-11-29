@@ -12,7 +12,8 @@
 //! Requires `MYSQL_TEST_URL` / `MARIADB_TEST_URL` (see
 //! `.devcontainer/docker-compose.yml`); CI runs it via `mise run rust:backends`.
 
-use ashurbanipal_axum::{DbError, DbSource, MySqlSource, QueryOpts};
+use ashurbanipal::NotAllowedKind;
+use ashurbanipal_axum::{DbError, DbSource, MySqlSource, QueryOpts, TableKind};
 use sqlx::mysql::MySqlPoolOptions;
 use sqlx::Executor;
 
@@ -55,6 +56,18 @@ async fn setup(admin_url: &str) {
         format!("create table {SCHEMA}.no_grant (id int primary key)"),
         format!("grant select on {SCHEMA}.readable to '{USER}'@'%'"),
         format!("grant insert on {SCHEMA}.write_only to '{USER}'@'%'"),
+        format!("create view {SCHEMA}.readable_view as select id from {SCHEMA}.readable"),
+        format!("create view {SCHEMA}.no_grant_view as select id from {SCHEMA}.readable"),
+        format!("grant select on {SCHEMA}.readable_view to '{USER}'@'%'"),
+        format!("create table {SCHEMA}.scratch (id int primary key)"),
+        format!("create view {SCHEMA}.stale_view as select id from {SCHEMA}.scratch"),
+        format!("drop table {SCHEMA}.scratch"),
+        format!(
+            "create definer = 'ashurbanipal_gone'@'%' view {SCHEMA}.orphan_view \
+             as select id from {SCHEMA}.readable"
+        ),
+        format!("grant select on {SCHEMA}.stale_view to '{USER}'@'%'"),
+        format!("grant select on {SCHEMA}.orphan_view to '{USER}'@'%'"),
     ] {
         pool.execute(sqlx::AssertSqlSafe(stmt))
             .await
@@ -88,14 +101,22 @@ async fn run(admin_url: &str) {
         filter: None,
     };
 
-    let names: Vec<String> = source
-        .list_tables(Some(SCHEMA))
-        .await
-        .expect("list_tables")
-        .into_iter()
-        .map(|t| t.name)
-        .collect();
+    let tables = source.list_tables(Some(SCHEMA)).await.expect("list_tables");
+    let names: Vec<String> = tables.iter().map(|t| t.name.clone()).collect();
     assert!(names.contains(&"readable".to_string()));
+    let view = tables
+        .iter()
+        .find(|t| t.name == "readable_view")
+        .expect("a SELECT-able view is listed");
+    assert_eq!(view.kind, TableKind::View);
+    assert_eq!(
+        view.comment, None,
+        "a view's table_comment is the server's `VIEW`, not a user comment"
+    );
+    assert!(
+        !names.contains(&"no_grant_view".to_string()),
+        "a view the role has zero privilege on is not catalog-visible"
+    );
     // Documented gap: information_schema.tables lists a table the role holds
     // *any* privilege on, and there's no cheap role-aware way to narrow it
     // to SELECT — so write_only is still offered. Clicking it is what the
@@ -110,10 +131,12 @@ async fn run(admin_url: &str) {
         "a table the role has zero privilege on is not catalog-visible anyway"
     );
 
-    source
-        .query_table(Some(SCHEMA), "readable", opts())
-        .await
-        .expect("the SELECT-able table queries fine");
+    for table in ["readable", "readable_view"] {
+        source
+            .query_table(Some(SCHEMA), table, opts())
+            .await
+            .unwrap_or_else(|e| panic!("the SELECT-able {table} queries fine: {e:?}"));
+    }
 
     assert!(
         matches!(
@@ -130,6 +153,16 @@ async fn run(admin_url: &str) {
         ),
         "a table absent from the allow-list must be rejected as NotAllowed"
     );
+    for table in ["stale_view", "orphan_view"] {
+        assert!(names.contains(&table.to_string()), "{table} is listed");
+        assert!(
+            matches!(
+                source.query_table(Some(SCHEMA), table, opts()).await,
+                Err(DbError::NotAllowed(d)) if d.kind == NotAllowedKind::NotReadable
+            ),
+            "{table} no longer resolves, which must be not_readable, not a 500"
+        );
+    }
 }
 
 #[tokio::test]
