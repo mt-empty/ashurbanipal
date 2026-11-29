@@ -1,6 +1,6 @@
 # ashurbanipal (Go, net/http)
 
-A read-only database browser you mount inside your own Go app. It reuses your app's `*sql.DB`, so there are no extra credentials and nothing extra to deploy. It is a plain `http.Handler`, so it works with `http.ServeMux`, Chi, or any router that accepts one. Part of [Ashurbanipal](https://github.com/mt-empty/ashurbanipal).
+A read-only database browser you mount inside your Go app. It is a plain `http.Handler`. Part of [Ashurbanipal](https://github.com/mt-empty/ashurbanipal).
 
 Requires Go 1.26+.
 
@@ -49,17 +49,19 @@ func main() {
 
 Open <http://localhost:3000/__ashurbanipal>.
 
-## Turn it on only where you want it
+`Paths` returns the viewer's own paths. Register the viewer on those.
 
-`Enabled` defaults to `false`, so the zero `Config{}` is off and every viewer path returns 404. Decide where to enable it, for example from an environment variable:
+## Turn it on
+
+`Enabled` defaults to `false`. For example, read it from an environment variable:
 
 ```go
 cfg := ashurbanipal.Config{Enabled: os.Getenv("ASHURBANIPAL_ENABLED") == "true"}
 ```
 
-## Protect it
+## Add auth
 
-Ashurbanipal has no login. Anyone who can reach `/__ashurbanipal` can read every table your app's database user can read. Put your own auth in front, and check a role, not just a login:
+Ashurbanipal has no login. Anyone who can reach `/__ashurbanipal` can read every table your app's database user can read. Add your own auth in front of it:
 
 ```go
 func requireAdmin(next http.Handler) http.Handler {
@@ -78,17 +80,15 @@ for _, path := range ashurbanipal.Paths(cfg) {
 }
 ```
 
-`Paths` lists the viewer's exact paths: the UI and its ten API routes, under `BasePath` if you changed it. Registering only those leaves every other path under the mount, and your own 404, to your routes. A `BasePath` of `/` panics, because it would take `/` and `/api/...` from your app.
-
 ## MySQL, MariaDB, or SQLite
 
-These backends are behind build tags, so a Postgres-only app doesn't compile their code (and, for MySQL, the MySQL driver package). The library imports no SQLite driver: your app opens the `*sql.DB` with one it chooses. Add the tag to **your app's** build:
+Add a build tag to your app's build:
 
 ```sh
 go build -tags sqlite ./...   # or -tags mysql, or -tags sqlite,mysql
 ```
 
-We recommend the pure-Go `modernc.org/sqlite` driver, because the query timeout relies on it stopping a query when its context is cancelled:
+For SQLite, use the pure-Go `modernc.org/sqlite` driver:
 
 ```go
 import _ "modernc.org/sqlite" // registers the "sqlite" driver
@@ -97,18 +97,16 @@ db, err := sql.Open("sqlite", "app.db")
 source := ashurbanipal.NewSQLiteSource(db, cfg.Limits.WithDefaults().QueryTimeoutSecs)
 ```
 
-MySQL and MariaDB use `github.com/go-sql-driver/mysql`. The `mysql` tag registers it for you. It takes a DSN, not a URL:
+For MySQL and MariaDB, the `mysql` tag registers `github.com/go-sql-driver/mysql`. It takes a DSN:
 
 ```go
 db, err := sql.Open("mysql", "user:pass@tcp(localhost:3306)/app")
 source := ashurbanipal.NewMySQLSource(db, cfg.Limits.WithDefaults().QueryTimeoutSecs)
 ```
 
-Column comments are empty on SQLite, and common-value stats are empty on MySQL and SQLite.
-
 ## More than one database
 
-Pass more than one source. The first one is the default, and the UI lets you switch between them:
+Pass more than one source. The first one is the default:
 
 ```go
 viewer := ashurbanipal.Router(cfg, []ashurbanipal.NamedSource{
@@ -119,17 +117,16 @@ viewer := ashurbanipal.Router(cfg, []ashurbanipal.NamedSource{
 
 ## Configuration
 
-There is no config file. Fill in the struct however you like, for example from flags or environment variables:
-
 ```go
 cfg := ashurbanipal.Config{
-	Enabled:  true,
-	BasePath: "/__ashurbanipal", // optional; change the URL path
-	Limits:   ashurbanipal.Limits{DefaultPageSize: 50, MaxPageSize: 100, QueryTimeoutSecs: 5}, // optional; the defaults
+	Enabled:      true,
+	BasePath:     "/__ashurbanipal", // optional
+	AllowedHosts: []string{"localhost"},
+	Limits:       ashurbanipal.Limits{DefaultPageSize: 50, MaxPageSize: 100, QueryTimeoutSecs: 5}, // optional; the defaults
 }
 ```
 
-The [configuration table](https://github.com/mt-empty/ashurbanipal#configuration) lists every option, including `Instance` and `Siblings`. Those let the UI show which of your other services are reachable. Set `AllowedHosts` to the names the viewer is reached at, so a DNS-rebinding page can't read it; without it, `Router` logs a warning through `log/slog`'s default logger.
+The other options are `Instance` and `Siblings`. The [configuration table](https://github.com/mt-empty/ashurbanipal#configuration) lists them all.
 
 ## See also
 
