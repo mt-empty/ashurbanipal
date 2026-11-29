@@ -15,7 +15,7 @@ is added, it either matches an existing row's strategy or adds a new one;
 either way, add a row here rather than reopening the protocol clause.
 Adding a *new* backend or a *new* row shape may still need a
 `spec/protocol.md` proposal if the property itself, not just the
-mechanism, would have to change (see `docs/design.md`'s governance note).
+mechanism, would have to change (`PORTING.md`, Governance).
 
 ## Supported engine versions
 
@@ -27,7 +27,7 @@ version reaches end of life, the range below drops it.
 | Postgres | 15 and later | 14 reached end of life in November 2026. Below 14 the adapter is wrong, not just untested: a never-analyzed table has `reltuples = 0`, not `-1`, so §5.3 reports 0 rows for a table that has rows. |
 | MySQL | 8.4 and later | 8.0 reached end of life in April 2026. |
 | MariaDB | 10.11 and later | 10.6, the long-term release before it, reached end of life in July 2026. |
-| SQLite | The library each port's driver bundles; Flask uses the Python build's own | 3.16 and later. The adapter calls pragmas as table-valued functions, which arrived in 3.16. Flask's tests pass on 3.16.0 and fail on 3.15.2; CI does not run this check. A filter with a JSON `path` also needs the JSON functions, built in from 3.38 (§5.4.2, JSON path conditions). |
+| SQLite | 3.16 and later | Each port uses the library its driver bundles; Flask uses the Python build's own. The adapter calls pragmas as table-valued functions, which arrived in 3.16. Flask's tests pass on 3.16.0 and fail on 3.15.2; CI does not run this check. A filter with a JSON `path` also needs the JSON functions, built in from 3.38 (§5.4.2, JSON path conditions). |
 
 CI runs Postgres 18, MySQL 8.4 and MariaDB 11.8 on every pull request. On
 each push to `main` it also runs Postgres 15, MariaDB 10.11, MySQL 9 and
@@ -44,7 +44,7 @@ approximate — it is explicitly not a correctness-critical value.
 |----------|-----------|-------|
 | Postgres | `pg_class.reltuples` | Planner estimate; MAY be `-1` before the table's first ANALYZE/VACUUM. Never `COUNT(*)` — the whole point is avoiding a full scan on every table on every page load. Summed over an inheritance parent's descendants; see [inheritance parents](#53--54--55--inheritance-parents-postgres). |
 | MySQL    | `information_schema.tables.table_rows` | InnoDB's own row-count estimate, refreshed by `ANALYZE TABLE` — the direct `reltuples` analog, so unlike SQLite, MySQL never needs the "no mechanism at all" `-1` sentinel. `table_rows` is `NULL` before InnoDB has gathered any statistics for a freshly created table; `mysql.rs::table_counts`/`query_table` map that to `-1`, the same "no estimate yet" case Postgres uses before ANALYZE/VACUUM. |
-| SQLite   | Always `-1` | SQLite has no `reltuples`-equivalent cardinality catalog. `implementations/rust/core/src/db/sqlite.rs::table_counts`/`query_table` used to fall back to an exact `COUNT(*)` (O(tables × rows) per `/api/table-counts` call, and a second `COUNT(*)` per page load for `total_approx`); that fallback was removed in favor of the protocol's own "no estimate" sentinel — deliberately disabled, not a stopgap. This also fixed a latent §5.4.4 nonconformance: the old `total_approx` count re-applied the request's filter `WHERE` clause, so a filtered page load returned a filtered count, not the whole-table figure the spec requires. The previously-suggested `PRAGMA` page-count estimate and caching are superseded by this decision, not still open. |
+| SQLite   | Always `-1` | SQLite has no `reltuples`-equivalent cardinality catalog, and an exact `COUNT(*)` would scan every table on every `/api/table-counts` call. The protocol's "no estimate" sentinel is the permanent answer. |
 
 ## §5.5 — `common-values`
 
@@ -55,7 +55,7 @@ values for one column; an empty list is a valid answer, not an error.
 |----------|-----------|-------|
 | Postgres | `pg_stats.most_common_vals`/`most_common_freqs` | Pre-computed by ANALYZE; a column with no stats (never analyzed, or all-unique) yields an empty list. Never `SELECT DISTINCT` or any other data query. An inheritance parent reads its `inherited = true` row; see [inheritance parents](#53--54--55--inheritance-parents-postgres). |
 | MySQL    | Always empty `values` | No `pg_stats` analog exists. MySQL 8's `information_schema.column_statistics` histogram needs an explicit `ANALYZE TABLE ... UPDATE HISTOGRAM` to populate, has a structurally different shape (singleton/equi-height buckets, not a flat most-common-values array), and doesn't exist at all on MariaDB or MySQL 5.7. Rather than branch on histogram type/version, `mysql.rs::common_values` deliberately mirrors SQLite's choice: an unconditional empty list, the protocol's own "no statistics available" answer, not a live scan. Table/column names are still validated against the live allow-list first, so an unknown table/column is still rejected. |
-| SQLite   | Always empty `values` | No `pg_stats` analog exists. `sqlite.rs::common_values` used to compute frequencies from a bounded, capped live `GROUP BY ... LIMIT 20` aggregate; that was removed in favor of the protocol's own "no statistics available" answer — SQLite never maintains such statistics, so an unconditional empty list is the deliberate, permanent answer, not a stopgap. Table/column names are still validated against the live allow-list first, so an unknown table/column is still rejected before the (now-skipped) query would have run. The previously-suggested `sqlite_stat1`/`sqlite_stat4` reads and caching are superseded by this decision, not still open. |
+| SQLite   | Always empty `values` | No `pg_stats` analog exists, and SQLite never maintains such statistics, so an empty list is the permanent answer rather than a live scan. Table/column names are still validated against the live allow-list first, so an unknown table/column is still rejected. |
 
 ## §5.4.3 — value serialization (text cast)
 
@@ -266,8 +266,8 @@ omitted (never emitted as `null` or `""`) when the table/column has none.
 
 ## §5.2 — table listing order
 
-Protocol property: tables SHOULD be returned in a stable order (`sort by
-name` in the reference implementation). Every backend sorts by byte order,
+Protocol property: tables SHOULD be returned in a stable order (by
+name). Every backend sorts by byte order,
 so `_conformance_meta` comes first and `order_extra` before `orders`:
 
 | Backend  | Mechanism |
@@ -465,9 +465,13 @@ test.
 Tomcat rejects a request line over 8 KB (`server.max-http-request-header-size`)
 with an HTML 400 before the starter runs, so a `filter` of a few KB decoded can
 fail with no Problem Details body even though §5.4.2 allows up to 8192 decoded
-bytes. The limit belongs to the host's connector, not the starter: a host that
-needs long filters raises it. The demo app sets 64 KB so the Schemathesis run is
-not decided by the random length of a fuzzed URL.
+bytes. URL-encoding can inflate a dense filter up to ~14.6x (measured at the
+frontend's 1024-byte DSL limit). The limit belongs to the host's connector, not
+the starter, so the starter does not change it: a host that needs long filters
+raises it. The demo app (`demo/src/main/resources/application.yml`) and the
+schema-conformance job (`spring-boot-conformance.yml`) set 64 KB, so the
+Schemathesis run is not decided by the random length of a fuzzed URL. The other
+ports' server layers (hyper, `net/http`, llhttp, Werkzeug) allow far more.
 
 ## §2 — malformed multipart `Content-Type` (Spring Boot)
 
@@ -476,6 +480,19 @@ a boundary-less header throws ahead of any controller `@ExceptionHandler` and
 Spring answers 500. `MultipartExceptionResolver` converts it to a 400 Problem
 Details response, only under the mount path and only when no host resolver has
 handled it. The other ports ignore `Content-Type` on these body-less GET routes.
+
+## §5.1 — CSP and the inline script
+
+Each port's choice between the two options in `PORTING.md`, "CSP and inline
+scripts":
+
+| Port | Choice | Notes |
+|------|--------|-------|
+| Rust (axum, actix-web) | Document the requirement | Sets no CSP header and injects no nonce. |
+| Spring Boot | Document the requirement | Sets no CSP header and injects no nonce. A host with a strict CSP extends it for `${ashurbanipal.base-path}`. |
+| Go | Document the requirement | Sets no CSP header and injects no nonce. |
+| Node | Document the requirement | Sets no CSP header and injects no nonce. |
+| Flask | Document the requirement | Sets no CSP header and injects no nonce. |
 
 ## §6 — read-only transactions
 
@@ -500,7 +517,7 @@ a host-pool connection indefinitely.
 | MySQL    | `MAX_EXECUTION_TIME(ms)` optimizer hint on every individual `SELECT` | MySQL's `SET LOCAL` is a documented plain synonym for `SET SESSION`, not transaction-scoped like Postgres's — reusing the Postgres pattern verbatim would leak the timeout onto the pooled connection's next reuse. The hint is self-resetting (applies only to the one statement it's attached to), so unlike SQLite's progress handler it needs no explicit clear-before-pool-return step. Same mechanism in both the Rust (`mysql.rs::timed_select`) and Node (`db/mysql.ts::timedSelect`) implementations — `mysql2` sends the hint text verbatim, same as `sqlx`. |
 | MariaDb  | `SET STATEMENT max_statement_time=N FOR SELECT ...` wrapping every individual `SELECT` (`N` in seconds, not ms) | MariaDB never implemented MySQL's `MAX_EXECUTION_TIME` optimizer-hint syntax at all — an unrecognized `/*+ ... */` comment is silently ignored rather than rejected, so reusing MySQL's hint on MariaDB would fail open (query runs unbounded, no error). `mysql.rs::timed_select` (Rust) and `db/mysql.ts::timedSelect` (Node) both detect which fork they're talking to once per source instance (`SELECT VERSION()` containing `MariaDB`, cached) and branch accordingly. Also self-resetting, no explicit cleanup needed. Verified empirically against both live devcontainer services (`mysql`, `mariadb`) in both implementations' own test suites — the Node port's `test/db/mysql.test.ts` runs the identical slow-recursive-CTE proof against each fork by name, not just one and an assumption of symmetry. |
 | SQLite (Rust) | `sqlite3_progress_handler`, checked every 1000 VM opcodes, explicitly cleared after each query | No `SET LOCAL`/session-timeout equivalent, and no per-statement hint mechanism either; each SQLite connection runs on its own dedicated worker thread, so wrapping the query future in `tokio::time::timeout` would only stop *waiting*, not the blocking call itself. Must be cleared (`set_progress_handler(0, ...)`) before the connection returns to the pool, or a reused connection would inherit an already-elapsed deadline — see `sqlite.rs::bounded`. Not Rust-specific: `implementations/flask-python`'s port confirmed the same C-level hook is exposed by Python's stdlib `sqlite3` too (`Connection.set_progress_handler`), empirically aborting a real slow query rather than just failing to observe one — see `flask-python/ashurbanipal/db/sqlite.py` and its `test_slow_query_is_aborted_by_the_progress_handler_not_left_to_run` test. Worth confirming per-driver rather than assuming a binding lacks it. |
-| SQLite (Go/net-http) | Plain `context.WithTimeout` around every `database/sql` `QueryContext`/`QueryRowContext` call | Genuinely different mechanism from the Rust reference, not just a different binding of the same one — `sqlite3_progress_handler` is an `sqlx`-driver-specific escape hatch the *C* library forced (the Rust async runtime's own cancellation only stops waiting, not the underlying blocking call), not something inherent to every SQLite binding. Empirically verified (not inferred from documentation) against a real on-disk file with a single-connection pool: a slow recursive-CTE query canceled by `ctx` returns in ~1s rather than running to completion, and a query issued immediately afterward on the *same physical connection* completes without delay — proving `modernc.org/sqlite` actually aborts execution on cancellation, not just the caller's wait. See `implementations/go-nethttp/sqlite.go::bounded` and `sqlite_test.go::TestSQLiteSlowQueryIsAbortedNotLeftToRun`. Nothing needs clearing afterward, unlike the Rust mechanism. |
+| SQLite (Go/net-http) | Plain `context.WithTimeout` around every `database/sql` `QueryContext`/`QueryRowContext` call | Genuinely different mechanism from the Rust row, not just a different binding of the same one — `sqlite3_progress_handler` is an `sqlx`-driver-specific escape hatch the *C* library forced (the Rust async runtime's own cancellation only stops waiting, not the underlying blocking call), not something inherent to every SQLite binding. Empirically verified (not inferred from documentation) against a real on-disk file with a single-connection pool: a slow recursive-CTE query canceled by `ctx` returns in ~1s rather than running to completion, and a query issued immediately afterward on the *same physical connection* completes without delay — proving `modernc.org/sqlite` actually aborts execution on cancellation, not just the caller's wait. See `implementations/go-nethttp/sqlite.go::bounded` and `sqlite_test.go::TestSQLiteSlowQueryIsAbortedNotLeftToRun`. Nothing needs clearing afterward, unlike the Rust mechanism. |
 | SQLite (Node/node-express) | `Database.prototype.interrupt()` (`sqlite3_interrupt()`), fired from a JS timer if the query hasn't settled by the deadline | The `sqlite3` npm package (mapbox/node-sqlite3) exposes no progress-handler equivalent, so `db/sqlite.ts::bounded` uses SQLite's coarser `sqlite3_interrupt()` instead, guarded by a `settled` flag cleared as the first synchronous step of the query's own completion so a timer that fires after the query already finished becomes a no-op. Two Node SQLite drivers were rejected after checking empirically (not just from docs): `node:sqlite`'s `DatabaseSync` and `better-sqlite3` both execute fully synchronously with no interrupt hook at all, so a slow query would block the whole process with no cancellation path short of a worker-thread rewrite. **Accepted gap**: calling `interrupt()` on an idle connection was confirmed empirically to poison the *next* query issued on it rather than no-op, so a timer that matures in the exact same event-loop tick as the query's own completion (a race the `settled` guard cannot close, since JS has no atomic check-and-clear across two independently-scheduled callbacks) could spuriously fail an unrelated later query on that connection. This is a narrower, JS-event-loop-specific version of the same "must not leak stale timeout state onto the next query" hazard the Rust progress handler guards against, not a new protocol-property relaxation — the timeout property itself (a genuinely slow query is bounded) still holds, proven by `test/db/sqlite.test.ts`'s live interrupt test. |
 | MySQL/MariaDB (Spring Boot) | Same `timedSelect`-wrapped SQL text as the Rust rows above (`MySqlSource.kt::timedSelect`, identical branch logic) | The JDBC layer needs one extra step the Rust `sqlx` driver doesn't: Connector/J's `PreparedStatement.executeQuery()` rejects any SQL that doesn't *textually* start with a query keyword, and MariaDB's `SET STATEMENT ... FOR SELECT ...` wrapping trips this even though the server would return a result set (`Statement.executeQuery() cannot issue statements that do not produce result sets`, verified empirically). `MySqlSource.kt`'s `query()` helper uses `PreparedStatement.execute()` + `getResultSet()` instead, which has no such restriction. |
 | MySQL/MariaDB fork probe | Client-side: Rust `tokio::time::timeout`, Go the operation's context, Node mysql2's per-query `timeout`, Spring JDBC `setQueryTimeout`; Rust at its 5 s catalog timeout, the others at the configured query timeout | The cached `select version()` decides which of the two rows above applies, so it runs before either syntax is known. **Accepted gap (Flask):** pymysql has no per-query timeout, only the connection-wide `read_timeout` a host passes to `MySqlSource`, so Flask's probe is bounded only when the host sets one. The probe reads no table and runs once per process. |
@@ -518,67 +535,17 @@ failures. The detection per engine:
 | MariaDB  | error 1969 (`ER_STATEMENT_TIMEOUT`) from `max_statement_time` |
 | SQLite   | `SQLITE_INTERRUPT` (code 9) from the progress handler or `interrupt()`, or the context deadline in Go |
 
-## Status note
+## Backends per port
 
-The SQLite adapter (`implementations/rust/core/src/db/sqlite.rs`, gated behind
-the `sqlite` Cargo feature) and the MySQL/MariaDB adapter
-(`implementations/rust/core/src/db/mysql.rs`, gated behind the `mysql` Cargo
-feature) are both off by default and have been reviewed and merged as
-supported backends of the Rust implementation — neither is a separate
-entry in `readme.md`'s implementation table, since each is an alternate
-`DbSource` within `implementations/rust` rather than a distinct
-language/framework port under `PORTING.md`. `MySqlSource` targets one
-`sqlx` driver serving both MySQL and MariaDB (they share a wire protocol)
-but the two forks diverge on the query-timeout mechanism (§6 above); it
-detects which one it's talking to at runtime rather than requiring the
-host to declare it. Both adapters now run through `conformance/runner`:
-each port's `other-backend-conformance` job (MySQL, MariaDB and SQLite,
-via `_conformance-behavior.yml`'s `backend` input) boots a demo against a
-hand-authored dialect seed (`conformance/seed/seed.mysql.sql` /
-`seed.sqlite.sql`, the sqlx-style split — the Postgres seed's generator
-emits Postgres-only SQL) and points the kit at it; the runner learns which
-engine's expectations to hold from the seed's `_conformance_meta.dialect`
-column (`conformance/runner/backend.rs`). A `non-default-backend-tests`
-job runs the feature lint plus the `sqlite`/`mysql` unit and integration
-tests (`mise run rust:backends`) against `mysql:8` + `mariadb:11` service
-containers. The devcontainer still runs permanent `mysql` and `mariadb`
-services for local runs (`MYSQL_TEST_URL` / `MARIADB_TEST_URL`). The rows above
-describe the per-clause decisions each makes to satisfy
-`spec/protocol.md`'s properties without Postgres's catalog/stats
-mechanisms — most notably SQLite's exact-`COUNT(*)`-turned-`-1` and live-
-`GROUP BY`-turned-empty relaxations, and MySQL/MariaDB's `LOWER(...)`-
-wrapped `ILIKE`, always-empty `common_values`, and per-fork timeout
-mechanism — which remain real behavioral differences from the Postgres
-path (see their notes above), not open questions blocking use.
+Every port ships Postgres, MySQL/MariaDB and SQLite sources. Each is an
+alternate `DbSource` within its port, not a separate entry in `readme.md`.
+The host always picks the backend explicitly by building and passing the
+source (Spring: `backend` on a source); no port detects it from a driver or
+the classpath (`PORTING.md`, hardening item 2).
 
-`implementations/node-express` (`src/db/sqlite.ts`, `src/db/mysql.ts`)
-brings the same two backends to the Node port, behind the same
-`DbSource`-equivalent seam (`src/db/types.ts`) rather than Cargo-style
-compile-time feature gating, which TypeScript/npm has no direct analog
-for — see the port's own README for how it keeps backend selection
-explicit (the host constructs and passes the `DbSource` it wants; neither
-backend is re-exported from the package's main barrel, so importing the
-library at all doesn't pull in `sqlite3`/`mysql2`). Every per-clause
-mechanism matches the Rust reference's choice (§5.3–§5.5, §5.7 above)
-except query timeouts, where SQLite's driver difference forced a new
-mechanism — see the split "SQLite (Rust)" / "SQLite (Node/node-express)"
-rows in §6 above. Both new backends are verified against real live
-instances (`MYSQL_TEST_URL`, `MARIADB_TEST_URL`, plus an in-memory SQLite
-db), not just unit-tested against a description of expected behavior.
-
-`implementations/spring-boot-starter`'s `MySqlSource`/`SqliteSource`
-(Kotlin, gated behind the explicit `ashurbanipal.backend=mysql`/`sqlite`
-config property, never classpath/driver detection — see `PORTING.md`'s
-hardening checklist item 2) follow the same per-clause decisions as their
-Rust counterparts, with the two JDBC-specific mechanism notes in the §6
-rows above (the "MySQL/MariaDB (Spring Boot)" and "SQLite (Spring Boot)"
-rows). Also off by default, also not a separate `readme.md` entry (an
-alternate `DbSource` within an already-listed port, not a distinct port),
-also outside `conformance/runner`. `SqliteSourceTest` needs no external
-infrastructure (a temp on-disk file — `sqlite::memory:`-equivalent
-isolation isn't available through plain JDBC `DriverManager` connections
-the way `SqlitePool` gives Rust); `MySqlSourceTest` needs
-`MYSQL_TEST_URL`/`MARIADB_TEST_URL` and, unlike the Rust suite, actively
-runs every test against *both* when both are reachable (the devcontainer
-has permanent `mysql` and `mariadb` services), rather than only one
-variable covering whichever fork happens to be behind it.
+Every port's `other-backend-conformance` job runs `conformance/runner`
+against MySQL, MariaDB and SQLite, using the dialect seeds
+`conformance/seed/seed.mysql.sql` and `seed.sqlite.sql`. The runner reads
+the engine from the seed's `_conformance_meta.dialect` column
+(`conformance/runner/backend.rs`). Rust's `non-default-backend-tests` job
+also runs `mise run rust:backends`.
