@@ -89,7 +89,10 @@ jobs:
     with:
       toolchain: java
       start-command: "cd implementations/spring-boot-starter && ./gradlew :demo:bootRun"
-      start-env: "SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/ashurbanipal SPRING_DATASOURCE_USERNAME=ashurbanipal SPRING_DATASOURCE_PASSWORD=ashurbanipal PORT=4100 ASHURBANIPAL_ENABLED=true"
+      # Schemathesis filter params URL-encode past Tomcat's 8 KiB header
+      # default, which draws Tomcat's own 400 (PORTING.md, "Request-boundary
+      # rejections"); lifted for the fuzzer only.
+      start-env: "SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/ashurbanipal SPRING_DATASOURCE_USERNAME=ashurbanipal SPRING_DATASOURCE_PASSWORD=ashurbanipal PORT=4100 ASHURBANIPAL_ENABLED=true SERVER_MAX_HTTP_REQUEST_HEADER_SIZE=65536"
       health-url: "http://localhost:4100/__ashurbanipal/api/tables"
       conformance-url: "http://localhost:4100/__ashurbanipal"
 
