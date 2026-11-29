@@ -41,7 +41,7 @@ Open <http://localhost:3000/__ashurbanipal>.
 
 ## Turn it on
 
-`enabled` defaults to `false`. For example, read it from an environment variable:
+`enabled` defaults to `false`. To read it from an environment variable:
 
 ```rust
 let config = Config {
@@ -52,7 +52,7 @@ let config = Config {
 
 ## Add auth
 
-Ashurbanipal has no login. Anyone who can reach `/__ashurbanipal` can read every table your app's database user can read. Add your own auth in front of it:
+Ashurbanipal has no login. Anyone who can reach `/__ashurbanipal` can read every table your app's database user can read. Add your own auth in front of the viewer:
 
 ```rust
 use axum::{extract::Request, http::StatusCode, middleware::{self, Next}, response::{IntoResponse, Response}};

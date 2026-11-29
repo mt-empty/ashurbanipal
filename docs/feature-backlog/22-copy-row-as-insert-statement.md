@@ -8,7 +8,7 @@ Read-only — generates text, executes nothing.
 ## 1. The ask
 
 The record / vertical view already has a whole-row-as-JSON copy button
-(`docs/design.md` §3.1). Add a sibling that copies the row as an
+(`frontend/src/features/record-view.ts`). Add a sibling that copies the row as an
 `INSERT` statement, so a dev can lift a fixture row from one environment
 into a migration, a seed file, a test, or another database.
 

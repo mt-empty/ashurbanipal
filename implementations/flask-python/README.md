@@ -36,7 +36,7 @@ Run `flask run` and open <http://localhost:5000/__ashurbanipal>.
 
 ## Turn it on
 
-`enabled` defaults to `False`. For example, read it from an environment variable:
+`enabled` defaults to `False`. To read it from an environment variable:
 
 ```python
 config = Config(enabled=os.environ.get("ASHURBANIPAL_ENABLED") == "true")
@@ -93,12 +93,12 @@ router(
 
 ## Configuration
 
-Pass these to `Config`. `mount` is an argument to `router()`.
+Pass these to `Config`, except `mount`:
 
 | Option | Default | What it does |
 |--------|---------|--------------|
 | `enabled` | `False` | Turns the viewer on. |
-| `mount` | `/__ashurbanipal` | Where the viewer is served. |
+| `mount` | `/__ashurbanipal` | Where the viewer is served. An argument to `router()`. |
 | `limits.default_page_size` | `50` | Rows per page when the request doesn't say. |
 | `limits.max_page_size` | `100` | The most rows a page can have. |
 | `limits.query_timeout_secs` | `5` | How long one query may run, in seconds. |
@@ -113,7 +113,9 @@ config = Config(
     enabled=True,
     allowed_hosts=["localhost"],
     instance=Instance(name="orders", label="dev"),
-    siblings=[Sibling(name="billing", base_url="https://billing.dev.example.com", health_path="/health", label="dev")],
+    siblings=[
+        Sibling(name="billing", base_url="https://billing.dev.example.com", health_path="/health", label="dev")
+    ],
 )
 
 app.register_blueprint(router(config, sources, mount="/__ashurbanipal"))

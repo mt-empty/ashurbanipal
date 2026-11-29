@@ -466,9 +466,8 @@ Tomcat rejects a request line over 8 KB (`server.max-http-request-header-size`)
 with an HTML 400 before the starter runs, so a `filter` of a few KB decoded can
 fail with no Problem Details body even though §5.4.2 allows up to 8192 decoded
 bytes. URL-encoding can inflate a dense filter up to ~14.6x (measured at the
-frontend's 1024-byte DSL limit). The limit belongs to the host's connector, not
-the starter, so the starter does not change it: a host that needs long filters
-raises it. The demo app (`demo/src/main/resources/application.yml`) and the
+frontend's 1024-byte DSL limit). The starter leaves the limit alone; a host that
+needs long filters raises it. The demo app (`demo/src/main/resources/application.yml`) and the
 schema-conformance job (`spring-boot-conformance.yml`) set 64 KB, so the
 Schemathesis run is not decided by the random length of a fuzzed URL. The other
 ports' server layers (hyper, `net/http`, llhttp, Werkzeug) allow far more.
@@ -483,16 +482,9 @@ handled it. The other ports ignore `Content-Type` on these body-less GET routes.
 
 ## §5.1 — CSP and the inline script
 
-Each port's choice between the two options in `PORTING.md`, "CSP and inline
-scripts":
-
-| Port | Choice | Notes |
-|------|--------|-------|
-| Rust (axum, actix-web) | Document the requirement | Sets no CSP header and injects no nonce. |
-| Spring Boot | Document the requirement | Sets no CSP header and injects no nonce. A host with a strict CSP extends it for `${ashurbanipal.base-path}`. |
-| Go | Document the requirement | Sets no CSP header and injects no nonce. |
-| Node | Document the requirement | Sets no CSP header and injects no nonce. |
-| Flask | Document the requirement | Sets no CSP header and injects no nonce. |
+Every port takes the "document the requirement" option in `PORTING.md`, "CSP
+and inline scripts": it sets no CSP header and injects no nonce. A host with a
+strict CSP extends it for the mount path.
 
 ## §6 — read-only transactions
 

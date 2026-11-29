@@ -2,7 +2,7 @@
 
 A read-only database browser for your Spring Boot app. Part of [Ashurbanipal](https://github.com/mt-empty/ashurbanipal).
 
-Requires Java 21+ and Spring Boot 4 with Spring MVC.
+Requires Java 21+ and Spring Boot 4.
 
 ## Install
 
@@ -37,7 +37,7 @@ Start your app and open `http://localhost:8080/__ashurbanipal`. The default back
 
 ## Turn it on
 
-`enabled` defaults to `false`. For example, read it from an environment variable:
+`enabled` defaults to `false`. To read it from an environment variable:
 
 ```yaml
 ashurbanipal:
@@ -46,11 +46,14 @@ ashurbanipal:
 
 ## Add auth
 
-Ashurbanipal has no login. Anyone who can reach `/__ashurbanipal` can read every table your app's database user can read. Add your own auth in front of it. With Spring Security:
+Ashurbanipal has no login. Anyone who can reach `/__ashurbanipal` can read every table your app's database user can read. Add your own auth in front of the viewer. With Spring Security:
 
 ```kotlin
+@Value("\${ashurbanipal.base-path:/__ashurbanipal}")
+lateinit var basePath: String
+
 http.authorizeHttpRequests {
-    it.requestMatchers("/__ashurbanipal/**").hasRole("ADMIN")
+    it.requestMatchers("$basePath/**").hasRole("ADMIN")
 }
 ```
 
@@ -90,13 +93,13 @@ Set these under `ashurbanipal:`:
 |--------|---------|--------------|
 | `enabled` | `false` | Turns the viewer on. |
 | `base-path` | `/__ashurbanipal` | Where the viewer is served. |
-| `sources` | one Postgres source | Databases to browse. Each has a `name`, a `backend` (`postgres`, `mysql` or `sqlite`) and an optional `data-source-bean`. |
 | `limits.default-page-size` | `50` | Rows per page when the request doesn't say. |
 | `limits.max-page-size` | `100` | The most rows a page can have. |
 | `limits.query-timeout-secs` | `5` | How long one query may run, in seconds. |
 | `allowed-hosts` | empty (no check) | Host names the viewer answers to, as `name` or `name:port`. Other hosts get a 404. |
 | `instance` | none | This service's `name` and `label`. |
 | `siblings` | none | Other services to show. Each has `name`, `base-url`, `health-path` and an optional `label`. |
+| `sources` | one Postgres source | Databases to browse. Each has a `name`, a `backend` (`postgres`, `mysql` or `sqlite`) and an optional `data-source-bean`. |
 
 ```yaml
 ashurbanipal:

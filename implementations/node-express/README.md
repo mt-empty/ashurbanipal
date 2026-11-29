@@ -32,7 +32,7 @@ Open <http://localhost:3000/__ashurbanipal>.
 
 ## Turn it on
 
-`enabled` defaults to `false`. For example, read it from an environment variable:
+`enabled` defaults to `false`. To read it from an environment variable:
 
 ```ts
 createRouter({ enabled: process.env.ASHURBANIPAL_ENABLED === "true" }, sources);
@@ -43,7 +43,10 @@ createRouter({ enabled: process.env.ASHURBANIPAL_ENABLED === "true" }, sources);
 Ashurbanipal has no login. Anyone who can reach `/__ashurbanipal` can read every table your app's database user can read. Add your own auth on the viewer's path, before the viewer:
 
 ```ts
-app.use("/__ashurbanipal", (req, res, next) => {
+const basePath = "/__ashurbanipal";
+const viewer = createRouter({ enabled: true, basePath }, sources);
+
+app.use(basePath, (req, res, next) => {
   if (!isAdmin(req)) return res.status(401).end();
   next();
 });
@@ -91,7 +94,7 @@ Pass these to `createRouter`:
 | `limits.defaultPageSize` | `50` | Rows per page when the request doesn't say. |
 | `limits.maxPageSize` | `100` | The most rows a page can have. |
 | `limits.queryTimeoutSecs` | `5` | How long one query may run, in seconds. |
-| `allowedHosts` | empty (no check) | Host names the viewer answers to, as `name` or `name:port`. Other hosts get a 404. |
+| `allowedHosts` | empty (no check) | Host names the viewer answers to, as `name` or `name:port`. Requests for other hosts skip the viewer. |
 | `instance` | none | This service's `name` and `label`. |
 | `siblings` | none | Other services to show. Each has `name`, `baseUrl`, `healthPath` and an optional `label`. |
 

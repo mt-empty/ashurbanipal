@@ -12,8 +12,8 @@ that:
 1. Serves the canonical `frontend/dbviewer.html` artifact, vendored (see
    below), unmodified. Sending it gzip-compressed (`spec/protocol.md`
    §5.1) is not a modification.
-2. Implements the ten API routes + the HTML route exactly as
-   `spec/protocol.md` and `spec/openapi.yaml` specify them.
+2. Implements every route exactly as `spec/protocol.md` and
+   `spec/openapi.yaml` specify them.
 3. Passes both conformance layers (behavior + shape) in its own CI.
 
 No implementation — the Rust one included — is structurally privileged;
@@ -114,7 +114,7 @@ by reusing the frontend and fixtures above:
    item 2, and needs its own port-level test — the conformance kit can't
    observe it; see "How to run conformance" below).
 2. **The HTML route** (§5.1) serving the vendored frontend, and **the
-   ten API routes** (§5.2–§5.11), with response shapes exactly as
+   API routes** (§5.2 onward), with response shapes exactly as
    `spec/openapi.yaml` declares.
 3. **Catalog queries** — table/column introspection, PK/FK metadata with
    composite FKs omitted (§5.4.1), `current_schema()` scoping throughout,
@@ -184,8 +184,8 @@ by reusing the frontend and fixtures above:
 ## Conformance is two layers, both required
 
 Every port, Rust included, runs two checks in its own CI against
-`spec/openapi.yaml` and `spec/protocol.md`. `docs/design.md` §4.2 has why
-both are needed.
+`spec/openapi.yaml` and `spec/protocol.md`. They are layers 2 and 3 in
+`docs/design.md` §4.2, which has why both are needed.
 
 1. **Behavior conformance** — the golden-fixture runner in
    `conformance/runner`, pointed at the port via `ASHURBANIPAL_CONFORMANCE_URL`.
@@ -298,11 +298,9 @@ handling mirrors CSP:
 1. **Do not reach below the framework's request-dispatch layer** to
    re-wrap these responses.
 2. **Where a server default rejects input the protocol considers valid,
-   document it here** as a known per-port deviation, with the host-side
-   setting that lifts it.
-
-Known deviations are recorded in `docs/adapter-decisions.md`; Spring's
-Tomcat request-line limit is under §5.4.2, request size limits.
+   record it in `docs/adapter-decisions.md`** as a known per-port
+   deviation, with the host-side setting that lifts it. Spring's Tomcat
+   request-line limit is under §5.4.2, request size limits.
 
 ## Listing bar
 
@@ -337,8 +335,7 @@ following are true — green CI is necessary, not sufficient:
   generated) from drifting silently: CI enforces it via the fixture
   round-trip test and the coverage-matrix check
   (`conformance/runner/COVERAGE.md`).
-- **Protocol versioning.** `spec/protocol.md` §7 owns the policy. A
-  version bump gets a migration note in `spec/CHANGELOG.md`.
+- **Protocol versioning.** `spec/protocol.md` §7 owns the policy.
 - **Second framework, same language.** A port that adds a second web
   framework first splits into a framework-agnostic core package plus one
   thin adapter package per framework, as Rust's `core/` + `axum/` +
@@ -435,6 +432,11 @@ Item 8 was added on 2026-11-25 and checked in every port that day
 (Claude, AI-assisted): each port's own test fails with its read-only
 setting removed.
 
+These rows are AI-assisted, not a substitute for the human sign-off item
+5 itself calls for — a named human reviewer should still read and run
+each port's kill-switch test before treating any port as listed under
+the bar above.
+
 Kill-switch tests (item 5):
 
 | Port | Test |
@@ -444,8 +446,3 @@ Kill-switch tests (item 5):
 | Go | `killswitch_test.go` |
 | Node | `test/killswitch.test.ts` |
 | Flask | `tests/test_killswitch.py` |
-
-These rows are AI-assisted, not a substitute for the human sign-off item
-5 itself calls for — a named human reviewer should still read and run
-each port's kill-switch test before treating any port as listed under
-the bar above.

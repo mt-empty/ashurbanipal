@@ -9,8 +9,7 @@ one works.
 `spec/protocol.md` §5.4.1 leaves composite FKs out of `key`/`references`, so
 the frontend reads them from the table's structure (§5.10) into
 `TableMeta.compositeFkOf` (`frontend/src/features/table-meta.ts`).
-`docs/design.md` §3 ("Foreign-key navigation") describes the shipped
-behaviour. Three gaps remain.
+Clicking a composite-FK cell already filters on every column pair. Three gaps remain.
 
 ## 1. Join builder suggestion
 

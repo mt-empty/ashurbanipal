@@ -41,7 +41,7 @@ Open <http://localhost:3000/__ashurbanipal>.
 
 ## Turn it on
 
-`enabled` defaults to `false`. For example, read it from an environment variable:
+`enabled` defaults to `false`. To read it from an environment variable:
 
 ```rust
 let config = Config {

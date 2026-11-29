@@ -47,8 +47,6 @@ design.
 
 ## 3. Architecture
 
-Two components:
-
 ### 3.1 Frontend — `dbviewer.html`
 
 - One static HTML file with its markup, CSS and JS, generated from
@@ -79,10 +77,9 @@ Two components:
 - Click-to-filter replaces the current filter. Composing is an open
   question (`docs/feature-backlog/01-click-to-filter-compose-vs-replace.md`).
 - Foreign-key navigation is two single-table queries, never a join (§2).
-- Common values are fetched per column on demand, because they are only
-  needed when a column's menu opens. They are not offered on a column that
-  is unique on its own. In a join they describe the source table, not the
-  join's rows.
+- Common values are not offered on a column that is unique on its own
+  (§4.1 has why they are fetched on demand). In a join they describe the
+  source table, not the join's rows.
 - Filter suggestions come from a lenient tokenizer that looks only at the
   text before the caret (`lib/filter-tokens.ts`); `parseFilterDsl` alone
   decides what is accepted. Lists open with no row highlighted, so Enter
@@ -97,19 +94,14 @@ Two components:
   text field's horizontal scroll.
 - Hidden columns are scoped per table within its source and schema, so
   hiding a column never hides a same-named column on another table.
-- UI state:
-  - View state lives in one `localStorage` key and is mirrored into the
-    URL, so the address bar is always a shareable link. URL params win on
-    load, so a shared link shows the sender's view.
-  - Only table and column names are stored, never row data. The applied
-    filter goes in the URL but never in `localStorage`, so returning to a
-    table never silently reapplies an old filter.
+- UI state (what may persist and where: `ui-guidelines.md` R6):
+  - View state is mirrored into the URL, so the address bar is always a
+    shareable link. URL params win on load, so a shared link shows the
+    sender's view.
   - `localStorage` rather than a cookie, because the server never needs it
     and so gains no parsing surface.
   - `localStorage` is per-origin, so two services on one origin would share
     state. Accepted.
-  - Stale or malformed state falls back to the default view and never
-    wedges the UI (`ui-guidelines.md` R11, R14).
 
 The rules a change must not break are in `ui-guidelines.md` and
 `frontend-style-guide.md`.
@@ -312,10 +304,8 @@ controlled entirely by:
 2. **Network perimeter** — the host services are only reachable from inside
    the company VPN. There is no additional bearer token, session, or login
    inside Ashurbanipal.
-3. **Host allow-list** — the optional `allowed_hosts`. A browser inside the
-   VPN can be steered by an outside page through DNS rebinding, and the
-   perimeter does not stop that; checking `Host` does (`spec/protocol.md`
-   §3.1).
+3. **Host allow-list** — the optional `allowed_hosts`, for what the
+   perimeter does not stop (`spec/protocol.md` §3.1).
 
 This is a deliberate v1 choice, not an oversight: it trades defense-in-depth
 for zero setup cost. If that tradeoff changes (e.g. VPN perimeter loosens,
@@ -340,11 +330,7 @@ behind the sibling settings:
 
 ## 8. Safety properties
 
-- Read-only: `SELECT` only. On Postgres and MySQL/MariaDB each query also
-  runs in a read-only transaction, so the database refuses a write that
-  slips past the code.
-- SQL-injection safe: table and column names validated against the live
-  catalog, filter operators allow-listed, all values parameterized.
+- Read-only and SQL-injection safe (`spec/protocol.md` §6).
 - Embedded: runs inside the host process, no sidecar, no separate
   container, no separate credentials.
 - Single artifact: the frontend ships inside the package; nothing to deploy

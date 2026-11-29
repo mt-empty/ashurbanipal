@@ -49,11 +49,9 @@ func main() {
 
 Open <http://localhost:3000/__ashurbanipal>.
 
-`Paths` returns the viewer's own paths. Register the viewer on those.
-
 ## Turn it on
 
-`Enabled` defaults to `false`. For example, read it from an environment variable:
+`Enabled` defaults to `false`. To read it from an environment variable:
 
 ```go
 cfg := ashurbanipal.Config{Enabled: os.Getenv("ASHURBANIPAL_ENABLED") == "true"}
@@ -61,7 +59,7 @@ cfg := ashurbanipal.Config{Enabled: os.Getenv("ASHURBANIPAL_ENABLED") == "true"}
 
 ## Add auth
 
-Ashurbanipal has no login. Anyone who can reach `/__ashurbanipal` can read every table your app's database user can read. Add your own auth in front of it:
+Ashurbanipal has no login. Anyone who can reach `/__ashurbanipal` can read every table your app's database user can read. Add your own auth in front of the viewer:
 
 ```go
 func requireAdmin(next http.Handler) http.Handler {
