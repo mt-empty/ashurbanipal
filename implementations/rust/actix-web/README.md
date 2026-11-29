@@ -84,7 +84,7 @@ let pool = sqlx::SqlitePool::connect("sqlite://app.db").await?;
 let state = app_state(config, vec![("primary".to_string(), SqliteSource::new(pool))]);
 ```
 
-Column comments and common-value stats are empty on MySQL and SQLite.
+Column comments are empty on SQLite, and common-value stats are empty on MySQL and SQLite.
 
 ## More than one database
 

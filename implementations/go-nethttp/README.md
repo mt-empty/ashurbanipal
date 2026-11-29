@@ -88,7 +88,7 @@ These backends are behind build tags, so a Postgres-only app doesn't compile the
 go build -tags sqlite ./...   # or -tags mysql, or -tags sqlite,mysql
 ```
 
-SQLite uses the pure-Go `modernc.org/sqlite` driver:
+We recommend the pure-Go `modernc.org/sqlite` driver, because the query timeout relies on it stopping a query when its context is cancelled:
 
 ```go
 import _ "modernc.org/sqlite" // registers the "sqlite" driver
