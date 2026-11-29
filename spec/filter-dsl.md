@@ -4,22 +4,11 @@ Status: normative, for the **frontend's** parser
 Scope: this document specs the grammar the frontend parser
 (`frontend/src/lib/filter-dsl.ts`, bundled into `dbviewer.html`) must
 satisfy when converting the `#filter` box's text into the JSON filter AST
-(`spec/protocol.md` §5.4.2). Parsing is client-side only: no backend —
-reference or port — parses DSL text; the backend contract is the AST, and
-everything a server must do with it (column allow-listing, operator
-mapping, value binding, limits) lives in `spec/protocol.md`.
-History: the grammar was originally implemented server-side (in the Rust
-crate's `filter.rs`) against this same document and its test table; the
-parsing obligation moved to the frontend when the wire format became the
-AST.
-
-Prior art considered: RSQL/FIQL (the established REST filter syntax) and the
-`postgrest-parser` crate. Neither is used directly — the existing Rust RSQL
-crate is undocumented, and `postgrest-parser` is a weeks-old 0.x — but the
-shape below deliberately stays close to RSQL's `field op value` conjunction
-style so nothing here is novel. The parser is hand-written (a dozen operators, no
-nesting; small enough that owning the security-critical path outweighs a
-dependency).
+(`spec/protocol.md` §5.4.2). Parsing is client-side only: no backend
+parses DSL text; the backend contract is the AST, and everything a server
+must do with it (column allow-listing, operator mapping, value binding,
+limits) lives in `spec/protocol.md`. `docs/design.md` §4.1 has why the
+grammar looks the way it does.
 
 ## 1. Shape
 

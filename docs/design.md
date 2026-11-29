@@ -169,6 +169,10 @@ binding.
   filter working across uuid, JSON, enums and the rest; MySQL/MariaDB
   `utf8mb4` text columns are the exception and compare bare, so their
   collation decides case. There is no nesting.
+  The grammar stays close to RSQL's `field op value` shape, so nothing in
+  it is novel. RSQL/FIQL crates and `postgrest-parser` were considered and
+  not used: the parser is small (a dozen operators, no nesting), and owning
+  the security-critical path outweighs a dependency.
 - **Siblings are checked on request.** `/siblings` health-checks the other
   instances in parallel when it is called, with no background polling or
   server-side cache (§9 has when to revisit). The frontend polls it only
