@@ -62,7 +62,12 @@ listOf("compileClasspath", "runtimeClasspath", "testCompileClasspath", "testRunt
 }
 
 dependencies {
-    buildPlatform(platform("org.springframework.boot:spring-boot-dependencies:${springBootOverride ?: "4.1.2"}"))
+    // The default stays a literal so Dependabot can update it.
+    if (springBootOverride == null) {
+        buildPlatform(platform("org.springframework.boot:spring-boot-dependencies:4.1.2"))
+    } else {
+        buildPlatform(platform("org.springframework.boot:spring-boot-dependencies:$springBootOverride"))
+    }
     // The Kotlin Gradle plugin's build-time BouncyCastle (never shipped) resolves a
     // version affected by GHSA-9pwp-9qqc-pr26; the four bc* artifacts must stay aligned.
     constraints {
