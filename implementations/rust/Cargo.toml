@@ -3,9 +3,11 @@ resolver = "2"
 members = ["axum", "core", "actix-web"]
 
 [workspace.dependencies]
+# One rustls provider only: with `ring` here as well as reqwest's `aws-lc-rs`,
+# a host's `rustls::ClientConfig::builder()` panics.
 sqlx = { version = "0.9", default-features = false, features = [
     "runtime-tokio",
-    "tls-rustls-ring-webpki",
+    "tls-rustls-aws-lc-rs",
     "uuid",
     "chrono",
     "json",

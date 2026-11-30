@@ -7,6 +7,15 @@ description = "cargo build"
 run = "cargo build"
 dir = "implementations/rust"
 
+["rust:tls-check"]
+description = "fail if the published crates enable rustls's `ring` provider next to `aws-lc-rs`"
+run = """
+tree=$(cargo tree --workspace --all-features --target all -e normal,features -i rustls)
+! grep -q 'rustls feature "ring"' <<<"$tree"
+"""
+shell = "bash -euo pipefail -c"
+dir = "implementations/rust"
+
 ["rust:test"]
 description = "cargo test --lib: the crate's own inline unit tests (pass a path to run one test, e.g. `mise run rust:test config::tests::name`)"
 # --lib excludes the `[[test]] name = "conformance"` integration target

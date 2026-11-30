@@ -16,6 +16,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = { version = "1", default-features = false, features = ["std", "serde", "parse"] }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+# `rustls` selects `aws-lc-rs`; `sqlx`'s TLS feature in the workspace manifest must match.
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 flate2 = "1"
 # `log`: with no tracing subscriber installed, warnings still reach a host's

@@ -560,6 +560,16 @@ failures. The detection per engine:
 | MariaDB  | error 1969 (`ER_STATEMENT_TIMEOUT`) from `max_statement_time` |
 | SQLite   | `SQLITE_INTERRUPT` (code 9) from the progress handler or `interrupt()`, or the context deadline in Go |
 
+## Rust — `rustls` provider
+
+`sqlx` and `reqwest` both enable `aws-lc-rs`, so a host can call
+`rustls::ClientConfig::builder()` without installing a provider
+(`mise run rust:tls-check`).
+
+**Accepted gap:** a host that enables `ring` itself, for example through
+`sqlx`'s `tls-rustls` feature, has two providers and must call
+`CryptoProvider::install_default()`.
+
 ## Backends per port
 
 Every port ships Postgres, MySQL/MariaDB and SQLite sources. Each is an
