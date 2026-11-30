@@ -30,6 +30,10 @@ run = "uv run pytest -q"
 dir = "implementations/flask-python"
 depends = ["flask:install"]
 
+["flask:min-check"]
+description = "pytest with each runtime dependency at its declared minimum"
+run = "tools/check-flask-minimums.sh"
+
 ["flask:dist-check"]
 description = "uv build (wheel from sdist, as the publish job does), then import the wheel in a clean venv"
 run = "sh tools/check-flask-dist.sh"

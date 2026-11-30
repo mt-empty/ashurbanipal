@@ -2,7 +2,7 @@
 
 A read-only database browser you mount inside your [Flask](https://flask.palletsprojects.com) app. Part of [Ashurbanipal](https://github.com/mt-empty/ashurbanipal).
 
-Requires Python 3.12+ and Flask 3.
+Requires Python 3.12+ and Flask 3.1.3+.
 
 ## Install
 
