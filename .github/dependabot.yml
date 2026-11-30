@@ -2,6 +2,8 @@ version: 2
 updates:
   - package-ecosystem: cargo
     directory: "/implementations/rust"
+    # Keeps the minimums hosts must meet (PORTING.md, "Host dependencies").
+    versioning-strategy: increase-if-necessary
     schedule:
       interval: weekly
     cooldown:
@@ -47,6 +49,8 @@ updates:
 
   - package-ecosystem: npm
     directory: "/implementations/node-express"
+    # Keeps the minimums hosts must meet (PORTING.md, "Host dependencies").
+    versioning-strategy: increase-if-necessary
     schedule:
       interval: weekly
     cooldown:
@@ -62,6 +66,8 @@ updates:
 
   - package-ecosystem: uv
     directory: "/implementations/flask-python"
+    # Keeps the minimums hosts must meet (PORTING.md, "Host dependencies").
+    versioning-strategy: increase-if-necessary
     schedule:
       interval: weekly
     cooldown:
@@ -92,6 +98,17 @@ updates:
 
   - package-ecosystem: gradle
     directory: "/implementations/spring-boot-starter"
+    # Published minimums (PORTING.md, "Host dependencies"). Ignore also stops
+    # security updates to these, so raise them by hand.
+    ignore:
+      - dependency-name: "org.springframework.boot:spring-boot-autoconfigure"
+        update-types: ["version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "org.springframework:spring-jdbc"
+        update-types: ["version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "tools.jackson.module:jackson-module-kotlin"
+        update-types: ["version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: "org.jetbrains.kotlin:kotlin-reflect"
+        update-types: ["version-update:semver-minor", "version-update:semver-patch"]
     schedule:
       interval: weekly
     cooldown:
@@ -107,6 +124,9 @@ updates:
 
   - package-ecosystem: gomod
     directory: "/implementations/go-nethttp"
+    # Every go.mod requirement is a minimum for hosts, so only security updates
+    # run (PORTING.md, "Host dependencies").
+    open-pull-requests-limit: 0
     schedule:
       interval: weekly
     cooldown:

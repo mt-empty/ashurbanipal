@@ -1,8 +1,8 @@
 # Porting Ashurbanipal
 
 The checklist every port clears: what a port is, what it reuses, what it
-implements, what it must not do, how to run conformance, the listing bar,
-and governance.
+implements, what it must not do, what it may require of a host, how to run
+conformance, the listing bar, and governance.
 
 ## What a port is
 
@@ -181,6 +181,28 @@ by reusing the frontend and fixtures above:
   answered by that server's default error, carrying none of the port's
   handling; see "Request-boundary rejections" below.
 
+## Host dependencies
+
+A port's published requirements are minimums every host must meet.
+
+- Raise one only for a feature the port needs or a security fix. Lockfiles
+  update freely.
+- A declared library minimum allows no version with a known advisory, even
+  where that drops older hosts. For Rust, check RustSec as well as GitHub.
+- Publish no BOM, platform or other constraint on a library the port doesn't
+  use.
+- Test a changed minimum at the version declared.
+- `.github/dependabot.yml` leaves minimums alone:
+  - Cargo, npm and uv use `increase-if-necessary`. A security update whose fix
+    the declared range already allows changes only the lockfile. Raise the
+    minimum by hand if hosts need the fix.
+  - Go has no lockfile, so every `go.mod` line is a minimum.
+    `open-pull-requests-limit: 0` turns off version updates. Security updates
+    still run and raise the minimum.
+  - Gradle ignores minor and patch updates to published dependencies. Ignore
+    also blocks security updates, so raise these by hand. Add each new
+    published Gradle dependency to the `ignore` list.
+
 ## Conformance is two layers, both required
 
 Every port, Rust included, runs two checks in its own CI against
@@ -321,7 +343,8 @@ following are true — green CI is necessary, not sufficient:
 5. The port's package ecosystem has a dependency-update automation entry
    (`.github/dependabot.yml`, one `package-ecosystem` block pointed at the
    port's directory) so its dependencies don't silently go stale relative
-   to the other ports.
+   to the other ports, leaving published minimums alone ("Host
+   dependencies").
 6. A named reviewer has signed off against every item in the Governance
    checklist below, for properties none of the automated layers can
    prove (injection absence, fail-closed defaults, vendoring integrity).

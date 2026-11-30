@@ -69,6 +69,9 @@ publish fails before the registry step, fix it on `main`, delete the remote tag
 (`git push origin :refs/tags/<tag>`), and tag the fix commit. Re-running the
 failed job does not help, because it uses the workflow from the tagged commit.
 
+Dependabot is configured to leave published minimums alone (`PORTING.md`,
+"Host dependencies"). Before a release, check open advisories against them.
+
 Per port, given the target version:
 
 1. Bump `version` in the port's manifest, on `main`:
