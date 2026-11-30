@@ -108,3 +108,6 @@ jobs:
       - name: Test
         working-directory: implementations/node-express
         run: pnpm test
+
+      - name: Test on the declared minimum dependencies
+        run: tools/check-node-minimums.sh

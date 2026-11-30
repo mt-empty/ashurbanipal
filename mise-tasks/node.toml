@@ -30,6 +30,10 @@ run = "pnpm test"
 dir = "implementations/node-express"
 depends = ["node:install"]
 
+["node:min-check"]
+description = "typecheck, build and test with each runtime and peer dependency at its declared minimum"
+run = "tools/check-node-minimums.sh"
+
 ["node:test-props-deep"]
 description = "fast-check properties in test/ at 20000 runs each (FC_RUNS overrides); on demand, not in check or CI"
 run = "FC_RUNS=${FC_RUNS:-20000} pnpm exec vitest run --testTimeout=0 property"
