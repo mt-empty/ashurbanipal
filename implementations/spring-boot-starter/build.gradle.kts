@@ -39,7 +39,7 @@ dependencyLocking {
 }
 
 dependencies {
-    val springBootBom = platform("org.springframework.boot:spring-boot-dependencies:4.1.2")
+    val springBootBom = platform("org.springframework.boot:spring-boot-dependencies:4.2.0")
     implementation(springBootBom)
     compileOnly(springBootBom)
     // Newer than Spring Boot 4.1.2's managed Jackson; the higher platform wins.
