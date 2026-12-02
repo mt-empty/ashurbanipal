@@ -189,6 +189,9 @@ A port's published requirements are minimums every host must meet.
   update freely.
 - A declared library minimum allows no version with a known advisory, even
   where that drops older hosts. For Rust, check RustSec as well as GitHub.
+  Check what each direct dependency's own minimums allow, too. Where every
+  release of it still allows a vulnerable library, declare that library at
+  its fixed version.
 - Publish no BOM, platform or other constraint on a library the port doesn't
   use.
 - Test a changed minimum at the version declared.
