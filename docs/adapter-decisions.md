@@ -577,6 +577,12 @@ sign-in without TLS needs the `cryptography` package, which the `mysql` extra
 doesn't install. A host there adds it (`pymysql[rsa]`) or connects over TLS.
 `mise run flask:min-check` installs it.
 
+## Node — `tar` through `sqlite3`
+
+**Accepted gap:** `sqlite3` 6.0.1 requires `tar` 7, and advisories published
+in December 2026 are fixed only in `tar` 8. Raise the `sqlite3` minimum once
+a release allows `tar` 8.
+
 ## Backends per port
 
 Every port ships Postgres, MySQL/MariaDB and SQLite sources. Each is an
