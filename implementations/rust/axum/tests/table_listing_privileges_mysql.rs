@@ -163,6 +163,14 @@ async fn run(admin_url: &str) {
             "{table} no longer resolves, which must be not_readable, not a 500"
         );
     }
+    // stale_view has no catalog columns, so common-values can't blame one.
+    assert!(
+        matches!(
+            source.common_values(Some(SCHEMA), "stale_view", "id").await,
+            Err(DbError::NotAllowed(d)) if d.kind == NotAllowedKind::NotReadable
+        ),
+        "common-values on a view with no columns must be not_readable"
+    );
 }
 
 #[tokio::test]

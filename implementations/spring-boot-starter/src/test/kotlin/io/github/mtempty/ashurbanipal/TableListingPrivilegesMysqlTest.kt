@@ -115,6 +115,13 @@ class TableListingPrivilegesMysqlTest {
                         }.kind,
                     )
                 }
+                // stale_view has no catalog columns, so common-values can't blame one.
+                assertEquals(
+                    NotAllowedKind.NOT_READABLE,
+                    assertThrows<NotAllowedException>("[$envVar] common values on stale_view") {
+                        source.commonValues(MYSQL_PRIV_SCHEMA, "stale_view", "id")
+                    }.kind,
+                )
             }
         } finally {
             DriverManager.getConnection(adminUrl, adminUser, adminPassword).use { conn ->

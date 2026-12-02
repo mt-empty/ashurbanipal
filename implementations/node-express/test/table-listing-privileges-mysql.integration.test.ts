@@ -109,6 +109,10 @@ function runSuiteFor(label: string, envVar: "MYSQL_TEST_URL" | "MARIADB_TEST_URL
           kind: "not_readable",
         });
       }
+      // stale_view has no catalog columns, so common-values can't blame one.
+      await expect(source.commonValues(SCHEMA, "stale_view", "id", TIMEOUT_MS)).rejects.toMatchObject({
+        kind: "not_readable",
+      });
     });
 
     it("a table absent from the allow-list is rejected as NotAllowed", async () => {

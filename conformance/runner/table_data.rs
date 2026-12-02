@@ -732,11 +732,27 @@ async fn a_materialized_view_is_browsable() {
         return;
     };
     let body = view_page(&srv, name, &[("sort", "status")]).await;
-    assert!(
-        !body["rows"].as_array().unwrap().is_empty(),
-        "{name} has rows"
+    let columns: Vec<&str> = body["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_exact(
+        columns,
+        vec!["status", "order_count", "total_cents"],
+        &format!("{name} columns"),
     );
     assert_row_estimate(&body["total_approx"], &format!("{name} total_approx"));
+
+    // `status` is unique here (one row per status), so descending is
+    // ascending reversed whatever its type orders by.
+    let asc = texts(body["rows"].as_array().unwrap(), "status");
+    assert!(!asc.is_empty(), "{name} has rows");
+    let desc_body = view_page(&srv, name, &[("sort", "status"), ("order", "desc")]).await;
+    let mut desc = texts(desc_body["rows"].as_array().unwrap(), "status");
+    desc.reverse();
+    assert_exact(asc, desc, &format!("{name} sorted by status, asc vs desc"));
 }
 
 /// The crux of this suite: no unvalidated identifier ever reaches SQL.

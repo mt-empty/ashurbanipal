@@ -114,3 +114,9 @@ def test_view_that_no_longer_resolves_is_not_readable(limited_source, table: str
     with pytest.raises(NotAllowed) as exc:
         limited_source.query_table(SCHEMA, table, _opts())
     assert exc.value.kind == NotAllowedKind.NOT_READABLE
+
+
+def test_common_values_on_a_view_with_no_columns_is_not_readable(limited_source) -> None:
+    with pytest.raises(NotAllowed) as exc:
+        limited_source.common_values(SCHEMA, "stale_view", "id")
+    assert exc.value.kind == NotAllowedKind.NOT_READABLE

@@ -132,6 +132,11 @@ func runMySQLPrivilegeTest(t *testing.T, baseURL string) {
 			t.Fatalf("QueryTable(%s) = %v, want not_readable", table, err)
 		}
 	}
+	// stale_view has no catalog columns, so common-values can't blame one.
+	var notAllowed *NotAllowedError
+	if _, err := source.CommonValues(ctx, &dbName, "stale_view", "id"); !errors.As(err, &notAllowed) || notAllowed.Kind != NotAllowedNotReadable {
+		t.Fatalf("CommonValues(stale_view) = %v, want not_readable", err)
+	}
 }
 
 func TestMySQLSelectDeniedMapsToNotAllowed(t *testing.T) {

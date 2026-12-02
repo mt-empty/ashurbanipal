@@ -283,6 +283,13 @@ impl MySqlSource {
         .bind(table)
         .fetch_all(&mut **tx)
         .await?;
+        // Every table has a column; see `table_meta_in_tx`.
+        if rows.is_empty() {
+            return Err(DbError::not_allowed(
+                NotAllowedKind::NotReadable,
+                format!("table {table:?}"),
+            ));
+        }
         Ok(rows)
     }
 

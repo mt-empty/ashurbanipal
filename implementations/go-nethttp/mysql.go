@@ -210,10 +210,15 @@ func (c *MySQLSource) allowedTablesInTx(ctx context.Context, tx queryer, variant
 }
 
 func (c *MySQLSource) allowedColumnsInTx(ctx context.Context, tx queryer, variant mysqlVariant, schema, table string) ([]string, error) {
-	return c.selectStrings(ctx, tx, variant,
+	columns, err := c.selectStrings(ctx, tx, variant,
 		`column_name from information_schema.columns
 		 where table_schema = ? and table_name = ?
 		 order by ordinal_position`, schema, table)
+	// Every table has a column; see tableMeta.
+	if err == nil && len(columns) == 0 {
+		return nil, &NotAllowedError{Kind: NotAllowedNotReadable, What: fmt.Sprintf("table %q", table)}
+	}
+	return columns, err
 }
 
 type mysqlFKCandidate struct {

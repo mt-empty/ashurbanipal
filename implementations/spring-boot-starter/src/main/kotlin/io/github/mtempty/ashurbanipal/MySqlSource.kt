@@ -208,6 +208,8 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
             ),
             listOf(schema, table),
         ) { rs -> rs.getString(1) }
+            // Every table has a column; see tableMeta.
+            .ifEmpty { throw NotAllowedException("not allowed: table $table", NotAllowedKind.NOT_READABLE) }
 
     private fun requireTable(variant: Variant, schema: String, table: String): String =
         requireExact(allowedTables(variant, schema), table, NotAllowedKind.TABLE)

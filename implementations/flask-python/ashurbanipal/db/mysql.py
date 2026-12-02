@@ -293,7 +293,11 @@ class MySqlSource(DbSource):
             ),
             (schema, table),
         )
-        return [row[0] for row in cur.fetchall()]
+        columns = [row[0] for row in cur.fetchall()]
+        # Every table has a column; see `_table_meta`.
+        if not columns:
+            raise NotAllowed(f"table {table!r}", kind=NotAllowedKind.NOT_READABLE)
+        return columns
 
     def _key_metadata(
         self, cur: Cursor, variant: str, schema: str, table: str, timeout_secs: int

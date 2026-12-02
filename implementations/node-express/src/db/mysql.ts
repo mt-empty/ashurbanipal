@@ -291,6 +291,8 @@ export class MySqlSource implements DbSource {
         "where table_schema = ? and table_name = ? order by ordinal_position",
     );
     const rows = await queryRows(conn, sql, [schema, table]);
+    // Every table has a column; see tableMeta.
+    if (rows.length === 0) throw new NotAllowedError(`table "${table}"`, "not_readable");
     return rows.map((r) => r.column_name as string);
   }
 
