@@ -157,6 +157,8 @@ A system SQLite before 3.32 allows only 999; Flask is the one port that
 links the system library, and there a filter over that limit is a 400
 `invalid_filter`.
 
+Accepted gap: a view's own expression can raise a bad-value error too (a cast that fails on some row), and in a filtered read it is reported as `invalid_filter`, since the error does not say whether the bound value caused it.
+
 ### Boolean values in a filter comparison
 
 Postgres `boolean` and SQLite `BOOLEAN` columns are class `boolean` and

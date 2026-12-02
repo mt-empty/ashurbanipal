@@ -203,7 +203,7 @@ schema (§1). A materialized view that holds no data until it is first
 refreshed is left out. This list is also the allow-list every other route
 validates `table` parameters against, scoped to that same resolved schema.
 Elsewhere in this document, "table" means any entry of this list unless a
-rule says otherwise.
+rule says otherwise, as the SQL standard counts a view as a viewed table.
 
 | Param    | Required | Rules                                             |
 |----------|----------|----------------------------------------------------|

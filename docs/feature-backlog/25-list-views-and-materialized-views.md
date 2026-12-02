@@ -1,6 +1,6 @@
 # List views and materialized views alongside base tables
 
-> **Status:** OPEN · **Area:** spec, ports, conformance, frontend, docs
+> **Status:** DONE · **Area:** spec, ports, conformance, frontend, docs · **Ref:** PR #345
 
 Read-only: a view read is the same code path as a table read.
 
