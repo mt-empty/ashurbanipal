@@ -63,7 +63,7 @@ function openTable(target: TableRef, clause: string, ast: FilterCondition[], mis
     .then((outcome) => {
       // loadTables()'s stale-state fallback (table-chips.ts) drops `req` and
       // opens another table when `table` isn't in this schema's own /api/tables
-      // listing: for an FK target, a partitioned referrer, which list_tables excludes.
+      // listing, e.g. a referrer dropped or made unreadable since referenced-by ran.
       if (outcome === "fell-back") {
         reportError(new Error(missing));
       }

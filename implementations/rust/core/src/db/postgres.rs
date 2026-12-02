@@ -61,25 +61,27 @@ const DIALECT: Dialect = Dialect {
 };
 
 /// `pg_class c`'s row estimate, summed over an inheritance parent's
-/// descendants (docs/adapter-decisions.md, inheritance parents).
+/// descendants (docs/adapter-decisions.md, inheritance parents). A partitioned
+/// table has no rows of its own, and `ANALYZE` sets its estimate to the whole
+/// tree's, so partitioned members are left out of the sum.
 macro_rules! approx_rows_sql {
     () => {
         "case when c.relhassubclass then ( \
            with recursive tree(oid) as ( \
              select c.oid union select i.inhrelid from pg_inherits i join tree on i.inhparent = tree.oid) \
-           select case when bool_and(d.reltuples < 0) then -1 else sum(greatest(d.reltuples, 0)) end \
-             from tree join pg_class d on d.oid = tree.oid) \
+           select coalesce(case when bool_and(d.reltuples < 0) then -1 else sum(greatest(d.reltuples, 0)) end, -1) \
+             from tree join pg_class d on d.oid = tree.oid and d.relkind <> 'p') \
          else c.reltuples end::bigint"
     };
 }
 
 /// The relations `/api/tables` lists, and so the allow-list every route checks
-/// (`spec/protocol.md` §5.2): base tables, views and populated materialized
-/// views. Reading a materialized view created `with no data` fails until it is
+/// (`spec/protocol.md` §5.2): base and partitioned tables, views and populated
+/// materialized views. Reading a materialized view created `with no data` fails until it is
 /// refreshed.
 macro_rules! listed_relkind_sql {
     () => {
-        "c.relkind in ('r', 'v', 'm') and (c.relkind <> 'm' or c.relispopulated)"
+        "c.relkind in ('r', 'p', 'v', 'm') and (c.relkind <> 'm' or c.relispopulated)"
     };
 }
 
@@ -134,6 +136,20 @@ macro_rules! has_children_sql {
             "exists (select 1 from pg_inherits where inhparent = ",
             $oid,
             ")"
+        )
+    };
+}
+
+/// True when the table `oid` (an SQL expression) has inheritance children and
+/// is not partitioned: Postgres enforces a partitioned table's keys across its
+/// partitions, but not an inheritance parent's.
+macro_rules! unkeyed_parent_sql {
+    ($oid:literal) => {
+        concat!(
+            "exists (select 1 from pg_inherits inh join pg_class parent on parent.oid = inh.inhparent \
+             where inh.inhparent = ",
+            $oid,
+            " and parent.relkind <> 'p')"
         )
     };
 }
@@ -560,7 +576,9 @@ impl PgPoolSource {
         schema: &str,
         table: i32,
     ) -> Result<(HashSet<String>, HashMap<String, ColumnRef>), DbError> {
-        // An inheritance parent reports no primary key (docs/adapter-decisions.md, inheritance parents).
+        // An inheritance parent reports no primary key (docs/adapter-decisions.md, inheritance
+        // parents). A FK to a partitioned table is cloned onto this table once per referenced
+        // partition; the `not exists` drops those clones.
         let rows =
             sqlx::query_as::<_, (bool, String, Option<String>, Option<String>, Option<String>)>(
                 concat!(
@@ -573,9 +591,10 @@ impl PgPoolSource {
              left join pg_attribute ra on ra.attrelid = rc.oid and ra.attnum = con.confkey[1] \
              where con.conrelid = $1 \
                and ((con.contype = 'p' and not ",
-                    has_children_sql!("con.conrelid"),
+                    unkeyed_parent_sql!("con.conrelid"),
                     ") \
-                    or (con.contype = 'f' and cardinality(con.conkey) = 1 and rc.relkind = 'r' \
+                    or (con.contype = 'f' and cardinality(con.conkey) = 1 and rc.relkind in ('r', 'p') \
+                        and not exists (select 1 from pg_constraint par where par.oid = con.conparentid and par.conrelid = con.conrelid) \
                         and has_schema_privilege(rc.relnamespace, 'USAGE') and has_table_privilege(rc.oid, 'SELECT')))"
                 ),
             )
@@ -915,7 +934,7 @@ impl DbSource for PgPoolSource {
         let schema = self.resolve_schema_in_tx(&mut tx, schema).await?;
 
         // Bound as `$1` below (`con.confrelid = $1`) — same gate query_table/
-        // common_values use, so a partitioned or unknown `table` rejects
+        // common_values use, so an unknown `table` rejects
         // here instead of a silent `[]` from the confrelid join finding
         // zero rows (spec/protocol.md §5.2/§5.9).
         let target_oid = self
@@ -932,10 +951,7 @@ impl DbSource for PgPoolSource {
         // referrer's per-partition constraint copies (Postgres clones the
         // parent's FK onto each partition) — without it, one logical FK
         // fans out into one entry per partition plus the parent.
-        // `rc.relkind = 'r'` drops a partitioned referrer: its own
-        // (non-inherited) FK constraint survives `conparentid = 0`, but
-        // `list_tables` doesn't list `relkind = 'p'`, so every route would
-        // reject that name. Views can't hold a foreign key.
+        // Only ordinary and partitioned tables can hold a foreign key.
         let rows = sqlx::query_as::<_, (String, String, String, String, String)>(
             "select rn.nspname, rc.relname, con.conname, fa.attname, ta.attname \
              from pg_constraint con \
@@ -948,7 +964,7 @@ impl DbSource for PgPoolSource {
              where con.contype = 'f' \
                and con.conparentid = 0 \
                and con.confrelid = $1 \
-               and rc.relkind = 'r' \
+               and rc.relkind in ('r', 'p') \
                and has_table_privilege(con.conrelid, 'SELECT') \
                and has_schema_privilege(rc.relnamespace, 'USAGE') \
              order by rn.nspname, rc.relname, con.conname, k.n",
@@ -991,8 +1007,8 @@ impl DbSource for PgPoolSource {
 /// columns (`INCLUDE` columns left out), not partial, all NOT NULL, and each
 /// in its column's own collation, so the key is unique under the order by.
 /// `pg_index` has no privilege filter, unlike `information_schema`, so a role
-/// with only `SELECT` still sees the key. None for an inheritance parent
-/// (docs/adapter-decisions.md, inheritance parents).
+/// with only `SELECT` still sees the key. None for an inheritance parent that
+/// is not partitioned (docs/adapter-decisions.md, inheritance parents).
 async fn unique_keys_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     table: i32,
@@ -1010,7 +1026,7 @@ async fn unique_keys_in_tx(
          where i.indrelid = $1 and i.indisunique and i.indisvalid \
            and i.indpred is null and i.indexprs is null \
            and (i.indisprimary or u.usable) and not ",
-        has_children_sql!("i.indrelid")
+        unkeyed_parent_sql!("i.indrelid")
     ))
     .bind(table)
     .fetch_all(&mut **tx)

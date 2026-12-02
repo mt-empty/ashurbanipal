@@ -162,10 +162,10 @@ func (c *PostgresSource) resolveSchemaAmong(ctx context.Context, db queryer, sch
 }
 
 // pgListedRelkindSQL is the relations GET /api/tables lists, and so the
-// allow-list every route checks (spec/protocol.md §5.2): base tables, views
-// and populated materialized views. Reading a materialized view created
+// allow-list every route checks (spec/protocol.md §5.2): base and partitioned
+// tables, views and populated materialized views. Reading a materialized view created
 // `with no data` fails until it is refreshed.
-const pgListedRelkindSQL = `c.relkind in ('r', 'v', 'm') and (c.relkind <> 'm' or c.relispopulated)`
+const pgListedRelkindSQL = `c.relkind in ('r', 'p', 'v', 'm') and (c.relkind <> 'm' or c.relispopulated)`
 
 func pgTableKind(relkind string) TableKind {
 	switch relkind {
@@ -278,19 +278,23 @@ func (c *PostgresSource) columnType(ctx context.Context, db queryer, oid int, co
 }
 
 // pgApproxRowsSQL is pg_class c's row estimate, summed over an inheritance
-// parent's descendants (docs/adapter-decisions.md, inheritance parents).
+// parent's descendants (docs/adapter-decisions.md, inheritance parents). A
+// partitioned table has no rows of its own, and ANALYZE sets its estimate to
+// the whole tree's, so partitioned members are left out of the sum.
 const pgApproxRowsSQL = `case when c.relhassubclass then (
    with recursive tree(oid) as (
      select c.oid union select i.inhrelid from pg_inherits i join tree on i.inhparent = tree.oid)
-   select case when bool_and(d.reltuples < 0) then -1 else sum(greatest(d.reltuples, 0)) end
-     from tree join pg_class d on d.oid = tree.oid)
+   select coalesce(case when bool_and(d.reltuples < 0) then -1 else sum(greatest(d.reltuples, 0)) end, -1)
+     from tree join pg_class d on d.oid = tree.oid and d.relkind <> 'p')
  else c.reltuples end::bigint`
 
 // pgKeyMetadataSQL reads pg_constraint, which has no privilege filter, so a
 // role that doesn't own the table still sees its keys. Composite foreign keys,
 // and ones whose target the role can't open, are left out
 // (`spec/protocol.md` §5.4.1). An inheritance parent reports no primary key
-// (docs/adapter-decisions.md, inheritance parents).
+// (docs/adapter-decisions.md, inheritance parents). A FK to a partitioned
+// table is cloned onto this table once per referenced partition; the
+// `not exists` drops those clones.
 const pgKeyMetadataSQL = `select con.contype = 'p', a.attname, rn.nspname, rc.relname, ra.attname
  from pg_constraint con
  cross join lateral unnest(con.conkey) k(attnum)
@@ -299,8 +303,9 @@ const pgKeyMetadataSQL = `select con.contype = 'p', a.attname, rn.nspname, rc.re
  left join pg_namespace rn on rn.oid = rc.relnamespace
  left join pg_attribute ra on ra.attrelid = rc.oid and ra.attnum = con.confkey[1]
  where con.conrelid = $1
-   and ((con.contype = 'p' and not exists (select 1 from pg_inherits where inhparent = con.conrelid))
-        or (con.contype = 'f' and cardinality(con.conkey) = 1 and rc.relkind = 'r'
+   and ((con.contype = 'p' and not exists (select 1 from pg_inherits inh join pg_class parent on parent.oid = inh.inhparent where inh.inhparent = con.conrelid and parent.relkind <> 'p'))
+        or (con.contype = 'f' and cardinality(con.conkey) = 1 and rc.relkind in ('r', 'p')
+            and not exists (select 1 from pg_constraint par where par.oid = con.conparentid and par.conrelid = con.conrelid)
             and has_schema_privilege(rc.relnamespace, 'USAGE') and has_table_privilege(rc.oid, 'SELECT')))`
 
 func (c *PostgresSource) keyMetadata(ctx context.Context, db queryer, schema string, oid int) (map[string]bool, map[string]ColumnRef, error) {
@@ -391,7 +396,7 @@ func (c *PostgresSource) tableMeta(ctx context.Context, tx queryer, schema, tabl
 // NULL, and each in its column's own collation, so the key is unique under
 // the order by. pg_index has no privilege filter, unlike information_schema, so a
 // role with only SELECT still sees the key. None for an inheritance parent
-// (docs/adapter-decisions.md, inheritance parents).
+// that is not partitioned (docs/adapter-decisions.md, inheritance parents).
 func (c *PostgresSource) uniqueKeys(ctx context.Context, tx queryer, oid int) ([]uniqueKey, error) {
 	rows, err := tx.QueryContext(ctx,
 		`select c.relname, i.indisprimary, a.attname, a.attnotnull and i.indcollation[k.n::int - 1] = a.attcollation
@@ -401,7 +406,7 @@ func (c *PostgresSource) uniqueKeys(ctx context.Context, tx queryer, oid int) ([
 		 join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum
 		 where i.indrelid = $1 and i.indisunique and i.indisvalid
 		   and i.indpred is null and i.indexprs is null and k.n <= i.indnkeyatts
-		   and not exists (select 1 from pg_inherits where inhparent = i.indrelid)
+		   and not exists (select 1 from pg_inherits inh join pg_class parent on parent.oid = inh.inhparent where inh.inhparent = i.indrelid and parent.relkind <> 'p')
 		 order by c.relname, k.n`, oid)
 	if err != nil {
 		return nil, err
@@ -855,10 +860,8 @@ func (c *PostgresSource) ReferencedBy(ctx context.Context, schema *string, table
 	// conparentid = 0 excludes a partitioned referrer's per-partition
 	// constraint copies (Postgres clones the parent's FK onto each
 	// partition) — without it, one logical FK fans out into one entry per
-	// partition plus the parent. relkind = 'r' drops a partitioned referrer:
-	// its own (non-inherited) FK constraint survives conparentid = 0, but
-	// ListTables doesn't list relkind = 'p', so every route would reject that
-	// name. Views can't hold a foreign key.
+	// partition plus the parent. Only ordinary and partitioned tables can
+	// hold a foreign key.
 	rows, err := tx.QueryContext(qctx,
 		`select rn.nspname, rc.relname, con.conname, fa.attname as from_col, ta.attname as to_col
 		 from pg_constraint con
@@ -871,7 +874,7 @@ func (c *PostgresSource) ReferencedBy(ctx context.Context, schema *string, table
 		 where con.contype = 'f'
 		   and con.conparentid = 0
 		   and con.confrelid = $1
-		   and rc.relkind = 'r'
+		   and rc.relkind in ('r', 'p')
 		   and has_table_privilege(con.conrelid, 'SELECT')
 		   and has_schema_privilege(rc.relnamespace, 'USAGE')
 		 order by rn.nspname, rc.relname, con.conname, k.n`, targetOID)

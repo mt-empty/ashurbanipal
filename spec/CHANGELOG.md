@@ -186,3 +186,13 @@ also covers a view whose definition names something that no longer exists.
 Listing more relations changes what an existing route returns, so this
 lands under §7's alpha exception, with every port, the conformance runner
 and the bundled UI changed together.
+
+`/api/tables` (§5.2) lists a Postgres partitioned table, with `kind:
+"table"`, beside its partitions, so it is a valid `table` on every route.
+Unlike other tables with inheritance children, it keeps its §5.4.1 `key:
+"pk"` and its §5.4 tie-break key, since Postgres enforces its keys across
+its partitions. A foreign key to or from it is reported once, naming the
+partitioned table: §5.4.1 `references` no longer names one of its
+partitions, and §5.9 now includes a partitioned referrer. Listing more
+relations changes what an existing route returns, so this lands under §7's
+alpha exception, with every port changed together.

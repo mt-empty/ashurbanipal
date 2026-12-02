@@ -45,7 +45,7 @@ class StructureIntegrationTest : AshurbanipalHttpTestBase() {
     }
 
     @Test
-    fun `rejects a partitioned parent and a child reports its own inherited copies`() {
+    fun `a partitioned parent and a child each report their own copies once`() {
         val s = "ashb_test_spring_structure_partitions"
         withSchema(
             s,
@@ -54,10 +54,9 @@ class StructureIntegrationTest : AshurbanipalHttpTestBase() {
             "create index events_user_idx on $s.events (user_id)",
             "create table $s.events_p1 partition of $s.events for values from (1) to (1000)",
         ) {
-            val ex = assertThrows(HttpClientErrorException::class.java) {
-                http.getForObject(URI(url("/api/tables/structure?schema=$s&table=events")), String::class.java)
-            }
-            assertEquals(HttpStatus.BAD_REQUEST, ex.statusCode)
+            val parent = getJson("/api/tables/structure?schema=$s&table=events")
+            assertEquals(listOf("events_user_idx"), (parent["indexes"] as Iterable<JsonNode>).map { it["name"].asText() })
+            assertEquals(listOf("users"), (parent["constraints"]["foreign_keys"] as Iterable<JsonNode>).map { it["table"].asText() })
 
             val body = getJson("/api/tables/structure?schema=$s&table=events_p1")
             val indexes = body["indexes"] as Iterable<JsonNode>

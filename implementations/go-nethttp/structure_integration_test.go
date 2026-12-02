@@ -3,7 +3,6 @@ package ashurbanipal
 import (
 	"database/sql"
 	"fmt"
-	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -12,7 +11,8 @@ import (
 )
 
 // Regression tests for spec/protocol.md §5.10 against Postgres catalog
-// quirks: partitioned tables (parent rejected, child reports its own copies)
+// quirks: partitioned tables (parent and child each report their own copies
+// once)
 // and index shapes (INCLUDE columns, expression entries). Each test uses its
 // own schema so they cannot race each other's "create schema".
 
@@ -30,7 +30,7 @@ func setupSchemaDDL(t *testing.T, schema, ddl string) {
 	t.Cleanup(func() { db.Exec(fmt.Sprintf("drop schema if exists %s cascade", schema)) })
 }
 
-func TestStructureRejectsPartitionedParentAndChildReportsItsOwnCopies(t *testing.T) {
+func TestStructurePartitionedParentAndChildEachReportTheirOwnCopiesOnce(t *testing.T) {
 	const schema = "ashb_test_go_structure_partitions"
 	setupSchemaDDL(t, schema, fmt.Sprintf(
 		`create table %[1]s.users (id int primary key);
@@ -42,13 +42,14 @@ func TestStructureRejectsPartitionedParentAndChildReportsItsOwnCopies(t *testing
 		 create table %[1]s.events_p1 partition of %[1]s.events for values from (1) to (1000);`, schema))
 	srv := testServer(t)
 
-	resp, err := http.Get(srv + "/__ashurbanipal/api/tables/structure?schema=" + url.QueryEscape(schema) + "&table=events")
-	if err != nil {
-		t.Fatal(err)
+	parent := getJSON(t, srv, "/api/tables/structure?schema="+url.QueryEscape(schema)+"&table=events")
+	pidx, _ := parent["indexes"].([]interface{})
+	if len(pidx) != 1 || pidx[0].(map[string]interface{})["name"] != "events_user_idx" {
+		t.Errorf("parent must report its own index once: %+v", pidx)
 	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Errorf("partitioned parent: status %d, want 400", resp.StatusCode)
+	pfks, _ := parent["constraints"].(map[string]interface{})["foreign_keys"].([]interface{})
+	if len(pfks) != 1 || pfks[0].(map[string]interface{})["table"] != "users" {
+		t.Errorf("parent must report its FK to users once: %+v", pfks)
 	}
 
 	body := getJSON(t, srv, "/api/tables/structure?schema="+url.QueryEscape(schema)+"&table=events_p1")
