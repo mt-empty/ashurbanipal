@@ -240,6 +240,21 @@ a broken page.
 - Stale or malformed persisted state (an unknown table, unparseable JSON,
   a filter that no longer parses) resets to the default view. It never
   wedges the UI or errors; whether it says so is `ui-guidelines.md` R6d.
+- `localStorage` keys. State about one service's data gets a key per mount
+  (`core/storage.ts` `mountStorageKey`, giving `<name>:<mount>`), because
+  services behind one reverse proxy share an origin. A preference about the
+  viewer itself keeps a bare key shared by every mount on the origin. A new
+  key picks one of the two by that test.
+
+  | Key | Scope | Holds | Owner |
+  |---|---|---|---|
+  | `ashurbanipal_view:<mount>` | per service | table, page size, sorts, hidden columns, schema per source | `core/store.ts` |
+  | `ashurbanipal_saved_joins:<mount>` | per service | saved joins, per source and schema | `features/join-saved.ts` |
+  | `ashurbanipal_theme` | shared | light or dark | `features/theme.ts`, read early by `index.html` |
+  | `ashurbanipal_tables_panel` | shared | side panel or chips | `features/tables-panel.ts`, read early by `index.html` |
+  | `ashurbanipal_tables_expanded` | shared | chip list expanded | `features/table-chips.ts` |
+
+  `RETIRED_KEYS` in `core/storage.ts` lists the old keys that are deleted on load.
 
 ## 7. What not to introduce
 

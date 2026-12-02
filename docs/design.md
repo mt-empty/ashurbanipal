@@ -107,7 +107,7 @@ design.
     share an origin. State about a service's data (the view, saved joins) is
     keyed by the viewer's mount, so it never shows on another service.
     Preferences about the viewer itself (theme, panel layout) are kept per
-    origin.
+    origin. The key list is in `frontend-style-guide.md` §6.
 
 The rules a change must not break are in `ui-guidelines.md` and
 `frontend-style-guide.md`.
