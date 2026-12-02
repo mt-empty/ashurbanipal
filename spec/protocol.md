@@ -223,8 +223,10 @@ Response:
 ```
 
 - `name` — the table name.
-- `kind` — `table` (a base table), `view`, or `materialized_view`. Clients
-  MUST treat an unknown value as `table`.
+- `kind` — `table` (a base table, including a Postgres partitioned table),
+  `view`, or `materialized_view`. Clients MUST treat an unknown value as
+  `table`. A partitioned table and each of its partitions are separate
+  entries.
 - `comment` — the table's `COMMENT ON TABLE` text; MUST be omitted when
   the table has none.
 - Tables SHOULD be returned in a stable order, e.g. by name; collation
@@ -309,7 +311,8 @@ Paginated, filtered, sorted rows for a single table.
      broken the same way on every request. A key with a column the role
      cannot read is skipped. A Postgres table with inheritance children has
      no tie-break key: its keys cover its own rows, not the children's rows
-     it also returns.
+     it also returns. A partitioned table is the exception, since Postgres
+     enforces its keys across its partitions.
 
   Every key uses the `order` direction, which applies only when `sort` is
   given: with no `sort`, rows come in tie-break key order, ascending. A
@@ -373,7 +376,7 @@ per-engine source is in `spec/openapi.yaml`.
   reports `key: "pk"` — primary-key-ness wins the single-value field —
   but see `references` below, which is populated regardless. A Postgres
   table with inheritance children reports no `"pk"`, for the same reason it
-  has no tie-break key.
+  has no tie-break key; a partitioned table keeps its `"pk"`.
 - `references` — `{table, column}`, present whenever the column is a
   foreign key, independent of what `key` reports (so it MUST be present
   for `key: "fk"`, and MAY also be present alongside `key: "pk"` for a
@@ -815,7 +818,9 @@ Response:
   `support_tickets`) produces two entries. `referenced_by` MUST be `[]`
   when nothing references `table` — never an error. For a view or
   materialized view it is always `[]`, even where an engine accepts a
-  foreign key that names one: no row can satisfy it.
+  foreign key that names one: no row can satisfy it. A foreign key on a
+  Postgres partitioned table is one entry naming the partitioned table, not
+  one per partition.
 - `table` — the referencing table, the one that holds the FK. Bare name.
 - `schema` — the referencing table's schema. Present only when it differs
   from the resolved schema (a cross-schema reference); MUST be omitted for
@@ -924,8 +929,9 @@ Response:
   `constraints` carries its empty lists. A view always has no structure; a
   materialized view MAY have indexes.
 - An index or constraint is reported once per logical definition. A
-  partitioned table itself is not a valid `table` (§5.2), so a partition
-  child reports its own indexes and constraints.
+  partitioned table reports its own indexes and constraints once, and each
+  partition reports its own, including the ones it inherits from the
+  partitioned table.
 - Entries SHOULD be returned in a stable order, e.g. by `name`; the
   collation is unspecified. A SHOULD, not a MUST, same as §5.2.
 - Unlike §5.9, entries are not filtered by what the role may `SELECT`: a

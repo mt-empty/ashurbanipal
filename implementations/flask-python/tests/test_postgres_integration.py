@@ -141,67 +141,76 @@ def test_referenced_by_rejects_unknown_or_malicious_table(source) -> None:
 
 @contextmanager
 def _partitioned_schema(schema: str):
-    """Regression fixture: `events` is range-partitioned with two partitions
-    and one FK to `users`; Postgres inherits that constraint onto each
-    partition, so `pg_constraint` holds three rows (parent + 2 children) for
-    what is, to the API, a single relationship.
+    """`events` is range-partitioned into two partitions, holds a FK to
+    `users` and is the target of `orders.event_id`; Postgres clones each FK
+    onto every partition. 300 rows, all with `user_id = 1`.
     """
     with psycopg.connect(DATABASE_URL, autocommit=True) as conn, conn.cursor() as cur:
         cur.execute(f"drop schema if exists {schema} cascade")
         cur.execute(f"create schema {schema}")
         cur.execute(f"create table {schema}.users (id int primary key)")
         cur.execute(
-            f"create table {schema}.events ("
-            f"    id bigint not null,"
-            f"    user_id int references {schema}.users(id)"
-            f") partition by range (id)"
+            f"create table {schema}.events (id bigint primary key, user_id int references {schema}.users(id)) "
+            "partition by range (id)"
         )
-        cur.execute(f"create table {schema}.events_p1 partition of {schema}.events for values from (1) to (1000)")
+        cur.execute(f"create table {schema}.events_p1 partition of {schema}.events for values from (0) to (100)")
         cur.execute(
-            f"create table {schema}.events_p2 partition of {schema}.events for values from (1000) to (2000)"
+            f"create table {schema}.events_p2 partition of {schema}.events for values from (100) to (1000)"
         )
+        cur.execute(
+            f"create table {schema}.orders (id int primary key, event_id bigint references {schema}.events(id))"
+        )
+        cur.execute(f"insert into {schema}.users values (1)")
+        cur.execute(f"insert into {schema}.events select g, 1 from generate_series(0, 299) g")
+        cur.execute(f"insert into {schema}.orders values (1, 150)")
         try:
-            yield
+            yield cur
         finally:
             cur.execute(f"drop schema if exists {schema} cascade")
 
 
-def test_referenced_by_excludes_partitioned_referrer_and_its_partition_copies(source) -> None:
-    # Two predicates do independent work here: conparentid = 0 collapses
-    # events_p1/events_p2's inherited constraint copies onto the parent
-    # (else one logical FK fans out into one entry per partition);
-    # rc.relkind = 'r' then drops that parent too, since events itself is
-    # relkind = 'p' and every other endpoint (query_table, common_values,
-    # referenced_by-as-target) already rejects it as NotAllowed the same way
-    # an unlisted table is rejected. A referrer name the frontend can't
-    # drill into is worse than not reporting it. Asserting zero rather than
-    # one keeps both predicates covered: losing either one reintroduces an
-    # events* entry.
-    schema = "ashb_test_flask_referenced_by_partitioning_dup"
+def test_partitioned_referrer_is_reported_once(source) -> None:
+    schema = "ashb_test_flask_partitioned_referrer"
     with _partitioned_schema(schema):
-        entries = source.referenced_by(schema, "users")
-        events = [e for e in entries if e.table.startswith("events")]
-        assert len(events) == 0, f"a partitioned referrer must be excluded entirely, got {events!r}"
+        tables = [e.table for e in source.referenced_by(schema, "users")]
+        assert tables == ["events"], "the parent's FK, not one copy per partition"
 
 
-def test_referenced_by_rejects_partitioned_table_as_target_same_as_any_unlisted_table(source) -> None:
-    schema = "ashb_test_flask_referenced_by_partitioning_gate"
-    # spec/protocol.md §5.9 requires table to match a §5.2 entry, and
-    # list_tables' relkind = 'r' filter excludes partitioned tables — so
-    # this must reject the same way an unknown table name does, not
-    # silently answer [].
-    with _partitioned_schema(schema), pytest.raises(NotAllowed):
-        source.referenced_by(schema, "events")
+def test_partitioned_table_is_listed_and_browsable_with_its_keys(source) -> None:
+    schema = "ashb_test_flask_partitioned_browse"
+    with _partitioned_schema(schema):
+        kinds = {t.name: t.kind for t in source.list_tables(schema)}
+        assert {n: kinds.get(n) for n in ("events", "events_p1", "events_p2")} == dict.fromkeys(
+            ("events", "events_p1", "events_p2"), "table"
+        )
+
+        # Every user_id is 1, so the order within the sort comes from the key.
+        data = source.query_table(schema, "events", QueryOpts(limit=500, offset=0, timeout_secs=5, sort="user_id"))
+        assert [str(r["id"]) for r in data.rows] == [str(i) for i in range(300)]
+        columns = {c.name: c for c in data.columns}
+        assert columns["id"].key == KeyKind.PK, "Postgres enforces the key across the partitions"
+        assert columns["user_id"].references is not None
+        assert columns["user_id"].references.table == "users"
 
 
-def test_query_table_rejects_partitioned_table_same_as_referenced_by_does(source) -> None:
-    schema = "ashb_test_flask_query_table_partitioning_gate"
-    # query_table (and common_values, same gate) validate table via
-    # _readable_table_oid, which shares list_tables' own relkind = 'r'
-    # predicate — a partitioned table must be rejected here too, not
-    # silently queried.
-    with _partitioned_schema(schema), pytest.raises(NotAllowed):
-        source.query_table(schema, "events", QueryOpts(limit=10, offset=0, timeout_secs=5))
+def test_fk_to_partitioned_table_names_the_parent(source) -> None:
+    schema = "ashb_test_flask_partitioned_target"
+    with _partitioned_schema(schema):
+        # Postgres clones orders' FK once per referenced partition, each
+        # clone pointing at a partition.
+        data = source.query_table(schema, "orders", QueryOpts(limit=10, offset=0, timeout_secs=5))
+        ref = next(c for c in data.columns if c.name == "event_id").references
+        assert ref is not None
+        assert (ref.table, ref.column) == ("events", "id")
+        assert [e.table for e in source.referenced_by(schema, "events")] == ["orders"]
+
+
+def test_analyzed_partitioned_table_is_counted_once(source) -> None:
+    schema = "ashb_test_flask_partitioned_count"
+    with _partitioned_schema(schema) as cur:
+        # ANALYZE on the parent sets its own estimate to the whole tree's.
+        cur.execute(f"analyze {schema}.events")
+        assert dict(source.table_counts(schema))["events"] == 300
 
 
 def test_inheritance_parent_describes_its_childrens_rows_too(source) -> None:
@@ -265,13 +274,14 @@ def test_inheritance_parent_describes_its_childrens_rows_too(source) -> None:
             cur.execute(f"drop schema if exists {schema} cascade")
 
 
-def test_structure_rejects_partitioned_parent_and_child_reports_its_own_copies(source) -> None:
+def test_structure_partitioned_parent_and_child_each_report_their_own_copies_once(source) -> None:
     schema = "ashb_test_flask_structure_partitions"
     with _partitioned_schema(schema):
         with psycopg.connect(DATABASE_URL, autocommit=True) as conn, conn.cursor() as cur:
             cur.execute(f"create index events_user_idx on {schema}.events (user_id)")
-        with pytest.raises(NotAllowed):
-            source.structure(schema, "events")
+        parent = source.structure(schema, "events")
+        assert [i.name for i in parent.indexes] == ["events_pkey", "events_user_idx"]
+        assert [fk.table for fk in parent.constraints.foreign_keys] == ["users"]
         child = source.structure(schema, "events_p1")
         assert any(i.columns == ["user_id"] for i in child.indexes), child.indexes
         assert [fk.table for fk in child.constraints.foreign_keys] == ["users"]

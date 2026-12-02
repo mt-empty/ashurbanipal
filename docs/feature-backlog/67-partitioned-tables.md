@@ -1,6 +1,6 @@
 # Partitioned tables: browse the parent and keep its relationships
 
-> **Status:** OPEN · **Area:** spec, ports, conformance, frontend, docs
+> **Status:** DONE · **Area:** spec, ports, conformance, docs
 
 Postgres partitioned tables (`relkind = 'p'`) are left out of the table
 list, the allow-list and foreign-key metadata. A user cannot open the
@@ -26,8 +26,10 @@ parent, and a foreign key that points at it disappears with no message.
   `structure` query's `not exists` clause drops the per-target-partition
   copies of a foreign key that points at a partitioned table. Neither needs
   the parent to be hidden.
-- `docs/adapter-decisions.md` §5.4.1 drops a foreign key whose target is a
-  partitioned parent, so a child table's reference to it is lost silently.
+- `docs/adapter-decisions.md` §5.4.1 meant to drop a foreign key whose
+  target is a partitioned parent. In fact `key_metadata` kept the clones
+  Postgres adds on the referencing table, one per referenced partition, so
+  the column named one arbitrary partition.
 - [[25-list-views-and-materialized-views]] §8 widens the same `relkind`
   predicate in the same functions, so land one story before starting the
   other.
@@ -72,13 +74,19 @@ Neither tool documents a deliberate exclusion of partitioned tables.
   `docs/feature-backlog/57-testing-environment-gaps.md`. Extend them to
   cover a browsable parent.
 
-## 5. Open questions
+## 5. Decisions (2026-12-02)
 
-- Show partitions nested under the parent (DBeaver), or flat (DBFlux)?
-- Does a query on the parent go through the same path as an ordinary table
-  (Postgres reads partitioned parents directly), with no extra gate?
-- Keep the foreign-key gate that drops targets it cannot open, and
-  apply it to the parent as well?
+- **Flat**, as DBFlux does: the parent is one more entry with
+  `kind: "table"`, and its partitions stay listed beside it. No new
+  protocol field and no frontend change.
+- **Same read path** as an ordinary table, with no extra gate. Postgres
+  checks privileges only on the parent when it reads partitions through it.
+- **The foreign-key gate stays**, widened to `relkind in ('r', 'p')`, so it
+  still drops targets the client cannot open. `key_metadata` gained the
+  `structure` route's clone filter.
+- **Row estimate:** partitioned members are left out of the inheritance
+  sum, since a manual `ANALYZE` sets a partitioned table's own `reltuples`
+  to the whole tree's count.
 
 ## 6. Done when
 

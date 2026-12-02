@@ -3,22 +3,23 @@ package ashurbanipal
 import (
 	"database/sql"
 	"fmt"
-	"net/http"
 	"net/url"
+	"reflect"
 	"testing"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
-// Regression tests for spec/protocol.md §5.9 on partitioned tables: Postgres
-// copies an inherited FK constraint onto every partition, and ListTables'
-// information_schema gate is broader than the relkind = 'r' filter §5.2
-// (and so §5.9's own table-gate) is meant to enforce. Each test creates its
-// own schema — disjoint names, since Go tests in one file may run in
-// parallel with each other via t.Parallel elsewhere in the package, and a
-// shared schema would race two "create schema" calls.
+// Regression tests for partitioned tables (spec/protocol.md §5.2, §5.3,
+// §5.4.1, §5.9): the parent is listed and browsable, keeps its keys, and a
+// foreign key to or from it is reported once, although Postgres clones the
+// constraint onto every partition. Each test creates its own schema, since a
+// shared one would race two "create schema" calls.
 
-func setupPartitionedSchema(t *testing.T, schema string) {
+// setupPartitionedSchema creates events, range-partitioned into two
+// partitions, with a FK to users and the target of orders.event_id. 300 rows,
+// all with user_id = 1.
+func setupPartitionedSchema(t *testing.T, schema string) *sql.DB {
 	t.Helper()
 	databaseURL := requireTestEnv(t, "DATABASE_URL")
 	db, err := sql.Open("pgx", databaseURL)
@@ -27,20 +28,20 @@ func setupPartitionedSchema(t *testing.T, schema string) {
 	}
 	t.Cleanup(func() { db.Close() })
 
-	// events is range-partitioned with two partitions and one FK to users;
-	// Postgres inherits that constraint onto each partition, so
-	// pg_constraint holds three rows (parent + 2 children) for what is, to
-	// the API, a single relationship.
 	if _, err := db.Exec(fmt.Sprintf(
 		`drop schema if exists %[1]s cascade;
 		 create schema %[1]s;
 		 create table %[1]s.users (id int primary key);
 		 create table %[1]s.events (
-		     id bigint not null,
+		     id bigint primary key,
 		     user_id int references %[1]s.users(id)
 		 ) partition by range (id);
-		 create table %[1]s.events_p1 partition of %[1]s.events for values from (1) to (1000);
-		 create table %[1]s.events_p2 partition of %[1]s.events for values from (1000) to (2000);`,
+		 create table %[1]s.events_p1 partition of %[1]s.events for values from (0) to (100);
+		 create table %[1]s.events_p2 partition of %[1]s.events for values from (100) to (1000);
+		 create table %[1]s.orders (id int primary key, event_id bigint references %[1]s.events(id));
+		 insert into %[1]s.users values (1);
+		 insert into %[1]s.events select g, 1 from generate_series(0, 299) g;
+		 insert into %[1]s.orders values (1, 150);`,
 		schema)); err != nil {
 		t.Fatalf("setup schema: %v", err)
 	}
@@ -49,69 +50,124 @@ func setupPartitionedSchema(t *testing.T, schema string) {
 			t.Logf("cleanup: drop schema %s: %v", schema, err)
 		}
 	})
+	return db
 }
 
-func TestReferencedByExcludesPartitionedReferrerAndItsPartitionCopies(t *testing.T) {
-	// Two predicates do independent work here: conparentid = 0 collapses
-	// events_p1/events_p2's inherited constraint copies onto the parent
-	// (else one logical FK fans out into one entry per partition); rc.relkind
-	// = 'r' then drops that parent too, since events itself is relkind = 'p'
-	// and every other endpoint (query_table, common_values, referenced_by-
-	// as-target) already rejects it as NotAllowed the same way an unlisted
-	// table is rejected. A referrer name the frontend can't drill into is
-	// worse than not reporting it. Asserting zero rather than one keeps both
-	// predicates covered: losing either one reintroduces an events* entry.
-	const schema = "ashb_test_go_referenced_by_partitioning_dup"
-	setupPartitionedSchema(t, schema)
+func referrerTables(t *testing.T, srv, schema, table string) []string {
+	t.Helper()
+	body := getJSON(t, srv, "/api/tables/referenced-by?schema="+url.QueryEscape(schema)+"&table="+table)
+	names := []string{}
+	for _, e := range body["referenced_by"].([]any) {
+		names = append(names, e.(map[string]any)["table"].(string))
+	}
+	return names
+}
 
-	path := "/api/tables/referenced-by?schema=" + url.QueryEscape(schema) + "&table=users"
-	body := getJSON(t, testServer(t), path)
-	raw, _ := body["referenced_by"].([]interface{})
-	var events []map[string]interface{}
-	for _, e := range raw {
-		m := e.(map[string]interface{})
-		if name, _ := m["table"].(string); name == "events" || name == "events_p1" || name == "events_p2" {
-			events = append(events, m)
+func columnNamed(t *testing.T, body map[string]any, name string) map[string]any {
+	t.Helper()
+	for _, c := range body["columns"].([]any) {
+		if m := c.(map[string]any); m["name"] == name {
+			return m
 		}
 	}
-	if len(events) != 0 {
-		t.Fatalf("a partitioned referrer must be excluded entirely, got %d entries: %+v", len(events), events)
+	t.Fatalf("column %s missing", name)
+	return nil
+}
+
+func TestPartitionedReferrerIsReportedOnce(t *testing.T) {
+	const schema = "ashb_test_go_partitioned_referrer"
+	setupPartitionedSchema(t, schema)
+
+	if got := referrerTables(t, testServer(t), schema, "users"); !reflect.DeepEqual(got, []string{"events"}) {
+		t.Errorf("referenced-by users: got %v, want the parent's FK once, not one copy per partition", got)
 	}
 }
 
-func TestReferencedByRejectsPartitionedTableAsTargetSameAsAnyUnlistedTable(t *testing.T) {
-	const schema = "ashb_test_go_referenced_by_partitioning_gate"
+func TestPartitionedTableIsListedAndBrowsableWithItsKeys(t *testing.T) {
+	const schema = "ashb_test_go_partitioned_browse"
 	setupPartitionedSchema(t, schema)
+	srv := testServer(t)
+	q := "schema=" + url.QueryEscape(schema)
 
-	// spec/protocol.md §5.9 requires table to match a §5.2 (list_tables)
-	// entry, and list_tables' relkind = 'r' filter excludes partitioned
-	// tables — so this must reject the same way an unknown table name
-	// does, not silently answer [].
-	path := "/api/tables/referenced-by?schema=" + url.QueryEscape(schema) + "&table=events"
-	resp, err := http.Get(testServer(t) + "/__ashurbanipal" + path)
-	if err != nil {
-		t.Fatalf("GET %s: %v", path, err)
+	kinds := map[string]string{}
+	for _, e := range getJSON(t, srv, "/api/tables?"+q)["tables"].([]any) {
+		m := e.(map[string]any)
+		kinds[m["name"].(string)] = m["kind"].(string)
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Errorf("GET %s: status %d, want 400 (partitioned table rejected as NotAllowed)", path, resp.StatusCode)
+	for _, name := range []string{"events", "events_p1", "events_p2"} {
+		if kinds[name] != "table" {
+			t.Errorf("%s: kind %q, want listed as table", name, kinds[name])
+		}
+	}
+
+	// Every user_id is 1, so the order within the sort comes from the key.
+	// total_approx comes from the counts test below.
+	body := getJSON(t, srv, "/api/tables/data?"+q+"&table=events&sort=user_id&limit=100")
+	rows := body["rows"].([]any)
+	if len(rows) != 100 {
+		t.Fatalf("got %d rows, want 100", len(rows))
+	}
+	for i, r := range rows {
+		if got := r.(map[string]any)["id"]; got != fmt.Sprint(i) {
+			t.Fatalf("row %d: id %v, want %d (key order within the sort)", i, got, i)
+		}
+	}
+	if key := columnNamed(t, body, "id")["key"]; key != "pk" {
+		t.Errorf("events.id key: got %v, want pk (Postgres enforces it across the partitions)", key)
+	}
+	if ref, _ := columnNamed(t, body, "user_id")["references"].(map[string]any); ref["table"] != "users" {
+		t.Errorf("events.user_id references: got %v, want users", ref)
+	}
+
+	structure := getJSON(t, srv, "/api/tables/structure?"+q+"&table=events")
+	indexes := []string{}
+	for _, i := range structure["indexes"].([]any) {
+		indexes = append(indexes, i.(map[string]any)["name"].(string))
+	}
+	if !reflect.DeepEqual(indexes, []string{"events_pkey"}) {
+		t.Errorf("events indexes: got %v, want [events_pkey]", indexes)
+	}
+	fks := []string{}
+	for _, f := range structure["constraints"].(map[string]any)["foreign_keys"].([]any) {
+		fks = append(fks, f.(map[string]any)["table"].(string))
+	}
+	if !reflect.DeepEqual(fks, []string{"users"}) {
+		t.Errorf("events foreign keys: got %v, want [users]", fks)
 	}
 }
 
-func TestQueryTableRejectsPartitionedTableSameAsReferencedByDoes(t *testing.T) {
-	const schema = "ashb_test_go_query_table_partitioning_gate"
+func TestFKToPartitionedTableNamesTheParent(t *testing.T) {
+	const schema = "ashb_test_go_partitioned_target"
 	setupPartitionedSchema(t, schema)
+	srv := testServer(t)
 
-	// readableTableOID gates table via ListTables' own relkind = 'r'
-	// predicate — a partitioned table must reject the same way
-	// ReferencedBy already does.
-	path := "/api/tables/data?schema=" + url.QueryEscape(schema) + "&table=events"
-	resp, err := http.Get(testServer(t) + "/__ashurbanipal" + path)
-	if err != nil {
-		t.Fatalf("GET %s: %v", path, err)
+	// Postgres clones orders' FK once per referenced partition, each clone
+	// pointing at a partition.
+	body := getJSON(t, srv, "/api/tables/data?schema="+url.QueryEscape(schema)+"&table=orders")
+	ref, _ := columnNamed(t, body, "event_id")["references"].(map[string]any)
+	if ref["table"] != "events" || ref["column"] != "id" {
+		t.Errorf("orders.event_id references: got %v, want events.id", ref)
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Errorf("GET %s: status %d, want 400 (partitioned table rejected as NotAllowed)", path, resp.StatusCode)
+	if got := referrerTables(t, srv, schema, "events"); !reflect.DeepEqual(got, []string{"orders"}) {
+		t.Errorf("referenced-by events: got %v, want [orders]", got)
 	}
+}
+
+func TestAnalyzedPartitionedTableIsCountedOnce(t *testing.T) {
+	const schema = "ashb_test_go_partitioned_count"
+	db := setupPartitionedSchema(t, schema)
+	// ANALYZE on the parent sets its own estimate to the whole tree's.
+	if _, err := db.Exec("analyze " + schema + ".events"); err != nil {
+		t.Fatalf("analyze: %v", err)
+	}
+
+	for _, c := range getJSON(t, testServer(t), "/api/table-counts?schema="+url.QueryEscape(schema))["counts"].([]any) {
+		if m := c.(map[string]any); m["table"] == "events" {
+			if m["approx_rows"].(float64) != 300 {
+				t.Errorf("events approx_rows: got %v, want 300", m["approx_rows"])
+			}
+			return
+		}
+	}
+	t.Fatal("events not in table-counts")
 }

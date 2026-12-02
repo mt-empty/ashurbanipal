@@ -1,8 +1,8 @@
 //! Regression tests for `spec/protocol.md` §5.10 against Postgres catalog
-//! quirks: partitioned tables (parent rejected, child reports its own
-//! copies) and index shapes (`INCLUDE` columns, expression entries).
+//! quirks: partitioned tables (parent and child each report their own
+//! copies once) and index shapes (`INCLUDE` columns, expression entries).
 
-use ashurbanipal_axum::{DbError, DbSource, PgPoolSource};
+use ashurbanipal_axum::{DbSource, PgPoolSource};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Executor, PgPool};
 
@@ -33,7 +33,7 @@ async fn setup(schema: &str, ddl: &str) -> (PgPool, PgCleanup) {
 }
 
 #[tokio::test]
-async fn partitioned_parent_is_rejected_and_a_child_reports_its_own_copies() {
+async fn partitioned_parent_and_child_each_report_their_own_copies_once() {
     let s = SCHEMA_PARTITIONS;
     let (pool, _cleanup) = setup(
         s,
@@ -50,13 +50,19 @@ async fn partitioned_parent_is_rejected_and_a_child_reports_its_own_copies() {
     .await;
     let source = PgPoolSource::new(pool.clone());
 
-    assert!(
-        matches!(
-            source.structure(Some(s), "events").await,
-            Err(DbError::NotAllowed(_))
-        ),
-        "a partitioned parent must be rejected like any unlisted table"
-    );
+    let parent = source
+        .structure(Some(s), "events")
+        .await
+        .expect("structure of a partitioned parent");
+    let indexes: Vec<_> = parent.indexes.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(indexes, ["events_user_idx"]);
+    let fks: Vec<_> = parent
+        .constraints
+        .foreign_keys
+        .iter()
+        .map(|f| f.table.as_str())
+        .collect();
+    assert_eq!(fks, ["users"]);
 
     let child = source
         .structure(Some(s), "events_p1")
