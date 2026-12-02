@@ -7,9 +7,10 @@
 //!
 //! Runs every session as an under-privileged role (`set role` in
 //! `after_connect`) with `USAGE` on a throwaway schema but `SELECT` on
-//! only one of its three tables.
+//! only one of its three tables, one of its two views and its materialized view.
 
-use ashurbanipal_axum::{DbError, DbSource, PgPoolSource, QueryOpts};
+use ashurbanipal::NotAllowedKind;
+use ashurbanipal_axum::{DbError, DbSource, PgPoolSource, QueryOpts, TableKind};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Executor, PgPool};
 
@@ -46,6 +47,16 @@ async fn setup(database_url: &str) -> (PgPool, PgCleanup) {
          create table {SCHEMA}.no_grant (id int primary key); \
          grant select on {SCHEMA}.readable to {ROLE}; \
          grant insert on {SCHEMA}.write_only to {ROLE}; \
+         create view {SCHEMA}.readable_view as select id from {SCHEMA}.readable; \
+         create view {SCHEMA}.no_grant_view as select id from {SCHEMA}.readable; \
+         create materialized view {SCHEMA}.readable_mv as select id from {SCHEMA}.readable; \
+         create materialized view {SCHEMA}.unpopulated_mv as \
+             select id from {SCHEMA}.readable with no data; \
+         create function {SCHEMA}.not_ready() returns int language plpgsql as \
+             'begin raise exception using errcode = ''55000''; end'; \
+         create view {SCHEMA}.not_ready_view as select {SCHEMA}.not_ready() as x; \
+         grant select on {SCHEMA}.readable_view, {SCHEMA}.readable_mv, \
+             {SCHEMA}.unpopulated_mv, {SCHEMA}.not_ready_view to {ROLE}; \
          create schema {HIDDEN_SCHEMA}; \
          create table {HIDDEN_SCHEMA}.child (id int primary key, \
              readable_id int references {SCHEMA}.readable(id)); \
@@ -87,11 +98,17 @@ async fn listing_and_allow_list_exclude_non_selectable_tables() {
     };
 
     let tables = source.list_tables(Some(SCHEMA)).await.expect("list_tables");
-    let names: Vec<&str> = tables.iter().map(|t| t.name.as_str()).collect();
+    let names: Vec<(&str, TableKind)> = tables.iter().map(|t| (t.name.as_str(), t.kind)).collect();
     assert_eq!(
         names,
-        vec!["readable"],
-        "list_tables must omit write_only (INSERT only) and no_grant (no privilege)"
+        vec![
+            ("not_ready_view", TableKind::View),
+            ("readable", TableKind::Table),
+            ("readable_mv", TableKind::MaterializedView),
+            ("readable_view", TableKind::View),
+        ],
+        "list_tables must omit write_only (INSERT only), no_grant and no_grant_view (no \
+         privilege) and unpopulated_mv (never refreshed)"
     );
 
     let counts = source
@@ -101,30 +118,34 @@ async fn listing_and_allow_list_exclude_non_selectable_tables() {
     let counted: Vec<&str> = counts.iter().map(|(t, _)| t.as_str()).collect();
     assert_eq!(
         counted,
-        vec!["readable"],
+        vec!["not_ready_view", "readable", "readable_mv", "readable_view"],
         "table_counts must track the same set as list_tables"
     );
 
-    source
-        .query_table(Some(SCHEMA), "readable", opts())
-        .await
-        .expect("the SELECT-able table queries fine");
+    for table in ["readable", "readable_view", "readable_mv"] {
+        source
+            .query_table(Some(SCHEMA), table, opts())
+            .await
+            .unwrap_or_else(|e| panic!("the SELECT-able {table} queries fine: {e:?}"));
+    }
 
-    assert!(
-        matches!(
-            source.query_table(Some(SCHEMA), "write_only", opts()).await,
-            Err(DbError::NotAllowed(_))
-        ),
-        "an INSERT-only table must be rejected as NotAllowed, not reach a permission-denied 500"
-    );
-
-    assert!(
-        matches!(
-            source.query_table(Some(SCHEMA), "no_grant", opts()).await,
-            Err(DbError::NotAllowed(_))
-        ),
-        "a table the role has no privilege on must be rejected as NotAllowed"
-    );
+    // Outside the allow-list: write_only (INSERT only), no_grant and
+    // no_grant_view (no privilege), unpopulated_mv (never refreshed). A 55000
+    // from not_ready_view at the fetch is not_readable, not a 500.
+    for (table, kind) in [
+        ("write_only", NotAllowedKind::Table),
+        ("no_grant", NotAllowedKind::Table),
+        ("no_grant_view", NotAllowedKind::Table),
+        ("unpopulated_mv", NotAllowedKind::Table),
+        ("not_ready_view", NotAllowedKind::NotReadable),
+    ] {
+        let result = source.query_table(Some(SCHEMA), table, opts()).await;
+        assert!(
+            matches!(&result, Err(DbError::NotAllowed(d)) if d.kind == kind),
+            "{table}: want NotAllowed({kind:?}), got {:?}",
+            result.map(drop)
+        );
+    }
 
     let referrers = source
         .referenced_by(Some(SCHEMA), "readable")

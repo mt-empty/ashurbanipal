@@ -90,7 +90,9 @@ interpreted as described in RFC 2119.
     `order` not `asc`/`desc`), `unsortable_column` (a `sort` on a column whose
     type has no ordering, §5.4), or `not_readable`
     — a table that cleared §5.2's allow-list but the connected role cannot
-    actually `SELECT` (see `docs/adapter-decisions.md` §5.2/§5.3).
+    actually `SELECT`, or a view the database cannot currently read (its
+    definition names something that no longer exists) (see
+    `docs/adapter-decisions.md` §5.2/§5.3).
   - **500** — server error: `database_error`, or `query_timeout` (§6).
     A `database_error` `title` MUST NOT carry the engine's error text or
     any SQL; implementations SHOULD log that detail server-side instead.
@@ -196,9 +198,12 @@ Implementations MUST serve the released frontend artifact unmodified
 
 ### 5.2 `GET {mount}/api/tables`
 
-Lists the base tables of the resolved schema (§1). This list is also the
-allow-list every other route validates `table` parameters against, scoped
-to that same resolved schema.
+Lists the base tables, views and materialized views of the resolved
+schema (§1). A materialized view that holds no data until it is first
+refreshed is left out. This list is also the allow-list every other route
+validates `table` parameters against, scoped to that same resolved schema.
+Elsewhere in this document, "table" means any entry of this list unless a
+rule says otherwise, as the SQL standard counts a view as a viewed table.
 
 | Param    | Required | Rules                                             |
 |----------|----------|----------------------------------------------------|
@@ -210,13 +215,16 @@ Response:
 ```json
 {
   "tables": [
-    { "name": "users", "comment": "Registered accounts." },
-    { "name": "sessions" }
+    { "name": "users", "kind": "table", "comment": "Registered accounts." },
+    { "name": "sessions", "kind": "table" },
+    { "name": "active_users", "kind": "view" }
   ]
 }
 ```
 
 - `name` — the table name.
+- `kind` — `table` (a base table), `view`, or `materialized_view`. Clients
+  MUST treat an unknown value as `table`.
 - `comment` — the table's `COMMENT ON TABLE` text; MUST be omitted when
   the table has none.
 - Tables SHOULD be returned in a stable order, e.g. by name; collation
@@ -255,7 +263,8 @@ Response:
   per-backend choice. It counts every row §5.4 returns for the table, so a
   Postgres table with inheritance children counts their rows too; a table in
   that tree with no estimate yet adds nothing, and the figure is `-1` only
-  when no table in the tree has one.
+  when no table in the tree has one. A view stores no rows, so its figure
+  is `-1` wherever the engine keeps no estimate for it.
 
 ### 5.4 `GET {mount}/api/tables/data`
 
@@ -306,7 +315,8 @@ Paginated, filtered, sorted rows for a single table.
   given: with no `sort`, rows come in tie-break key order, ascending. A
   table with no tie-break key gets no step 2, so rows tied on `sort`, or
   every row when `sort` is absent, come in the engine's order and MAY
-  repeat or be skipped across pages. Where NULLs sort among tied rows is
+  repeat or be skipped across pages. A view has no primary key or unique
+  index, so it has no tie-break key. Where NULLs sort among tied rows is
   the engine's own rule. `docs/adapter-decisions.md` has each engine's
   catalog lookup.
 
@@ -803,7 +813,9 @@ Response:
 - One entry per foreign-key constraint whose referenced table is `table`.
   A referencing table with two separate FKs to `table` (above,
   `support_tickets`) produces two entries. `referenced_by` MUST be `[]`
-  when nothing references `table` — never an error.
+  when nothing references `table` — never an error. For a view or
+  materialized view it is always `[]`, even where an engine accepts a
+  foreign key that names one: no row can satisfy it.
 - `table` — the referencing table, the one that holds the FK. Bare name.
 - `schema` — the referencing table's schema. Present only when it differs
   from the resolved schema (a cross-schema reference); MUST be omitted for
@@ -909,7 +921,8 @@ Response:
   that cannot introspect check constraints (SQLite); this is a documented,
   permanent gap, not an error.
 - A table with no structure is not an error: `indexes` is `[]` and
-  `constraints` carries its empty lists.
+  `constraints` carries its empty lists. A view always has no structure; a
+  materialized view MAY have indexes.
 - An index or constraint is reported once per logical definition. A
   partitioned table itself is not a valid `table` (§5.2), so a partition
   child reports its own indexes and constraints.

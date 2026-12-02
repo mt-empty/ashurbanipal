@@ -375,7 +375,7 @@ def problem_for(err: DbError) -> tuple[int, str, str]:
 
 
 def _table_to_dict(t: TableInfo) -> dict[str, Any]:
-    d: dict[str, Any] = {"name": t.name}
+    d: dict[str, Any] = {"name": t.name, "kind": str(t.kind)}
     if t.comment is not None:
         d["comment"] = t.comment
     return d

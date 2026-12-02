@@ -69,7 +69,8 @@ export class UnsortableError extends Error {
  * The allow-list already rejects tables the role can't SELECT, so a
  * `permission denied` (SQLSTATE 42501) reaching the row fetch is a
  * residual edge; report it as NotAllowedError (→ 400) rather than letting
- * the raw driver error surface as a 500. Also maps a filter value
+ * the raw driver error surface as a 500, as with SQLSTATE 55000
+ * (docs/adapter-decisions.md §5.2/§5.3). Also maps a filter value
  * Postgres rejects (a bad-value SQLSTATE, only when values were bound: a NUL
  * byte, or a value a typed comparison's cast refuses) to FilterError, also
  * 400, never a raw 500 (docs/adapter-decisions.md §5.4.2 has the
@@ -80,7 +81,7 @@ export class UnsortableError extends Error {
 export function mapSelectDenied(err: unknown, table: string, sort: string | undefined, filtered: boolean): unknown {
   const code = typeof err === "object" && err !== null && "code" in err ? (err as { code?: unknown }).code : undefined;
   if (code === "42883" && sort !== undefined) return new UnsortableError(sort);
-  if (code === "42501") {
+  if (code === "42501" || code === "55000") {
     return new NotAllowedError(`table "${table}"`, "not_readable");
   }
   if (filtered && typeof code === "string" && isBadValueSqlState(code)) {
@@ -103,13 +104,15 @@ function isBadValueSqlState(code: string): boolean {
  * there is no has_table_privilege function to gate the listing on (see
  * docs/adapter-decisions.md §5.2/§5.3). A residual
  * ER_TABLEACCESS_DENIED_ERROR (errno 1142, both engines) at the row fetch
- * becomes NotAllowedError (→ 400) instead of a raw 500. A bad value in a
- * filtered query (a cast out of range) becomes a FilterError.
+ * becomes NotAllowedError (→ 400) instead of a raw 500, and so does a view
+ * that no longer resolves (1356) or whose definer is gone (1449, reported as
+ * 1045 to a role without SET_USER_ID). A bad value in a filtered query (a cast
+ * out of range) becomes a FilterError.
  */
 export function mapSelectDeniedMysql(err: unknown, table: string, filtered: boolean): unknown {
   if (typeof err !== "object" || err === null) return err;
   const { errno, sqlState } = err as { errno?: unknown; sqlState?: unknown };
-  if (errno === 1142) {
+  if (errno === 1045 || errno === 1142 || errno === 1356 || errno === 1449) {
     return new NotAllowedError(`table "${table}"`, "not_readable");
   }
   if (filtered && typeof sqlState === "string" && isBadValueSqlState(sqlState)) {

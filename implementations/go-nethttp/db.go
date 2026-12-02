@@ -132,10 +132,29 @@ type ColumnInfo struct {
 	Comment    string     `json:"comment,omitempty"`
 }
 
+// TableKind is what a GET /api/tables entry is (spec/protocol.md §5.2).
+type TableKind string
+
+const (
+	KindTable            TableKind = "table"
+	KindView             TableKind = "view"
+	KindMaterializedView TableKind = "materialized_view"
+)
+
+// MarshalText writes an unset kind as "table", so a host DbSource that never
+// sets Kind still sends a value spec/protocol.md §5.2 allows.
+func (k TableKind) MarshalText() ([]byte, error) {
+	if k == "" {
+		return []byte(KindTable), nil
+	}
+	return []byte(k), nil
+}
+
 // TableInfo is one entry of GET /api/tables.
 type TableInfo struct {
-	Name    string  `json:"name"`
-	Comment *string `json:"comment,omitempty"`
+	Name    string    `json:"name"`
+	Kind    TableKind `json:"kind"`
+	Comment *string   `json:"comment,omitempty"`
 }
 
 // TableData is the full response body of GET /api/tables/data.

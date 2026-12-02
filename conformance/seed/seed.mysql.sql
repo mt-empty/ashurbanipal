@@ -532,8 +532,8 @@ ANALYZE TABLE `users`, `orders`, `order_extra`, `products`, `events`, `sessions`
   `reviews`, `support_tickets`, `payments`, `audit_log`, `saved_reports`,
   `inventory_locations`, `inventory_counts`, `page_hits`, `typed_samples`, `json_docs`;
 
--- Not a base table: /api/tables and its allow-list (spec §5.2) must leave it out.
+-- /api/tables lists it with kind view, and it keeps no row estimate (spec §5.2, §5.3).
 CREATE VIEW `active_users` AS SELECT `id`, `email`, `full_name` FROM `users` WHERE `is_active`;
 
 INSERT INTO `_conformance_meta` (`seed_version`, `dialect`, `checksum`, `generated_at`)
-VALUES ('10', 'mysql', 'mysql-hand-authored', TIMESTAMP('2026-07-19 00:00:00'));
+VALUES ('11', 'mysql', 'mysql-hand-authored', TIMESTAMP('2026-07-19 00:00:00'));

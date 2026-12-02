@@ -20,7 +20,7 @@ import {
 } from "../core/state.js";
 import { readStored, writeStored } from "../core/storage.js";
 import type { CountsResponse, SchemaRef, TableListEntry } from "../core/types.js";
-import { APPROX_COUNT_TITLE, formatApproxCount } from "../lib/format.js";
+import { kindLabel, listCount, listCountTitle } from "../lib/format.js";
 import { scopeQuery } from "../lib/table-ref.js";
 import { syncGridLock } from "./grid-lock.js";
 import { revealInPanel, tablesPanelOpen } from "./tables-panel.js";
@@ -32,9 +32,12 @@ interface TableEntry {
   name: string;
   li: HTMLLIElement;
   chip: HTMLElement;
+  // Never hidden by the cap (JoinChip.keepVisible).
+  keepVisible?: boolean;
 }
 let tableEntries: TableEntry[] = [];
-const chipCounts = new Map<string, string>();
+// Each listed table's count-cell text ("" for none) and §5.2 kind.
+const listed = new Map<string, { count: string; kind: string | undefined }>();
 // Saved-join chips follow the table chips (after a divider) and take part in the
 // same line cap, so they are hidden before the tables are, active one aside.
 let joinEntries: TableEntry[] = [];
@@ -83,7 +86,8 @@ function updateTablesCap(): void {
   const lastLineTop = tops[TABLE_CAP_LINES - 1];
   const beyond = tops.length > TABLE_CAP_LINES ? entries.filter((e) => e.li.offsetTop > lastLineTop) : [];
   const active = entries.find((e) => e.chip.classList.contains("active"));
-  const hidden = new Set(beyond.filter((e) => e !== active));
+  const kept = (e: TableEntry) => e === active || e.keepVisible === true;
+  const hidden = new Set(beyond.filter((e) => !kept(e)));
   tablesMoreItem.hidden = hidden.size === 0;
   if (tablesMoreItem.hidden) return;
   tablesMore.setAttribute("aria-expanded", String(tablesExpanded));
@@ -96,7 +100,7 @@ function updateTablesCap(): void {
   active?.li.classList.add("pulled");
   // The button has to land on the last line: give up chips from the end of the
   // visible ones, never the active one, until it fits there.
-  const shown = entries.filter((e) => !hidden.has(e) && e !== active);
+  const shown = entries.filter((e) => !hidden.has(e) && !kept(e));
   tablesMore.textContent = `+ ${hidden.size} more`;
   while (tablesMoreItem.offsetTop > lastLineTop && shown.length) {
     const last = shown.pop() as TableEntry;
@@ -162,24 +166,27 @@ export async function loadTables({
   const ul = $("tables");
   ul.replaceChildren();
   tableEntries = [];
-  chipCounts.clear();
+  listed.clear();
   for (const t of tables) {
     const li = (tableChipTemplate.content.cloneNode(true) as DocumentFragment).firstElementChild as HTMLLIElement;
     const chip = qs<HTMLAnchorElement>(li, "a");
     qs<HTMLElement>(li, ".chip-name").textContent = t.name;
     const countEl = qs<HTMLElement>(li, ".count");
-    if (counts) {
-      countEl.textContent = formatApproxCount(counts.get(t.name));
-      chipCounts.set(t.name, countEl.textContent);
-      countEl.title = APPROX_COUNT_TITLE;
+    const count = listCount(t.kind, counts?.get(t.name), counts !== null);
+    if (count) {
+      countEl.textContent = count;
+      countEl.title = listCountTitle(t.kind);
     } else {
       // An engine that never estimates: no count cell, only the spinner's slot.
       countEl.remove();
     }
+    listed.set(t.name, { count, kind: t.kind });
     chip.dataset.table = t.name;
     // Always set, not just when commented: long names get CSS-truncated
     // (see .chip-name), so the title tooltip is the escape hatch.
-    chip.title = t.comment ? `${t.name} — ${t.comment}` : t.name;
+    const kind = kindLabel(t.kind);
+    const named = kind ? `${t.name} (${kind})` : t.name;
+    chip.title = t.comment ? `${named} — ${t.comment}` : named;
     linkTo(chip, viewHref({ kind: "table", table: t.name }), () => {
       loadData({ next: tableRequest(t.name), reason: "chip" });
     });
@@ -232,9 +239,15 @@ export async function readTableCounts(scope: SchemaRef): Promise<Map<string, num
   }
 }
 
-// The row count the table's chip shows (`~208`), for places that list tables.
+// The row count the table's chip shows (`~208`, `view`), for places that list tables.
 export function tableChipCount(name: string): string {
-  return chipCounts.get(name) ?? "";
+  return listed.get(name)?.count ?? "";
+}
+
+// A listed table's §5.2 `kind`; undefined when unknown, or while the list
+// still shows the last scope.
+export function listedTableKind(name: string): string | undefined {
+  return chipsListScopeInView() ? listed.get(name)?.kind : undefined;
 }
 
 export interface JoinChip {
@@ -245,6 +258,8 @@ export interface JoinChip {
   run: () => void;
   // Set for a chip that navigates, so it renders as a link the browser can open in a new tab.
   href?: string;
+  // Never hidden by the line cap, like the active chip.
+  keepVisible?: boolean;
 }
 
 // A plain click runs in place; every other click (middle, modified) is the
@@ -309,7 +324,7 @@ export function setJoinChips(chips: JoinChip[], savedCount: number): void {
     if (c.active) chip.setAttribute("aria-current", "true");
     li.appendChild(chip);
     ul.insertBefore(li, tablesMoreItem);
-    return { name: `join:${c.label}`, li, chip };
+    return { name: `join:${c.label}`, li, chip, keepVisible: c.keepVisible };
   });
   joinScope = scopeIdentity();
   updateTablesCap();

@@ -43,6 +43,13 @@ func TestListingAndAllowListExcludeNonSelectableTables(t *testing.T) {
 		fmt.Sprintf("create table %s.no_grant (id int primary key)", tablePrivSchema),
 		fmt.Sprintf("grant select on %s.readable to %s", tablePrivSchema, tablePrivRole),
 		fmt.Sprintf("grant insert on %s.write_only to %s", tablePrivSchema, tablePrivRole),
+		fmt.Sprintf("create view %s.readable_view as select id from %s.readable", tablePrivSchema, tablePrivSchema),
+		fmt.Sprintf("create view %s.no_grant_view as select id from %s.readable", tablePrivSchema, tablePrivSchema),
+		fmt.Sprintf("create materialized view %s.readable_mv as select id from %s.readable", tablePrivSchema, tablePrivSchema),
+		fmt.Sprintf("create materialized view %s.unpopulated_mv as select id from %s.readable with no data", tablePrivSchema, tablePrivSchema),
+		fmt.Sprintf("create function %s.not_ready() returns int language plpgsql as 'begin raise exception using errcode = ''55000''; end'", tablePrivSchema),
+		fmt.Sprintf("create view %s.not_ready_view as select %s.not_ready() as x", tablePrivSchema, tablePrivSchema),
+		fmt.Sprintf("grant select on %[1]s.readable_view, %[1]s.readable_mv, %[1]s.unpopulated_mv, %[1]s.not_ready_view to %[2]s", tablePrivSchema, tablePrivRole),
 	} {
 		if _, err := setupDB.Exec(stmt); err != nil {
 			t.Fatalf("setup exec %q: %v", stmt, err)
@@ -79,27 +86,50 @@ func TestListingAndAllowListExcludeNonSelectableTables(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTables: %v", err)
 	}
-	if len(tables) != 1 || tables[0].Name != "readable" {
-		t.Fatalf("ListTables must omit write_only (INSERT only) and no_grant (no privilege), got %+v", tables)
+	want := []TableInfo{
+		{Name: "not_ready_view", Kind: KindView},
+		{Name: "readable", Kind: KindTable},
+		{Name: "readable_mv", Kind: KindMaterializedView},
+		{Name: "readable_view", Kind: KindView},
+	}
+	if fmt.Sprint(tables) != fmt.Sprint(want) {
+		t.Fatalf("ListTables must omit write_only (INSERT only), no_grant and no_grant_view (no privilege) and unpopulated_mv (never refreshed), got %+v", tables)
 	}
 
 	counts, err := source.TableCounts(ctx, &schema)
 	if err != nil {
 		t.Fatalf("TableCounts: %v", err)
 	}
-	if len(counts) != 1 || counts[0].Table != "readable" {
+	if len(counts) != 4 || counts[1].Table != "readable" || counts[2].Table != "readable_mv" || counts[3].Table != "readable_view" {
 		t.Fatalf("TableCounts must track the same set as ListTables, got %+v", counts)
 	}
 
-	if _, err := source.QueryTable(ctx, &schema, "readable", opts); err != nil {
-		t.Fatalf("readable is SELECT-able: %v", err)
+	for _, table := range []string{"readable", "readable_view", "readable_mv"} {
+		data, err := source.QueryTable(ctx, &schema, table, opts)
+		if err != nil {
+			t.Fatalf("%s is SELECT-able: %v", table, err)
+		}
+		if len(data.Columns) == 0 {
+			t.Fatalf("%s must report its columns, got none", table)
+		}
 	}
 
-	var notAllowed *NotAllowedError
-	if _, err := source.QueryTable(ctx, &schema, "write_only", opts); !errors.As(err, &notAllowed) {
-		t.Fatalf("an INSERT-only table must be rejected as NotAllowedError, not a permission-denied 500; got %v", err)
-	}
-	if _, err := source.QueryTable(ctx, &schema, "no_grant", opts); !errors.As(err, &notAllowed) {
-		t.Fatalf("a table the role has no privilege on must be rejected as NotAllowedError; got %v", err)
+	// Outside the allow-list: write_only (INSERT only), no_grant and
+	// no_grant_view (no privilege), unpopulated_mv (never refreshed). A 55000
+	// from not_ready_view at the fetch is not_readable, not a 500.
+	for _, tc := range []struct {
+		table string
+		kind  NotAllowedKind
+	}{
+		{"write_only", NotAllowedTable},
+		{"no_grant", NotAllowedTable},
+		{"no_grant_view", NotAllowedTable},
+		{"unpopulated_mv", NotAllowedTable},
+		{"not_ready_view", NotAllowedNotReadable},
+	} {
+		var notAllowed *NotAllowedError
+		if _, err := source.QueryTable(ctx, &schema, tc.table, opts); !errors.As(err, &notAllowed) || notAllowed.Kind != tc.kind {
+			t.Errorf("%s: want NotAllowedError of kind %v, got %v", tc.table, tc.kind, err)
+		}
 	}
 }

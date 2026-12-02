@@ -77,9 +77,20 @@ pub struct ColumnInfo {
     pub comment: Option<String>,
 }
 
+/// What a `/api/tables` entry is (`spec/protocol.md` §5.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum TableKind {
+    Table,
+    View,
+    MaterializedView,
+}
+
 #[derive(Debug, Serialize)]
 pub struct TableInfo {
     pub name: String,
+    pub kind: TableKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
 }

@@ -61,6 +61,7 @@ from . import (
     Structure,
     TableData,
     TableInfo,
+    TableKind,
     Unsortable,
     column_key,
     concat_columns,
@@ -100,8 +101,9 @@ def _select_errors(table: str, sort: str | None, filtered: bool) -> Iterator[Non
     their 400s; any other error propagates."""
     try:
         yield
-    except psycopg.errors.InsufficientPrivilege as exc:
-        # The allow-list already rejects tables the role can't SELECT; this is the residual edge.
+    except (psycopg.errors.InsufficientPrivilege, psycopg.errors.ObjectNotInPrerequisiteState) as exc:
+        # The allow-list already rejects tables the role can't SELECT; this is the
+        # residual edge, as is 55000 (docs/adapter-decisions.md §5.2/§5.3).
         raise NotAllowed(f"table {table!r}", kind=NotAllowedKind.NOT_READABLE) from exc
     except psycopg.errors.UndefinedFunction as exc:
         # With a sort, an undefined function is the sort column's type
@@ -130,6 +132,67 @@ _JOIN_DIALECT = Dialect(
     ilike="native",
     json_path=_json_path,
 )
+
+# The relations GET /api/tables lists, and so the allow-list every route checks
+# (spec/protocol.md §5.2): base tables, views and populated materialized views.
+# Reading a materialized view created `with no data` fails until it is refreshed.
+_LISTED_RELKIND_SQL = "c.relkind in ('r', 'v', 'm') and (c.relkind <> 'm' or c.relispopulated)"
+
+
+def _table_kind(relkind: str) -> TableKind:
+    if relkind == "v":
+        return TableKind.VIEW
+    if relkind == "m":
+        return TableKind.MATERIALIZED_VIEW
+    return TableKind.TABLE
+
+
+def _readable_columns_sql(extra: str) -> str:
+    """Each column of the relation %s (an OID) the role can see, in table
+    order: name, then data_type, udt_schema and udt_name spelled as
+    information_schema.columns spells them, then `extra`'s columns over
+    pg_attribute a. Read from pg_attribute because information_schema.columns
+    leaves out materialized views; the privilege filter is that view's own."""
+    return (
+        "select a.attname::text, "
+        "       case when t.typtype = 'd' then "
+        "         case when bt.typelem <> 0 and bt.typlen = -1 then 'ARRAY' "
+        "              when nbt.nspname = 'pg_catalog' then format_type(t.typbasetype, null) "
+        "              else 'USER-DEFINED' end "
+        "       else "
+        "         case when t.typelem <> 0 and t.typlen = -1 then 'ARRAY' "
+        "              when nt.nspname = 'pg_catalog' then format_type(a.atttypid, null) "
+        "              else 'USER-DEFINED' end "
+        "       end, "
+        "       coalesce(nbt.nspname, nt.nspname)::text, "
+        f"       coalesce(bt.typname, t.typname)::text{extra} "
+        "from pg_attribute a "
+        "join pg_class c on c.oid = a.attrelid "
+        "join pg_type t on t.oid = a.atttypid "
+        "join pg_namespace nt on nt.oid = t.typnamespace "
+        "left join (pg_type bt join pg_namespace nbt on nbt.oid = bt.typnamespace) "
+        "       on t.typtype = 'd' and t.typbasetype = bt.oid "
+        "where a.attrelid = %s and a.attnum > 0 and not a.attisdropped "
+        "  and (pg_has_role(c.relowner, 'USAGE') "
+        "       or has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES')) "
+        "order by a.attnum"
+    )
+
+
+_COLUMN_TYPES_SQL = _readable_columns_sql("")
+# The default collation (oid 100) is left out: it yields to an explicit one in a
+# comparison, so it never clashes.
+_TABLE_META_COLUMNS_SQL = _readable_columns_sql(
+    ", coalesce(bt.typtype, t.typtype) = 'e', "
+    "format_type(a.atttypid, a.atttypmod), "
+    "col_description(a.attrelid, a.attnum::int), "
+    "(select case when n.nspname = 'pg_catalog' then co.collname "
+    "             else n.nspname || '.' || co.collname end "
+    "   from pg_collation co "
+    "   join pg_namespace n on n.oid = co.collnamespace "
+    "  where co.oid = a.attcollation and a.attcollation not in (0, 100))"
+)
+
 
 # `pg_class c`'s row estimate, summed over an inheritance parent's descendants
 # (docs/adapter-decisions.md, inheritance parents).
@@ -241,15 +304,11 @@ class PgSource(DbSource):
         return pick_schema(schemas, requested, lambda: self._default_schema(cur))
 
     def _readable_table_oid(self, cur: psycopg.Cursor, schema: str, table: str) -> int:
-        # Resolves table to its OID iff it's a readable base table in
-        # schema — the single existence-and-privilege check every
+        # Resolves table to its OID iff list_tables would list it as readable
+        # in schema — the single existence-and-privilege check every
         # table-scoped operation needs before touching request-supplied
-        # SQL. Mirrors list_tables' own pg_class/relkind = 'r' predicate,
-        # not information_schema.tables' broader BASE TABLE (which also
-        # matches partitioned tables) — keeps this gate and list_tables in
-        # lockstep (docs/adapter-decisions.md §5.2/§5.3). One targeted row
-        # instead of fetching every table name in the schema to check
-        # membership of one.
+        # SQL. Shares list_tables' _LISTED_RELKIND_SQL, so the gate and the
+        # listing stay in lockstep (docs/adapter-decisions.md §5.2/§5.3).
         #
         # Postgres text can never hold a NUL byte, so no real relname could
         # ever match one; short-circuit before it reaches the driver, which
@@ -260,7 +319,7 @@ class PgSource(DbSource):
         cur.execute(
             "select c.oid from pg_class c "
             "join pg_namespace n on n.oid = c.relnamespace "
-            "where n.nspname = %s and c.relname = %s and c.relkind = 'r' "
+            f"where n.nspname = %s and c.relname = %s and {_LISTED_RELKIND_SQL} "
             "  and has_table_privilege(c.oid, 'SELECT')",
             (schema, table),
         )
@@ -270,14 +329,10 @@ class PgSource(DbSource):
         oid: int = row[0]
         return oid
 
-    def _column_type(self, cur: psycopg.Cursor, schema: str, table: str, column: str) -> str:
-        """The data_type of `column`, which must exactly match a readable column of `table`."""
-        cur.execute(
-            "select column_name, data_type from information_schema.columns "
-            "where table_schema = %s and table_name = %s",
-            (schema, table),
-        )
-        for name, data_type in cur.fetchall():
+    def _column_type(self, cur: psycopg.Cursor, oid: int, column: str) -> str:
+        """The data_type of `column`, which must exactly match a readable column of the table `oid`."""
+        cur.execute(_COLUMN_TYPES_SQL, (oid,))
+        for name, data_type, _udt_schema, _udt_name in cur.fetchall():
             if name == column:
                 return str(data_type)
         raise NotAllowed(f"column {column!r}", kind=NotAllowedKind.COLUMN)
@@ -326,15 +381,18 @@ class PgSource(DbSource):
         with self._cursor(CATALOG_TIMEOUT_SECS) as cur:
             resolved = self._resolve_schema(cur, schema)
             cur.execute(
-                "select c.relname::text, obj_description(c.oid, 'pg_class') "
+                "select c.relname::text, c.relkind::text, obj_description(c.oid, 'pg_class') "
                 "from pg_class c "
                 "join pg_namespace n on n.oid = c.relnamespace "
-                "where n.nspname = %s and c.relkind = 'r' "
+                f"where n.nspname = %s and {_LISTED_RELKIND_SQL} "
                 "  and has_table_privilege(c.oid, 'SELECT') "
                 "order by c.relname",
                 (resolved,),
             )
-            return [TableInfo(name=name, comment=comment) for name, comment in cur.fetchall()]
+            return [
+                TableInfo(name=name, kind=_table_kind(relkind), comment=comment)
+                for name, relkind, comment in cur.fetchall()
+            ]
 
     @wrap_driver_errors(psycopg.Error)
     def table_counts(self, schema: str | None) -> list[tuple[str, int]]:
@@ -344,7 +402,7 @@ class PgSource(DbSource):
                 f"select c.relname::text, {_APPROX_ROWS_SQL} "
                 "from pg_class c "
                 "join pg_namespace n on n.oid = c.relnamespace "
-                "where n.nspname = %s and c.relkind = 'r' "
+                f"where n.nspname = %s and {_LISTED_RELKIND_SQL} "
                 "  and has_table_privilege(c.oid, 'SELECT') "
                 "order by c.relname",
                 (resolved,),
@@ -399,30 +457,7 @@ class PgSource(DbSource):
 
     def _table_meta(self, cur: psycopg.Cursor, schema: str, table: str, oid: int) -> TableMeta:
         """Column metadata of a table already cleared by `_readable_table_oid`, which supplies `oid`."""
-        # information_schema.columns drives the list (column privileges, order);
-        # pg_attribute adds the full type spelling, comment and collation, keyed
-        # by attnum, which can diverge from ordinal_position after a drop. The
-        # default collation (oid 100) is left out: it yields to an explicit one
-        # in a comparison, so it never clashes.
-        cur.execute(
-            "select c.column_name, c.data_type, c.udt_schema, c.udt_name, "
-            "       exists (select 1 from pg_type t "
-            "               join pg_namespace n on n.oid = t.typnamespace "
-            "               where n.nspname = c.udt_schema and t.typname = c.udt_name "
-            "                 and t.typtype = 'e'), "
-            "       format_type(a.atttypid, a.atttypmod), "
-            "       col_description(a.attrelid, a.attnum::int), "
-            "       (select case when n.nspname = 'pg_catalog' then co.collname "
-            "                    else n.nspname || '.' || co.collname end "
-            "          from pg_collation co "
-            "          join pg_namespace n on n.oid = co.collnamespace "
-            "         where co.oid = a.attcollation and a.attcollation not in (0, 100)) "
-            "from information_schema.columns c "
-            "join pg_attribute a on a.attrelid = %s and a.attname = c.column_name "
-            "where c.table_schema = %s and c.table_name = %s "
-            "order by c.ordinal_position",
-            (oid, schema, table),
-        )
+        cur.execute(_TABLE_META_COLUMNS_SQL, (oid,))
         column_rows = list(cur.fetchall())
         pk_columns, fk_columns = self._key_metadata(cur, schema, oid)
         columns = [
@@ -501,7 +536,7 @@ class PgSource(DbSource):
         with self._cursor(CATALOG_TIMEOUT_SECS) as cur:
             resolved_schema = self._resolve_schema(cur, schema)
             oid = self._readable_table_oid(cur, resolved_schema, table)
-            data_type = self._column_type(cur, resolved_schema, table, column)
+            data_type = self._column_type(cur, oid, column)
 
             # most_common_vals is anyarray; ::text::text[] reads it
             # uniformly, and NULL (no ANALYZE stats yet) unnests to zero rows.
@@ -539,12 +574,11 @@ class PgSource(DbSource):
             # excludes a partitioned referrer's per-partition constraint
             # copies (Postgres clones the parent's FK onto each partition)
             # — without it, one logical FK fans out into one entry per
-            # partition plus the parent. relkind = 'r' gates the referrer
-            # itself the same way target_oid above gates the target: a
-            # partitioned table's own (non-inherited) FK constraint survives
-            # conparentid = 0 and would otherwise be reported as a referrer
-            # name that query_table/common_values/referenced_by-as-target
-            # then all reject, since none accept relkind = 'p'.
+            # partition plus the parent. relkind = 'r' drops a partitioned
+            # referrer: its own (non-inherited) FK constraint survives
+            # conparentid = 0, but list_tables doesn't list relkind = 'p', so
+            # every route would reject that name. Views can't hold a foreign
+            # key.
             cur.execute(
                 "select rn.nspname, rc.relname, con.conname, fa.attname, ta.attname "
                 "from pg_constraint con "

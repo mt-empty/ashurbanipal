@@ -1014,7 +1014,8 @@ thead tr.bands + tr th { top: var(--band-h); }
     </div>
   </div>
   <nav id="tables-bar" aria-label="tables">
-    <div id="tables-panel">
+    <!-- Firefox puts a scrolling panel in the Tab order; its links already scroll it. -->
+    <div id="tables-panel" tabindex="-1">
       <div id="tables-head">
         <h2 id="tables-heading" class="tables-heading">Tables</h2>
         <button id="tables-panel-toggle" type="button" aria-controls="tables-bar" aria-label="Hide the table list" title="Hide the table list"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M6 3v10"/></svg></button>
@@ -1392,7 +1393,7 @@ function buildApiReference() {
       {
         method: "GET",
         path: `${base}/tables`,
-        summary: "List table names in the resolved schema \u2014 also the allow-list for every other endpoint's `table` param.",
+        summary: "List the tables, views and materialized views in the resolved schema \u2014 also the allow-list for every other endpoint's `table` param. `kind` is `table`, `view` or `materialized_view`; treat an unknown value as `table`. A view has no keys, no row estimate and no structure.",
         params: [
           { name: "source", required: false, notes: "same as GET /schemas" },
           {
@@ -1401,7 +1402,13 @@ function buildApiReference() {
             notes: "must be a name returned by GET /schemas; omit to use the connection's default schema"
           }
         ],
-        example_response: { tables: [{ name: "users", comment: "Registered accounts." }, { name: "sessions" }] }
+        example_response: {
+          tables: [
+            { name: "users", kind: "table", comment: "Registered accounts." },
+            { name: "sessions", kind: "table" },
+            { name: "active_users", kind: "view" }
+          ]
+        }
       },
       {
         method: "GET",
@@ -1972,6 +1979,34 @@ function formatApproxCount(n) {
   return n == null || n < 0 ? "?" : `~${n}`;
 }
 var APPROX_COUNT_TITLE = "~ = approximate, from the backend's own statistics, not a live count; ? = no estimate available (e.g. table not yet analyzed)";
+var VIEW_TITLE = "view: a saved query that stores no rows, so it has no row estimate";
+var MATERIALIZED_VIEW_TITLE = `materialized view: stores its query's rows. ${APPROX_COUNT_TITLE}`;
+var BASE_TABLE = {
+  label: "",
+  title: APPROX_COUNT_TITLE,
+  cell: (n, counted) => counted ? formatApproxCount(n) : ""
+};
+var KIND_TEXT = /* @__PURE__ */ new Map([
+  ["view", { label: "view", title: VIEW_TITLE, cell: () => "view" }],
+  [
+    "materialized_view",
+    {
+      label: "materialized view",
+      title: MATERIALIZED_VIEW_TITLE,
+      cell: (n, counted) => counted ? `mv ${formatApproxCount(n)}` : "mv"
+    }
+  ]
+]);
+var kindText = (kind) => kind && KIND_TEXT.get(kind) || BASE_TABLE;
+function listCount(kind, n, counted) {
+  return kindText(kind).cell(n, counted);
+}
+function listCountTitle(kind) {
+  return kindText(kind).title;
+}
+function kindLabel(kind) {
+  return kindText(kind).label;
+}
 function countsNeverEstimated(engine) {
   return engine === "sqlite";
 }
@@ -4503,86 +4538,6 @@ function createPromiseCache() {
   };
 }
 
-// src/features/structure.ts
-var cache = createPromiseCache();
-function clearStructureCache() {
-  cache.clear();
-}
-var requestToken = 0;
-function msg(text) {
-  const p = el("p", "refby-empty", text);
-  return p;
-}
-function row(text, detail) {
-  const div = el("div", "structure-row", text);
-  if (detail) {
-    const d = el("div", "structure-row-detail", detail);
-    div.appendChild(d);
-  }
-  return div;
-}
-function section(label2, rows, emptyText) {
-  const wrap2 = el("div", "structure-section");
-  const heading = el("span", "section-label", label2);
-  const list = el("div");
-  list.replaceChildren(...rows.length ? rows : [msg(emptyText)]);
-  wrap2.append(heading, list);
-  return wrap2;
-}
-function fkRow(fk) {
-  const from = fk.columns.map((c) => c.from).join(", ");
-  const to = fk.columns.map((c) => c.to).join(", ");
-  return row(`${fk.name}  ${from} \u2192 ${fkTarget(fk)}(${to})`, `ON DELETE ${fk.on_delete}  ON UPDATE ${fk.on_update}`);
-}
-function renderStructure(data) {
-  const { primary_key: pk, unique, foreign_keys, check } = data.constraints;
-  $("structure-body").replaceChildren(
-    section(
-      "indexes",
-      data.indexes.map(
-        (i) => row(
-          `${i.name}  (${i.columns.join(", ")})  \u2014 ${i.unique ? "unique, " : ""}${i.method}`,
-          i.predicate && `WHERE ${i.predicate}`
-        )
-      ),
-      "no indexes"
-    ),
-    section("primary key", pk ? [row(`${pk.name ?? "(unnamed)"}  (${pk.columns.join(", ")})`)] : [], "no primary key"),
-    section(
-      "unique",
-      unique.map((u) => row(`${u.name}  (${u.columns.join(", ")})`)),
-      "none"
-    ),
-    section("foreign keys", foreign_keys.map(fkRow), "none"),
-    section(
-      "check",
-      check.map((c) => row(c.name, c.expression)),
-      "none"
-    )
-  );
-}
-function tableStructure(ref) {
-  return cache.get(refKey(ref), () => api(`/tables/structure?${tableParams(ref)}`));
-}
-function openStructure() {
-  const table = tableInView();
-  if (table === null) return;
-  const token = ++requestToken;
-  $("structure-title").textContent = `structure \u2014 ${qualifiedTable(table)}`;
-  $("structure-dialog").showModal();
-  const hit = cache.peek(refKey(table));
-  if (hit) {
-    renderStructure(hit);
-    return;
-  }
-  $("structure-body").replaceChildren(msg("loading\u2026"));
-  tableStructure(table).then((data) => {
-    if (token === requestToken) renderStructure(data);
-  }).catch((e) => {
-    if (token === requestToken) $("structure-body").replaceChildren(msg(e.message));
-  });
-}
-
 // src/core/perf-marks.ts
 function markTiming(name, reason) {
   const full = `ashurbanipal:${name}`;
@@ -4686,7 +4641,7 @@ function revealInPanel(entry) {
 
 // src/features/table-chips.ts
 var tableEntries = [];
-var chipCounts = /* @__PURE__ */ new Map();
+var listed = /* @__PURE__ */ new Map();
 var joinEntries = [];
 var joinScope = "";
 var allEntries = () => [...tableEntries, ...joinEntries];
@@ -4717,7 +4672,8 @@ function updateTablesCap() {
   const lastLineTop = tops[TABLE_CAP_LINES - 1];
   const beyond = tops.length > TABLE_CAP_LINES ? entries.filter((e) => e.li.offsetTop > lastLineTop) : [];
   const active = entries.find((e) => e.chip.classList.contains("active"));
-  const hidden = new Set(beyond.filter((e) => e !== active));
+  const kept = (e) => e === active || e.keepVisible === true;
+  const hidden = new Set(beyond.filter((e) => !kept(e)));
   tablesMoreItem.hidden = hidden.size === 0;
   if (tablesMoreItem.hidden) return;
   tablesMore.setAttribute("aria-expanded", String(tablesExpanded));
@@ -4727,7 +4683,7 @@ function updateTablesCap() {
   }
   for (const e of hidden) e.li.hidden = true;
   active?.li.classList.add("pulled");
-  const shown = entries.filter((e) => !hidden.has(e) && e !== active);
+  const shown = entries.filter((e) => !hidden.has(e) && !kept(e));
   tablesMore.textContent = `+ ${hidden.size} more`;
   while (tablesMoreItem.offsetTop > lastLineTop && shown.length) {
     const last = shown.pop();
@@ -4771,21 +4727,24 @@ async function loadTables({
   const ul = $("tables");
   ul.replaceChildren();
   tableEntries = [];
-  chipCounts.clear();
+  listed.clear();
   for (const t of tables) {
     const li = tableChipTemplate.content.cloneNode(true).firstElementChild;
     const chip = qs(li, "a");
     qs(li, ".chip-name").textContent = t.name;
     const countEl = qs(li, ".count");
-    if (counts2) {
-      countEl.textContent = formatApproxCount(counts2.get(t.name));
-      chipCounts.set(t.name, countEl.textContent);
-      countEl.title = APPROX_COUNT_TITLE;
+    const count = listCount(t.kind, counts2?.get(t.name), counts2 !== null);
+    if (count) {
+      countEl.textContent = count;
+      countEl.title = listCountTitle(t.kind);
     } else {
       countEl.remove();
     }
+    listed.set(t.name, { count, kind: t.kind });
     chip.dataset.table = t.name;
-    chip.title = t.comment ? `${t.name} \u2014 ${t.comment}` : t.name;
+    const kind = kindLabel(t.kind);
+    const named = kind ? `${t.name} (${kind})` : t.name;
+    chip.title = t.comment ? `${named} \u2014 ${t.comment}` : named;
     linkTo(chip, viewHref({ kind: "table", table: t.name }), () => {
       loadData({ next: tableRequest(t.name), reason: "chip" });
     });
@@ -4828,7 +4787,10 @@ async function readTableCounts(scope2) {
   }
 }
 function tableChipCount(name) {
-  return chipCounts.get(name) ?? "";
+  return listed.get(name)?.count ?? "";
+}
+function listedTableKind(name) {
+  return chipsListScopeInView() ? listed.get(name)?.kind : void 0;
 }
 function linkTo(a, href, run) {
   a.href = href;
@@ -4879,7 +4841,7 @@ function setJoinChips(chips, savedCount) {
     if (c.active) chip.setAttribute("aria-current", "true");
     li.appendChild(chip);
     ul.insertBefore(li, tablesMoreItem);
-    return { name: `join:${c.label}`, li, chip };
+    return { name: `join:${c.label}`, li, chip, keepVisible: c.keepVisible };
   });
   joinScope = scopeIdentity();
   updateTablesCap();
@@ -4895,6 +4857,90 @@ function setActiveTable(name) {
     else e.chip.removeAttribute("aria-current");
   }
   if (name !== cappedActive) updateTablesCap();
+}
+
+// src/features/structure.ts
+var cache = createPromiseCache();
+function clearStructureCache() {
+  cache.clear();
+}
+var requestToken = 0;
+function msg(text) {
+  const p = el("p", "refby-empty", text);
+  return p;
+}
+function row(text, detail) {
+  const div = el("div", "structure-row", text);
+  if (detail) {
+    const d = el("div", "structure-row-detail", detail);
+    div.appendChild(d);
+  }
+  return div;
+}
+function section(label2, rows, emptyText) {
+  const wrap2 = el("div", "structure-section");
+  const heading = el("span", "section-label", label2);
+  const list = el("div");
+  list.replaceChildren(...rows.length ? rows : [msg(emptyText)]);
+  wrap2.append(heading, list);
+  return wrap2;
+}
+function fkRow(fk) {
+  const from = fk.columns.map((c) => c.from).join(", ");
+  const to = fk.columns.map((c) => c.to).join(", ");
+  return row(`${fk.name}  ${from} \u2192 ${fkTarget(fk)}(${to})`, `ON DELETE ${fk.on_delete}  ON UPDATE ${fk.on_update}`);
+}
+function renderStructure(data) {
+  const { primary_key: pk, unique, foreign_keys, check } = data.constraints;
+  $("structure-body").replaceChildren(
+    section(
+      "indexes",
+      data.indexes.map(
+        (i) => row(
+          `${i.name}  (${i.columns.join(", ")})  \u2014 ${i.unique ? "unique, " : ""}${i.method}`,
+          i.predicate && `WHERE ${i.predicate}`
+        )
+      ),
+      "no indexes"
+    ),
+    section("primary key", pk ? [row(`${pk.name ?? "(unnamed)"}  (${pk.columns.join(", ")})`)] : [], "no primary key"),
+    section(
+      "unique",
+      unique.map((u) => row(`${u.name}  (${u.columns.join(", ")})`)),
+      "none"
+    ),
+    section("foreign keys", foreign_keys.map(fkRow), "none"),
+    section(
+      "check",
+      check.map((c) => row(c.name, c.expression)),
+      "none"
+    )
+  );
+}
+function tableStructure(ref) {
+  return cache.get(refKey(ref), () => api(`/tables/structure?${tableParams(ref)}`));
+}
+function openStructure() {
+  const table = tableInView();
+  if (table === null) return;
+  const token = ++requestToken;
+  $("structure-title").textContent = `structure \u2014 ${qualifiedTable(table)}`;
+  $("structure-dialog").showModal();
+  if (listedTableKind(table.table) === "view") {
+    $("structure-body").replaceChildren(msg(`${table.table} is a view: it has no indexes or constraints.`));
+    return;
+  }
+  const hit = cache.peek(refKey(table));
+  if (hit) {
+    renderStructure(hit);
+    return;
+  }
+  $("structure-body").replaceChildren(msg("loading\u2026"));
+  tableStructure(table).then((data) => {
+    if (token === requestToken) renderStructure(data);
+  }).catch((e) => {
+    if (token === requestToken) $("structure-body").replaceChildren(msg(e.message));
+  });
 }
 
 // src/features/join-catalog.ts
@@ -4968,7 +5014,7 @@ function tablesIn(scope2) {
         if (started !== generation) return;
         schemaTablesRead.set(
           key,
-          tables.map((t) => ({ name: t.name, count: counts2 ? formatApproxCount(counts2.get(t.name)) : "" }))
+          tables.map((t) => ({ name: t.name, count: listCount(t.kind, counts2?.get(t.name), counts2 !== null) }))
         );
         version++;
       }
@@ -5094,7 +5140,7 @@ function mountJoinForm(root2, onChange) {
   };
   const tablePicker = (name, t, pos) => {
     const scope2 = state.scope.schema;
-    const listed = t.schema === void 0 || state.schemas.includes(t.schema) ? state.schemas : [...state.schemas, t.schema];
+    const listed2 = t.schema === void 0 || state.schemas.includes(t.schema) ? state.schemas : [...state.schemas, t.schema];
     const schema = t.schema ?? scope2;
     const table = createDropdown({
       ariaLabel: `${name} table`,
@@ -5111,7 +5157,7 @@ function mountJoinForm(root2, onChange) {
     if (!manySchemas() && t.schema === void 0) return [table];
     const schemas = createDropdown({
       ariaLabel: `${name} schema`,
-      options: listed.map((s) => ({ value: s, label: s, note: s === scope2 ? "this schema" : void 0 })),
+      options: listed2.map((s) => ({ value: s, label: s, note: s === scope2 ? "this schema" : void 0 })),
       value: schema ?? "",
       placeholder: "schema",
       mono: true,
@@ -5530,6 +5576,8 @@ function renderSavedChips(actions) {
       title: "name this join and keep it in this browser",
       className: "save-link muted",
       active: false,
+      // Stays beside the unsaved join, which is the active chip.
+      keepVisible: true,
       run: actions.saveCurrent
     });
   }
@@ -5865,8 +5913,8 @@ function mountJoinSql(onChange) {
     let rows = [];
     if (ctx.expect === "table") {
       const schema = ctx.qualifier ?? void 0;
-      const listed = cachedTablesIn(schema);
-      if (!listed && schema !== void 0 && state.schemas.includes(schema)) {
+      const listed2 = cachedTablesIn(schema);
+      if (!listed2 && schema !== void 0 && state.schemas.includes(schema)) {
         tablesIn(schemaRefFor(schema)).then(
           () => {
             if (token === suggest2.token()) void update2();
@@ -5876,7 +5924,7 @@ function mountJoinSql(onChange) {
         );
       }
       const starts = startsWith(ctx);
-      const candidates = (listed ?? []).filter((t) => starts(t.name));
+      const candidates = (listed2 ?? []).filter((t) => starts(t.name));
       const candidateRefs = candidates.length <= 8 ? candidates.map((t) => refFor({ schema, table: t.name })) : [];
       const missing = distinctRefs([...ctx.declared.map(refFor), ...candidateRefs]).filter((t) => !cachedColumns(t));
       if (missing.length > 0) {
@@ -5916,8 +5964,8 @@ function mountJoinSql(onChange) {
         }
       );
     }
-    const listed = (d) => cachedTablesIn(d.schema)?.some((t) => t.name === d.table) ?? false;
-    const named = declared.filter(listed);
+    const listed2 = (d) => cachedTablesIn(d.schema)?.some((t) => t.name === d.table) ?? false;
+    const named = declared.filter(listed2);
     const wanted = distinctRefs(named.map(refFor)).filter((t) => !cachedColumns(t));
     if (wanted.length === 0) return;
     void Promise.allSettled(wanted.map(tableColumns)).then((results) => {
@@ -6085,8 +6133,8 @@ window.addEventListener("popstate", () => {
   $("schema-select").value = state.scope.schema ?? "";
   persist();
   if (state.scope.source === previousSource && scopeSettled()) {
-    const listed = chipsListScopeInView() && !startMissingFrom(state.view, listedTableNames());
-    if (state.scope.schema === previousSchema && listed) {
+    const listed2 = chipsListScopeInView() && !startMissingFrom(state.view, listedTableNames());
+    if (state.scope.schema === previousSchema && listed2) {
       loadData({ replaceHistory: true, reason: "history" });
       return;
     }
@@ -7984,7 +8032,9 @@ function updatePager(data) {
     return;
   }
   $("page").textContent = `page ${page}`;
-  if (noCountsFor(state.scope.source)) setRowsMeta("", null);
+  const table = tableInView();
+  if (table && listedTableKind(table.table) === "view") setRowsMeta(" \xB7 view", VIEW_TITLE);
+  else if (noCountsFor(state.scope.source)) setRowsMeta("", null);
   else setRowsMeta(` \xB7 ${formatApproxCount(data.total_approx ?? -1)} rows`, APPROX_COUNT_TITLE);
   $("next").disabled = data.rows.length < state.limit;
 }

@@ -442,3 +442,18 @@ async fn every_response_carries_the_protocol_version_header() {
         );
     }
 }
+
+/// P5.10-VIEW: a plain view has no indexes or constraints, and is not an error.
+#[tokio::test]
+async fn a_view_has_no_structure() {
+    let srv = TestServer::spawn().await;
+    let body = structure(&srv, "active_users").await;
+    assert_exact(
+        body,
+        json!({
+            "indexes": [],
+            "constraints": { "unique": [], "foreign_keys": [], "check": [] }
+        }),
+        "active_users structure",
+    );
+}

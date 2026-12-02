@@ -76,7 +76,7 @@ paths:
   /tables:
     get:
       operationId: listTables
-      summary: List base tables of the resolved schema.
+      summary: List the base tables, views and materialized views of the resolved schema.
       parameters:
         - $ref: "#/components/parameters/Source"
         - $ref: "#/components/parameters/Schema"
@@ -676,10 +676,17 @@ components:
 
     TableInfo:
       type: object
-      required: [name]
+      required: [name, kind]
       properties:
         name:
           type: string
+        kind:
+          type: string
+          enum: [table, view, materialized_view]
+          description: >
+            A base table, a view, or a materialized view. Servers send one
+            of the listed values; clients MUST treat any other value as
+            `table` (`spec/protocol.md` §5.2).
         comment:
           type: string
           description: COMMENT ON TABLE text; omitted (never null) when absent.

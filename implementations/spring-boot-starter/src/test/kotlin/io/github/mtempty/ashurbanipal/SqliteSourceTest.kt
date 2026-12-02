@@ -357,6 +357,41 @@ class SqliteSourceTest {
     }
 
     @Test
+    fun `a view named by a foreign key has no referrers`() {
+        val ds = dataSourceFor(
+            "create table users (id integer primary key, age integer)",
+            "create view adults as select id from users where age >= 18",
+            "create table badges (adult_id integer references adults(id))",
+        )
+        try {
+            assertTrue(SqliteSource(ds, 5).referencedBy(null, "adults").isEmpty())
+        } finally {
+            ds.close()
+        }
+    }
+
+    @Test
+    fun `a view over a dropped table is not readable`() {
+        val ds = dataSourceFor(
+            "create table scratch (id integer)",
+            "create view stale as select id from scratch",
+            "drop table scratch",
+        )
+        try {
+            val source = SqliteSource(ds, 5)
+            for (call in listOf<() -> Unit>(
+                { source.queryTable(null, "stale", QueryOpts(10, 0, null, false, null)) },
+                { source.structure(null, "stale") },
+                { source.commonValues(null, "stale", "id") },
+            )) {
+                assertEquals(NotAllowedKind.NOT_READABLE, assertThrows(NotAllowedException::class.java) { call() }.kind)
+            }
+        } finally {
+            ds.close()
+        }
+    }
+
+    @Test
     fun `common values is always empty`() {
         val ds = seededDataSource()
         try {

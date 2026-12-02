@@ -1,6 +1,6 @@
 # List views and materialized views alongside base tables
 
-> **Status:** OPEN · **Area:** spec, ports, conformance, frontend, docs
+> **Status:** DONE · **Area:** spec, ports, conformance, frontend, docs · **Ref:** PR #345
 
 Read-only: a view read is the same code path as a table read.
 
@@ -55,8 +55,11 @@ The listing, the counts and the allow-list must keep one shared predicate
 - The same changes in Go, Node, Flask and Spring.
 - Update the predicate rows in `docs/adapter-decisions.md` §5.2 / §5.3.
 
-Column metadata needs no change: `information_schema.columns` and
-`pragma_table_info` already cover views.
+Column metadata: MySQL/MariaDB `information_schema.columns` and SQLite
+`pragma_table_info` cover views. Postgres `information_schema.columns`
+leaves out materialized views, so every port reads `pg_attribute` instead,
+with that view's own `data_type`/`udt_*` expressions and privilege filter
+(`docs/adapter-decisions.md`, column list).
 
 ## 4. What each route returns for a view
 
@@ -98,14 +101,11 @@ Column metadata needs no change: `information_schema.columns` and
   seed (`frontend/src/demo/seeds/shop.sql`, `tracker.sql`) has a view, so
   add one to `shop.sql`, then rebuild the committed `docs/demo/` snapshot.
 
-## 7. Open questions
+## 7. Decisions (2026-11-29)
 
-- **Joins on views.** Keep them allowed, or limit `/tables/join` to
-  `kind = table`?
-- **Tie-break key for a materialized view.** None can qualify under the
-  §5.4 rule (§4 above). Accept the paging gap, or let a materialized view
-  use a unique index whose columns hold no NULLs? The second needs a check
-  at read time, since the catalog cannot promise it.
+- **Joins on views** stay allowed, with no special case.
+- **Tie-break key for a materialized view:** none can qualify under the
+  §5.4 rule (§4 above), and the paging gap is accepted.
 - **Column comments** on views: Postgres has them, MySQL and SQLite do
   not. This is the same degraded-metadata pattern as elsewhere.
 

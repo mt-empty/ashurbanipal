@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -119,7 +120,7 @@ func (c *SQLiteSource) tableMeta(ctx context.Context, q queryer, table string) (
 		"select cid, name, type from pragma_table_info(?) order by cid", table)
 	if err != nil {
 		cancel()
-		return tableMeta{}, err
+		return tableMeta{}, mapUnresolvedView(err, table)
 	}
 	meta := tableMeta{name: table}
 	for rows.Next() {
@@ -142,7 +143,7 @@ func (c *SQLiteSource) tableMeta(ctx context.Context, q queryer, table string) (
 	if err := rows.Err(); err != nil {
 		rows.Close()
 		cancel()
-		return tableMeta{}, err
+		return tableMeta{}, mapUnresolvedView(err, table)
 	}
 	rows.Close()
 	cancel()
@@ -284,11 +285,48 @@ func (c *SQLiteSource) allowedTables(ctx context.Context) ([]string, error) {
 	return c.allowedTablesOn(ctx, c.db)
 }
 
-func (c *SQLiteSource) allowedTablesOn(ctx context.Context, q queryer) ([]string, error) {
-	return queryStrings(ctx, q, c.timeout,
-		`select name from sqlite_master
-		 where type = 'table' and name not like 'sqlite\_%' escape '\'
+// listedTablesOn returns the tables and views GET /api/tables lists, and so
+// the allow-list every route checks (spec/protocol.md §5.2).
+func (c *SQLiteSource) listedTablesOn(ctx context.Context, q queryer) ([]TableInfo, error) {
+	ctx, cancel := c.bounded(ctx)
+	defer cancel()
+	rows, err := q.QueryContext(ctx,
+		`select name, type from sqlite_master
+		 where type in ('table', 'view') and name not like 'sqlite\_%' escape '\'
 		 order by name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []TableInfo{}
+	for rows.Next() {
+		var name, kind string
+		if err := rows.Scan(&name, &kind); err != nil {
+			return nil, err
+		}
+		t := TableInfo{Name: name, Kind: KindTable}
+		if kind == "view" {
+			t.Kind = KindView
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (c *SQLiteSource) allowedTablesOn(ctx context.Context, q queryer) ([]string, error) {
+	listed, err := c.listedTablesOn(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	return tableNames(listed), nil
+}
+
+func tableNames(tables []TableInfo) []string {
+	names := make([]string, len(tables))
+	for i, t := range tables {
+		names[i] = t.Name
+	}
+	return names
 }
 
 // requireTableOn returns the catalog's spelling of an allow-listed table.
@@ -301,8 +339,21 @@ func (c *SQLiteSource) requireTableOn(ctx context.Context, q queryer, table stri
 }
 
 func (c *SQLiteSource) allowedColumnsOn(ctx context.Context, q queryer, table string) ([]string, error) {
-	return queryStrings(ctx, q, c.timeout,
+	columns, err := queryStrings(ctx, q, c.timeout,
 		"select name from pragma_table_info(?) order by cid", table)
+	return columns, mapUnresolvedView(err, table)
+}
+
+// mapUnresolvedView: pragma_table_info on a listed name fails with a plain
+// SQLITE_ERROR (1) only when it is a view whose definition no longer resolves
+// (a dropped table or column), which spec/protocol.md §2 reports as
+// not_readable.
+func mapUnresolvedView(err error, table string) error {
+	var coded interface{ Code() int }
+	if errors.As(err, &coded) && coded.Code() == 1 {
+		return &NotAllowedError{Kind: NotAllowedNotReadable, What: fmt.Sprintf("table %q", table)}
+	}
+	return err
 }
 
 // Composite FKs are omitted rather than risk mislabeling columns (spec/protocol.md §5.4.1).
@@ -313,7 +364,7 @@ func (c *SQLiteSource) keyMetadata(ctx context.Context, q queryer, table string)
 	pkRows, err := q.QueryContext(ctx,
 		"select name, pk from pragma_table_info(?)", table)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, mapUnresolvedView(err, table)
 	}
 	pkColumns := map[string]bool{}
 	for pkRows.Next() {
@@ -390,16 +441,8 @@ func (c *SQLiteSource) ListTables(ctx context.Context, schema *string) ([]TableI
 	if err := checkSchema(schema); err != nil {
 		return nil, err
 	}
-	names, err := c.allowedTables(ctx)
-	if err != nil {
-		return nil, err
-	}
 	// No obj_description equivalent in SQLite — comments unsupported.
-	out := make([]TableInfo, len(names))
-	for i, name := range names {
-		out[i] = TableInfo{Name: name}
-	}
-	return out, nil
+	return c.listedTablesOn(ctx, c.db)
 }
 
 func (c *SQLiteSource) TableCounts(ctx context.Context, schema *string) ([]CountEntry, error) {
@@ -549,8 +592,17 @@ func (c *SQLiteSource) ReferencedBy(ctx context.Context, schema *string, table s
 		return nil, err
 	}
 	defer conn.Close()
-	if _, err := c.requireTableOn(ctx, conn, table); err != nil {
+	listed, err := c.listedTablesOn(ctx, conn)
+	if err != nil {
 		return nil, err
+	}
+	if _, err := requireExact(tableNames(listed), table, NotAllowedTable); err != nil {
+		return nil, err
+	}
+	// SQLite accepts REFERENCES some_view in DDL, but no row can satisfy it,
+	// so a view has no referrers (spec/protocol.md §5.9).
+	if slices.ContainsFunc(listed, func(t TableInfo) bool { return t.Name == table && t.Kind == KindView }) {
+		return []ReferencedByEntry{}, nil
 	}
 
 	qctx, cancel := c.bounded(ctx)
@@ -561,8 +613,8 @@ func (c *SQLiteSource) ReferencedBy(ctx context.Context, schema *string, table s
 	// TVF argument m.name is a column reference — not spliced; fkl."table"
 	// is bound. COLLATE NOCASE because the pragma returns the referenced
 	// name as written in the DDL, which SQLite resolves case-insensitively.
-	// The sqlite_master predicate here matches allowedTables(), so every
-	// referrer is already allow-listed.
+	// The sqlite_master predicate here keeps a subset of allowedTables(), so
+	// every referrer is already allow-listed.
 	//
 	// "REFERENCES parent" with no parenthesised column list is valid DDL
 	// meaning "parent's own primary key", and for that form the pragma
@@ -747,7 +799,7 @@ func (c *SQLiteSource) Structure(ctx context.Context, schema *string, table stri
 	pk, err := queryStrings(qctx, conn, c.timeout,
 		`select name from pragma_table_info(?) where pk > 0 order by pk`, table)
 	if err != nil {
-		return Structure{}, err
+		return Structure{}, mapUnresolvedView(err, table)
 	}
 	if len(pk) > 0 {
 		out.Constraints.PrimaryKey = &ConstraintPK{Columns: pk}

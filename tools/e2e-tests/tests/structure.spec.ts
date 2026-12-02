@@ -26,6 +26,19 @@ test("structure shows a partial index and a non-default FK action", async ({ pag
   await expect(body.getByText("ON DELETE CASCADE")).toBeVisible();
 });
 
+test("a view's structure is one line, and a materialized view's is the usual sections", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "active_users");
+  await page.locator("#structure-btn").click();
+  await expect(page.locator("#structure-body")).toHaveText("active_users is a view: it has no indexes or constraints.");
+  await page.keyboard.press("Escape");
+
+  await selectTable(page, "order_totals_by_status");
+  await openStructure(page);
+  await expect(page.locator("#structure-body")).toContainText("no indexes");
+  await expect(page.locator("#structure-body")).toContainText("no primary key");
+});
+
 test("structure shows a composite FK as one entry with both column pairs", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "inventory_counts");

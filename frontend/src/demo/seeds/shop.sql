@@ -123,6 +123,12 @@ select md5('signup_funnel:' || i)::uuid,
        timestamptz '2026-01-01 00:00:00+00' + make_interval(days => (i * 9) % 300)
 from generate_series(0, 19) i;
 
+create view open_orders as
+select o.id, u.email, o.status, o.total_cents, o.created_at
+from orders o join users u on u.id = o.user_id
+where o.status in ('pending', 'paid', 'shipped');
+comment on view open_orders is 'Orders not yet delivered or cancelled.';
+
 -- order_items stays unanalyzed so its count shows the "no cheap estimate"
 -- fallback (spec/protocol.md §5.3).
 analyze users, products, orders, user_profiles, reporting.daily_summary, reporting.signup_funnel;

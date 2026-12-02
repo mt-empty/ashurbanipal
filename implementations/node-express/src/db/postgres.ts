@@ -48,6 +48,7 @@ import {
   schemaListing,
   type TableData,
   type TableInfo,
+  type TableKind,
 } from "./types.js";
 
 export const JOIN_DIALECT: JoinDialect = {
@@ -129,6 +130,65 @@ export function pgColumnClass(dataType: string, udtSchema: string, udtName: stri
   }
 }
 
+/**
+ * The relations GET /api/tables lists, and so the allow-list every route
+ * checks (spec/protocol.md §5.2): base tables, views and populated
+ * materialized views. Reading a materialized view created `with no data`
+ * fails until it is refreshed.
+ */
+const LISTED_RELKIND_SQL = "c.relkind in ('r', 'v', 'm') and (c.relkind <> 'm' or c.relispopulated)";
+
+function tableKind(relkind: string): TableKind {
+  if (relkind === "v") return "view";
+  if (relkind === "m") return "materialized_view";
+  return "table";
+}
+
+/**
+ * Each column of the relation $1 (an OID) the role can see, in table order:
+ * column_name, then data_type, udt_schema and udt_name spelled as
+ * information_schema.columns spells them, then `extra`'s columns over
+ * pg_attribute a. Read from pg_attribute because information_schema.columns
+ * leaves out materialized views; the privilege filter is that view's own.
+ */
+function readableColumnsSql(extra: string): string {
+  return `select a.attname::text as column_name,
+          case when t.typtype = 'd' then
+            case when bt.typelem <> 0 and bt.typlen = -1 then 'ARRAY'
+                 when nbt.nspname = 'pg_catalog' then format_type(t.typbasetype, null)
+                 else 'USER-DEFINED' end
+          else
+            case when t.typelem <> 0 and t.typlen = -1 then 'ARRAY'
+                 when nt.nspname = 'pg_catalog' then format_type(a.atttypid, null)
+                 else 'USER-DEFINED' end
+          end as data_type,
+          coalesce(nbt.nspname, nt.nspname)::text as udt_schema,
+          coalesce(bt.typname, t.typname)::text as udt_name${extra}
+   from pg_attribute a
+   join pg_class c on c.oid = a.attrelid
+   join pg_type t on t.oid = a.atttypid
+   join pg_namespace nt on nt.oid = t.typnamespace
+   left join (pg_type bt join pg_namespace nbt on nbt.oid = bt.typnamespace)
+          on t.typtype = 'd' and t.typbasetype = bt.oid
+   where a.attrelid = $1 and a.attnum > 0 and not a.attisdropped
+     and (pg_has_role(c.relowner, 'USAGE')
+          or has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))
+   order by a.attnum`;
+}
+
+const COLUMN_TYPES_SQL = readableColumnsSql("");
+// The default collation (oid 100) is left out: it yields to an explicit one in
+// a comparison, so it never clashes.
+const TABLE_META_COLUMNS_SQL = readableColumnsSql(`,
+              coalesce(bt.typtype, t.typtype) = 'e' as is_enum,
+              format_type(a.atttypid, a.atttypmod) as full_type,
+              col_description(a.attrelid, a.attnum::int) as comment,
+              (select case when n.nspname = 'pg_catalog' then co.collname
+                           else n.nspname || '.' || co.collname end
+                 from pg_collation co
+                 join pg_namespace n on n.oid = co.collnamespace
+                where co.oid = a.attcollation and a.attcollation not in (0, 100)) as collation`);
+
 /** `pg_class c`'s row estimate, summed over an inheritance parent's descendants (docs/adapter-decisions.md, inheritance parents). */
 const APPROX_ROWS_SQL = `case when c.relhassubclass then (
      with recursive tree(oid) as (
@@ -195,14 +255,11 @@ export class PostgresSource implements DbSource {
     return pickSchema(schemas, requested, () => this.defaultSchema(client));
   }
 
-  // Resolves table to its OID iff it's a readable base table in schema —
-  // the single existence-and-privilege check every table-scoped operation
-  // needs before touching request-supplied SQL. Mirrors listTables' own
-  // pg_class/relkind = 'r' predicate, not information_schema.tables'
-  // broader BASE TABLE (which also matches partitioned tables) — keeps
-  // this gate and listTables in lockstep (docs/adapter-decisions.md
-  // §5.2/§5.3). One targeted row instead of fetching every table name in
-  // the schema to check membership of one.
+  // Resolves table to its OID iff listTables would list it as readable in
+  // schema — the single existence-and-privilege check every table-scoped
+  // operation needs before touching request-supplied SQL. Shares listTables'
+  // LISTED_RELKIND_SQL, so the gate and the listing stay in lockstep
+  // (docs/adapter-decisions.md §5.2/§5.3).
   private async readableTableOid(client: PoolClient, schema: string, table: string): Promise<number> {
     // Postgres text can never hold a NUL byte, so no real relname could ever
     // match one; short-circuit before it reaches the driver, which otherwise
@@ -214,7 +271,7 @@ export class PostgresSource implements DbSource {
     const { rows } = await client.query<{ oid: number }>(
       `select c.oid::int4 as oid from pg_class c
        join pg_namespace n on n.oid = c.relnamespace
-       where n.nspname = $1 and c.relname = $2 and c.relkind = 'r'
+       where n.nspname = $1 and c.relname = $2 and ${LISTED_RELKIND_SQL}
          and has_table_privilege(c.oid, 'SELECT')`,
       [schema, table],
     );
@@ -224,13 +281,9 @@ export class PostgresSource implements DbSource {
     return rows[0].oid;
   }
 
-  // The data_type of column, which must exactly match a readable column of table.
-  private async columnType(client: PoolClient, schema: string, table: string, column: string): Promise<string> {
-    const { rows } = await client.query<{ column_name: string; data_type: string }>(
-      `select column_name, data_type from information_schema.columns
-       where table_schema = $1 and table_name = $2`,
-      [schema, table],
-    );
+  // The data_type of column, which must exactly match a readable column of the table `oid`.
+  private async columnType(client: PoolClient, oid: number, column: string): Promise<string> {
+    const { rows } = await client.query<{ column_name: string; data_type: string }>(COLUMN_TYPES_SQL, [oid]);
     const match = rows.find((r) => r.column_name === column);
     if (match === undefined) throw new NotAllowedError(`column "${column}"`, "column");
     return match.data_type;
@@ -292,17 +345,17 @@ export class PostgresSource implements DbSource {
   async listTables(schema: string | undefined, timeoutMs: number): Promise<TableInfo[]> {
     return this.withTimeout(timeoutMs, async (client) => {
       const realSchema = await this.resolveSchema(client, schema);
-      const { rows } = await client.query<{ relname: string; comment: string | null }>(
-        `select c.relname::text, obj_description(c.oid, 'pg_class') as comment
+      const { rows } = await client.query<{ relname: string; relkind: string; comment: string | null }>(
+        `select c.relname::text, c.relkind::text, obj_description(c.oid, 'pg_class') as comment
          from pg_class c
          join pg_namespace n on n.oid = c.relnamespace
-         where n.nspname = $1 and c.relkind = 'r'
+         where n.nspname = $1 and ${LISTED_RELKIND_SQL}
            and has_table_privilege(c.oid, 'SELECT')
          order by c.relname`,
         [realSchema],
       );
       return rows.map((r) => {
-        const t: TableInfo = { name: r.relname };
+        const t: TableInfo = { name: r.relname, kind: tableKind(r.relkind) };
         if (r.comment !== null) t.comment = r.comment;
         return t;
       });
@@ -316,7 +369,7 @@ export class PostgresSource implements DbSource {
         `select c.relname::text, (${APPROX_ROWS_SQL})::text as reltuples
          from pg_class c
          join pg_namespace n on n.oid = c.relnamespace
-         where n.nspname = $1 and c.relkind = 'r'
+         where n.nspname = $1 and ${LISTED_RELKIND_SQL}
            and has_table_privilege(c.oid, 'SELECT')
          order by c.relname`,
         [realSchema],
@@ -336,30 +389,7 @@ export class PostgresSource implements DbSource {
       full_type: string;
       comment: string | null;
       collation: string | null;
-    }>(
-      // information_schema.columns drives the list (column privileges, order);
-      // pg_attribute adds the full type spelling, comment and collation, keyed
-      // by attnum, which can diverge from ordinal_position after a drop. The
-      // default collation (oid 100) is left out: it yields to an explicit one
-      // in a comparison, so it never clashes.
-      `select c.column_name, c.data_type, c.udt_schema, c.udt_name,
-              exists (select 1 from pg_type t
-                      join pg_namespace n on n.oid = t.typnamespace
-                      where n.nspname = c.udt_schema and t.typname = c.udt_name
-                        and t.typtype = 'e') as is_enum,
-              format_type(a.atttypid, a.atttypmod) as full_type,
-              col_description(a.attrelid, a.attnum::int) as comment,
-              (select case when n.nspname = 'pg_catalog' then co.collname
-                           else n.nspname || '.' || co.collname end
-                 from pg_collation co
-                 join pg_namespace n on n.oid = co.collnamespace
-                where co.oid = a.attcollation and a.attcollation not in (0, 100)) as collation
-       from information_schema.columns c
-       join pg_attribute a on a.attrelid = $3 and a.attname = c.column_name
-       where c.table_schema = $1 and c.table_name = $2
-       order by c.ordinal_position`,
-      [schema, table, oid],
-    );
+    }>(TABLE_META_COLUMNS_SQL, [oid]);
     const { pkColumns, fkColumns } = await this.keyMetadata(client, schema, oid);
     const columns = rows.map((r): ColMeta => {
       const col: ColMeta = {
@@ -494,7 +524,7 @@ export class PostgresSource implements DbSource {
     return this.withTimeout(timeoutMs, async (client) => {
       const realSchema = await this.resolveSchema(client, schema);
       const oid = await this.readableTableOid(client, realSchema, table);
-      const dataType = await this.columnType(client, realSchema, table, column);
+      const dataType = await this.columnType(client, oid, column);
 
       // most_common_vals is anyarray; ::text::text[] reads it uniformly, and
       // NULL (no ANALYZE stats yet) unnests to zero rows. An inheritance parent
@@ -536,12 +566,10 @@ export class PostgresSource implements DbSource {
       // conparentid = 0 excludes a partitioned referrer's per-partition
       // constraint copies (Postgres clones the parent's FK onto each
       // partition) — without it, one logical FK fans out into one entry per
-      // partition plus the parent. relkind = 'r' gates the referrer itself
-      // the same way targetOid above gates the target: a partitioned
-      // table's own (non-inherited) FK constraint survives conparentid = 0
-      // and would otherwise be reported as a referrer name that
-      // queryTable/commonValues/referencedBy-as-target then all reject,
-      // since none accept relkind = 'p'.
+      // partition plus the parent. relkind = 'r' drops a partitioned
+      // referrer: its own (non-inherited) FK constraint survives
+      // conparentid = 0, but listTables doesn't list relkind = 'p', so every
+      // route would reject that name. Views can't hold a foreign key.
       const { rows } = await client.query<{
         nspname: string;
         relname: string;

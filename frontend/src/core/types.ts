@@ -143,8 +143,10 @@ export interface ReferencedByEntry {
   columns: ColumnPair[];
 }
 
+/** `kind` is a string, not a union: an unknown value must read as a table (spec/protocol.md §5.2). */
 export interface TableListEntry {
   name: string;
+  kind?: string;
   comment?: string;
 }
 

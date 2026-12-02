@@ -275,6 +275,18 @@ impl Backend {
         }
     }
 
+    /// The seed's views and materialized views, with the `kind` `/api/tables`
+    /// reports (`spec/protocol.md` §5.2). Only Postgres has materialized views.
+    pub fn seeded_views(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Backend::Postgres => &[
+                ("active_users", "view"),
+                ("order_totals_by_status", "materialized_view"),
+            ],
+            Backend::Mysql | Backend::Sqlite => &[("active_users", "view")],
+        }
+    }
+
     /// The `on_delete`/`on_update` labels an FK declared with no action
     /// clause may report. MySQL and MariaDB differ on whether the catalog
     /// says `NO ACTION` or `RESTRICT` (`docs/adapter-decisions.md` §5.10).

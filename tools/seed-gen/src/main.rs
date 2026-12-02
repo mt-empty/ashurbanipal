@@ -265,10 +265,12 @@ fn generate_postgres(rng: &mut StdRng) -> String {
     );
 
     out.push_str(
-        "\n-- Not base tables: /api/tables and its allow-list (spec §5.2) must leave both out.\n\
+        "\n-- /api/tables lists both with their kind (spec §5.2). The view keeps no row\n\
+         -- estimate; the materialized view is analyzed so it has one.\n\
          create view active_users as select id, email, full_name from users where is_active;\n\
          create materialized view order_totals_by_status as\n\
-         \x20   select status, count(*) as order_count, sum(total_cents) as total_cents from orders group by status;\n",
+         \x20   select status, count(*) as order_count, sum(total_cents) as total_cents from orders group by status;\n\
+         analyze order_totals_by_status;\n",
     );
 
     write_conformance_meta(&mut out);

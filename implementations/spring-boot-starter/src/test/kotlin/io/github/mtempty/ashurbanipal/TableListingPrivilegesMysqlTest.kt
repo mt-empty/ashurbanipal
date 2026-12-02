@@ -2,6 +2,7 @@ package io.github.mtempty.ashurbanipal
 
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
@@ -52,6 +53,18 @@ class TableListingPrivilegesMysqlTest {
                 st.execute("create table $MYSQL_PRIV_SCHEMA.no_grant (id int primary key)")
                 st.execute("grant select on $MYSQL_PRIV_SCHEMA.readable to '$MYSQL_PRIV_USER'@'%'")
                 st.execute("grant insert on $MYSQL_PRIV_SCHEMA.write_only to '$MYSQL_PRIV_USER'@'%'")
+                st.execute("create view $MYSQL_PRIV_SCHEMA.readable_view as select id from $MYSQL_PRIV_SCHEMA.readable")
+                st.execute("create view $MYSQL_PRIV_SCHEMA.no_grant_view as select id from $MYSQL_PRIV_SCHEMA.readable")
+                st.execute("grant select on $MYSQL_PRIV_SCHEMA.readable_view to '$MYSQL_PRIV_USER'@'%'")
+                st.execute("create table $MYSQL_PRIV_SCHEMA.scratch (id int primary key)")
+                st.execute("create view $MYSQL_PRIV_SCHEMA.stale_view as select id from $MYSQL_PRIV_SCHEMA.scratch")
+                st.execute("drop table $MYSQL_PRIV_SCHEMA.scratch")
+                st.execute(
+                    "create definer = 'ashurbanipal_gone'@'%' view $MYSQL_PRIV_SCHEMA.orphan_view " +
+                        "as select id from $MYSQL_PRIV_SCHEMA.readable",
+                )
+                st.execute("grant select on $MYSQL_PRIV_SCHEMA.stale_view to '$MYSQL_PRIV_USER'@'%'")
+                st.execute("grant select on $MYSQL_PRIV_SCHEMA.orphan_view to '$MYSQL_PRIV_USER'@'%'")
             }
         }
 
@@ -68,7 +81,15 @@ class TableListingPrivilegesMysqlTest {
                 val source = MySqlSource(ds, 5)
                 val opts = QueryOpts(limit = 10, offset = 0, sort = null, descending = false, filter = null)
 
-                val names = source.listTables(MYSQL_PRIV_SCHEMA).map { it.name }
+                val tables = source.listTables(MYSQL_PRIV_SCHEMA)
+                val names = tables.map { it.name }
+                // A view's table_comment is the server's VIEW, not a user comment.
+                assertEquals(
+                    TableInfo("readable_view", kind = TableKind.VIEW),
+                    tables.firstOrNull { it.name == "readable_view" },
+                    "[$envVar] $tables",
+                )
+                assertTrue("no_grant_view" !in names, "[$envVar] $names")
                 assertTrue("readable" in names, "[$envVar] $names")
                 // Documented gap — if write_only ever stops being listed,
                 // update docs/adapter-decisions.md.
@@ -76,6 +97,7 @@ class TableListingPrivilegesMysqlTest {
                 assertTrue("no_grant" !in names, "[$envVar] $names")
 
                 source.queryTable(MYSQL_PRIV_SCHEMA, "readable", opts)
+                source.queryTable(MYSQL_PRIV_SCHEMA, "readable_view", opts)
 
                 assertThrows<NotAllowedException>("[$envVar] INSERT-only table must map to NotAllowed, not a 500") {
                     source.queryTable(MYSQL_PRIV_SCHEMA, "write_only", opts)
@@ -83,6 +105,23 @@ class TableListingPrivilegesMysqlTest {
                 assertThrows<NotAllowedException>("[$envVar] table absent from the allow-list must be rejected") {
                     source.queryTable(MYSQL_PRIV_SCHEMA, "no_grant", opts)
                 }
+                // A view that no longer resolves stays listed; reading it is not_readable, not a 500.
+                for (table in listOf("stale_view", "orphan_view")) {
+                    assertTrue(table in names, "[$envVar] $table listed: $names")
+                    assertEquals(
+                        NotAllowedKind.NOT_READABLE,
+                        assertThrows<NotAllowedException>("[$envVar] $table") {
+                            source.queryTable(MYSQL_PRIV_SCHEMA, table, opts)
+                        }.kind,
+                    )
+                }
+                // stale_view has no catalog columns, so common-values can't blame one.
+                assertEquals(
+                    NotAllowedKind.NOT_READABLE,
+                    assertThrows<NotAllowedException>("[$envVar] common values on stale_view") {
+                        source.commonValues(MYSQL_PRIV_SCHEMA, "stale_view", "id")
+                    }.kind,
+                )
             }
         } finally {
             DriverManager.getConnection(adminUrl, adminUser, adminPassword).use { conn ->
