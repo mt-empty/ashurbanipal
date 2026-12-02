@@ -11,6 +11,7 @@ import {
   tablesWith,
   uiState,
   urlParam,
+  VIEW_KEY,
   waitForIdle,
 } from "./support/helpers";
 
@@ -92,8 +93,9 @@ test("a source whose schema list fails is still named on every request", async (
 
 test("a malformed schemaBySource is discarded, not fatal", async ({ page, secondSourceDemo }) => {
   await gotoApp(page, "", secondSourceDemo.baseUrl);
-  await page.evaluate(() =>
-    localStorage.setItem("ashurbanipal_view", JSON.stringify({ schemaBySource: ["not", "an", "object"] })),
+  await page.evaluate(
+    (key) => localStorage.setItem(key, JSON.stringify({ schemaBySource: ["not", "an", "object"] })),
+    VIEW_KEY,
   );
   // Still boots and loads a table (R5).
   await reloadApp(page);

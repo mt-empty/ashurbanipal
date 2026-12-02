@@ -1,5 +1,5 @@
 import { expect, type Page, type Response } from "@playwright/test";
-import { apiCall, gotoApp, selectTable, waitForIdle } from "./helpers";
+import { apiCall, gotoApp, SAVED_JOINS_KEY, selectTable, waitForIdle } from "./helpers";
 
 export const ORDERS_USERS = "FROM orders o LEFT JOIN users u ON o.user_id = u.id";
 /** ORDERS_USERS as the page prints it, and as it rides in `?join=`. */
@@ -8,7 +8,7 @@ export const ORDERS_USERS_CANONICAL = "SELECT *\nFROM orders o\nLEFT JOIN users 
 export const joinRequest = apiCall("/tables/join");
 
 /** The saved-joins store as the page wrote it to localStorage, or null. */
-export const storedSavedJoins = (page: Page) => page.evaluate(() => localStorage.getItem("ashurbanipal_saved_joins"));
+export const storedSavedJoins = (page: Page) => page.evaluate((key) => localStorage.getItem(key), SAVED_JOINS_KEY);
 
 /** Resolves with the next /api/tables/join response; arm it before the action. */
 export function nextJoinResponse(page: Page): Promise<Response> {

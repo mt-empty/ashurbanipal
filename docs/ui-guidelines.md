@@ -111,9 +111,9 @@ should block on.
     user built: selected table, sort, order, page size, offset, the
     filter the user authored, and the join the user built — in the URL as
     its canonical text, and by name in its own `localStorage` key (saved
-    joins, per source and schema). It must never carry values read back out of
-    result rows — cell contents, or a primary key lifted from a row to build
-    a link.
+    joins, per mount, source and schema). It must never carry values read
+    back out of result rows — cell contents, or a primary key lifted from a
+    row to build a link.
   - **R6b — Authorship is the test.** A `WHERE` clause the user typed
     persists; a value the UI copied out of a fetched row does not.
   - **R6c — The applied filter is URL-only, never `localStorage`.** A URL is

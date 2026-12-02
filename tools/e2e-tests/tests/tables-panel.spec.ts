@@ -5,6 +5,7 @@ import {
   hideTablesPanel,
   holdRequests,
   reloadApp,
+  SAVED_JOINS_KEY,
   selectTable,
   tableData,
   waitForTable,
@@ -190,12 +191,12 @@ test("a saved join in view is marked like the active table; an unsaved one is da
   page,
 }) => {
   await page.addInitScript(
-    (text) =>
+    ({ store, text }) =>
       localStorage.setItem(
-        "ashurbanipal_saved_joins",
+        store,
         JSON.stringify({ [JSON.stringify(["primary", "public"])]: [{ name: "orders with users", text }] }),
       ),
-    ORDERS_USERS_CANONICAL,
+    { store: SAVED_JOINS_KEY, text: ORDERS_USERS_CANONICAL },
   );
   await gotoJoin(page, ORDERS_USERS_CANONICAL);
   await expect(page.locator("#joins-heading")).toHaveText("Joins · 1");

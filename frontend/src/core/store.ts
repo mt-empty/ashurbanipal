@@ -10,7 +10,7 @@ import { near, schemaRef, tableIn } from "../lib/table-ref.js";
 type TableNamed = { readonly schema?: string; readonly table: string };
 
 import { $ } from "./dom.js";
-import { readStored, writeStored } from "./storage.js";
+import { mountStorageKey, readStored, writeStored } from "./storage.js";
 import type {
   Column,
   FilterCondition,
@@ -24,7 +24,7 @@ import type {
   ViewData,
 } from "./types.js";
 
-const UI_KEY = "ashurbanipal_view";
+const UI_KEY = mountStorageKey("ashurbanipal_view");
 
 export interface State {
   scope: Scope;

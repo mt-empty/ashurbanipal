@@ -1175,8 +1175,17 @@ FROM table [alias]
 </dialog>
 
 <script type="module">
+// src/lib/mount-key.ts
+function mountOfPath(pathname) {
+  return pathname.replace(/\/+$/, "");
+}
+function storageKeyForMount(name, mount) {
+  return `${name}:${mount}`;
+}
+
 // src/core/api.ts
-var API = `${location.pathname.replace(/\/+$/, "")}/api`;
+var MOUNT = mountOfPath(location.pathname);
+var API = `${MOUNT}/api`;
 var PROTOCOL_VERSION = "1";
 var protocolChecked = false;
 var skewMessage = null;
@@ -2646,6 +2655,9 @@ function tableParams(ref, extra = {}) {
 }
 
 // src/core/storage.ts
+function mountStorageKey(name) {
+  return storageKeyForMount(name, MOUNT);
+}
 function readStored(key) {
   try {
     return localStorage.getItem(key);
@@ -2663,13 +2675,13 @@ function writeStored(key, value, failure) {
     return false;
   }
 }
-var RETIRED_KEYS = ["ashurbanipal_ui", "ashurbanipal_joins"];
+var RETIRED_KEYS = ["ashurbanipal_ui", "ashurbanipal_joins", "ashurbanipal_view", "ashurbanipal_saved_joins"];
 function dropRetiredKeys() {
   for (const key of RETIRED_KEYS) writeStored(key, null);
 }
 
 // src/core/store.ts
-var UI_KEY = "ashurbanipal_view";
+var UI_KEY = mountStorageKey("ashurbanipal_view");
 var state = {
   scope: { kind: "loading", source: null, schema: null },
   manySources: false,
@@ -5387,7 +5399,7 @@ function withoutSaved(store, scope2, name) {
 }
 
 // src/features/join-saved.ts
-var SAVED_KEY = "ashurbanipal_saved_joins";
+var SAVED_KEY = mountStorageKey("ashurbanipal_saved_joins");
 var stored = null;
 window.addEventListener("storage", (e) => {
   if (e.key === SAVED_KEY || e.key === null) stored = null;
