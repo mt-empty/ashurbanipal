@@ -23,5 +23,5 @@ PY
 cat "$tmp/minimums.txt"
 # PyMySQL before 1.2 needs cryptography for MySQL's default sign-in without TLS.
 uv pip install -q --python "$tmp/venv/bin/python" -r "$tmp/minimums.txt" cryptography
-uv pip list --python "$tmp/venv/bin/python" | grep -iE '^(flask|psycopg|psycopg-binary|pymysql|cryptography) '
+uv pip list --python "$tmp/venv/bin/python" | grep -iE '^(flask|werkzeug|jinja2|psycopg|psycopg-binary|pymysql|cryptography) '
 "$tmp/venv/bin/python" -m pytest -q
