@@ -1,6 +1,9 @@
+import { mountOfPath } from "../lib/mount-key.js";
+
 // Derived from the page's own URL, not hardcoded, so the UI works behind
-// any reverse-proxy prefix; trailing slashes stripped so /x/ and /x agree.
-export const API = `${location.pathname.replace(/\/+$/, "")}/api`;
+// any reverse-proxy prefix.
+export const MOUNT = mountOfPath(location.pathname);
+export const API = `${MOUNT}/api`;
 
 // ==== Protocol version skew ====
 // The frontend artifact ships separately from backends (ports vendor this

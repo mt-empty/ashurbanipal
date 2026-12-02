@@ -8,6 +8,7 @@ import {
   tableKey,
   tableList,
   uiState,
+  VIEW_KEY,
   waitForIdle,
 } from "./support/helpers";
 import { gotoJoin, ORDERS_USERS } from "./support/join";
@@ -91,12 +92,12 @@ test("an auto-refresh tick keeps focus on the columns menu checkbox", async ({ p
 
 test("a stored hidden column the table no longer has is not counted and is dropped", async ({ page }) => {
   const key = tableKey("orders");
-  await page.addInitScript((k) => {
-    localStorage.setItem(
-      "ashurbanipal_view",
-      JSON.stringify({ table: "orders", hiddenColumns: { [k]: ["ghost_col", "status"] } }),
-    );
-  }, key);
+  await page.addInitScript(
+    ({ store, k }) => {
+      localStorage.setItem(store, JSON.stringify({ table: "orders", hiddenColumns: { [k]: ["ghost_col", "status"] } }));
+    },
+    { store: VIEW_KEY, k: key },
+  );
   await gotoApp(page);
   await page.locator("#current").getByText("orders", { exact: true }).waitFor();
   await expect(page.locator("#columns-btn")).toHaveText("columns (1 hidden)");

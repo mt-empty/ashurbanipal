@@ -8,8 +8,13 @@
 <script>
 "use strict";
 (() => {
+  // src/lib/mount-key.ts
+  function mountOfPath(pathname) {
+    return pathname.replace(/\/+$/, "");
+  }
+
   // src/demo/page-shim.ts
-  var API_BASE = `${location.pathname.replace(/\/+$/, "")}/api`;
+  var API_BASE = `${mountOfPath(location.pathname)}/api`;
   function installFetch(handle) {
     const realFetch = window.fetch.bind(window);
     window.fetch = async (input, init) => {
@@ -1656,8 +1661,17 @@ FROM table [alias]
 </dialog>
 
 <script type="module">
+// src/lib/mount-key.ts
+function mountOfPath(pathname) {
+  return pathname.replace(/\/+$/, "");
+}
+function storageKeyForMount(name, mount) {
+  return `${name}:${mount}`;
+}
+
 // src/core/api.ts
-var API = `${location.pathname.replace(/\/+$/, "")}/api`;
+var MOUNT = mountOfPath(location.pathname);
+var API = `${MOUNT}/api`;
 var PROTOCOL_VERSION = "1";
 var protocolChecked = false;
 var skewMessage = null;
@@ -3161,6 +3175,9 @@ function tableParams(ref, extra = {}) {
 }
 
 // src/core/storage.ts
+function mountStorageKey(name) {
+  return storageKeyForMount(name, MOUNT);
+}
 function readStored(key) {
   try {
     return localStorage.getItem(key);
@@ -3178,13 +3195,13 @@ function writeStored(key, value, failure) {
     return false;
   }
 }
-var RETIRED_KEYS = ["ashurbanipal_ui", "ashurbanipal_joins"];
+var RETIRED_KEYS = ["ashurbanipal_ui", "ashurbanipal_joins", "ashurbanipal_view", "ashurbanipal_saved_joins"];
 function dropRetiredKeys() {
   for (const key of RETIRED_KEYS) writeStored(key, null);
 }
 
 // src/core/store.ts
-var UI_KEY = "ashurbanipal_view";
+var UI_KEY = mountStorageKey("ashurbanipal_view");
 var state = {
   scope: { kind: "loading", source: null, schema: null },
   manySources: false,
@@ -3405,11 +3422,73 @@ function tableEntry(map, table) {
   const key = knownScopeKey(table);
   return key === null ? void 0 : map[key];
 }
-function setTableEntry(map, table, value) {
+function setTableEntry(name, table, value) {
   const key = knownScopeKey(table);
   if (key === null) return;
+  const map = state[name];
   if (value === void 0) delete map[key];
   else map[key] = value;
+  unwritten[name].add(key);
+}
+function storedMaps(saved) {
+  const maps = {};
+  if (isPlainObject(saved.hiddenColumns)) {
+    maps.hiddenColumns = {};
+    for (const [key, cols] of Object.entries(saved.hiddenColumns)) {
+      if (!isScopeKey(key, 3) || !Array.isArray(cols)) continue;
+      const clean = cols.filter((c) => typeof c === "string");
+      if (clean.length) maps.hiddenColumns[key] = clean;
+    }
+  }
+  if (isPlainObject(saved.sortByTable)) {
+    maps.sortByTable = {};
+    for (const [key, v] of Object.entries(saved.sortByTable)) {
+      if (isScopeKey(key, 3) && isPlainObject(v) && typeof v.col === "string") {
+        maps.sortByTable[key] = { col: v.col, order: v.order === "desc" ? "desc" : "asc" };
+      }
+    }
+  }
+  if (isPlainObject(saved.schemaBySource)) {
+    maps.schemaBySource = {};
+    for (const [source, schema] of Object.entries(saved.schemaBySource)) {
+      if (typeof schema === "string") maps.schemaBySource[source] = schema;
+    }
+  }
+  return maps;
+}
+function storedMapsIn(raw) {
+  try {
+    const saved = JSON.parse(raw ?? "{}");
+    return isPlainObject(saved) ? storedMaps(saved) : {};
+  } catch {
+    return {};
+  }
+}
+var unwritten = {
+  hiddenColumns: /* @__PURE__ */ new Set(),
+  sortByTable: /* @__PURE__ */ new Set(),
+  schemaBySource: /* @__PURE__ */ new Set()
+};
+function withOwn(base, own2, keys) {
+  const out = { ...base ?? own2 };
+  for (const key of keys) {
+    if (Object.hasOwn(own2, key)) out[key] = own2[key];
+    else delete out[key];
+  }
+  return out;
+}
+function overlay(base, keys) {
+  return {
+    hiddenColumns: withOwn(base.hiddenColumns, state.hiddenColumns, keys.hiddenColumns),
+    sortByTable: withOwn(base.sortByTable, state.sortByTable, keys.sortByTable),
+    schemaBySource: withOwn(base.schemaBySource, state.schemaBySource, keys.schemaBySource)
+  };
+}
+function adoptMaps(base) {
+  const table = tableNameInView();
+  const open2 = table === null ? null : knownScopeKey(table);
+  const keys = open2 === null ? [] : [open2];
+  Object.assign(state, overlay(base, { hiddenColumns: keys, sortByTable: keys, schemaBySource: [] }));
 }
 function restoreFromStorage() {
   try {
@@ -3418,39 +3497,28 @@ function restoreFromStorage() {
     state.scope = { kind: "loading", source: name(saved.source), schema: name(saved.schema) };
     if (typeof saved.table === "string") state.view = tableView(saved.table);
     if (typeof saved.limit === "number" && Number.isFinite(saved.limit)) state.limit = saved.limit;
-    if (isPlainObject(saved.hiddenColumns)) {
-      for (const [key, cols] of Object.entries(saved.hiddenColumns)) {
-        if (!isScopeKey(key, 3) || !Array.isArray(cols)) continue;
-        const clean = cols.filter((c) => typeof c === "string");
-        if (clean.length) state.hiddenColumns[key] = clean;
-      }
-    }
-    if (isPlainObject(saved.sortByTable)) {
-      for (const [key, v] of Object.entries(saved.sortByTable)) {
-        if (isScopeKey(key, 3) && isPlainObject(v) && typeof v.col === "string") {
-          state.sortByTable[key] = { col: v.col, order: v.order === "desc" ? "desc" : "asc" };
-        }
-      }
-    }
-    if (isPlainObject(saved.schemaBySource)) {
-      for (const [source, schema] of Object.entries(saved.schemaBySource)) {
-        if (typeof schema === "string") state.schemaBySource[source] = schema;
-      }
-    }
+    if (isPlainObject(saved)) Object.assign(state, storedMaps(saved));
   } catch (e) {
     console.warn("ashurbanipal: discarding unreadable view state", e);
     writeStored(UI_KEY, null);
   }
 }
+window.addEventListener("storage", (e) => {
+  if (e.key === null) adoptMaps({ hiddenColumns: {}, sortByTable: {}, schemaBySource: {} });
+  else if (e.key === UI_KEY && e.newValue !== null) adoptMaps(storedMapsIn(e.newValue));
+});
 function persist() {
-  const { limit, hiddenColumns: hiddenColumns2, sortByTable, schemaBySource } = state;
+  const { limit } = state;
   const { source, schema } = state.scope;
   const table = startTable(state.view);
-  writeStored(
+  const maps = overlay(storedMapsIn(readStored(UI_KEY)), unwritten);
+  const written2 = writeStored(
     UI_KEY,
-    JSON.stringify({ source, schema, table, limit, hiddenColumns: hiddenColumns2, sortByTable, schemaBySource }),
+    JSON.stringify({ source, schema, table, limit, ...maps }),
     "ashurbanipal: could not persist view state"
   );
+  if (written2) for (const keys of Object.values(unwritten)) keys.clear();
+  adoptMaps(maps);
 }
 function hiddenColumns() {
   const view = state.view;
@@ -3471,7 +3539,7 @@ function setHiddenColumns(next) {
   if (view === null) return;
   switch (view.kind) {
     case "table":
-      setTableEntry(state.hiddenColumns, view.table, next.length ? [...next] : void 0);
+      setTableEntry("hiddenColumns", view.table, next.length ? [...next] : void 0);
       persist();
       return;
     case "join":
@@ -3497,7 +3565,7 @@ function setSort(sort, order = "asc") {
 function rememberSort() {
   const table = tableNameInView();
   if (!table) return;
-  setTableEntry(state.sortByTable, table, state.sort ? { col: state.sort, order: state.order } : void 0);
+  setTableEntry("sortByTable", table, state.sort ? { col: state.sort, order: state.order } : void 0);
   sortRisk.set(false);
   persist();
 }
@@ -3508,7 +3576,7 @@ function applyStoredSort(table) {
   sortRisk.set(state.sort !== null);
 }
 function dropStoredSort(table) {
-  if (table) setTableEntry(state.sortByTable, table, void 0);
+  if (table) setTableEntry("sortByTable", table, void 0);
   state.sort = null;
   state.order = "asc";
   sortRisk.set(false);
@@ -3530,13 +3598,16 @@ var NOT_THE_INPUTS = /* @__PURE__ */ new Set(["query_timeout", "invalid_join", "
 function dropStaleSort(req, code) {
   if (!req.restoredSort || NOT_THE_INPUTS.has(code ?? "")) return null;
   const table = startTable(req.view);
-  if (table !== null) setTableEntry(state.sortByTable, table, void 0);
+  if (table !== null) setTableEntry("sortByTable", table, void 0);
   persist();
   return { ...req, sort: null, order: "asc", restoredSort: false };
 }
 var FILTER_FAULTS = /* @__PURE__ */ new Set(["unknown_column", "invalid_filter", "invalid_parameter"]);
 function rememberSchema() {
-  if (state.scope.kind === "known") state.schemaBySource[state.scope.source] = state.scope.schema;
+  if (state.scope.kind === "known") {
+    state.schemaBySource[state.scope.source] = state.scope.schema;
+    unwritten.schemaBySource.add(state.scope.source);
+  }
   persist();
 }
 function scopeOnSource(source, schema = null) {
@@ -5913,7 +5984,7 @@ function withoutSaved(store, scope2, name) {
 }
 
 // src/features/join-saved.ts
-var SAVED_KEY = "ashurbanipal_saved_joins";
+var SAVED_KEY = mountStorageKey("ashurbanipal_saved_joins");
 var stored = null;
 window.addEventListener("storage", (e) => {
   if (e.key === SAVED_KEY || e.key === null) stored = null;

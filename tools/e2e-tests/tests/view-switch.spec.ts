@@ -12,6 +12,7 @@ import {
   tableList,
   uiState,
   urlParam,
+  VIEW_KEY,
   waitForIdle,
   waitForTable,
 } from "./support/helpers";
@@ -70,12 +71,15 @@ test("a chip whose table fails to load leaves the view where it was and names th
 });
 
 test("a chip's remembered sort the backend refuses is dropped and the table opens unsorted", async ({ page }) => {
-  await page.addInitScript((key) => {
-    localStorage.setItem(
-      "ashurbanipal_view",
-      JSON.stringify({ table: "products", sortByTable: { [key]: { col: "ghost_col", order: "asc" } } }),
-    );
-  }, tableKey("orders"));
+  await page.addInitScript(
+    ({ store, key }) => {
+      localStorage.setItem(
+        store,
+        JSON.stringify({ table: "products", sortByTable: { [key]: { col: "ghost_col", order: "asc" } } }),
+      );
+    },
+    { store: VIEW_KEY, key: tableKey("orders") },
+  );
   await rejectSort(page, "ghost_col");
   await gotoApp(page);
   await selectTable(page, "orders");

@@ -1,5 +1,5 @@
 import { expect, test } from "./support/fixtures";
-import { applyFilter, gotoApp, selectTable, uiState, urlParam } from "./support/helpers";
+import { applyFilter, gotoApp, selectTable, uiState, urlParam, VIEW_KEY } from "./support/helpers";
 
 test("table/sort/order/limit round-trip through localStorage across a fresh visit", async ({ page }) => {
   await gotoApp(page);
@@ -25,13 +25,13 @@ test("a URL query param wins over a conflicting localStorage value", async ({ pa
 
 test("corrupted localStorage is discarded and falls back to the default view", async ({ page }) => {
   await gotoApp(page);
-  await page.evaluate(() => localStorage.setItem("ashurbanipal_view", "not valid json{"));
+  await page.evaluate((key) => localStorage.setItem(key, "not valid json{"), VIEW_KEY);
 
   await gotoApp(page); // reload with the corrupted value already in place
   // Falls back silently rather than wedging — some table still loads.
   await expect(page.locator("#current")).not.toHaveText("—");
   await expect(page.locator("#error")).toBeEmpty();
-  const stored = await page.evaluate(() => localStorage.getItem("ashurbanipal_view"));
+  const stored = await page.evaluate((key) => localStorage.getItem(key), VIEW_KEY);
   expect(stored).not.toBe("not valid json{");
 });
 

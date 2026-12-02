@@ -1,6 +1,9 @@
 import { expect, type Page, type Request, type Route } from "@playwright/test";
 
 export const APP_PATH = "/__ashurbanipal";
+/** The page's localStorage keys for state about one service, scoped to its mount. */
+export const VIEW_KEY = `ashurbanipal_view:${APP_PATH}`;
+export const SAVED_JOINS_KEY = `ashurbanipal_saved_joins:${APP_PATH}`;
 
 /** Waits for the current fetch and its render to settle (docs/e2e-testing-guidelines.md §2).
  * Spinners, the refresh-icon spin, the new-row and changed-cell washes and #load-bar outlast
@@ -182,10 +185,10 @@ export function problem(status: number, title: string, code: string) {
 }
 
 export function uiState(page: Page) {
-  return page.evaluate(() => {
-    const raw = localStorage.getItem("ashurbanipal_view");
+  return page.evaluate((key) => {
+    const raw = localStorage.getItem(key);
     return raw ? JSON.parse(raw) : null;
-  });
+  }, VIEW_KEY);
 }
 
 /** One field of the open record dialog, by column name: key icon, name cell, value, and = and copy buttons. */
