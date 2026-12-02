@@ -174,3 +174,25 @@ children), and §5.5 reads its with-children statistics, returning no values
 when there are none. Before, each of these described the parent's own rows
 only. Changing what an existing route returns is not additive, so this
 lands under §7's alpha exception, with every port changed together.
+
+`/api/tables` (§5.2) lists views and materialized views beside base tables,
+and each entry gained a required `kind`: `table`, `view` or
+`materialized_view`. Clients must treat an unknown value as `table`. Since
+the list is every route's allow-list, a view is now a valid `table` on each
+of them: §5.3 and §5.4.4 report `-1` for a plain view, §5.9 returns `[]`,
+and §5.10 reports no structure for a plain view. A materialized view that
+holds no data until its first refresh is left out, and §2's `not_readable`
+also covers a view whose definition names something that no longer exists.
+Listing more relations changes what an existing route returns, so this
+lands under §7's alpha exception, with every port, the conformance runner
+and the bundled UI changed together.
+
+`/api/tables` (§5.2) lists a Postgres partitioned table, with `kind:
+"table"`, beside its partitions, so it is a valid `table` on every route.
+Unlike other tables with inheritance children, it keeps its §5.4.1 `key:
+"pk"` and its §5.4 tie-break key, since Postgres enforces its keys across
+its partitions. A foreign key to or from it is reported once, naming the
+partitioned table: §5.4.1 `references` no longer names one of its
+partitions, and §5.9 now includes a partitioned referrer. Listing more
+relations changes what an existing route returns, so this lands under §7's
+alpha exception, with every port changed together.

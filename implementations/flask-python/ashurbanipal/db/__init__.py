@@ -152,10 +152,19 @@ class Structure:
     constraints: Constraints = field(default_factory=Constraints)
 
 
+class TableKind(StrEnum):
+    """What a GET /api/tables entry is (spec/protocol.md §5.2)."""
+
+    TABLE = "table"
+    VIEW = "view"
+    MATERIALIZED_VIEW = "materialized_view"
+
+
 @dataclass
 class TableInfo:
     name: str
     comment: str | None = None
+    kind: TableKind = TableKind.TABLE
 
 
 @dataclass

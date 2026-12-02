@@ -72,11 +72,13 @@ Out of scope for this runner — see [Explicitly out of scope](#explicitly-out-o
 | ID | Requirement | Test |
 |---|---|---|
 | `P5.2-COMMENT-OMITTED` | `comment` omitted when the table has none | `tables::table_comments_are_present_only_where_seeded` |
-| `P5.2-BASE-TABLES-ONLY` | Lists base tables only: a view or materialized view is neither listed nor allowed | `tables::lists_exactly_the_seeded_tables_in_alphabetical_order` (the seeds define views), `table_data::a_view_is_not_an_allowed_table` |
+| `P5.2-KIND` | Lists base tables, views and materialized views, each with its `kind` (`table`, `view`, `materialized_view`) | `tables::lists_exactly_the_seeded_tables_in_alphabetical_order` (every seed has a view; the Postgres seed also has a materialized view) |
+| `P5.2-VIEW-COMMENT` | A MySQL/MariaDB view's `table_comment` (`VIEW`) is not reported as a `comment` | `tables::table_comments_are_present_only_where_seeded` (`active_users`) |
 | `P5.2-STABLE-ORDER` | Stable (name) order | `tables::lists_exactly_the_seeded_tables_in_alphabetical_order` |
 | `P5.2-SCHEMA-PARAM` | `schema` selects the resolved schema (§1) | `schemas::explicit_other_schema_selects_only_its_own_table`, `schemas::explicit_default_schema_matches_the_implicit_default` |
 | `P5.2-SOURCE-PARAM` | `source` selects the resolved source (§1); unrecognized → 400 | `sources::explicit_default_source_matches_the_implicit_default`, `sources::unrecognized_source_values_are_rejected_cleanly_on_every_route` |
 | `P5.2-SELECT-PRIVILEGE` | Postgres: listing and the `table` allow-list both exclude tables the role can't `SELECT`. MySQL/MariaDB: listing is not gated (documented gap, `docs/adapter-decisions.md`), but a residual permission-denied at the row fetch maps to `NotAllowed` (400), not a 500. | not exercised by the shared suite (runs as a fully-privileged role) — covered by each port's own port-local integration tests: `table_listing_privileges` + `table_listing_privileges_mysql` (Rust), `TableListingPrivilegesTest` + `TableListingPrivilegesMysqlTest` (Spring), and the equivalents in Go/Node/Flask |
+| `P5.2-PARTITIONED-TABLE` | A Postgres partitioned table is listed as `kind: "table"` and read through the parent by a role that holds `SELECT` on it alone; it keeps `key: "pk"`, a foreign key to it names it in `references`, and §5.9 lists that referrer once | `table_data::a_partitioned_table_is_listed_and_read_through_its_parent`, under the same `readonly_probe` gate as the row above (Postgres) |
 
 ## §5.3 `GET /api/table-counts`
 
@@ -84,6 +86,7 @@ Out of scope for this runner — see [Explicitly out of scope](#explicitly-out-o
 |---|---|---|
 | `P5.3-FROM-CATALOG` | `approx_rows` from `pg_class.reltuples`, never `COUNT(*)` | `tables::table_counts_cover_all_seeded_tables_with_approx_rows` (range tier: can't distinguish reltuples from `COUNT(*)` output directly over HTTP, but the never-analyzed-table `-1` case below can only come from reltuples) |
 | `P5.3-NEG-ONE-TOLERATED` | MAY be `-1` before first ANALYZE/VACUUM, clients tolerate both | `tables::table_counts_cover_all_seeded_tables_with_approx_rows` (`feature_flags` case) |
+| `P5.3-VIEW` | A plain view has no estimate (`-1`); an analyzed materialized view has one | `tables::table_counts_cover_all_seeded_tables_with_approx_rows` (`active_users`, `order_totals_by_status` cases) |
 | `P5.3-SCHEMA-PARAM` | `schema` selects the resolved schema (§1); unrecognized → 400 | `schemas::unrecognized_schema_values_are_rejected_cleanly_on_every_route` |
 | `P5.3-SOURCE-PARAM` | `source` selects the resolved source (§1); unrecognized → 400 | `sources::unrecognized_source_values_are_rejected_cleanly_on_every_route` |
 
@@ -95,6 +98,8 @@ Out of scope for this runner — see [Explicitly out of scope](#explicitly-out-o
 | `P5.4-SCHEMA-PARAM` | `schema` selects which schema `table` is resolved against; unrecognized → 400 | `schemas::explicit_other_schema_selects_only_its_own_table`, `schemas::unrecognized_schema_values_are_rejected_cleanly_on_every_route` |
 | `P5.4-SOURCE-PARAM` | `source` selects which source `table` is resolved against; unrecognized → 400 | `sources::unrecognized_source_values_are_rejected_cleanly_on_every_route` |
 | `P5.4-SORT-VALIDATED` | `sort` validated against real columns; unknown → 400 | `table_data::malicious_sort_value_against_a_valid_table_is_rejected_cleanly` |
+| `P5.4-VIEW` | A view reads like a table: its columns (no `key`), sort and filter work, `total_approx` is `-1` | `table_data::a_view_is_browsable_sortable_and_filterable` |
+| `P5.4-MATERIALIZED-VIEW` | A materialized view reports its columns and sorts on them (Postgres; MySQL/SQLite self-skip) | `table_data::a_materialized_view_is_browsable` |
 | `P5.4-ORDER-INVALID` | `order` invalid value → 400 | `table_data::invalid_order_value_is_rejected` |
 | `P5.4-LIMIT-CLAMPED` | `limit` clamped to `[1, max_page_size]`, never rejected | `table_data::limit_defaults_to_fifty_and_clamps_to_configured_range`, `table_data::limit_boundary_values_are_not_off_by_one` |
 | `P5.4-SORT-NATIVE-TYPE` | Sort uses native type ordering, not text rendering | `table_data::sort_and_order_are_respected` (basic asc/desc), `table_data::sort_on_a_numeric_column_is_numeric_not_lexicographic` (the native-type edge case) |
@@ -105,7 +110,7 @@ Out of scope for this runner — see [Explicitly out of scope](#explicitly-out-o
 | ID | Requirement | Test |
 |---|---|---|
 | `P5.4.1-FK-METADATA` | `key`/`references` for FK columns | `table_data::foreign_key_columns_report_key_and_references` |
-| `P5.4.1-SELECT-ONLY-ROLE` | A SELECT-only role sees the same `key`/`references` as the owner, except a foreign key to a table the client can't open (unreadable, schema without USAGE, partitioned parent), which reports neither | The whole suite, run again by each port's `readonly-conformance` CI job as `conformance/seed/readonly-role.sql`'s role (Postgres); `table_data::a_foreign_key_to_a_table_the_client_cannot_open_reports_no_reference`, which skips unless `readonly_probe` lists only `visible` (fails instead under `CONFORMANCE_EXPECT_READONLY_PROBE`, which the CI job sets) |
+| `P5.4.1-SELECT-ONLY-ROLE` | A SELECT-only role sees the same `key`/`references` as the owner, except a foreign key to a table the client can't open (unreadable, schema without USAGE), which reports neither | The whole suite, run again by each port's `readonly-conformance` CI job as `conformance/seed/readonly-role.sql`'s role (Postgres); `table_data::a_foreign_key_to_a_table_the_client_cannot_open_reports_no_reference`, which skips unless `readonly_probe` lists only `parted` and `visible` (fails instead under `CONFORMANCE_EXPECT_READONLY_PROBE`, which the CI job sets) |
 | `P5.4.1-COMMENT-OMITTED` | `comment` omitted when absent | `table_data::column_comments_are_present_only_where_seeded` |
 | `P5.4.1-TYPE` | `type` is the engine's full spelling (length, precision, array element, enum name) | `table_data::columns_report_the_engines_full_type` |
 | `P5.4.1-CLASS` | `class` is always present and is the §5.11.2 column class (`float`, `json`, `array`, `other` included); only an enum carries `enum_type` | `table_data::columns_report_their_column_class` |
@@ -168,6 +173,7 @@ Out of scope for this runner — see [Explicitly out of scope](#explicitly-out-o
 | `P5.5-SOURCE-PARAM` | `source` selects which source `table`/`column` are resolved against; unrecognized → 400 | `sources::unrecognized_source_values_are_rejected_cleanly_on_every_route` |
 | `P5.5-FROM-CATALOG-STATS` | From catalog stats only, never `SELECT DISTINCT` | `common_values::returns_value_freq_pairs_with_booleans_as_text_not_pg_array_literals` (proxy: boolean rendering only makes sense if the value came from `pg_stats`'s array literal form, not a live data scan) |
 | `P5.5-EMPTY-WHEN-NO-STATS` | No stats → empty list, not an error | `common_values::no_stats_column_yields_empty_values_not_error` |
+| `P5.5-VIEW` | A plain view keeps no statistics: an empty list, not an error | `common_values::a_view_yields_empty_values_not_error` |
 | `P5.5-FREQ-RANGE-AND-ORDER` | `freq` in `(0, 1]`, most frequent first | `common_values::returns_value_freq_pairs_with_booleans_as_text_not_pg_array_literals` (range tier + explicit ordering check) |
 | `P5.5-VALUE-ROUNDTRIPS` | `value` rendering round-trips into an equality filter (boolean t/f → true/false) | `common_values::returns_value_freq_pairs_with_booleans_as_text_not_pg_array_literals` |
 
@@ -210,6 +216,7 @@ Out of scope for this runner — see [Explicitly out of scope](#explicitly-out-o
 | `P5.9-SHAPE` | One entry per FK constraint targeting `table`; a referrer with two FKs to the target appears twice; `columns` pairs `{from,to}` explicit; `constraint` present; `(table, constraint)` unique per response | `referenced_by::lists_incoming_fk_constraints_with_explicit_column_pairs` |
 | `P5.9-COMPOSITE-INCLUDED` | Composite FKs ARE included here (contrast §5.4.1), one entry with every column pair in constraint order | `referenced_by::composite_foreign_keys_are_included_with_every_column_pair` |
 | `P5.9-ZERO-REFERRERS` | A table nothing references returns `[]`, not an error | `referenced_by::a_table_nothing_references_returns_an_empty_list` |
+| `P5.9-VIEW` | A view or materialized view returns `[]` | `referenced_by::a_view_has_no_referrers` |
 | `P5.9-CROSS-SCHEMA` | A referrer in another schema carries a `schema` field (Postgres; MySQL/SQLite self-skip) | `referenced_by::cross_schema_referrers_carry_a_schema_field` |
 | `P5.9-TABLE-EXACT-MATCH` | `table` matched against §5.2 exactly; unknown or injection-shaped input → 400, never reaches SQL; `table` required | `referenced_by::unknown_or_malicious_table_values_are_rejected_cleanly` |
 | `P5.9-SCHEMA-PARAM` | Explicit default `schema` resolves like an absent one; unrecognized → 400 | `referenced_by::schema_param_resolves_like_the_other_routes` |
@@ -222,6 +229,7 @@ Out of scope for this runner — see [Explicitly out of scope](#explicitly-out-o
 |---|---|---|
 | `P5.10-SHAPE` | `indexes` and `constraints.{unique,foreign_keys,check}` always present; `primary_key` and a single-column unique constraint carry their columns | `structure::reports_primary_key_unique_and_always_present_lists` |
 | `P5.10-EMPTY-LISTS` | A table with no FKs or checks reports `[]` for both, not an error | `structure::a_table_without_fks_or_checks_reports_empty_lists` |
+| `P5.10-VIEW` | A plain view reports no indexes and empty constraint lists | `structure::a_view_has_no_structure` |
 | `P5.10-COMPOSITE-FK` | A composite FK is one entry with every column pair in constraint order and the referenced `table`; same-schema omits `schema` | `structure::composite_foreign_keys_are_one_entry_with_every_column_pair` |
 | `P5.10-FK-ACTIONS` | `on_delete`/`on_update` use the fixed vocabulary; an FK with no action clause reports the engine default | `structure::foreign_key_actions_use_the_fixed_vocabulary` |
 | `P5.10-INDEX-COLUMNS` | Key columns in index order; `INCLUDE` columns are not listed | `structure::index_columns_are_the_key_columns_in_order` |

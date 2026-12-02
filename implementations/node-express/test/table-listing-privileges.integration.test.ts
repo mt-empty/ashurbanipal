@@ -37,6 +37,13 @@ maybeDescribe("table listing privilege gate (live db)", () => {
       `create table ${SCHEMA}.no_grant (id int primary key)`,
       `grant select on ${SCHEMA}.readable to ${ROLE}`,
       `grant insert on ${SCHEMA}.write_only to ${ROLE}`,
+      `create view ${SCHEMA}.readable_view as select id from ${SCHEMA}.readable`,
+      `create view ${SCHEMA}.no_grant_view as select id from ${SCHEMA}.readable`,
+      `create materialized view ${SCHEMA}.readable_mv as select id from ${SCHEMA}.readable`,
+      `create materialized view ${SCHEMA}.unpopulated_mv as select id from ${SCHEMA}.readable with no data`,
+      `create function ${SCHEMA}.not_ready() returns int language plpgsql as 'begin raise exception using errcode = ''55000''; end'`,
+      `create view ${SCHEMA}.not_ready_view as select ${SCHEMA}.not_ready() as x`,
+      `grant select on ${SCHEMA}.readable_view, ${SCHEMA}.readable_mv, ${SCHEMA}.unpopulated_mv, ${SCHEMA}.not_ready_view to ${ROLE}`,
     ]) {
       await adminPool.query(stmt);
     }
@@ -58,22 +65,37 @@ maybeDescribe("table listing privilege gate (live db)", () => {
 
   it("listTables and table-counts omit non-selectable tables", async () => {
     const tables = await source.listTables(SCHEMA, TIMEOUT_MS);
-    expect(tables.map((t) => t.name)).toEqual(["readable"]);
+    expect(tables).toEqual([
+      { name: "not_ready_view", kind: "view" },
+      { name: "readable", kind: "table" },
+      { name: "readable_mv", kind: "materialized_view" },
+      { name: "readable_view", kind: "view" },
+    ]);
     const counts = await source.tableCounts(SCHEMA, TIMEOUT_MS);
-    expect(counts.map((c) => c.table)).toEqual(["readable"]);
+    expect(counts.map((c) => c.table)).toEqual(["not_ready_view", "readable", "readable_mv", "readable_view"]);
   });
 
-  it("queryTable works on the selectable table", async () => {
-    const data = await source.queryTable(SCHEMA, "readable", opts, TIMEOUT_MS);
-    expect(data.rows.length).toBe(2);
+  it("queryTable works on the selectable table, view and materialized view", async () => {
+    for (const table of ["readable", "readable_view", "readable_mv"]) {
+      const data = await source.queryTable(SCHEMA, table, opts, TIMEOUT_MS);
+      expect(data.rows.length).toBe(2);
+      expect(data.columns.map((c) => c.name)).toContain("id");
+    }
   });
 
-  it("an INSERT-only table is rejected as NotAllowed, not a permission-denied 500", async () => {
-    await expect(source.queryTable(SCHEMA, "write_only", opts, TIMEOUT_MS)).rejects.toBeInstanceOf(NotAllowedError);
-  });
-
-  it("a table the role has no privilege on is rejected as NotAllowed", async () => {
-    await expect(source.queryTable(SCHEMA, "no_grant", opts, TIMEOUT_MS)).rejects.toBeInstanceOf(NotAllowedError);
+  // Outside the allow-list: write_only (INSERT only), no_grant and
+  // no_grant_view (no privilege), unpopulated_mv (never refreshed). A 55000
+  // from not_ready_view at the fetch is not_readable, not a 500.
+  it.each([
+    ["write_only", "table"],
+    ["no_grant", "table"],
+    ["no_grant_view", "table"],
+    ["unpopulated_mv", "table"],
+    ["not_ready_view", "not_readable"],
+  ])("queryTable(%s) is rejected as NotAllowed of kind %s", async (table, kind) => {
+    const err = await source.queryTable(SCHEMA, table, opts, TIMEOUT_MS).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NotAllowedError);
+    expect(err).toMatchObject({ kind });
   });
 
   // Postgres text can never hold a NUL byte, so this can never match a real

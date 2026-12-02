@@ -7,7 +7,7 @@ use super::{
     column_key, group_referenced_by, merge_runs, quote_ident, row_to_json, ColumnInfo, ColumnPair,
     ColumnRef, ConstraintFk, ConstraintPk, ConstraintUnique, Constraints, DbError, DbSource,
     Engine, Ident, IndexInfo, NotAllowedKind, QueryOpts, ReferencedBy, SchemaListing, Structure,
-    TableData, TableInfo, CATALOG_TIMEOUT_SECS,
+    TableData, TableInfo, TableKind, CATALOG_TIMEOUT_SECS,
 };
 use crate::join::{
     self, group_unique_keys, table_order_clause, tie_break_keys, ColMeta, ColumnClass, Dialect,
@@ -82,20 +82,55 @@ async fn allowed_columns_on(
     )
     .bind(table.as_str())
     .fetch_all(&mut *conn)
-    .await?;
+    .await
+    .map_err(|e| map_unresolved_view(e, table.as_str()))?;
     Ok(rows.into_iter().map(|(_, name)| name).collect())
 }
 
-async fn allowed_tables_on(conn: &mut sqlx::SqliteConnection) -> Result<Vec<Ident>, DbError> {
-    let names = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(
-        "select name from sqlite_master \
-         where type = 'table' and name not like 'sqlite\\_%' escape '\\' \
+/// `pragma_table_info` on a listed name fails with a plain SQLITE_ERROR only
+/// when it is a view whose definition no longer resolves (a dropped table or
+/// column), which `spec/protocol.md` §2 reports as `not_readable`.
+fn map_unresolved_view(e: sqlx::Error, table: &str) -> DbError {
+    if let sqlx::Error::Database(db) = &e {
+        if db.code().as_deref() == Some("1") {
+            return DbError::not_allowed(NotAllowedKind::NotReadable, format!("table {table:?}"));
+        }
+    }
+    DbError::from(e)
+}
+
+/// The tables and views `/api/tables` lists, and so the allow-list every route
+/// checks (`spec/protocol.md` §5.2), with each one's `sqlite_master.type`.
+async fn listed_tables_on(
+    conn: &mut sqlx::SqliteConnection,
+) -> Result<Vec<(Ident, TableKind)>, DbError> {
+    let rows = sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(
+        "select name, type from sqlite_master \
+         where type in ('table', 'view') and name not like 'sqlite\\_%' escape '\\' \
          order by name"
             .to_string(),
     ))
     .fetch_all(&mut *conn)
     .await?;
-    Ok(names.into_iter().map(Ident::from_catalog).collect())
+    Ok(rows
+        .into_iter()
+        .map(|(name, kind)| {
+            let kind = if kind == "view" {
+                TableKind::View
+            } else {
+                TableKind::Table
+            };
+            (Ident::from_catalog(name), kind)
+        })
+        .collect())
+}
+
+async fn allowed_tables_on(conn: &mut sqlx::SqliteConnection) -> Result<Vec<Ident>, DbError> {
+    Ok(listed_tables_on(conn)
+        .await?
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect())
 }
 
 /// Composite FKs are dropped rather than risk mislabeling which referencing
@@ -110,7 +145,8 @@ async fn key_metadata_on(
     )
     .bind(table)
     .fetch_all(&mut *conn)
-    .await?;
+    .await
+    .map_err(|e| map_unresolved_view(e, table))?;
 
     // (id, seq, table, from, to) — `id` groups columns belonging to
     // the same constraint (composite FKs share an id). The quoted
@@ -285,7 +321,8 @@ async fn table_meta(
     )
     .bind(table.as_str())
     .fetch_all(&mut *conn)
-    .await?;
+    .await
+    .map_err(|e| map_unresolved_view(e, table.as_str()))?;
     let (pk_columns, fk_columns) = key_metadata_on(conn, table).await?;
     let unique_keys = unique_keys_on(conn, table, &pk_columns).await?;
     let columns: Vec<ColMeta> = columns
@@ -330,12 +367,17 @@ impl DbSource for SqliteSource {
 
     async fn list_tables(&self, schema: Option<&str>) -> Result<Vec<TableInfo>, DbError> {
         check_schema(schema)?;
-        let names = self.allowed_tables().await?;
+        let rows = self
+            .bounded(CATALOG_TIMEOUT_SECS, async |conn| {
+                listed_tables_on(conn).await
+            })
+            .await?;
         // No `obj_description` equivalent in SQLite — comments unsupported.
-        Ok(names
+        Ok(rows
             .into_iter()
-            .map(|name| TableInfo {
+            .map(|(name, kind)| TableInfo {
                 name: name.into_string(),
+                kind,
                 comment: None,
             })
             .collect())
@@ -527,8 +569,17 @@ impl DbSource for SqliteSource {
         // implicit rowid.
         let rows = self
             .bounded(CATALOG_TIMEOUT_SECS, async move |conn| {
-                let allowed = allowed_tables_on(conn).await?;
+                let listed = listed_tables_on(conn).await?;
+                let allowed: Vec<Ident> = listed.iter().map(|(name, _)| name.clone()).collect();
                 Ident::find_in(&allowed, &table, NotAllowedKind::Table)?;
+                // SQLite accepts `REFERENCES some_view` in DDL, but no row can
+                // satisfy it, so a view has no referrers (`spec/protocol.md` §5.9).
+                if listed
+                    .iter()
+                    .any(|(name, kind)| name.as_str() == table && *kind == TableKind::View)
+                {
+                    return Ok(Vec::new());
+                }
                 let rows = sqlx::query_as::<_, (String, i64, String, String)>(sqlx::AssertSqlSafe(
                     "select m.name, fkl.id, fkl.\"from\", \
                             coalesce(fkl.\"to\", ppk.name, 'rowid') \
@@ -551,8 +602,8 @@ impl DbSource for SqliteSource {
 
         // SQLite FKs are unnamed; `fk_<id>` is a per-table-stable synthetic
         // label (`spec/protocol.md` §5.9 permits this). The query's
-        // `sqlite_master` predicate matches `allowed_tables`, so every
-        // referrer is already allow-listed.
+        // `sqlite_master` predicate keeps a subset of `allowed_tables`, so
+        // every referrer is already allow-listed.
         Ok(group_referenced_by(rows.into_iter().map(
             |(ref_table, fk_id, from, to)| ReferencedBy {
                 table: ref_table,
@@ -632,7 +683,8 @@ impl DbSource for SqliteSource {
             )
             .bind(table)
             .fetch_all(&mut *conn)
-            .await?;
+            .await
+            .map_err(|e| map_unresolved_view(e, table))?;
             let primary_key = (!pk_columns.is_empty()).then_some(ConstraintPk {
                 name: None,
                 columns: pk_columns,
@@ -770,6 +822,105 @@ mod tests {
         .await
         .unwrap();
         pool
+    }
+
+    #[tokio::test]
+    async fn a_view_is_listed_and_readable() {
+        let pool = seeded_pool().await;
+        sqlx::query("create view adults as select id, email from users where age >= 18")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let source = SqliteSource::new(pool);
+
+        let tables = source.list_tables(None).await.unwrap();
+        let kinds: Vec<(&str, TableKind)> =
+            tables.iter().map(|t| (t.name.as_str(), t.kind)).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ("adults", TableKind::View),
+                ("order_extra", TableKind::Table),
+                ("orders", TableKind::Table),
+                ("users", TableKind::Table),
+            ]
+        );
+        let counts = source.table_counts(None).await.unwrap();
+        assert!(counts.contains(&("adults".to_string(), -1)));
+
+        let data = source
+            .query_table(
+                None,
+                "adults",
+                QueryOpts {
+                    limit: 10,
+                    offset: 0,
+                    sort: Some("email".to_string()),
+                    descending: false,
+                    timeout_secs: 5,
+                    filter: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(data.columns.iter().all(|c| c.key.is_none()));
+        assert!(source
+            .referenced_by(None, "adults")
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_view_named_by_a_foreign_key_has_no_referrers() {
+        let pool = seeded_pool().await;
+        sqlx::query(sqlx::AssertSqlSafe(
+            "create view adults as select id from users where age >= 18; \
+             create table badges (adult_id integer references adults(id));"
+                .to_string(),
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let source = SqliteSource::new(pool);
+        assert!(source
+            .referenced_by(None, "adults")
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_view_over_a_dropped_table_is_not_readable() {
+        let pool = seeded_pool().await;
+        sqlx::query(sqlx::AssertSqlSafe(
+            "create table scratch (id integer); \
+             create view stale as select id from scratch; \
+             drop table scratch;"
+                .to_string(),
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let source = SqliteSource::new(pool);
+        let not_readable = |r: Result<(), DbError>| matches!(r, Err(DbError::NotAllowed(d)) if d.kind == NotAllowedKind::NotReadable);
+        let opts = QueryOpts {
+            limit: 10,
+            offset: 0,
+            sort: None,
+            descending: false,
+            timeout_secs: 5,
+            filter: None,
+        };
+        assert!(not_readable(
+            source.query_table(None, "stale", opts).await.map(drop)
+        ));
+        assert!(not_readable(
+            source.structure(None, "stale").await.map(drop)
+        ));
+        assert!(not_readable(
+            source.common_values(None, "stale", "id").await.map(drop)
+        ));
     }
 
     #[tokio::test]

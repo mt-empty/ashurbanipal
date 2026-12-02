@@ -2,12 +2,17 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ColumnClass } from "../src/core/types.ts";
 import {
+  APPROX_COUNT_TITLE,
   columnTypeClass,
   countsNeverEstimated,
   type DisplayBucket,
   edgeWhitespace,
+  kindLabel,
+  listCount,
+  listCountTitle,
   rendersAsJson,
   typeNameClass,
+  VIEW_TITLE,
   whitespaceTitle,
 } from "../src/lib/format.ts";
 
@@ -179,4 +184,27 @@ test("a text domain still gets JSON shape detection through its class", () => {
 test("only a SQLite source drops its counts; an unknown or missing engine keeps them", () => {
   assert.equal(countsNeverEstimated("sqlite"), true);
   for (const engine of ["postgres", "mysql", "duckdb", undefined]) assert.equal(countsNeverEstimated(engine), false);
+});
+
+test("listCount marks views and materialized views in the count cell", () => {
+  assert.equal(listCount("table", 208, true), "~208");
+  assert.equal(listCount("table", -1, true), "?");
+  assert.equal(listCount("table", 208, false), "");
+  assert.equal(listCount("view", -1, true), "view");
+  assert.equal(listCount("view", undefined, false), "view");
+  assert.equal(listCount("materialized_view", 4, true), "mv ~4");
+  assert.equal(listCount("materialized_view", -1, true), "mv ?");
+  assert.equal(listCount("materialized_view", undefined, false), "mv");
+  // An unknown kind reads as a table (spec/protocol.md §5.2).
+  assert.equal(listCount("foreign_table", 7, true), "~7");
+  assert.equal(listCount(undefined, 7, true), "~7");
+});
+
+test("kindLabel names only the kinds it knows", () => {
+  assert.equal(kindLabel("view"), "view");
+  assert.equal(kindLabel("materialized_view"), "materialized view");
+  assert.equal(kindLabel("table"), "");
+  assert.equal(kindLabel("something_new"), "");
+  assert.equal(listCountTitle("view"), VIEW_TITLE);
+  assert.equal(listCountTitle(undefined), APPROX_COUNT_TITLE);
 });

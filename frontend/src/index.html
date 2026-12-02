@@ -59,7 +59,8 @@
     </div>
   </div>
   <nav id="tables-bar" aria-label="tables">
-    <div id="tables-panel">
+    <!-- Firefox puts a scrolling panel in the Tab order; its links already scroll it. -->
+    <div id="tables-panel" tabindex="-1">
       <div id="tables-head">
         <h2 id="tables-heading" class="tables-heading">Tables</h2>
         <button id="tables-panel-toggle" type="button" aria-controls="tables-bar" aria-label="Hide the table list" title="Hide the table list"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M6 3v10"/></svg></button>

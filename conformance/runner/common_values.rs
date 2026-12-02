@@ -119,3 +119,23 @@ async fn column_belonging_to_a_different_table_is_rejected() {
         "table=users&column=sku (sku belongs to products)",
     );
 }
+
+/// P5.5-VIEW: a plain view keeps no statistics, so the answer is empty.
+#[tokio::test]
+async fn a_view_yields_empty_values_not_error() {
+    let srv = TestServer::spawn().await;
+    let resp = srv
+        .client()
+        .get(srv.url("/api/tables/common-values"))
+        .query(&[("table", "active_users"), ("column", "full_name")])
+        .send()
+        .await
+        .unwrap();
+    assert_status(&resp, 200, "common-values on a view");
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert_exact(
+        body["values"].clone(),
+        serde_json::json!([]),
+        "active_users common-values",
+    );
+}

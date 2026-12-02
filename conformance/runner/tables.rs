@@ -2,6 +2,7 @@ use crate::assert::{assert_exact, assert_row_estimate, assert_status};
 use crate::backend::{Backend, Comments, SchemaModel, UnanalyzedCount};
 use crate::common::TestServer;
 
+/// The seed's base tables; [`seeded_listing`] adds its views.
 pub(crate) const SEEDED_TABLES: [&str; 18] = [
     "_conformance_meta",
     "audit_log",
@@ -23,6 +24,22 @@ pub(crate) const SEEDED_TABLES: [&str; 18] = [
     "users",
 ];
 
+/// Every `(name, kind)` `/api/tables` lists for the seed, in byte order.
+pub(crate) fn seeded_listing() -> Vec<(&'static str, &'static str)> {
+    let mut all: Vec<(&str, &str)> = SEEDED_TABLES
+        .iter()
+        .map(|t| (*t, "table"))
+        .chain(Backend::current().seeded_views().iter().copied())
+        .collect();
+    all.sort_unstable();
+    all
+}
+
+/// The names from [`seeded_listing`].
+pub(crate) fn seeded_names() -> Vec<&'static str> {
+    seeded_listing().into_iter().map(|(name, _)| name).collect()
+}
+
 #[tokio::test]
 async fn lists_exactly_the_seeded_tables_in_alphabetical_order() {
     let srv = TestServer::spawn().await;
@@ -36,13 +53,13 @@ async fn lists_exactly_the_seeded_tables_in_alphabetical_order() {
         .await
         .unwrap();
 
-    let names: Vec<&str> = body["tables"]
+    let listed: Vec<(&str, &str)> = body["tables"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|t| t["name"].as_str().unwrap())
+        .map(|t| (t["name"].as_str().unwrap(), t["kind"].as_str().unwrap()))
         .collect();
-    assert_exact(names, SEEDED_TABLES.to_vec(), "GET /api/tables names");
+    assert_exact(listed, seeded_listing(), "GET /api/tables names and kinds");
 }
 
 #[tokio::test]
@@ -76,7 +93,9 @@ async fn table_comments_are_present_only_where_seeded() {
         "support_tickets",
         "_conformance_meta",
     ];
+    // A MySQL view's `table_comment` is the server's own `VIEW`, never a comment.
     let never_commented = [
+        "active_users",
         "products",
         "events",
         "payments",
@@ -131,15 +150,14 @@ async fn table_counts_cover_all_seeded_tables_with_approx_rows() {
         .unwrap();
 
     let counts = body["counts"].as_array().unwrap();
-    assert_exact(counts.len(), SEEDED_TABLES.len(), "counts entry count");
+    let expected = seeded_names();
+    assert_exact(counts.len(), expected.len(), "counts entry count");
 
     let mut names: Vec<&str> = counts
         .iter()
         .map(|c| c["table"].as_str().unwrap())
         .collect();
     names.sort_unstable();
-    let mut expected = SEEDED_TABLES.to_vec();
-    expected.sort_unstable();
     assert_exact(names, expected, "counts table names");
 
     for entry in counts {
@@ -164,6 +182,24 @@ async fn table_counts_cover_all_seeded_tables_with_approx_rows() {
             &feature_flags["approx_rows"],
             "feature_flags.approx_rows (never analyzed)",
         ),
+    }
+
+    // A plain view stores no rows, so no engine keeps an estimate for it
+    // (§5.3); the seed analyzes the materialized view, so it has one.
+    for (name, kind) in Backend::current().seeded_views() {
+        let row = counts
+            .iter()
+            .find(|c| c["table"] == *name)
+            .unwrap_or_else(|| panic!("{name} missing from table-counts"));
+        let approx = row["approx_rows"].as_i64().unwrap();
+        if *kind == "view" {
+            assert_exact(approx, -1, &format!("{name}.approx_rows (a view)"));
+        } else {
+            assert!(
+                approx >= 0,
+                "{name}.approx_rows (an analyzed {kind}): {row}"
+            );
+        }
     }
 }
 

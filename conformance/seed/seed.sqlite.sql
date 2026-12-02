@@ -399,7 +399,7 @@ INSERT INTO typed_samples VALUES
 
 ANALYZE;
 
--- Not a base table: /api/tables and its allow-list (spec §5.2) must leave it out.
+-- /api/tables lists it with kind view, and it keeps no row estimate (spec §5.2, §5.3).
 CREATE VIEW active_users AS SELECT id, email, full_name FROM users WHERE is_active;
 
 INSERT INTO json_docs VALUES
@@ -411,4 +411,4 @@ INSERT INTO json_docs VALUES
   (6, 'not json');
 
 INSERT INTO _conformance_meta (seed_version, dialect, checksum, generated_at)
-VALUES ('10', 'sqlite', 'sqlite-hand-authored', '2026-07-19 00:00:00');
+VALUES ('11', 'sqlite', 'sqlite-hand-authored', '2026-07-19 00:00:00');

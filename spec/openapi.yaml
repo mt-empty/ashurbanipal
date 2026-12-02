@@ -76,7 +76,7 @@ paths:
   /tables:
     get:
       operationId: listTables
-      summary: List base tables of the resolved schema.
+      summary: List the base tables, views and materialized views of the resolved schema.
       parameters:
         - $ref: "#/components/parameters/Source"
         - $ref: "#/components/parameters/Schema"
@@ -222,8 +222,8 @@ paths:
             key, else its shortest NOT NULL unique index) follows, so
             paging never repeats or skips a row; with no sort, rows come
             in that key's order, ascending. A table with neither, or a
-            Postgres table with inheritance children, has no tie-break
-            (protocol §5.4).
+            Postgres table with inheritance children that is not
+            partitioned, has no tie-break (protocol §5.4).
           schema:
             type: string
           examples:
@@ -676,10 +676,18 @@ components:
 
     TableInfo:
       type: object
-      required: [name]
+      required: [name, kind]
       properties:
         name:
           type: string
+        kind:
+          type: string
+          enum: [table, view, materialized_view]
+          description: >
+            A base table (including a Postgres partitioned table), a view,
+            or a materialized view. Servers send one
+            of the listed values; clients MUST treat any other value as
+            `table` (`spec/protocol.md` §5.2).
         comment:
           type: string
           description: COMMENT ON TABLE text; omitted (never null) when absent.
@@ -726,7 +734,8 @@ components:
           description: >
             Omitted for non-key columns and for members of composite
             foreign keys (composite FKs are omitted entirely). A Postgres
-            table with inheritance children reports no pk.
+            table with inheritance children reports no pk, unless it is
+            partitioned.
         references:
           type: object
           description: >
@@ -884,8 +893,8 @@ components:
           type: array
           description: >
             Every index on the table, including those backing a primary key
-            or unique constraint. [] when there are none. A partition
-            child reports its own.
+            or unique constraint. [] when there are none. A partitioned
+            table and each partition report their own, once.
           items:
             type: object
             required: [name, columns, unique, method]

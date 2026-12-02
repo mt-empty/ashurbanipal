@@ -3,7 +3,8 @@ use crate::assert::{
 };
 use crate::backend::{Backend, Comments, NotJoinableColumns};
 use crate::common::TestServer;
-use crate::tables::SEEDED_TABLES;
+use crate::filter_dsl::texts;
+use crate::tables::seeded_names;
 use serde_json::Value;
 
 #[tokio::test]
@@ -650,22 +651,108 @@ async fn table_param_match_is_case_sensitive() {
     .await;
 }
 
-/// spec/protocol.md §5.2: the allow-list holds base tables only, so a seeded
-/// view is an unknown table. The materialized view exists only in the
-/// Postgres seed.
+async fn view_page(srv: &TestServer, table: &str, query: &[(&str, &str)]) -> Value {
+    let resp = srv
+        .client()
+        .get(srv.url("/api/tables/data"))
+        .query(&[("table", table)])
+        .query(query)
+        .send()
+        .await
+        .unwrap();
+    assert_status(&resp, 200, &format!("table={table} {query:?}"));
+    resp.json().await.unwrap()
+}
+
+/// spec/protocol.md §5.2: a view is on the allow-list, so §5.4 reads it like
+/// a table. It has no keys and no row estimate.
 #[tokio::test]
-async fn a_view_is_not_an_allowed_table() {
+async fn a_view_is_browsable_sortable_and_filterable() {
     let srv = TestServer::spawn().await;
-    for view in ["active_users", "order_totals_by_status"] {
-        let resp = srv
-            .client()
-            .get(srv.url("/api/tables/data"))
-            .query(&[("table", view)])
-            .send()
-            .await
-            .unwrap();
-        assert_problem_code(resp, 400, "unknown_table", &format!("table={view}")).await;
+    let body = view_page(&srv, "active_users", &[("limit", "100")]).await;
+    let columns: Vec<&str> = body["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_exact(
+        columns,
+        vec!["id", "email", "full_name"],
+        "active_users columns",
+    );
+    for col in body["columns"].as_array().unwrap() {
+        assert!(col.get("key").is_none(), "a view column has no key: {col}");
     }
+    assert_exact(
+        body["total_approx"].as_i64().unwrap(),
+        -1,
+        "active_users total_approx (a view)",
+    );
+    assert!(
+        !body["rows"].as_array().unwrap().is_empty(),
+        "active_users has rows"
+    );
+
+    // `email` is unique, so descending is ascending reversed whatever the collation.
+    let emails = |page: &Value| texts(page["rows"].as_array().unwrap(), "email");
+    let asc =
+        emails(&view_page(&srv, "active_users", &[("sort", "email"), ("limit", "100")]).await);
+    let mut desc = emails(
+        &view_page(
+            &srv,
+            "active_users",
+            &[("sort", "email"), ("order", "desc"), ("limit", "100")],
+        )
+        .await,
+    );
+    desc.reverse();
+    assert_exact(&asc, &desc, "active_users sorted by email, asc vs desc");
+
+    let filter = serde_json::json!([{"column": "email", "op": "=", "value": asc[0]}]).to_string();
+    let filtered = view_page(&srv, "active_users", &[("filter", filter.as_str())]).await;
+    assert_exact(
+        emails(&filtered),
+        vec![asc[0].clone()],
+        "active_users filtered on one email",
+    );
+}
+
+/// spec/protocol.md §5.2: a materialized view is on the allow-list too. Only
+/// the Postgres seed has one.
+#[tokio::test]
+async fn a_materialized_view_is_browsable() {
+    let srv = TestServer::spawn().await;
+    let Some((name, _)) = Backend::current()
+        .seeded_views()
+        .iter()
+        .find(|(_, kind)| *kind == "materialized_view")
+    else {
+        eprintln!("table_data: skipping — this seed has no materialized view");
+        return;
+    };
+    let body = view_page(&srv, name, &[("sort", "status")]).await;
+    let columns: Vec<&str> = body["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_exact(
+        columns,
+        vec!["status", "order_count", "total_cents"],
+        &format!("{name} columns"),
+    );
+    assert_row_estimate(&body["total_approx"], &format!("{name} total_approx"));
+
+    // `status` is unique here (one row per status), so descending is
+    // ascending reversed whatever its type orders by.
+    let asc = texts(body["rows"].as_array().unwrap(), "status");
+    assert!(!asc.is_empty(), "{name} has rows");
+    let desc_body = view_page(&srv, name, &[("sort", "status"), ("order", "desc")]).await;
+    let mut desc = texts(desc_body["rows"].as_array().unwrap(), "status");
+    desc.reverse();
+    assert_exact(asc, desc, &format!("{name} sorted by status, asc vs desc"));
 }
 
 /// The crux of this suite: no unvalidated identifier ever reaches SQL.
@@ -704,7 +791,7 @@ async fn malicious_table_values_are_rejected_cleanly_and_do_no_damage() {
         .unwrap();
     assert_exact(
         body["tables"].as_array().unwrap().len(),
-        SEEDED_TABLES.len(),
+        seeded_names().len(),
         "table count after injection attempts",
     );
 }
@@ -814,14 +901,12 @@ async fn columns_report_the_engines_full_type() {
     }
 }
 
-/// spec/protocol.md §5.4.1: a foreign key whose target the client can't open
-/// SHOULD report no `fk` key or `references`. Runs only against a target
-/// connected as `conformance/seed/readonly-role.sql`'s role, which can read
-/// `readonly_probe.visible` and no other table listed in that schema; with
-/// `CONFORMANCE_EXPECT_READONLY_PROBE` set, any other listing fails.
-#[tokio::test]
-async fn a_foreign_key_to_a_table_the_client_cannot_open_reports_no_reference() {
-    let srv = TestServer::spawn().await;
+/// True when the target is connected as `conformance/seed/readonly-role.sql`'s
+/// role, which can read `readonly_probe.visible` and `readonly_probe.parted`
+/// (but none of `parted`'s partitions) and no other table in that schema.
+/// Otherwise the caller skips; with `CONFORMANCE_EXPECT_READONLY_PROBE` set it
+/// fails instead.
+async fn connected_as_readonly_role(srv: &TestServer, test: &str) -> bool {
     let tables: Value = srv
         .client()
         .get(srv.url("/api/tables"))
@@ -832,41 +917,56 @@ async fn a_foreign_key_to_a_table_the_client_cannot_open_reports_no_reference() 
         .json()
         .await
         .unwrap();
-    let names: Vec<&str> = tables["tables"]
+    let mut names: Vec<&str> = tables["tables"]
         .as_array()
         .map(|t| t.iter().filter_map(|t| t["name"].as_str()).collect())
         .unwrap_or_default();
-    if names != ["visible"] {
-        assert!(
-            std::env::var_os("CONFORMANCE_EXPECT_READONLY_PROBE").is_none(),
-            "readonly_probe lists {names:?}, expected exactly [\"visible\"] for a role that \
-             can read readonly_probe.visible but not readonly_probe.hidden (spec/protocol.md §5.2)"
-        );
-        eprintln!(
-            "table_data: skipping — readonly_probe lists {names:?}, need exactly [\"visible\"] \
-             (connect as conformance/seed/readonly-role.sql's role to exercise this check)"
-        );
-        return;
+    names.sort_unstable();
+    if names == ["parted", "visible"] {
+        return true;
     }
+    assert!(
+        std::env::var_os("CONFORMANCE_EXPECT_READONLY_PROBE").is_none(),
+        "readonly_probe lists {names:?}, expected exactly [\"parted\", \"visible\"] for a role \
+         that can read those two and not readonly_probe.hidden or parted's partitions \
+         (spec/protocol.md §5.2)"
+    );
+    eprintln!(
+        "{test}: skipping — readonly_probe lists {names:?}, need exactly [\"parted\", \"visible\"] \
+         (connect as conformance/seed/readonly-role.sql's role to exercise this check)"
+    );
+    false
+}
 
-    let body: Value = srv
-        .client()
+async fn readonly_probe_data(srv: &TestServer, table: &str) -> Value {
+    srv.client()
         .get(srv.url("/api/tables/data"))
         .query(&[
             ("schema", "readonly_probe"),
-            ("table", "visible"),
-            ("limit", "1"),
+            ("table", table),
+            ("sort", "id"),
         ])
         .send()
         .await
         .unwrap()
         .json()
         .await
-        .unwrap();
+        .unwrap()
+}
+
+/// spec/protocol.md §5.4.1: a foreign key whose target the client can't open
+/// SHOULD report no `fk` key or `references`. Runs only as the read-only role
+/// (`connected_as_readonly_role`).
+#[tokio::test]
+async fn a_foreign_key_to_a_table_the_client_cannot_open_reports_no_reference() {
+    let srv = TestServer::spawn().await;
+    if !connected_as_readonly_role(&srv, "table_data").await {
+        return;
+    }
+    let body = readonly_probe_data(&srv, "visible").await;
     let columns = body["columns"].as_array().unwrap();
-    // hidden: no SELECT; nousage: no USAGE on its schema; parted: a partitioned
-    // parent, which §5.2 never lists.
-    for name in ["hidden_id", "nousage_id", "parted_id"] {
+    // hidden: no SELECT; nousage: no USAGE on its schema.
+    for name in ["hidden_id", "nousage_id"] {
         let col = columns
             .iter()
             .find(|c| c["name"] == name)
@@ -882,4 +982,90 @@ async fn a_foreign_key_to_a_table_the_client_cannot_open_reports_no_reference() 
             &format!("readonly_probe.visible.{name} references"),
         );
     }
+}
+
+/// spec/protocol.md §5.2, §5.4.1, §5.9: a Postgres partitioned table is listed
+/// as a table and read through the parent, which is all the role may read. It
+/// keeps its primary key, and a foreign key to it names the parent once, not
+/// each partition.
+#[tokio::test]
+async fn a_partitioned_table_is_listed_and_read_through_its_parent() {
+    let srv = TestServer::spawn().await;
+    if !connected_as_readonly_role(&srv, "table_data").await {
+        return;
+    }
+    let tables: Value = srv
+        .client()
+        .get(srv.url("/api/tables"))
+        .query(&[("schema", "readonly_probe")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let parted = tables["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "parted")
+        .unwrap();
+    assert_exact(
+        parted["kind"].clone(),
+        serde_json::json!("table"),
+        "readonly_probe.parted kind",
+    );
+
+    let body = readonly_probe_data(&srv, "parted").await;
+    assert_exact(
+        texts(body["rows"].as_array().unwrap(), "id"),
+        vec!["1".to_string(), "150".to_string()],
+        "readonly_probe.parted rows, one from each partition",
+    );
+    let id = body["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "id")
+        .unwrap();
+    assert_exact(
+        id["key"].clone(),
+        serde_json::json!("pk"),
+        "readonly_probe.parted.id key",
+    );
+
+    let visible = readonly_probe_data(&srv, "visible").await;
+    let parted_id = visible["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "parted_id")
+        .unwrap();
+    assert_exact(
+        parted_id.get("references").cloned(),
+        Some(serde_json::json!({"table": "parted", "column": "id"})),
+        "readonly_probe.visible.parted_id references",
+    );
+
+    let refs: Value = srv
+        .client()
+        .get(srv.url("/api/tables/referenced-by"))
+        .query(&[("schema", "readonly_probe"), ("table", "parted")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let referrers: Vec<&str> = refs["referenced_by"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["table"].as_str())
+        .collect();
+    assert_exact(
+        referrers,
+        vec!["visible"],
+        "readonly_probe.parted referenced-by",
+    );
 }

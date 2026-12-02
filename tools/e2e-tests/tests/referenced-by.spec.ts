@@ -97,9 +97,9 @@ test("a table nothing references shows an empty 'referenced by' list", async ({ 
 test("a cross-schema referrer absent from the target schema's own table list surfaces an error, not a mismatched filter", async ({
   page,
 }) => {
-  // A referrer the target schema's /api/tables doesn't list (e.g. a
-  // partitioned table) must not have its seeded filter applied to whatever
-  // table the fallback lands on. Mocked: the seed has no such table.
+  // A referrer the target schema's /api/tables doesn't list must not have
+  // its seeded filter applied to whatever table the fallback lands on.
+  // Mocked: the seed has no such table.
   await page.route("**/api/tables/referenced-by*", (route) =>
     route.fulfill({
       json: {

@@ -1,12 +1,13 @@
 // What both GitHub Pages demos share in the page: the fetch override that
 // answers dbviewer.html's /api/* calls, and the mode badge.
+import { mountOfPath } from "../lib/mount-key.js";
 import type { ApiResponse } from "./wire.js";
 
 export type ApiHandler = (path: string, params: URLSearchParams) => Promise<ApiResponse>;
 
 // Same derivation as api.ts's API constant, so the demo works under any
 // GitHub Pages project or user-site prefix.
-export const API_BASE = `${location.pathname.replace(/\/+$/, "")}/api`;
+export const API_BASE = `${mountOfPath(location.pathname)}/api`;
 
 // Must run at top level: build-demo.mjs splices the shim in as a classic
 // <script>, which has to install before dbviewer.html's deferred module script.

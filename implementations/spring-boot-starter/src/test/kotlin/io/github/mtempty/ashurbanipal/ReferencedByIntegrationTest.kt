@@ -123,12 +123,11 @@ class ReferencedByIntegrationTest : AshurbanipalHttpTestBase() {
     }
 
     /**
-     * Regression tests: Postgres copies an inherited FK constraint onto
-     * every partition, and `list_tables`' `information_schema` gate is
-     * broader than the `relkind = 'r'` filter §5.2 (and so §5.9's own
-     * table-gate) is meant to enforce. Each test uses its own schema —
-     * disjoint names, since JUnit may run these methods in any order and a
-     * shared schema stays open across the whole test class otherwise.
+     * Partitioned tables (spec/protocol.md §5.2, §5.3, §5.4.1, §5.9): the
+     * parent is listed and browsable, keeps its keys, and a FK to or from it
+     * is reported once, although Postgres clones the constraint onto every
+     * partition. Each test uses its own schema. `events` has 300 rows, all
+     * with `user_id = 1`.
      */
     private fun withAdminConnection(databaseUrl: String, block: (Statement) -> Unit) {
         val uri = URI(databaseUrl)
@@ -139,7 +138,7 @@ class ReferencedByIntegrationTest : AshurbanipalHttpTestBase() {
         }
     }
 
-    private fun setupPartitionedSchema(schema: String) {
+    private fun withPartitionedSchema(schema: String, block: (Statement) -> Unit) {
         val databaseUrl = requireTestEnv("DATABASE_URL")
             ?: error("DATABASE_URL must be set (the devcontainer sets it automatically)")
         withAdminConnection(databaseUrl) { st ->
@@ -147,74 +146,83 @@ class ReferencedByIntegrationTest : AshurbanipalHttpTestBase() {
             st.execute("create schema $schema")
             st.execute("create table $schema.users (id int primary key)")
             st.execute(
-                "create table $schema.events (" +
-                    "    id bigint not null, " +
-                    "    user_id int references $schema.users(id)" +
-                    ") partition by range (id)",
+                "create table $schema.events (id bigint primary key, user_id int references $schema.users(id)) " +
+                    "partition by range (id)",
             )
-            st.execute("create table $schema.events_p1 partition of $schema.events for values from (1) to (1000)")
-            st.execute("create table $schema.events_p2 partition of $schema.events for values from (1000) to (2000)")
-        }
-    }
-
-    private fun dropSchema(schema: String) {
-        val databaseUrl = System.getenv("DATABASE_URL").takeUnless { it.isNullOrBlank() } ?: return
-        withAdminConnection(databaseUrl) { st -> st.execute("drop schema if exists $schema cascade") }
-    }
-
-    @Test
-    fun `excludes a partitioned referrer and its partition copies`() {
-        // Two predicates do independent work here: conparentid = 0 collapses
-        // events_p1/events_p2's inherited constraint copies onto the parent
-        // (else one logical FK fans out into one entry per partition);
-        // rc.relkind = 'r' then drops that parent too, since events itself
-        // is relkind = 'p' and every other endpoint (queryTable,
-        // commonValues, referencedBy-as-target) already rejects it as
-        // NotAllowed the same way an unlisted table is rejected. A referrer
-        // name the frontend can't drill into is worse than not reporting
-        // it. Asserting zero rather than one keeps both predicates covered:
-        // losing either one reintroduces an events* entry.
-        val schema = "ashb_test_spring_referenced_by_partitioning_dup"
-        setupPartitionedSchema(schema)
-        try {
-            val list = getJson("/api/tables/referenced-by?schema=$schema&table=users")["referenced_by"]
-            val events = (list as Iterable<JsonNode>).filter { it["table"].asText().startsWith("events") }
-            assertEquals(0, events.size, "a partitioned referrer must be excluded entirely, got $events")
-        } finally {
-            dropSchema(schema)
-        }
-    }
-
-    @Test
-    fun `rejects a partitioned table as target the same as any other unlisted table`() {
-        val schema = "ashb_test_spring_referenced_by_partitioning_gate"
-        setupPartitionedSchema(schema)
-        try {
-            // spec/protocol.md §5.9 requires table to match a §5.2 entry,
-            // and list_tables' relkind = 'r' filter excludes partitioned
-            // tables — so this must reject the same way an unknown table
-            // name does, not silently answer [].
-            expectBadRequest("?schema=$schema&table=events")
-        } finally {
-            dropSchema(schema)
-        }
-    }
-
-    // queryTable (and commonValues, same gate) validate table via
-    // requireTable/readableTableOid, which shares listTables' own
-    // relkind = 'r' predicate — a partitioned table must be rejected here
-    // too, not silently queried.
-    @Test
-    fun `query table rejects a partitioned table same as referenced-by does`() {
-        val schema = "ashb_test_spring_query_table_partitioning_gate"
-        setupPartitionedSchema(schema)
-        try {
-            val ex = assertThrows(HttpClientErrorException::class.java) {
-                http.getForObject(URI(url("/api/tables/data") + "?schema=$schema&table=events"), String::class.java)
+            st.execute("create table $schema.events_p1 partition of $schema.events for values from (0) to (100)")
+            st.execute("create table $schema.events_p2 partition of $schema.events for values from (100) to (1000)")
+            st.execute("create table $schema.orders (id int primary key, event_id bigint references $schema.events(id))")
+            st.execute("insert into $schema.users values (1)")
+            st.execute("insert into $schema.events select g, 1 from generate_series(0, 299) g")
+            st.execute("insert into $schema.orders values (1, 150)")
+            try {
+                block(st)
+            } finally {
+                st.execute("drop schema if exists $schema cascade")
             }
-            assertEquals(HttpStatus.BAD_REQUEST, ex.statusCode)
-        } finally {
-            dropSchema(schema)
+        }
+    }
+
+    private fun referrers(schema: String, table: String): List<String> =
+        (getJson("/api/tables/referenced-by?schema=$schema&table=$table")["referenced_by"] as Iterable<JsonNode>)
+            .map { it["table"].asText() }
+
+    private fun column(body: JsonNode, name: String): JsonNode =
+        (body["columns"] as Iterable<JsonNode>).first { it["name"].asText() == name }
+
+    @Test
+    fun `reports a partitioned referrer once`() {
+        withPartitionedSchema("ashb_test_spring_partitioned_referrer") {
+            assertEquals(
+                listOf("events"),
+                referrers("ashb_test_spring_partitioned_referrer", "users"),
+                "the parent's FK, not one copy per partition",
+            )
+        }
+    }
+
+    @Test
+    fun `lists a partitioned table and browses it with its keys`() {
+        val schema = "ashb_test_spring_partitioned_browse"
+        withPartitionedSchema(schema) {
+            val kinds = (getJson("/api/tables?schema=$schema")["tables"] as Iterable<JsonNode>)
+                .associate { it["name"].asText() to it["kind"].asText() }
+            for (name in listOf("events", "events_p1", "events_p2")) {
+                assertEquals("table", kinds[name], name)
+            }
+
+            // Every user_id is 1, so the order within the sort comes from the key.
+            val body = getJson("/api/tables/data?schema=$schema&table=events&sort=user_id&limit=100")
+            assertEquals(
+                (0 until 100).map { it.toString() },
+                (body["rows"] as Iterable<JsonNode>).map { it["id"].asText() },
+            )
+            assertEquals("pk", column(body, "id")["key"]?.asText(), "Postgres enforces the key across the partitions")
+            assertEquals("users", column(body, "user_id")["references"]?.get("table")?.asText())
+        }
+    }
+
+    @Test
+    fun `names the parent for a FK to a partitioned table`() {
+        val schema = "ashb_test_spring_partitioned_target"
+        withPartitionedSchema(schema) {
+            // Postgres clones orders' FK once per referenced partition, each
+            // clone pointing at a partition.
+            val ref = column(getJson("/api/tables/data?schema=$schema&table=orders"), "event_id")["references"]
+            assertEquals("events", ref?.get("table")?.asText())
+            assertEquals("id", ref?.get("column")?.asText())
+            assertEquals(listOf("orders"), referrers(schema, "events"))
+        }
+    }
+
+    @Test
+    fun `counts an analyzed partitioned table once`() {
+        val schema = "ashb_test_spring_partitioned_count"
+        withPartitionedSchema(schema) { st ->
+            // ANALYZE on the parent sets its own estimate to the whole tree's.
+            st.execute("analyze $schema.events")
+            val counts = getJson("/api/table-counts?schema=$schema")["counts"] as Iterable<JsonNode>
+            assertEquals(300L, counts.first { it["table"].asText() == "events" }["approx_rows"].asLong())
         }
     }
 }

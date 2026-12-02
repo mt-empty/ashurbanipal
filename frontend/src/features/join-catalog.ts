@@ -1,7 +1,7 @@
 import { ApiError, api } from "../core/api.js";
 import { refFor, refInScope, schemaRefFor, state } from "../core/state.js";
 import type { Column, SchemaRef, TableListEntry, TableRef, ViewData } from "../core/types.js";
-import { formatApproxCount } from "../lib/format.js";
+import { listCount } from "../lib/format.js";
 import type { JoinCatalog } from "../lib/join-dsl.js";
 import { refKey, scopeQuery, tableParams } from "../lib/table-ref.js";
 import { tableStructure } from "./structure.js";
@@ -96,7 +96,7 @@ export function tablesIn(scope: SchemaRef): Promise<void> {
         if (started !== generation) return;
         schemaTablesRead.set(
           key,
-          tables.map((t) => ({ name: t.name, count: counts ? formatApproxCount(counts.get(t.name)) : "" })),
+          tables.map((t) => ({ name: t.name, count: listCount(t.kind, counts?.get(t.name), counts !== null) })),
         );
         version++;
       },

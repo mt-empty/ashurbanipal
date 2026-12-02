@@ -184,84 +184,89 @@ maybeDescribe("multi-schema support (live db)", () => {
       expect(res.headers.get("x-content-type-options")).toBe("nosniff");
     });
 
-    // Regression tests: Postgres copies an inherited FK constraint onto
-    // every partition, and list_tables' information_schema gate is broader
-    // than the relkind = 'r' filter §5.2 (and so §5.9's own table-gate) is
-    // meant to enforce. Each test uses its own schema — disjoint names,
-    // since vitest may run tests in this file concurrently and a shared
-    // schema would race two "create schema" calls.
-    const setupPartitionedSchema = async (schema: string) => {
-      await pool.query(`drop schema if exists ${schema} cascade`);
-      await pool.query(`create schema ${schema}`);
-      await pool.query(`create table ${schema}.users (id int primary key)`);
-      await pool.query(
-        `create table ${schema}.events (
-           id bigint not null,
-           user_id int references ${schema}.users(id)
-         ) partition by range (id)`,
-      );
-      await pool.query(`create table ${schema}.events_p1 partition of ${schema}.events for values from (1) to (1000)`);
-      await pool.query(
-        `create table ${schema}.events_p2 partition of ${schema}.events for values from (1000) to (2000)`,
-      );
+    // Partitioned tables (spec/protocol.md §5.2, §5.3, §5.4.1, §5.9): the
+    // parent is listed and browsable, keeps its keys, and a FK to or from it
+    // is reported once, although Postgres clones the constraint onto every
+    // partition. Each test uses its own schema, since vitest may run tests in
+    // this file concurrently and a shared one would race "create schema".
+    // events has 300 rows, all with user_id = 1.
+    const withPartitionedSchema = async (schema: string, fn: () => Promise<void>) => {
+      await pool.query(`drop schema if exists ${schema} cascade; create schema ${schema};
+        create table ${schema}.users (id int primary key);
+        create table ${schema}.events (id bigint primary key, user_id int references ${schema}.users(id))
+          partition by range (id);
+        create table ${schema}.events_p1 partition of ${schema}.events for values from (0) to (100);
+        create table ${schema}.events_p2 partition of ${schema}.events for values from (100) to (1000);
+        create table ${schema}.orders (id int primary key, event_id bigint references ${schema}.events(id));
+        insert into ${schema}.users values (1);
+        insert into ${schema}.events select g, 1 from generate_series(0, 299) g;
+        insert into ${schema}.orders values (1, 150);`);
+      try {
+        await fn();
+      } finally {
+        await pool.query(`drop schema if exists ${schema} cascade`);
+      }
     };
 
-    const dropSchema = async (schema: string) => {
-      await pool.query(`drop schema if exists ${schema} cascade`);
+    const referrers = async (schema: string, table: string) => {
+      const { status, body } = await getJson(
+        `/__ashurbanipal/api/tables/referenced-by?schema=${schema}&table=${table}`,
+      );
+      expect(status).toBe(200);
+      return (body as { referenced_by: RbEntry[] }).referenced_by.map((e) => e.table);
     };
 
-    it("excludes a partitioned referrer and its partition copies", async () => {
-      // Two predicates do independent work here: conparentid = 0 collapses
-      // events_p1/events_p2's inherited constraint copies onto the parent
-      // (else one logical FK fans out into one entry per partition);
-      // rc.relkind = 'r' then drops that parent too, since events itself is
-      // relkind = 'p' and every other endpoint (query_table, common_values,
-      // referenced_by-as-target) already rejects it as NotAllowed the same
-      // way an unlisted table is rejected. A referrer name the frontend
-      // can't drill into is worse than not reporting it. Asserting zero
-      // rather than one keeps both predicates covered: losing either one
-      // reintroduces an events* entry.
-      const schema = "ashb_test_node_referenced_by_partitioning_dup";
-      await setupPartitionedSchema(schema);
-      try {
-        const { status, body } = await getJson(`/__ashurbanipal/api/tables/referenced-by?schema=${schema}&table=users`);
-        expect(status).toBe(200);
-        const list = (body as { referenced_by: RbEntry[] }).referenced_by;
-        const events = list.filter((e) => e.table.startsWith("events"));
-        expect(events, "a partitioned referrer must be excluded entirely").toHaveLength(0);
-      } finally {
-        await dropSchema(schema);
-      }
+    type Col = { name: string; key?: string; references?: { table: string; column: string } };
+    const tableData = async (schema: string, query: string) => {
+      const { status, body } = await getJson(`/__ashurbanipal/api/tables/data?schema=${schema}&${query}`);
+      expect(status).toBe(200);
+      const b = body as { columns: Col[]; rows: Record<string, unknown>[] };
+      return { rows: b.rows, column: (name: string) => b.columns.find((c) => c.name === name) };
+    };
+
+    it("reports a partitioned referrer once", async () => {
+      const schema = "ashb_test_node_partitioned_referrer";
+      await withPartitionedSchema(schema, async () => {
+        expect(await referrers(schema, "users"), "the parent's FK, not one copy per partition").toEqual(["events"]);
+      });
     });
 
-    it("rejects a partitioned table as target the same as any other unlisted table", async () => {
-      const schema = "ashb_test_node_referenced_by_partitioning_gate";
-      await setupPartitionedSchema(schema);
-      try {
-        // spec/protocol.md §5.9 requires table to match a §5.2 entry, and
-        // list_tables' relkind = 'r' filter excludes partitioned tables —
-        // so this must reject the same way an unknown table name does, not
-        // silently answer [].
-        const { status } = await getJson(`/__ashurbanipal/api/tables/referenced-by?schema=${schema}&table=events`);
-        expect(status).toBe(400);
-      } finally {
-        await dropSchema(schema);
-      }
+    it("lists a partitioned table and browses it with its keys", async () => {
+      const schema = "ashb_test_node_partitioned_browse";
+      await withPartitionedSchema(schema, async () => {
+        const { body } = await getJson(`/__ashurbanipal/api/tables?schema=${schema}`);
+        const tables = (body as { tables: { name: string; kind: string }[] }).tables;
+        const kinds = Object.fromEntries(tables.map((t) => [t.name, t.kind]));
+        expect(kinds).toMatchObject({ events: "table", events_p1: "table", events_p2: "table" });
+
+        // Every user_id is 1, so the order within the sort comes from the key.
+        const { rows, column } = await tableData(schema, "table=events&sort=user_id&limit=100");
+        expect(rows.map((r) => r.id)).toEqual(Array.from({ length: 100 }, (_, i) => String(i)));
+        expect(column("id")?.key, "Postgres enforces the key across the partitions").toBe("pk");
+        expect(column("user_id")?.references?.table).toBe("users");
+      });
     });
 
-    // query_table (and common_values, same gate) validate table via
-    // readableTableOid, which shares list_tables' own relkind = 'r'
-    // predicate — a partitioned table must be rejected here too, not
-    // silently queried.
-    it("query_table rejects a partitioned table same as referenced_by does", async () => {
-      const schema = "ashb_test_node_query_table_partitioning_gate";
-      await setupPartitionedSchema(schema);
-      try {
-        const { status } = await getJson(`/__ashurbanipal/api/tables/data?schema=${schema}&table=events`);
-        expect(status).toBe(400);
-      } finally {
-        await dropSchema(schema);
-      }
+    it("names the parent for a FK to a partitioned table", async () => {
+      const schema = "ashb_test_node_partitioned_target";
+      await withPartitionedSchema(schema, async () => {
+        // Postgres clones orders' FK once per referenced partition, each
+        // clone pointing at a partition.
+        const { column } = await tableData(schema, "table=orders");
+        expect(column("event_id")?.references).toEqual({ table: "events", column: "id" });
+        expect(await referrers(schema, "events")).toEqual(["orders"]);
+      });
+    });
+
+    it("counts an analyzed partitioned table once", async () => {
+      const schema = "ashb_test_node_partitioned_count";
+      await withPartitionedSchema(schema, async () => {
+        // ANALYZE on the parent sets its own estimate to the whole tree's.
+        await pool.query(`analyze ${schema}.events`);
+        const { body } = await getJson(`/__ashurbanipal/api/table-counts?schema=${schema}`);
+        const counts = (body as { counts: { table: string; approx_rows: number }[] }).counts;
+        expect(counts.find((c) => c.table === "events")?.approx_rows).toBe(300);
+      });
     });
   });
 
@@ -283,7 +288,7 @@ maybeDescribe("multi-schema support (live db)", () => {
       }
     };
 
-    it("rejects a partitioned parent and reports a child's own inherited copies", async () => {
+    it("reports a partitioned parent's and a child's own copies once each", async () => {
       const s = "ashb_test_node_structure_partitions";
       await withSchema(
         s,
@@ -292,7 +297,12 @@ maybeDescribe("multi-schema support (live db)", () => {
          create index events_user_idx on ${s}.events (user_id);
          create table ${s}.events_p1 partition of ${s}.events for values from (1) to (1000);`,
         async () => {
-          expect((await structure(s, "events")).status).toBe(400);
+          const parent = (await structure(s, "events")).body as {
+            indexes: Idx[];
+            constraints: { foreign_keys: { table: string }[] };
+          };
+          expect(parent.indexes.map((i) => i.name)).toEqual(["events_user_idx"]);
+          expect(parent.constraints.foreign_keys.map((f) => f.table)).toEqual(["users"]);
           const { status, body } = await structure(s, "events_p1");
           expect(status).toBe(200);
           const b = body as { indexes: Idx[]; constraints: { foreign_keys: { table: string }[] } };

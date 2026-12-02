@@ -5,6 +5,7 @@ import type { ConstraintFk, StructureResponse, TableRef } from "../core/types.js
 import { fkTarget } from "../lib/column-key.js";
 import { createPromiseCache } from "../lib/promise-cache.js";
 import { refKey, tableParams } from "../lib/table-ref.js";
+import { listedTableKind } from "./table-chips.js";
 
 // ---- structure dialog: a table's indexes and constraints (spec/protocol.md
 // §5.10), cached per (source, schema, table); errors are never cached. ----
@@ -87,6 +88,10 @@ export function openStructure(): void {
   const token = ++requestToken;
   $("structure-title").textContent = `structure — ${qualifiedTable(table)}`;
   $<HTMLDialogElement>("structure-dialog").showModal();
+  if (listedTableKind(table.table) === "view") {
+    $("structure-body").replaceChildren(msg(`${table.table} is a view: it has no indexes or constraints.`));
+    return;
+  }
 
   const hit = cache.peek(refKey(table));
   if (hit) {

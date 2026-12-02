@@ -9,6 +9,7 @@ import {
   reloadApp,
   selectTable,
   tableData,
+  VIEW_KEY,
 } from "./support/helpers";
 import { START_UP_ROUTES } from "./support/scope";
 
@@ -125,7 +126,7 @@ test("a lone schema with no server default is still sent by name", async ({ page
 
 test("a failed /sources call drops a remembered source from every request after it", async ({ page }) => {
   await gotoApp(page);
-  await page.evaluate(() => localStorage.setItem("ashurbanipal_view", JSON.stringify({ source: "gone" })));
+  await page.evaluate((key) => localStorage.setItem(key, JSON.stringify({ source: "gone" })), VIEW_KEY);
   await failRequests(page, apiCall("/sources"));
   // Start-up sends one request per route ahead with the remembered name, and uses none of their answers. Firefox can
   // report those requests after the /sources response, so they are told apart by being first, not by event order.

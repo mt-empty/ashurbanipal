@@ -62,6 +62,7 @@ from . import (
     Structure,
     TableData,
     TableInfo,
+    TableKind,
     column_key,
     concat_columns,
     group_referenced_by,
@@ -72,6 +73,19 @@ from . import (
 )
 
 _WHERE = re.compile(r"where[\s(]", re.IGNORECASE)
+
+
+@contextlib.contextmanager
+def _view_must_resolve(table: str) -> Iterator[None]:
+    """`pragma_table_info` on a listed name fails with a plain SQLITE_ERROR only
+    when it is a view whose definition no longer resolves (a dropped table or
+    column), which spec/protocol.md §2 reports as not_readable."""
+    try:
+        yield
+    except sqlite3.OperationalError as exc:
+        if exc.sqlite_errorcode != sqlite3.SQLITE_ERROR:
+            raise
+        raise NotAllowed(f"table {table!r}", kind=NotAllowedKind.NOT_READABLE) from exc
 
 
 def partial_index_predicate(sql: str) -> str | None:
@@ -231,21 +245,32 @@ class SqliteSource(DbSource):
         with contextlib.closing(self._connect()) as conn, _bound(conn, timeout_secs):
             yield conn.cursor()
 
-    def _allowed_tables(self, cur: sqlite3.Cursor) -> list[str]:
+    def _listed_tables(self, cur: sqlite3.Cursor) -> list[TableInfo]:
+        """The tables and views GET /api/tables lists, and so the allow-list
+        every route checks (spec/protocol.md §5.2)."""
         cur.execute(
-            "select name from sqlite_master "
-            "where type = 'table' and name not like 'sqlite\\_%' escape '\\' "
+            "select name, type from sqlite_master "
+            "where type in ('table', 'view') and name not like 'sqlite\\_%' escape '\\' "
             "order by name"
         )
-        return [row[0] for row in cur.fetchall()]
+        return [
+            TableInfo(name=name, kind=TableKind.VIEW if kind == "view" else TableKind.TABLE)
+            for name, kind in cur.fetchall()
+        ]
+
+    def _allowed_tables(self, cur: sqlite3.Cursor) -> list[str]:
+        return [t.name for t in self._listed_tables(cur)]
 
     def _allowed_columns(self, cur: sqlite3.Cursor, table: str) -> list[str]:
-        cur.execute("select cid, name from pragma_table_info(?) order by cid", (table,))
+        with _view_must_resolve(table):
+            cur.execute("select cid, name from pragma_table_info(?) order by cid", (table,))
         return [row[1] for row in cur.fetchall()]
 
     def _table_meta(self, cur: sqlite3.Cursor, table: str) -> TableMeta:
+        with _view_must_resolve(table):
+            cur.execute("select cid, name, type from pragma_table_info(?) order by cid", (table,))
+            declared_columns = cur.fetchall()
         pk_columns, fk_columns = self._key_metadata(cur, table)
-        cur.execute("select cid, name, type from pragma_table_info(?) order by cid", (table,))
         columns = [
             ColMeta(
                 name=col,
@@ -256,7 +281,7 @@ class SqliteSource(DbSource):
                 key=column_key(col, pk_columns, fk_columns),
                 references=fk_columns.get(col),
             )
-            for _, col, declared in cur.fetchall()
+            for _, col, declared in declared_columns
         ]
         return TableMeta(
             name=table, columns=columns, order_keys=tie_break_keys(columns, self._unique_keys(cur, table))
@@ -283,7 +308,8 @@ class SqliteSource(DbSource):
         )
 
     def _key_metadata(self, cur: sqlite3.Cursor, table: str) -> tuple[list[str], dict[str, ColumnRef]]:
-        cur.execute("select cid, name, pk from pragma_table_info(?) order by cid", (table,))
+        with _view_must_resolve(table):
+            cur.execute("select cid, name, pk from pragma_table_info(?) order by cid", (table,))
         pk_columns = [name for _, name, pk in cur.fetchall() if pk > 0]
 
         # (id, seq, table, from, to) — id groups columns belonging to the
@@ -317,10 +343,9 @@ class SqliteSource(DbSource):
     @wrap_driver_errors(sqlite3.Error)
     def list_tables(self, schema: str | None) -> list[TableInfo]:
         _check_schema(schema)
-        with self._cursor(CATALOG_TIMEOUT_SECS) as cur:
-            names = self._allowed_tables(cur)
         # No obj_description equivalent in SQLite — comments unsupported.
-        return [TableInfo(name=name, comment=None) for name in names]
+        with self._cursor(CATALOG_TIMEOUT_SECS) as cur:
+            return self._listed_tables(cur)
 
     @wrap_driver_errors(sqlite3.Error)
     def table_counts(self, schema: str | None) -> list[tuple[str, int]]:
@@ -426,8 +451,13 @@ class SqliteSource(DbSource):
     def referenced_by(self, schema: str | None, table: str) -> list[ReferencedBy]:
         _check_schema(schema)
         with self._cursor(CATALOG_TIMEOUT_SECS) as cur:
-            if table not in self._allowed_tables(cur):
+            kind = next((t.kind for t in self._listed_tables(cur) if t.name == table), None)
+            if kind is None:
                 raise NotAllowed(f"table {table!r}", kind=NotAllowedKind.TABLE)
+            # SQLite accepts REFERENCES some_view in DDL, but no row can satisfy
+            # it, so a view has no referrers (spec/protocol.md §5.9).
+            if kind == TableKind.VIEW:
+                return []
 
             # No reverse-FK index and no information_schema: walk every
             # table's pragma_foreign_key_list (the schema is parsed in
@@ -435,8 +465,8 @@ class SqliteSource(DbSource):
             # reference — not spliced; fkl."table" is bound. COLLATE
             # NOCASE because the pragma returns the referenced name as
             # written in the DDL, which SQLite resolves
-            # case-insensitively. The sqlite_master predicate here
-            # matches _allowed_tables, so every referrer is already
+            # case-insensitively. The sqlite_master predicate here keeps
+            # a subset of _allowed_tables, so every referrer is already
             # allow-listed.
             #
             # "REFERENCES parent" with no parenthesised column list is
@@ -517,7 +547,8 @@ class SqliteSource(DbSource):
                 if idx.name in unique_origin:
                     out.constraints.unique.append(ConstraintUnique(name=idx.name, columns=list(idx.columns)))
 
-            cur.execute("select name from pragma_table_info(?) where pk > 0 order by pk", (table,))
+            with _view_must_resolve(table):
+                cur.execute("select name from pragma_table_info(?) where pk > 0 order by pk", (table,))
             pk = [row[0] for row in cur.fetchall()]
             if pk:
                 out.constraints.primary_key = ConstraintPk(columns=pk)

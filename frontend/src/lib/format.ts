@@ -23,6 +23,45 @@ export const APPROX_COUNT_TITLE =
   "~ = approximate, from the backend's own statistics, not a live count; " +
   "? = no estimate available (e.g. table not yet analyzed)";
 
+export const VIEW_TITLE = "view: a saved query that stores no rows, so it has no row estimate";
+export const MATERIALIZED_VIEW_TITLE = `materialized view: stores its query's rows. ${APPROX_COUNT_TITLE}`;
+
+// How each §5.2 `kind` reads in a table list. `cell` is the count cell, "" for
+// none; `counted` is false on an engine that never estimates. `label` follows
+// the name in a tooltip. An unknown kind reads as a base table.
+interface KindText {
+  label: string;
+  title: string;
+  cell: (n: number | null | undefined, counted: boolean) => string;
+}
+const BASE_TABLE: KindText = {
+  label: "",
+  title: APPROX_COUNT_TITLE,
+  cell: (n, counted) => (counted ? formatApproxCount(n) : ""),
+};
+const KIND_TEXT = new Map<string, KindText>([
+  ["view", { label: "view", title: VIEW_TITLE, cell: () => "view" }],
+  [
+    "materialized_view",
+    {
+      label: "materialized view",
+      title: MATERIALIZED_VIEW_TITLE,
+      cell: (n, counted) => (counted ? `mv ${formatApproxCount(n)}` : "mv"),
+    },
+  ],
+]);
+const kindText = (kind: string | undefined): KindText => (kind && KIND_TEXT.get(kind)) || BASE_TABLE;
+
+export function listCount(kind: string | undefined, n: number | null | undefined, counted: boolean): string {
+  return kindText(kind).cell(n, counted);
+}
+export function listCountTitle(kind: string | undefined): string {
+  return kindText(kind).title;
+}
+export function kindLabel(kind: string | undefined): string {
+  return kindText(kind).label;
+}
+
 // The page's only engine check (spec/protocol.md §5.8 limits what the engine
 // may decide): SQLite keeps no row estimate, so no count is shown at all.
 export function countsNeverEstimated(engine: string | undefined): boolean {

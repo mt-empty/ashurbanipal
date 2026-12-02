@@ -1,6 +1,9 @@
 package ashurbanipal
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 func TestQuoteIdentDoublesEmbeddedQuotes(t *testing.T) {
 	cases := map[string]string{
@@ -12,5 +15,15 @@ func TestQuoteIdentDoublesEmbeddedQuotes(t *testing.T) {
 		if got := quoteIdent(in); got != want {
 			t.Errorf("quoteIdent(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestTableKindUnsetMarshalsAsTable(t *testing.T) {
+	got, err := json.Marshal(TableInfo{Name: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != `{"name":"t","kind":"table"}` {
+		t.Fatalf("got %s", got)
 	}
 }

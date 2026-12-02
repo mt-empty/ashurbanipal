@@ -8,7 +8,7 @@ use super::{
     quote_ident, row_to_json, ColumnInfo, ColumnPair, ColumnRef, ConstraintCheck, ConstraintFk,
     ConstraintPk, ConstraintUnique, Constraints, DbError, DbSource, Engine, Ident, IndexInfo,
     NotAllowedKind, QueryOpts, ReferencedBy, SchemaListing, Structure, TableData, TableInfo,
-    CATALOG_TIMEOUT_SECS,
+    TableKind, CATALOG_TIMEOUT_SECS,
 };
 use crate::filter::ValueForm;
 use crate::join::{
@@ -61,15 +61,71 @@ const DIALECT: Dialect = Dialect {
 };
 
 /// `pg_class c`'s row estimate, summed over an inheritance parent's
-/// descendants (docs/adapter-decisions.md, inheritance parents).
+/// descendants (docs/adapter-decisions.md, inheritance parents). A partitioned
+/// table has no rows of its own, and `ANALYZE` sets its estimate to the whole
+/// tree's, so partitioned members are left out of the sum.
 macro_rules! approx_rows_sql {
     () => {
         "case when c.relhassubclass then ( \
            with recursive tree(oid) as ( \
              select c.oid union select i.inhrelid from pg_inherits i join tree on i.inhparent = tree.oid) \
-           select case when bool_and(d.reltuples < 0) then -1 else sum(greatest(d.reltuples, 0)) end \
-             from tree join pg_class d on d.oid = tree.oid) \
+           select coalesce(case when bool_and(d.reltuples < 0) then -1 else sum(greatest(d.reltuples, 0)) end, -1) \
+             from tree join pg_class d on d.oid = tree.oid and d.relkind <> 'p') \
          else c.reltuples end::bigint"
+    };
+}
+
+/// The relations `/api/tables` lists, and so the allow-list every route checks
+/// (`spec/protocol.md` §5.2): base and partitioned tables, views and populated
+/// materialized views. Reading a materialized view created `with no data` fails until it is
+/// refreshed.
+macro_rules! listed_relkind_sql {
+    () => {
+        "c.relkind in ('r', 'p', 'v', 'm') and (c.relkind <> 'm' or c.relispopulated)"
+    };
+}
+
+fn table_kind(relkind: &str) -> TableKind {
+    match relkind {
+        "v" => TableKind::View,
+        "m" => TableKind::MaterializedView,
+        _ => TableKind::Table,
+    }
+}
+
+/// Each column of the relation `$1` (an OID) the role can see, in table
+/// order: name, then `data_type`, `udt_schema` and `udt_name` spelled as
+/// `information_schema.columns` spells them, then `$select`'s columns over
+/// `pg_attribute a`. Read from `pg_attribute` because
+/// `information_schema.columns` leaves out materialized views; the privilege
+/// filter is that view's own.
+macro_rules! readable_columns_sql {
+    ($select:literal) => {
+        concat!(
+            "select a.attname::text, \
+                    case when t.typtype = 'd' then \
+                      case when bt.typelem <> 0 and bt.typlen = -1 then 'ARRAY' \
+                           when nbt.nspname = 'pg_catalog' then format_type(t.typbasetype, null) \
+                           else 'USER-DEFINED' end \
+                    else \
+                      case when t.typelem <> 0 and t.typlen = -1 then 'ARRAY' \
+                           when nt.nspname = 'pg_catalog' then format_type(a.atttypid, null) \
+                           else 'USER-DEFINED' end \
+                    end, \
+                    coalesce(nbt.nspname, nt.nspname)::text, \
+                    coalesce(bt.typname, t.typname)::text",
+            $select,
+            " from pg_attribute a \
+              join pg_class c on c.oid = a.attrelid \
+              join pg_type t on t.oid = a.atttypid \
+              join pg_namespace nt on nt.oid = t.typnamespace \
+              left join (pg_type bt join pg_namespace nbt on nbt.oid = bt.typnamespace) \
+                     on t.typtype = 'd' and t.typbasetype = bt.oid \
+              where a.attrelid = $1 and a.attnum > 0 and not a.attisdropped \
+                and (pg_has_role(c.relowner, 'USAGE') \
+                     or has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES')) \
+              order by a.attnum"
+        )
     };
 }
 
@@ -80,6 +136,20 @@ macro_rules! has_children_sql {
             "exists (select 1 from pg_inherits where inhparent = ",
             $oid,
             ")"
+        )
+    };
+}
+
+/// True when the table `oid` (an SQL expression) has inheritance children and
+/// is not partitioned: Postgres enforces a partitioned table's keys across its
+/// partitions, but not an inheritance parent's.
+macro_rules! unkeyed_parent_sql {
+    ($oid:literal) => {
+        concat!(
+            "exists (select 1 from pg_inherits inh join pg_class parent on parent.oid = inh.inhparent \
+             where inh.inhparent = ",
+            $oid,
+            " and parent.relkind <> 'p')"
         )
     };
 }
@@ -214,15 +284,11 @@ impl PgPoolSource {
         Ident::find_in(schemas, &resolved, NotAllowedKind::Schema).cloned()
     }
 
-    /// Resolves `table` to its OID iff it's a readable base table in
-    /// `schema` — the single existence-and-privilege check every
+    /// Resolves `table` to its OID iff `list_tables` would list it as readable
+    /// in `schema` — the single existence-and-privilege check every
     /// table-scoped operation needs before touching request-supplied SQL.
-    /// Mirrors `list_tables`'s own `pg_class`/`relkind = 'r'` predicate, not
-    /// `information_schema.tables`'s broader `BASE TABLE` (which also
-    /// matches partitioned tables) — keeps this gate and `list_tables` in
-    /// lockstep (`docs/adapter-decisions.md` §5.2/§5.3). One targeted row
-    /// instead of fetching every table name in the schema to check
-    /// membership of one.
+    /// Shares `list_tables`' `listed_relkind_sql!` predicate, so the gate and
+    /// the listing stay in lockstep (`docs/adapter-decisions.md` §5.2/§5.3).
     async fn readable_table_oid_in_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -239,12 +305,13 @@ impl PgPoolSource {
                 format!("table {table:?}"),
             ));
         }
-        let (oid, name) = sqlx::query_as::<_, (i32, String)>(
+        let (oid, name) = sqlx::query_as::<_, (i32, String)>(concat!(
             "select c.oid::int4, c.relname::text from pg_class c \
              join pg_namespace n on n.oid = c.relnamespace \
-             where n.nspname = $1 and c.relname = $2 and c.relkind = 'r' \
-               and has_table_privilege(c.oid, 'SELECT')",
-        )
+             where n.nspname = $1 and c.relname = $2 and ",
+            listed_relkind_sql!(),
+            " and has_table_privilege(c.oid, 'SELECT')"
+        ))
         .bind(schema)
         .bind(table)
         .fetch_optional(&mut **tx)
@@ -415,19 +482,16 @@ impl PgPoolSource {
     async fn column_types_in_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        schema: &str,
-        table: &str,
+        table: i32,
     ) -> Result<Vec<(String, String)>, DbError> {
-        let rows = sqlx::query_as::<_, (String, String)>(
-            "select column_name, data_type from information_schema.columns \
-             where table_schema = $1 and table_name = $2 \
-             order by ordinal_position",
-        )
-        .bind(schema)
-        .bind(table)
-        .fetch_all(&mut **tx)
-        .await?;
-        Ok(rows)
+        let rows = sqlx::query_as::<_, (String, String, String, String)>(readable_columns_sql!(""))
+            .bind(table)
+            .fetch_all(&mut **tx)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(name, data_type, _, _)| (name, data_type))
+            .collect())
     }
 
     async fn table_meta_in_tx(
@@ -436,10 +500,8 @@ impl PgPoolSource {
         schema: &Ident,
         table: &ReadableTable,
     ) -> Result<TableMeta, DbError> {
-        // information_schema.columns drives the list (column privileges, order);
-        // pg_attribute, joined by column name, adds the full type spelling,
-        // comment and collation. The default collation (oid 100) is left out:
-        // it yields to an explicit one in a comparison, so it never clashes.
+        // The default collation (oid 100) is left out: it yields to an
+        // explicit one in a comparison, so it never clashes.
         let columns = sqlx::query_as::<
             _,
             (
@@ -452,26 +514,16 @@ impl PgPoolSource {
                 Option<String>,
                 Option<String>,
             ),
-        >(
-            "select c.column_name, c.data_type, c.udt_schema, c.udt_name, \
-                    exists (select 1 from pg_type t \
-                            join pg_namespace n on n.oid = t.typnamespace \
-                            where n.nspname = c.udt_schema and t.typname = c.udt_name \
-                              and t.typtype = 'e'), \
-                    format_type(a.atttypid, a.atttypmod), \
-                    col_description(a.attrelid, a.attnum::int), \
-                    (select case when n.nspname = 'pg_catalog' then co.collname \
-                                 else n.nspname || '.' || co.collname end \
-                       from pg_collation co \
-                       join pg_namespace n on n.oid = co.collnamespace \
-                      where co.oid = a.attcollation and a.attcollation not in (0, 100)) \
-             from information_schema.columns c \
-             join pg_attribute a on a.attrelid = $3 and a.attname = c.column_name \
-             where c.table_schema = $1 and c.table_name = $2 \
-             order by c.ordinal_position",
-        )
-        .bind(schema.as_str())
-        .bind(table.name.as_str())
+        >(readable_columns_sql!(
+            ", coalesce(bt.typtype, t.typtype) = 'e', \
+               format_type(a.atttypid, a.atttypmod), \
+               col_description(a.attrelid, a.attnum::int), \
+               (select case when n.nspname = 'pg_catalog' then co.collname \
+                            else n.nspname || '.' || co.collname end \
+                  from pg_collation co \
+                  join pg_namespace n on n.oid = co.collnamespace \
+                 where co.oid = a.attcollation and a.attcollation not in (0, 100))"
+        ))
         .bind(table.oid)
         .fetch_all(&mut **tx)
         .await?;
@@ -524,7 +576,9 @@ impl PgPoolSource {
         schema: &str,
         table: i32,
     ) -> Result<(HashSet<String>, HashMap<String, ColumnRef>), DbError> {
-        // An inheritance parent reports no primary key (docs/adapter-decisions.md, inheritance parents).
+        // An inheritance parent reports no primary key (docs/adapter-decisions.md, inheritance
+        // parents). A FK to a partitioned table is cloned onto this table once per referenced
+        // partition; the `not exists` drops those clones.
         let rows =
             sqlx::query_as::<_, (bool, String, Option<String>, Option<String>, Option<String>)>(
                 concat!(
@@ -537,9 +591,10 @@ impl PgPoolSource {
              left join pg_attribute ra on ra.attrelid = rc.oid and ra.attnum = con.confkey[1] \
              where con.conrelid = $1 \
                and ((con.contype = 'p' and not ",
-                    has_children_sql!("con.conrelid"),
+                    unkeyed_parent_sql!("con.conrelid"),
                     ") \
-                    or (con.contype = 'f' and cardinality(con.conkey) = 1 and rc.relkind = 'r' \
+                    or (con.contype = 'f' and cardinality(con.conkey) = 1 and rc.relkind in ('r', 'p') \
+                        and not exists (select 1 from pg_constraint par where par.oid = con.conparentid and par.conrelid = con.conrelid) \
                         and has_schema_privilege(rc.relnamespace, 'USAGE') and has_table_privilege(rc.oid, 'SELECT')))"
                 ),
             )
@@ -571,7 +626,8 @@ impl PgPoolSource {
     }
 }
 
-/// Maps residual SELECT-denied errors to `NotAllowed(NotReadable)`, a
+/// Maps residual SELECT-denied errors and SQLSTATE 55000
+/// (`docs/adapter-decisions.md` §5.2/§5.3) to `NotAllowed(NotReadable)`, a
 /// canceled statement (SQLSTATE 57014 — the timeout set by `bounded_tx`
 /// firing) to `QueryTimeout`, and a filter value Postgres's text encoding
 /// or a typed comparison's cast rejects (a bad-value SQLSTATE, only when values
@@ -583,7 +639,7 @@ impl PgPoolSource {
 fn map_select_denied(e: sqlx::Error, table: &str, sort: Option<&str>, filtered: bool) -> DbError {
     if let sqlx::Error::Database(db) = &e {
         match db.code().as_deref() {
-            Some("42501") => {
+            Some("42501" | "55000") => {
                 return DbError::not_allowed(
                     NotAllowedKind::NotReadable,
                     format!("table {table:?}"),
@@ -624,21 +680,26 @@ impl DbSource for PgPoolSource {
         // `has_table_privilege` keeps this listing equal to the gate
         // `readable_table_oid_in_tx` enforces — a table the role can't
         // SELECT is never offered as a row it would then have to reject.
-        let rows = sqlx::query_as::<_, (String, Option<String>)>(
-            "select c.relname::text, obj_description(c.oid, 'pg_class') \
+        let rows = sqlx::query_as::<_, (String, String, Option<String>)>(concat!(
+            "select c.relname::text, c.relkind::text, obj_description(c.oid, 'pg_class') \
              from pg_class c \
              join pg_namespace n on n.oid = c.relnamespace \
-             where n.nspname = $1 and c.relkind = 'r' \
-               and has_table_privilege(c.oid, 'SELECT') \
-             order by c.relname",
-        )
+             where n.nspname = $1 and ",
+            listed_relkind_sql!(),
+            " and has_table_privilege(c.oid, 'SELECT') \
+             order by c.relname"
+        ))
         .bind(schema.as_str())
         .fetch_all(&mut *tx)
         .await?;
         tx.commit().await?;
         Ok(rows
             .into_iter()
-            .map(|(name, comment)| TableInfo { name, comment })
+            .map(|(name, relkind, comment)| TableInfo {
+                name,
+                kind: table_kind(&relkind),
+                comment,
+            })
             .collect())
     }
 
@@ -652,8 +713,9 @@ impl DbSource for PgPoolSource {
             approx_rows_sql!(),
             " from pg_class c \
              join pg_namespace n on n.oid = c.relnamespace \
-             where n.nspname = $1 and c.relkind = 'r' \
-               and has_table_privilege(c.oid, 'SELECT') \
+             where n.nspname = $1 and ",
+            listed_relkind_sql!(),
+            " and has_table_privilege(c.oid, 'SELECT') \
              order by c.relname"
         ))
         .bind(schema.as_str())
@@ -818,7 +880,7 @@ impl DbSource for PgPoolSource {
             .oid;
         let table = table.to_string();
         let (column, data_type) = self
-            .column_types_in_tx(&mut tx, schema.as_str(), &table)
+            .column_types_in_tx(&mut tx, oid)
             .await?
             .into_iter()
             .find(|(name, _)| name == column)
@@ -872,7 +934,7 @@ impl DbSource for PgPoolSource {
         let schema = self.resolve_schema_in_tx(&mut tx, schema).await?;
 
         // Bound as `$1` below (`con.confrelid = $1`) — same gate query_table/
-        // common_values use, so a partitioned or unknown `table` rejects
+        // common_values use, so an unknown `table` rejects
         // here instead of a silent `[]` from the confrelid join finding
         // zero rows (spec/protocol.md §5.2/§5.9).
         let target_oid = self
@@ -889,11 +951,7 @@ impl DbSource for PgPoolSource {
         // referrer's per-partition constraint copies (Postgres clones the
         // parent's FK onto each partition) — without it, one logical FK
         // fans out into one entry per partition plus the parent.
-        // `rc.relkind = 'r'` gates the referrer itself the same way `target_oid`
-        // above gates the target: a partitioned table's own (non-inherited) FK
-        // constraint survives `conparentid = 0` and would otherwise be reported
-        // as a referrer name that query_table/common_values/referenced_by-as-
-        // target then all reject, since none of them accept `relkind = 'p'`.
+        // Only ordinary and partitioned tables can hold a foreign key.
         let rows = sqlx::query_as::<_, (String, String, String, String, String)>(
             "select rn.nspname, rc.relname, con.conname, fa.attname, ta.attname \
              from pg_constraint con \
@@ -906,7 +964,7 @@ impl DbSource for PgPoolSource {
              where con.contype = 'f' \
                and con.conparentid = 0 \
                and con.confrelid = $1 \
-               and rc.relkind = 'r' \
+               and rc.relkind in ('r', 'p') \
                and has_table_privilege(con.conrelid, 'SELECT') \
                and has_schema_privilege(rc.relnamespace, 'USAGE') \
              order by rn.nspname, rc.relname, con.conname, k.n",
@@ -949,8 +1007,8 @@ impl DbSource for PgPoolSource {
 /// columns (`INCLUDE` columns left out), not partial, all NOT NULL, and each
 /// in its column's own collation, so the key is unique under the order by.
 /// `pg_index` has no privilege filter, unlike `information_schema`, so a role
-/// with only `SELECT` still sees the key. None for an inheritance parent
-/// (docs/adapter-decisions.md, inheritance parents).
+/// with only `SELECT` still sees the key. None for an inheritance parent that
+/// is not partitioned (docs/adapter-decisions.md, inheritance parents).
 async fn unique_keys_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     table: i32,
@@ -968,7 +1026,7 @@ async fn unique_keys_in_tx(
          where i.indrelid = $1 and i.indisunique and i.indisvalid \
            and i.indpred is null and i.indexprs is null \
            and (i.indisprimary or u.usable) and not ",
-        has_children_sql!("i.indrelid")
+        unkeyed_parent_sql!("i.indrelid")
     ))
     .bind(table)
     .fetch_all(&mut **tx)

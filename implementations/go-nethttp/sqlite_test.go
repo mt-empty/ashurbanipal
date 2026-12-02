@@ -477,6 +477,45 @@ func TestSQLiteCommonValuesIsAlwaysEmpty(t *testing.T) {
 	}
 }
 
+func TestSQLiteViewNamedByAForeignKeyHasNoReferrers(t *testing.T) {
+	db := seededDB(t)
+	if _, err := db.Exec(`create view adults as select id from users where age >= 18;
+		create table badges (adult_id integer references adults(id));`); err != nil {
+		t.Fatalf("creating view: %v", err)
+	}
+	refs, err := NewSQLiteSource(db, 5).ReferencedBy(context.Background(), nil, "adults")
+	if err != nil {
+		t.Fatalf("ReferencedBy: %v", err)
+	}
+	if len(refs) != 0 {
+		t.Fatalf("ReferencedBy(adults) = %+v, want none", refs)
+	}
+}
+
+func TestSQLiteViewOverADroppedTableIsNotReadable(t *testing.T) {
+	db := seededDB(t)
+	if _, err := db.Exec(`create table scratch (id integer);
+		create view stale as select id from scratch;
+		drop table scratch;`); err != nil {
+		t.Fatalf("creating view: %v", err)
+	}
+	source := NewSQLiteSource(db, 5)
+	ctx := context.Background()
+	notReadable := func(err error) bool {
+		var notAllowed *NotAllowedError
+		return errors.As(err, &notAllowed) && notAllowed.Kind == NotAllowedNotReadable
+	}
+	if _, err := source.QueryTable(ctx, nil, "stale", QueryOpts{Limit: 10}); !notReadable(err) {
+		t.Errorf("QueryTable(stale) = %v, want not_readable", err)
+	}
+	if _, err := source.Structure(ctx, nil, "stale"); !notReadable(err) {
+		t.Errorf("Structure(stale) = %v, want not_readable", err)
+	}
+	if _, err := source.CommonValues(ctx, nil, "stale", "id"); !notReadable(err) {
+		t.Errorf("CommonValues(stale) = %v, want not_readable", err)
+	}
+}
+
 // slowQueryIsAbortedNotLeftToRun is the empirical proof this port's brief
 // asked for: a real SQLite file, a real slow query, a real timeout — not
 // an inference from modernc.org/sqlite's documentation. Uses its own

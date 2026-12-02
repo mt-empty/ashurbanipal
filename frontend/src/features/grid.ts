@@ -19,6 +19,7 @@ import {
   formatApproxCount,
   formatCellValue,
   rendersAsJson,
+  VIEW_TITLE,
   warnBadJsonCell,
 } from "../lib/format.js";
 import { type RowChanges, rowKey } from "../lib/row-diff.js";
@@ -39,6 +40,7 @@ import {
 import { caseOnlyHint, matchSpans } from "./json-path.js";
 import { jsonLeafActions, jsonTreeOf, openRecordView } from "./record-view.js";
 import { openReferencedByPopover } from "./referenced-by.js";
+import { listedTableKind } from "./table-chips.js";
 import { keyDescriptionOf, type TableMeta, tableMeta } from "./table-meta.js";
 import { navigateWithSeededFilter } from "./view-history.js";
 
@@ -515,7 +517,9 @@ export function updatePager(data: ViewData): void {
     return;
   }
   $("page").textContent = `page ${page}`;
-  if (noCountsFor(state.scope.source)) setRowsMeta("", null);
+  const table = tableInView();
+  if (table && listedTableKind(table.table) === "view") setRowsMeta(" · view", VIEW_TITLE);
+  else if (noCountsFor(state.scope.source)) setRowsMeta("", null);
   else setRowsMeta(` · ${formatApproxCount(data.total_approx ?? -1)} rows`, APPROX_COUNT_TITLE);
   $<HTMLButtonElement>("next").disabled = data.rows.length < state.limit;
 }

@@ -400,7 +400,7 @@ async fn all_rows(
     }
 }
 
-fn texts(rows: &[serde_json::Value], column: &str) -> Vec<String> {
+pub(crate) fn texts(rows: &[serde_json::Value], column: &str) -> Vec<String> {
     rows.iter()
         .filter_map(|r| r[column].as_str().map(str::to_string))
         .collect()

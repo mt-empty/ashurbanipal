@@ -60,13 +60,78 @@ internal fun pgColumnClass(dataType: String, udtSchema: String, udtName: String,
         else -> ColumnClass.OTHER
     }
 
-/** `pg_class c`'s row estimate, summed over an inheritance parent's descendants (docs/adapter-decisions.md, inheritance parents). */
+/**
+ * The relations `/api/tables` lists, and so the allow-list every route checks
+ * (`spec/protocol.md` §5.2): base and partitioned tables, views and populated
+ * materialized views. Reading a materialized view created `with no data` fails until it is
+ * refreshed.
+ */
+private const val LISTED_RELKIND_SQL = "c.relkind in ('r', 'p', 'v', 'm') and (c.relkind <> 'm' or c.relispopulated)"
+
+private fun tableKind(relkind: String): TableKind = when (relkind) {
+    "v" -> TableKind.VIEW
+    "m" -> TableKind.MATERIALIZED_VIEW
+    else -> TableKind.TABLE
+}
+
+/**
+ * Each column of the relation `?` (an OID) the role can see, in table order:
+ * name, then `data_type`, `udt_schema` and `udt_name` spelled as
+ * `information_schema.columns` spells them, then [extra]'s columns over
+ * `pg_attribute a`. Read from `pg_attribute` because `information_schema.columns`
+ * leaves out materialized views; the privilege filter is that view's own.
+ */
+private fun readableColumnsSql(extra: String): String =
+    "select a.attname::text, " +
+        "       case when t.typtype = 'd' then " +
+        "         case when bt.typelem <> 0 and bt.typlen = -1 then 'ARRAY' " +
+        "              when nbt.nspname = 'pg_catalog' then format_type(t.typbasetype, null) " +
+        "              else 'USER-DEFINED' end " +
+        "       else " +
+        "         case when t.typelem <> 0 and t.typlen = -1 then 'ARRAY' " +
+        "              when nt.nspname = 'pg_catalog' then format_type(a.atttypid, null) " +
+        "              else 'USER-DEFINED' end " +
+        "       end, " +
+        "       coalesce(nbt.nspname, nt.nspname)::text, " +
+        "       coalesce(bt.typname, t.typname)::text$extra " +
+        "from pg_attribute a " +
+        "join pg_class c on c.oid = a.attrelid " +
+        "join pg_type t on t.oid = a.atttypid " +
+        "join pg_namespace nt on nt.oid = t.typnamespace " +
+        "left join (pg_type bt join pg_namespace nbt on nbt.oid = bt.typnamespace) " +
+        "       on t.typtype = 'd' and t.typbasetype = bt.oid " +
+        "where a.attrelid = ? and a.attnum > 0 and not a.attisdropped " +
+        "  and (pg_has_role(c.relowner, 'USAGE') " +
+        "       or has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES')) " +
+        "order by a.attnum"
+
+private val COLUMN_TYPES_SQL = readableColumnsSql("")
+
+// The default collation (oid 100) is left out: it yields to an explicit one in a
+// comparison, so it never clashes.
+private val TABLE_META_COLUMNS_SQL = readableColumnsSql(
+    ", coalesce(bt.typtype, t.typtype) = 'e', " +
+        "format_type(a.atttypid, a.atttypmod), " +
+        "col_description(a.attrelid, a.attnum::int), " +
+        "(select case when n.nspname = 'pg_catalog' then co.collname " +
+        "             else n.nspname || '.' || co.collname end " +
+        "   from pg_collation co " +
+        "   join pg_namespace n on n.oid = co.collnamespace " +
+        "  where co.oid = a.attcollation and a.attcollation not in (0, 100))",
+)
+
+/**
+ * `pg_class c`'s row estimate, summed over an inheritance parent's descendants
+ * (docs/adapter-decisions.md, inheritance parents). A partitioned table has no
+ * rows of its own, and ANALYZE sets its estimate to the whole tree's, so
+ * partitioned members are left out of the sum.
+ */
 private const val APPROX_ROWS_SQL =
     "case when c.relhassubclass then ( " +
         "  with recursive tree(oid) as ( " +
         "    select c.oid union select i.inhrelid from pg_inherits i join tree on i.inhparent = tree.oid) " +
-        "  select case when bool_and(d.reltuples < 0) then -1 else sum(greatest(d.reltuples, 0)) end " +
-        "    from tree join pg_class d on d.oid = tree.oid) " +
+        "  select coalesce(case when bool_and(d.reltuples < 0) then -1 else sum(greatest(d.reltuples, 0)) end, -1) " +
+        "    from tree join pg_class d on d.oid = tree.oid and d.relkind <> 'p') " +
         "else c.reltuples end::bigint"
 
 /** Postgres [DbSource]; `statement_timeout` bounds catalog and data operations (`spec/protocol.md` §6). */
@@ -120,13 +185,13 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
     override fun listTables(schema: String?): List<TableInfo> = inReadOnlyTransaction {
         val realSchema = resolveSchema(schema)
         jdbcTemplate.query(
-            "select c.relname::text, obj_description(c.oid, 'pg_class') " +
+            "select c.relname::text, c.relkind::text, obj_description(c.oid, 'pg_class') " +
                 "from pg_class c " +
                 "join pg_namespace n on n.oid = c.relnamespace " +
-                "where n.nspname = ? and c.relkind = 'r' " +
+                "where n.nspname = ? and $LISTED_RELKIND_SQL " +
                 "  and has_table_privilege(c.oid, 'SELECT') " +
                 "order by c.relname",
-            RowMapper { rs, _ -> TableInfo(rs.getString(1), rs.getString(2)) },
+            RowMapper { rs, _ -> TableInfo(rs.getString(1), rs.getString(3), tableKind(rs.getString(2))) },
             realSchema,
         )
     }
@@ -137,7 +202,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
             "select c.relname::text, $APPROX_ROWS_SQL " +
                 "from pg_class c " +
                 "join pg_namespace n on n.oid = c.relnamespace " +
-                "where n.nspname = ? and c.relkind = 'r' " +
+                "where n.nspname = ? and $LISTED_RELKIND_SQL " +
                 "  and has_table_privilege(c.oid, 'SELECT') " +
                 "order by c.relname",
             RowMapper { rs, _ -> CountEntry(rs.getString(1), rs.getLong(2)) },
@@ -145,14 +210,11 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
         )
     }
 
-    // Resolves table to its OID iff it's a readable base table in schema —
-    // the single existence-and-privilege check every table-scoped
-    // operation needs before touching request-supplied SQL. Mirrors
-    // listTables' own pg_class/relkind = 'r' predicate, not
-    // information_schema.tables' broader BASE TABLE (which also matches
-    // partitioned tables) — keeps this gate and listTables in lockstep
-    // (docs/adapter-decisions.md §5.2/§5.3). One targeted row instead of
-    // fetching every table name in the schema to check membership of one.
+    // Resolves table to its OID iff listTables would list it as readable in
+    // schema — the single existence-and-privilege check every table-scoped
+    // operation needs before touching request-supplied SQL. Shares
+    // listTables' LISTED_RELKIND_SQL, so the gate and the listing stay in
+    // lockstep (docs/adapter-decisions.md §5.2/§5.3).
     private fun readableTableOid(schema: String, table: String): Long {
         // Postgres text can never hold a NUL byte, so no real relname could
         // ever match one; short-circuit before it reaches the driver, which
@@ -164,7 +226,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
         return jdbcTemplate.query(
             "select c.oid from pg_class c " +
                 "join pg_namespace n on n.oid = c.relnamespace " +
-                "where n.nspname = ? and c.relname = ? and c.relkind = 'r' " +
+                "where n.nspname = ? and c.relname = ? and $LISTED_RELKIND_SQL " +
                 "  and has_table_privilege(c.oid, 'SELECT')",
             RowMapper { rs, _ -> rs.getLong("oid") },
             schema,
@@ -172,13 +234,12 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
         ).firstOrNull() ?: throw NotAllowedException("not allowed: table $table", NotAllowedKind.TABLE)
     }
 
-    /** The `data_type` of [column], which must exactly match a readable column of [table]. */
-    private fun columnType(schema: String, table: String, column: String): String =
+    /** The `data_type` of [column], which must exactly match a readable column of the table [oid]. */
+    private fun columnType(oid: Long, column: String): String =
         jdbcTemplate.query(
-            "select column_name, data_type from information_schema.columns where table_schema = ? and table_name = ?",
+            COLUMN_TYPES_SQL,
             RowMapper { rs, _ -> rs.getString(1) to rs.getString(2) },
-            schema,
-            table,
+            oid,
         ).firstOrNull { it.first == column }?.second
             ?: throw NotAllowedException("not allowed: column $column", NotAllowedKind.COLUMN)
 
@@ -186,6 +247,8 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
      * Reads `pg_constraint`, which has no privilege filter, so a role that doesn't own the table still
      * sees its keys. Composite foreign keys, and ones whose target the role can't open, are left out
      * (`spec/protocol.md` §5.4.1). An inheritance parent reports no primary key (docs/adapter-decisions.md, inheritance parents).
+     * A FK to a partitioned table is cloned onto this table once per referenced
+     * partition; the `not exists` drops those clones.
      */
     private fun keyMetadata(schema: String, oid: Long): Pair<Set<String>, Map<String, ColumnRef>> {
         val pkColumns = mutableSetOf<String>()
@@ -201,8 +264,10 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
                 "left join pg_attribute ra on ra.attrelid = rc.oid and ra.attnum = con.confkey[1] " +
                 "where con.conrelid = ? " +
                 "  and ((con.contype = 'p' " +
-                "        and not exists (select 1 from pg_inherits where inhparent = con.conrelid)) " +
-                "       or (con.contype = 'f' and cardinality(con.conkey) = 1 and rc.relkind = 'r' " +
+                "        and not exists (select 1 from pg_inherits inh join pg_class parent on parent.oid = inh.inhparent " +
+                "                        where inh.inhparent = con.conrelid and parent.relkind <> 'p')) " +
+                "       or (con.contype = 'f' and cardinality(con.conkey) = 1 and rc.relkind in ('r', 'p') " +
+                "           and not exists (select 1 from pg_constraint par where par.oid = con.conparentid and par.conrelid = con.conrelid) " +
                 "           and has_schema_privilege(rc.relnamespace, 'USAGE') and has_table_privilege(rc.oid, 'SELECT')))",
             RowCallbackHandler { rs ->
                 val column = rs.getString("column_name")
@@ -236,28 +301,8 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
             val comment: String?,
             val collation: String?,
         )
-        // information_schema.columns drives the list (column privileges, order);
-        // pg_attribute adds the full type spelling, comment and collation, keyed
-        // by attnum, which can diverge from ordinal_position after a drop. The
-        // default collation (oid 100) is left out: it yields to an explicit one
-        // in a comparison, so it never clashes.
         val columns = jdbcTemplate.query(
-            "select c.column_name, c.data_type, c.udt_schema, c.udt_name, " +
-                "       exists (select 1 from pg_type t " +
-                "               join pg_namespace n on n.oid = t.typnamespace " +
-                "               where n.nspname = c.udt_schema and t.typname = c.udt_name " +
-                "                 and t.typtype = 'e'), " +
-                "       format_type(a.atttypid, a.atttypmod), " +
-                "       col_description(a.attrelid, a.attnum::int), " +
-                "       (select case when n.nspname = 'pg_catalog' then co.collname " +
-                "                    else n.nspname || '.' || co.collname end " +
-                "          from pg_collation co " +
-                "          join pg_namespace n on n.oid = co.collnamespace " +
-                "         where co.oid = a.attcollation and a.attcollation not in (0, 100)) " +
-                "from information_schema.columns c " +
-                "join pg_attribute a on a.attrelid = ? and a.attname = c.column_name " +
-                "where c.table_schema = ? and c.table_name = ? " +
-                "order by c.ordinal_position",
+            TABLE_META_COLUMNS_SQL,
             RowMapper { rs, _ ->
                 Col(
                     rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4),
@@ -265,8 +310,6 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
                 )
             },
             oid,
-            schema,
-            table,
         )
         val (pkColumns, fkColumns) = keyMetadata(schema, oid)
         val colMetas = columns.map { c ->
@@ -289,8 +332,8 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
      * columns (INCLUDE columns left out), not partial, all NOT NULL, and each
      * in its column's own collation, so the key is unique under the order by.
      * pg_index has no privilege filter, unlike information_schema, so a role
-     * with only SELECT still sees the key. None for an inheritance parent
-     * (docs/adapter-decisions.md, inheritance parents).
+     * with only SELECT still sees the key. None for an inheritance parent that
+     * is not partitioned (docs/adapter-decisions.md, inheritance parents).
      */
     private fun uniqueKeys(oid: Long): List<UniqueKey> = groupUniqueKeys(
         jdbcTemplate.query(
@@ -301,7 +344,8 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
                 "join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum " +
                 "where i.indrelid = ? and i.indisunique and i.indisvalid " +
                 "  and i.indpred is null and i.indexprs is null and k.n <= i.indnkeyatts " +
-                "  and not exists (select 1 from pg_inherits where inhparent = i.indrelid) " +
+                "  and not exists (select 1 from pg_inherits inh join pg_class parent on parent.oid = inh.inhparent " +
+                "                  where inh.inhparent = i.indrelid and parent.relkind <> 'p') " +
                 "order by c.relname, k.n",
             RowMapper { rs, _ -> KeyPart(rs.getString(1), rs.getBoolean(2), rs.getString(3), rs.getBoolean(2) || rs.getBoolean(4)) },
             oid,
@@ -341,8 +385,9 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
     private fun mapSelectError(e: DataAccessException, table: String, sort: String?, filtered: Boolean): Exception {
         val sqlState = (e.mostSpecificCause as? SQLException)?.sqlState
         return when {
-            // Residual SELECT-denied errors are NotAllowed (spec/protocol.md §2).
-            sqlState == "42501" -> NotAllowedException("not allowed: table $table", NotAllowedKind.NOT_READABLE)
+            // Residual SELECT-denied errors and 55000 are NotAllowed (spec/protocol.md §2,
+            // docs/adapter-decisions.md §5.2/§5.3).
+            sqlState == "42501" || sqlState == "55000" -> NotAllowedException("not allowed: table $table", NotAllowedKind.NOT_READABLE)
             // A filter value Postgres rejects (a bad-value SQLSTATE: a NUL byte, or a
             // value a typed comparison's cast refuses) is a 400, never a raw 500
             // (docs/adapter-decisions.md §5.4.2).
@@ -405,7 +450,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
     private fun commonValuesInTransaction(schema: String?, table: String, column: String): List<CommonValueEntry> {
         val realSchema = resolveSchema(schema)
         val oid = readableTableOid(realSchema, table)
-        val dataType = columnType(realSchema, table, column)
+        val dataType = columnType(oid, column)
 
         // most_common_vals is anyarray; ::text::text[] reads it uniformly, and
         // NULL (no ANALYZE stats yet) unnests to zero rows. An inheritance parent
@@ -455,12 +500,8 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
         // conparentid = 0 excludes a partitioned referrer's per-partition
         // constraint copies (Postgres clones the parent's FK onto each
         // partition) — without it, one logical FK fans out into one entry
-        // per partition plus the parent. relkind = 'r' gates the referrer
-        // itself the same way targetOid above gates the target: a
-        // partitioned table's own (non-inherited) FK constraint survives
-        // conparentid = 0 and would otherwise be reported as a referrer
-        // name that queryTable/commonValues/referencedBy-as-target then all
-        // reject, since none accept relkind = 'p'.
+        // per partition plus the parent. Only ordinary and partitioned tables
+        // can hold a foreign key.
         val rows = jdbcTemplate.query(
             "select rn.nspname, rc.relname, con.conname, fa.attname as from_col, ta.attname as to_col " +
                 "from pg_constraint con " +
@@ -473,7 +514,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
                 "where con.contype = 'f' " +
                 "  and con.conparentid = 0 " +
                 "  and con.confrelid = ? " +
-                "  and rc.relkind = 'r' " +
+                "  and rc.relkind in ('r', 'p') " +
                 "  and has_table_privilege(con.conrelid, 'SELECT') " +
                 "  and has_schema_privilege(rc.relnamespace, 'USAGE') " +
                 "order by rn.nspname, rc.relname, con.conname, k.n",

@@ -15,7 +15,7 @@ import pymysql
 import pytest
 from _env import require_env
 
-from ashurbanipal.db import NotAllowed, QueryOpts
+from ashurbanipal.db import NotAllowed, NotAllowedKind, QueryOpts, TableInfo, TableKind
 from ashurbanipal.db.mysql import MySqlSource, connect_kwargs_from_url
 
 pytestmark = pytest.mark.mysql
@@ -48,6 +48,18 @@ def limited_source(request):
         cur.execute(f"create table {SCHEMA}.no_grant (id int primary key)")
         cur.execute(f"grant select on {SCHEMA}.readable to '{USER}'@'%'")
         cur.execute(f"grant insert on {SCHEMA}.write_only to '{USER}'@'%'")
+        cur.execute(f"create view {SCHEMA}.readable_view as select id from {SCHEMA}.readable")
+        cur.execute(f"create view {SCHEMA}.no_grant_view as select id from {SCHEMA}.readable")
+        cur.execute(f"grant select on {SCHEMA}.readable_view to '{USER}'@'%'")
+        cur.execute(f"create table {SCHEMA}.scratch (id int primary key)")
+        cur.execute(f"create view {SCHEMA}.stale_view as select id from {SCHEMA}.scratch")
+        cur.execute(f"drop table {SCHEMA}.scratch")
+        cur.execute(
+            f"create definer = 'ashurbanipal_gone'@'%' view {SCHEMA}.orphan_view "
+            f"as select id from {SCHEMA}.readable"
+        )
+        cur.execute(f"grant select on {SCHEMA}.stale_view to '{USER}'@'%'")
+        cur.execute(f"grant select on {SCHEMA}.orphan_view to '{USER}'@'%'")
     admin.commit()
 
     source_kwargs = {**connect_kwargs_from_url(url), "user": USER, "password": PASSWORD, "database": SCHEMA}
@@ -72,10 +84,18 @@ def test_listing_still_shows_insert_only_table_but_not_zero_privilege(limited_so
     # docs/adapter-decisions.md.
     assert "write_only" in names
     assert "no_grant" not in names
+    assert "no_grant_view" not in names
 
 
-def test_selectable_table_queries(limited_source) -> None:
-    assert len(limited_source.query_table(SCHEMA, "readable", _opts()).rows) == 2
+def test_view_is_listed_as_view_without_comment(limited_source) -> None:
+    # A view's table_comment is the server's VIEW, not a user comment.
+    view = next(t for t in limited_source.list_tables(SCHEMA) if t.name == "readable_view")
+    assert view == TableInfo(name="readable_view", kind=TableKind.VIEW, comment=None)
+
+
+@pytest.mark.parametrize("table", ["readable", "readable_view"])
+def test_selectable_relation_queries(limited_source, table: str) -> None:
+    assert len(limited_source.query_table(SCHEMA, table, _opts()).rows) == 2
 
 
 def test_insert_only_table_rejected_as_not_allowed(limited_source) -> None:
@@ -86,3 +106,17 @@ def test_insert_only_table_rejected_as_not_allowed(limited_source) -> None:
 def test_no_privilege_table_rejected_as_not_allowed(limited_source) -> None:
     with pytest.raises(NotAllowed):
         limited_source.query_table(SCHEMA, "no_grant", _opts())
+
+
+@pytest.mark.parametrize("table", ["stale_view", "orphan_view"])
+def test_view_that_no_longer_resolves_is_not_readable(limited_source, table: str) -> None:
+    assert table in [t.name for t in limited_source.list_tables(SCHEMA)]
+    with pytest.raises(NotAllowed) as exc:
+        limited_source.query_table(SCHEMA, table, _opts())
+    assert exc.value.kind == NotAllowedKind.NOT_READABLE
+
+
+def test_common_values_on_a_view_with_no_columns_is_not_readable(limited_source) -> None:
+    with pytest.raises(NotAllowed) as exc:
+        limited_source.common_values(SCHEMA, "stale_view", "id")
+    assert exc.value.kind == NotAllowedKind.NOT_READABLE

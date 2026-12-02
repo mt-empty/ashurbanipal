@@ -60,7 +60,7 @@ that needs it. "n/a" means the engine has no such thing.
 | FK into another schema | — (`reporting` has no FK) | n/a | `warehouse` → `public` | yes | n/a |
 | Same table name in two schemas | — | n/a | `users` | `users` | n/a |
 | View, materialized view | — | — | — | — | — |
-| Partitioned table | — | — | — | — | — |
+| Partitioned table | — | — | `readonly_probe.parted` (`readonly-role.sql`) | n/a | n/a |
 | Wide table | 7 columns max | 7 max | 9 max | 9 max | 9 max |
 | Long text | — | — | thin: 1,321 chars max | 51 chars max | 51 chars max |
 | Large JSON value | — | — | thin: 136 chars max | 18 chars max | 18 chars max |
@@ -147,14 +147,16 @@ the schemas test only checks that the expected schemas are present.
 
 **S1. No view or materialized view in any seed — DONE.** Each conformance
 seed now defines an `active_users` view, and the Postgres seed also defines
-an `order_totals_by_status` materialized view. The exact table-list checks
-(`conformance/runner/tables.rs`, `schemas.rs`) fail if a port lists either,
-and `table_data::a_view_is_not_an_allowed_table` checks the allow-list.
-Partitioned tables stay port-local (Rust `referenced_by_partitioning.rs`,
+an `order_totals_by_status` materialized view. Since story 25, the exact
+table-list checks (`conformance/runner/tables.rs`, `schemas.rs`) expect both
+with their `kind`, and `table_data.rs` reads them.
+Partitioned tables are tested port-local (Rust `referenced_by_partitioning.rs`,
 `structure_partitioning.rs`; Go `referenced_by_partitioning_test.go`;
-Spring `StructureIntegrationTest.kt:48`; Node and Flask in their Postgres
-integration tests): each partition is a base table, so a shared fixture
-would change every port's exact table list.
+Spring `ReferencedByIntegrationTest.kt`, `StructureIntegrationTest.kt`; Node
+and Flask in their Postgres integration tests). Since story 67, the shared
+suite also covers one, `readonly_probe.parted`, in the read-only-role run;
+the main seed has none, since each partition would join every port's exact
+table list.
 
 **S2. Several column classes are never asserted.**
 `table_data::columns_report_their_column_class`

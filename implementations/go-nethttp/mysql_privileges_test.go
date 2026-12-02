@@ -59,6 +59,15 @@ func runMySQLPrivilegeTest(t *testing.T, baseURL string) {
 		fmt.Sprintf("create table `%s`.no_grant (id int primary key)", dbName),
 		fmt.Sprintf("grant select on `%s`.readable to '%s'@'%%'", dbName, user),
 		fmt.Sprintf("grant insert on `%s`.write_only to '%s'@'%%'", dbName, user),
+		fmt.Sprintf("create view `%s`.readable_view as select id from `%s`.readable", dbName, dbName),
+		fmt.Sprintf("create view `%s`.no_grant_view as select id from `%s`.readable", dbName, dbName),
+		fmt.Sprintf("grant select on `%s`.readable_view to '%s'@'%%'", dbName, user),
+		fmt.Sprintf("create table `%s`.scratch (id int primary key)", dbName),
+		fmt.Sprintf("create view `%s`.stale_view as select id from `%s`.scratch", dbName, dbName),
+		fmt.Sprintf("drop table `%s`.scratch", dbName),
+		fmt.Sprintf("create definer = 'ashurbanipal_gone'@'%%' view `%s`.orphan_view as select id from `%s`.readable", dbName, dbName),
+		fmt.Sprintf("grant select on `%s`.stale_view to '%s'@'%%'", dbName, user),
+		fmt.Sprintf("grant select on `%s`.orphan_view to '%s'@'%%'", dbName, user),
 	} {
 		if _, err := admin.Exec(stmt); err != nil {
 			t.Fatalf("setup %q: %v", stmt, err)
@@ -85,6 +94,12 @@ func runMySQLPrivilegeTest(t *testing.T, baseURL string) {
 	var names []string
 	for _, tbl := range tables {
 		names = append(names, tbl.Name)
+		if tbl.Name == "readable_view" && (tbl.Kind != KindView || tbl.Comment != nil) {
+			t.Fatalf("readable_view = %+v, want kind view and no comment (its table_comment is the server's VIEW)", tbl)
+		}
+	}
+	if !slices.Contains(names, "readable_view") || slices.Contains(names, "no_grant_view") {
+		t.Fatalf("listing = %v, want readable_view and not no_grant_view", names)
 	}
 	if !slices.Contains(names, "readable") || !slices.Contains(names, "write_only") {
 		// write_only staying listed is the documented gap — if it ever
@@ -95,8 +110,10 @@ func runMySQLPrivilegeTest(t *testing.T, baseURL string) {
 		t.Fatalf("listing = %v, no_grant should not be catalog-visible", names)
 	}
 
-	if _, err := source.QueryTable(ctx, &dbName, "readable", QueryOpts{Limit: 10}); err != nil {
-		t.Fatalf("QueryTable(readable): %v", err)
+	for _, table := range []string{"readable", "readable_view"} {
+		if _, err := source.QueryTable(ctx, &dbName, table, QueryOpts{Limit: 10}); err != nil {
+			t.Fatalf("QueryTable(%s): %v", table, err)
+		}
 	}
 
 	if _, err := source.QueryTable(ctx, &dbName, "write_only", QueryOpts{Limit: 10}); !errors.As(err, new(*NotAllowedError)) {
@@ -104,6 +121,21 @@ func runMySQLPrivilegeTest(t *testing.T, baseURL string) {
 	}
 	if _, err := source.QueryTable(ctx, &dbName, "no_grant", QueryOpts{Limit: 10}); !errors.As(err, new(*NotAllowedError)) {
 		t.Fatalf("QueryTable(no_grant) = %v, want NotAllowedError", err)
+	}
+	// A view that no longer resolves stays listed; reading it is not_readable, not a 500.
+	for _, table := range []string{"stale_view", "orphan_view"} {
+		if !slices.Contains(names, table) {
+			t.Fatalf("listing = %v, want %s", names, table)
+		}
+		var notAllowed *NotAllowedError
+		if _, err := source.QueryTable(ctx, &dbName, table, QueryOpts{Limit: 10}); !errors.As(err, &notAllowed) || notAllowed.Kind != NotAllowedNotReadable {
+			t.Fatalf("QueryTable(%s) = %v, want not_readable", table, err)
+		}
+	}
+	// stale_view has no catalog columns, so common-values can't blame one.
+	var notAllowed *NotAllowedError
+	if _, err := source.CommonValues(ctx, &dbName, "stale_view", "id"); !errors.As(err, &notAllowed) || notAllowed.Kind != NotAllowedNotReadable {
+		t.Fatalf("CommonValues(stale_view) = %v, want not_readable", err)
 	}
 }
 

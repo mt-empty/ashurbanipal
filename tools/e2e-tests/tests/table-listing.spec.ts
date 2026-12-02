@@ -1,8 +1,9 @@
 import { expect, type Page, test } from "./support/fixtures";
-import { gotoApp, hideTablesPanel, reloadApp, selectTable } from "./support/helpers";
+import { applyFilter, gotoApp, hideTablesPanel, reloadApp, selectTable } from "./support/helpers";
 
 const SEEDED_TABLES = [
   "_conformance_meta",
+  "active_users",
   "audit_log",
   "events",
   "feature_flags",
@@ -10,6 +11,7 @@ const SEEDED_TABLES = [
   "inventory_locations",
   "json_docs",
   "order_extra",
+  "order_totals_by_status",
   "orders",
   "page_hits",
   "payments",
@@ -27,8 +29,29 @@ test("table chips list all seeded tables alphabetically with approx row counts",
   const buttons = page.locator("#tables [data-table]");
   await expect(buttons).toHaveCount(SEEDED_TABLES.length);
   // _conformance_meta/feature_flags are deliberately never ANALYZEd, so
-  // the frontend shows "?" (formatApproxCount) instead of a raw -1.
-  await expect(buttons).toHaveText(SEEDED_TABLES.map((name) => new RegExp(`^${name}(~\\d+|\\?)$`)));
+  // the frontend shows "?" (formatApproxCount) instead of a raw -1. A view
+  // says so instead of a count; a materialized view puts mv before its count.
+  const cell: Record<string, string> = { active_users: "view", order_totals_by_status: "mv ~\\d+" };
+  await expect(buttons).toHaveText(SEEDED_TABLES.map((name) => new RegExp(`^${name}(${cell[name] ?? "~\\d+|\\?"})$`)));
+});
+
+test("a view and a materialized view name their kind in the tooltip and the count cell's title", async ({ page }) => {
+  await gotoApp(page);
+  const view = page.locator('#tables [data-table="active_users"]');
+  await expect(view).toHaveAttribute("title", "active_users (view)");
+  await expect(view.locator(".count")).toHaveAttribute("title", /^view: /);
+  const mv = page.locator('#tables [data-table="order_totals_by_status"]');
+  await expect(mv).toHaveAttribute("title", "order_totals_by_status (materialized view)");
+  await expect(mv.locator(".count")).toHaveAttribute("title", /^materialized view: /);
+});
+
+test("a view reads like a table: rows, filter, and 'view' in place of a row count", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "active_users");
+  await expect(page.locator("#row-meta")).toHaveText(/^ · view/);
+  const email = (await page.locator('#tbody tr td[data-col="email"] .cell-text').first().textContent()) ?? "";
+  await applyFilter(page, `email = ${email}`);
+  await expect(page.locator("#tbody tr")).toHaveCount(1);
 });
 
 test("title tooltip includes the comment when present, and is just the name otherwise", async ({ page }) => {

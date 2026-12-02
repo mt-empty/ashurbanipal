@@ -96,8 +96,12 @@ export function emptyStructure(): Structure {
   return { indexes: [], constraints: { unique: [], foreign_keys: [], check: [] } };
 }
 
+/** What a GET /api/tables entry is (spec/protocol.md §5.2). */
+export type TableKind = "table" | "view" | "materialized_view";
+
 export interface TableInfo {
   name: string;
+  kind: TableKind;
   comment?: string;
 }
 

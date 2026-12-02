@@ -198,18 +198,27 @@ func (c *MySQLSource) resolveSchemaAmong(ctx context.Context, tx queryer, varian
 	return pickSchema(schemas, requested, func() (*string, error) { return c.defaultSchemaInTx(ctx, tx, variant) })
 }
 
+// mysqlListedTableTypeSQL is the relations GET /api/tables lists, and so the
+// allow-list every route checks (spec/protocol.md §5.2): base tables and views.
+const mysqlListedTableTypeSQL = `table_type in ('BASE TABLE', 'VIEW')`
+
 func (c *MySQLSource) allowedTablesInTx(ctx context.Context, tx queryer, variant mysqlVariant, schema string) ([]string, error) {
 	return c.selectStrings(ctx, tx, variant,
 		`table_name from information_schema.tables
-		 where table_schema = ? and table_type = 'BASE TABLE'
+		 where table_schema = ? and `+mysqlListedTableTypeSQL+`
 		 order by cast(table_name as binary)`, schema)
 }
 
 func (c *MySQLSource) allowedColumnsInTx(ctx context.Context, tx queryer, variant mysqlVariant, schema, table string) ([]string, error) {
-	return c.selectStrings(ctx, tx, variant,
+	columns, err := c.selectStrings(ctx, tx, variant,
 		`column_name from information_schema.columns
 		 where table_schema = ? and table_name = ?
 		 order by ordinal_position`, schema, table)
+	// Every table has a column; see tableMeta.
+	if err == nil && len(columns) == 0 {
+		return nil, &NotAllowedError{Kind: NotAllowedNotReadable, What: fmt.Sprintf("table %q", table)}
+	}
+	return columns, err
 }
 
 type mysqlFKCandidate struct {
@@ -344,6 +353,11 @@ func (c *MySQLSource) tableMeta(ctx context.Context, tx queryer, variant mysqlVa
 		return tableMeta{}, err
 	}
 	rows.Close()
+	// Every table has a column, so none means a view whose definition no
+	// longer resolves, or a table the role holds no column privilege on.
+	if len(meta.columns) == 0 {
+		return tableMeta{}, &NotAllowedError{Kind: NotAllowedNotReadable, What: fmt.Sprintf("table %q", table)}
+	}
 
 	pk, fk, err := c.keyMetadataInTx(ctx, tx, variant, schema, table)
 	if err != nil {
@@ -513,22 +527,27 @@ func (c *MySQLSource) ListTables(ctx context.Context, schema *string) ([]TableIn
 	defer cancel()
 	rows, err := tx.QueryContext(qctx, timedSelect(variant, c.timeoutSec,
 		// Byte order: MariaDB's catalog collation folds case, so _ sorts after letters.
-		`table_name, table_comment from information_schema.tables
-		 where table_schema = ? and table_type = 'BASE TABLE'
+		`table_name, table_type, table_comment from information_schema.tables
+		 where table_schema = ? and `+mysqlListedTableTypeSQL+`
 		 order by cast(table_name as binary)`), realSchema)
 	if err != nil {
 		return nil, err
 	}
 	var out []TableInfo
 	for rows.Next() {
-		var name, comment string
-		if err := rows.Scan(&name, &comment); err != nil {
+		var name, tableType, comment string
+		if err := rows.Scan(&name, &tableType, &comment); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		t := TableInfo{Name: name}
-		// Empty comments are omitted (`spec/protocol.md` §5.2).
-		if comment != "" {
+		t := TableInfo{Name: name, Kind: KindTable}
+		if tableType == "VIEW" {
+			t.Kind = KindView
+		}
+		// Empty comments are omitted (`spec/protocol.md` §5.2). A view's
+		// table_comment is the server's own text (VIEW, or an invalid-view
+		// error), never a user comment.
+		if comment != "" && t.Kind == KindTable {
 			t.Comment = &comment
 		}
 		out = append(out, t)
@@ -564,7 +583,7 @@ func (c *MySQLSource) TableCounts(ctx context.Context, schema *string) ([]CountE
 	// table_rows is a potentially stale InnoDB estimate (`spec/protocol.md` §5.3).
 	rows, err := tx.QueryContext(qctx, timedSelect(variant, c.timeoutSec,
 		`table_name, cast(table_rows as signed) from information_schema.tables
-		 where table_schema = ? and table_type = 'BASE TABLE'
+		 where table_schema = ? and `+mysqlListedTableTypeSQL+`
 		 order by cast(table_name as binary)`), realSchema)
 	if err != nil {
 		return nil, err
@@ -596,12 +615,15 @@ func (c *MySQLSource) TableCounts(ctx context.Context, schema *string) ([]CountE
 }
 
 // mapSelectDeniedMySQL maps residual error 1142 to NotAllowed: MySQL has no
-// SELECT privilege gate (`spec/protocol.md` §2). A bad value in a filtered
-// query (a cast out of range) is a FilterError.
+// SELECT privilege gate (`spec/protocol.md` §2). So is a view that no longer
+// resolves (1356) or whose definer is gone (1449, reported as 1045 to a role
+// without SET_USER_ID). A bad value in a filtered query (a cast out of range)
+// is a FilterError.
 func mapSelectDeniedMySQL(err error, table string, filtered bool) error {
 	var myErr *mysql.MySQLError
 	if errors.As(err, &myErr) {
-		if myErr.Number == 1142 {
+		switch myErr.Number {
+		case 1045, 1142, 1356, 1449:
 			return &NotAllowedError{Kind: NotAllowedNotReadable, What: fmt.Sprintf("table %q", table)}
 		}
 		if filtered && isBadValueSQLState(string(myErr.SQLState[:])) {

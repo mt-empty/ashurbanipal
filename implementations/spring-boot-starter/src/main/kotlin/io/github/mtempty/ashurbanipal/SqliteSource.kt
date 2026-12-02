@@ -3,6 +3,7 @@ package io.github.mtempty.ashurbanipal
 import org.sqlite.ProgressHandler
 import java.sql.Connection
 import java.sql.ResultSet
+import java.sql.SQLException
 import java.time.Instant
 import javax.sql.DataSource
 
@@ -13,6 +14,18 @@ private fun checkSchema(schema: String?) {
     if (schema != null && schema != ONLY_SCHEMA) {
         throw NotAllowedException("not allowed: schema $schema", NotAllowedKind.SCHEMA)
     }
+}
+
+/**
+ * `pragma_table_info` on a listed name fails with a plain SQLITE_ERROR (1) only
+ * when it is a view whose definition no longer resolves (a dropped table or
+ * column), which `spec/protocol.md` §2 reports as `not_readable`.
+ */
+private fun <T> viewMustResolve(table: String, block: () -> T): T = try {
+    block()
+} catch (e: SQLException) {
+    if (e.errorCode != 1) throw e
+    throw NotAllowedException("not allowed: table $table", NotAllowedKind.NOT_READABLE)
 }
 
 private fun <T> query(conn: Connection, sql: String, params: List<Any?> = emptyList(), mapper: (ResultSet) -> T): List<T> {
@@ -106,22 +119,30 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
 
     private fun allowedTables(): List<String> = bounded(queryTimeoutSecs) { conn -> allowedTablesOn(conn) }
 
-    private fun allowedTablesOn(conn: Connection): List<String> = query(
+    /** The tables and views `/api/tables` lists, and so the allow-list every route checks (`spec/protocol.md` §5.2). */
+    private fun listedTablesOn(conn: Connection): List<TableInfo> = query(
         conn,
-        "select name from sqlite_master where type = 'table' and name not like 'sqlite\\_%' escape '\\' order by name",
-    ) { rs -> rs.getString(1) }
+        "select name, type from sqlite_master where type in ('table', 'view') " +
+            "and name not like 'sqlite\\_%' escape '\\' order by name",
+    ) { rs -> TableInfo(rs.getString(1), kind = if (rs.getString(2) == "view") TableKind.VIEW else TableKind.TABLE) }
 
-    private fun allowedColumnsOn(conn: Connection, table: String): List<String> =
+    private fun allowedTablesOn(conn: Connection): List<String> = listedTablesOn(conn).map { it.name }
+
+    private fun allowedColumnsOn(conn: Connection, table: String): List<String> = viewMustResolve(table) {
         query(conn, "select cid, name from pragma_table_info(?) order by cid", listOf(table)) { rs -> rs.getString(2) }
+    }
 
     private fun requireTableOn(conn: Connection, table: String): String =
         requireExact(allowedTablesOn(conn), table, NotAllowedKind.TABLE)
 
     private fun tableMeta(conn: Connection, table: String): TableMeta {
+        val declaredColumns = viewMustResolve(table) {
+            query(conn, "select cid, name, type from pragma_table_info(?) order by cid", listOf(table)) { rs ->
+                rs.getString(2) to (rs.getString(3) ?: "")
+            }
+        }
         val (pk, fkColumns) = keyMetadataOn(conn, table)
-        val columns = query(conn, "select cid, name, type from pragma_table_info(?) order by cid", listOf(table)) { rs ->
-            rs.getString(2) to (rs.getString(3) ?: "")
-        }.map { (col, declared) ->
+        val columns = declaredColumns.map { (col, declared) ->
             val columnClass = sqliteColumnClass(declared)
             ColMeta(
                 name = col,
@@ -163,8 +184,10 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
 
     /** Composite FKs are dropped rather than risk mislabeling which columns pair up. */
     private fun keyMetadataOn(conn: Connection, table: String): Pair<List<String>, Map<String, ColumnRef>> {
-        val cols = query(conn, "select cid, name, pk from pragma_table_info(?) order by cid", listOf(table)) { rs ->
-            Triple(rs.getLong(1), rs.getString(2), rs.getLong(3))
+        val cols = viewMustResolve(table) {
+            query(conn, "select cid, name, pk from pragma_table_info(?) order by cid", listOf(table)) { rs ->
+                Triple(rs.getLong(1), rs.getString(2), rs.getLong(3))
+            }
         }
         val pkColumns = cols.filter { it.third > 0 }.map { it.second }
 
@@ -202,7 +225,7 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
     override fun listTables(schema: String?): List<TableInfo> {
         checkSchema(schema)
         // No obj_description equivalent in SQLite — comments unsupported.
-        return allowedTables().map { TableInfo(it, null) }
+        return bounded(queryTimeoutSecs) { conn -> listedTablesOn(conn) }
     }
 
     override fun tableCounts(schema: String?): List<CountEntry> {
@@ -313,7 +336,11 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
         // no declared primary key, where SQLite's parent key is the
         // implicit rowid.
         val rows = bounded(queryTimeoutSecs) { conn ->
-            requireTableOn(conn, table)
+            val listed = listedTablesOn(conn)
+            requireExact(listed.map { it.name }, table, NotAllowedKind.TABLE)
+            // SQLite accepts REFERENCES some_view in DDL, but no row can satisfy
+            // it, so a view has no referrers (spec/protocol.md §5.9).
+            if (listed.any { it.name == table && it.kind == TableKind.VIEW }) return@bounded emptyList()
             query(
                 conn,
                 "select m.name, fkl.id, fkl.\"from\", coalesce(fkl.\"to\", ppk.name, 'rowid') " +
@@ -328,8 +355,8 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
             ) { rs ->
                 // SQLite FKs are unnamed; fk_<id> is a per-table-stable
                 // synthetic label (spec/protocol.md §5.9 permits this). The
-                // sqlite_master predicate here matches allowedTables(), so
-                // every referrer is already allow-listed.
+                // sqlite_master predicate here keeps a subset of
+                // allowedTables(), so every referrer is already allow-listed.
                 ReferencedByEntry(
                     table = rs.getString(1),
                     schema = null,
@@ -376,8 +403,10 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
             }
             val unique = indexes.filter { it.name in uniqueOrigin }.map { ConstraintUnique(it.name, it.columns) }
 
-            val pk = query(conn, "select name from pragma_table_info(?) where pk > 0 order by pk", listOf(table)) { rs ->
-                rs.getString(1)
+            val pk = viewMustResolve(table) {
+                query(conn, "select name from pragma_table_info(?) where pk > 0 order by pk", listOf(table)) { rs ->
+                    rs.getString(1)
+                }
             }
             val primaryKey = if (pk.isEmpty()) null else ConstraintPk(columns = pk)
 

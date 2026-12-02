@@ -119,6 +119,12 @@ export function mysqlTypedCompare(dataType: string): TypedCompare | undefined {
   }
 }
 
+/**
+ * The relations GET /api/tables lists, and so the allow-list every route
+ * checks (spec/protocol.md §5.2): base tables and views.
+ */
+const LISTED_TABLE_TYPE_SQL = "table_type in ('BASE TABLE', 'VIEW')";
+
 // Matches the column check MariaDB adds to every JSON column exactly, so a
 // user's own json_valid check on another column doesn't count.
 const MARIADB_JSON_COLUMNS_SQL =
@@ -265,7 +271,7 @@ export class MySqlSource implements DbSource {
       variant,
       timeoutMs,
       "table_name as table_name from information_schema.tables " +
-        "where table_schema = ? and table_type = 'BASE TABLE' order by cast(table_name as binary)",
+        `where table_schema = ? and ${LISTED_TABLE_TYPE_SQL} order by cast(table_name as binary)`,
     );
     const rows = await queryRows(conn, sql, [schema]);
     return rows.map((r) => r.table_name as string);
@@ -285,6 +291,8 @@ export class MySqlSource implements DbSource {
         "where table_schema = ? and table_name = ? order by ordinal_position",
     );
     const rows = await queryRows(conn, sql, [schema, table]);
+    // Every table has a column; see tableMeta.
+    if (rows.length === 0) throw new NotAllowedError(`table "${table}"`, "not_readable");
     return rows.map((r) => r.column_name as string);
   }
 
@@ -366,15 +374,18 @@ export class MySqlSource implements DbSource {
       const sql = timedSelect(
         variant,
         timeoutMs,
-        "table_name as table_name, table_comment as table_comment from information_schema.tables " +
-          "where table_schema = ? and table_type = 'BASE TABLE' order by cast(table_name as binary)",
+        "table_name as table_name, table_type as table_type, table_comment as table_comment " +
+          "from information_schema.tables " +
+          `where table_schema = ? and ${LISTED_TABLE_TYPE_SQL} order by cast(table_name as binary)`,
       );
       const rows = await queryRows(conn, sql, [realSchema]);
       return rows.map((r) => {
-        const t: TableInfo = { name: r.table_name as string };
+        const t: TableInfo = { name: r.table_name as string, kind: r.table_type === "VIEW" ? "view" : "table" };
         const comment = r.table_comment as string;
-        // Empty comments are omitted (`spec/protocol.md` §5.2).
-        if (comment.length > 0) t.comment = comment;
+        // Empty comments are omitted (`spec/protocol.md` §5.2). A view's
+        // table_comment is the server's own text (VIEW, or an invalid-view
+        // error), never a user comment.
+        if (comment.length > 0 && t.kind === "table") t.comment = comment;
         return t;
       });
     });
@@ -388,7 +399,7 @@ export class MySqlSource implements DbSource {
         variant,
         timeoutMs,
         "table_name as table_name, cast(table_rows as signed) as table_rows from information_schema.tables " +
-          "where table_schema = ? and table_type = 'BASE TABLE' order by cast(table_name as binary)",
+          `where table_schema = ? and ${LISTED_TABLE_TYPE_SQL} order by cast(table_name as binary)`,
       );
       const rows = await queryRows(conn, sql, [realSchema]);
       // NULL means no estimate yet: emit -1 (`spec/protocol.md` §5.3).
@@ -430,6 +441,9 @@ export class MySqlSource implements DbSource {
       ),
       [schema, table],
     );
+    // Every table has a column, so none means a view whose definition no
+    // longer resolves, or a table the role holds no column privilege on.
+    if (rows.length === 0) throw new NotAllowedError(`table "${table}"`, "not_readable");
     const { pkColumns, fkColumns } = await this.keyMetadataInTx(conn, variant, schema, table, timeoutMs);
     const jsonColumns = await this.mariadbJsonColumns(conn, variant, schema, table, timeoutMs);
     const columns = rows.map((r): ColMeta => {

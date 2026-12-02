@@ -260,3 +260,16 @@ async fn every_response_carries_the_protocol_version_header() {
         );
     }
 }
+
+/// P5.9-VIEW: nothing can hold a foreign key to a view, so it has no referrers.
+#[tokio::test]
+async fn a_view_has_no_referrers() {
+    let srv = TestServer::spawn().await;
+    for (view, _) in Backend::current().seeded_views() {
+        assert_exact(
+            referenced_by(&srv, view).await,
+            vec![],
+            &format!("{view} referenced_by"),
+        );
+    }
+}
