@@ -26,8 +26,8 @@ unchanged() {
 
 host() { ./gradlew -q -p consumer-check versions "$@"; }
 
-host -Pboot=4.0.0 >build/host-without.txt
-host -Pboot=4.0.0 -Pstarter="$version" >build/host-with.txt
+host -Pboot=4.0.9 >build/host-without.txt
+host -Pboot=4.0.9 -Pstarter="$version" >build/host-with.txt
 grep -q ':ashurbanipal-spring-boot-starter ' build/host-with.txt || fail "Gradle host did not resolve the starter"
 unchanged build/host-without.txt build/host-with.txt Gradle
 

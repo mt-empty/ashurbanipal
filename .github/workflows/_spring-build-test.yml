@@ -83,10 +83,10 @@ jobs:
         working-directory: implementations/spring-boot-starter
         run: ./gradlew build
 
-      - name: Test on the published minimums (Spring Boot 4.0.0, Java 17)
+      - name: Test on the published minimums (Spring Boot 4.0.9, Java 17)
         working-directory: implementations/spring-boot-starter
         run: >-
-          ./gradlew test -PspringBootVersion=4.0.0 -PtestJavaVersion=17
+          ./gradlew test -PspringBootVersion=4.0.9 -PtestJavaVersion=17
           -Porg.gradle.java.installations.fromEnv=JAVA_HOME_17_X64
 
       - name: Check what a host app resolves

@@ -84,10 +84,10 @@ dependencies {
     // comes from the host's own spring-boot-starter-web at runtime — adding
     // it as `implementation` would make this "starter-lean" module drag in
     // the full servlet stack for hosts that provide their own.
-    // Published minimums: the versions Spring Boot 4.0.0 manages.
-    implementation("org.springframework.boot:spring-boot-autoconfigure:4.0.0")
-    implementation("org.springframework:spring-jdbc:7.0.1")
-    implementation("tools.jackson.module:jackson-module-kotlin:3.0.2")
+    // Published minimums: the versions Spring Boot 4.0.9 manages, the oldest release with no known advisory.
+    implementation("org.springframework.boot:spring-boot-autoconfigure:4.0.9")
+    implementation("org.springframework:spring-jdbc:7.0.10")
+    implementation("tools.jackson.module:jackson-module-kotlin:3.1.7")
     implementation("org.jetbrains.kotlin:kotlin-reflect:2.2.21")
     compileOnly("org.springframework:spring-webmvc")
     compileOnly("jakarta.servlet:jakarta.servlet-api")
