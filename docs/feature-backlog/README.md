@@ -76,7 +76,7 @@ Each row links its rationale doc. Status lives in that doc's
 | [60](60-per-engine-filter-builder-fixtures.md) | Per-engine expectations for the filter-builder fixtures | ports, conformance | `spec/fixtures/filter-builder-tests.json` over the shared `spec/fixtures/catalogs.json`, run per engine in all five ports; follow-up to [59](59-join-builder-golden-sql-fixtures.md) |
 | [65](65-host-allow-list-and-response-headers.md) | Host allow-list and host-chosen response headers | spec, ports, conformance, docs | part A (`Host` allow-list) shipped; part B (`[headers]`) declined 2026-11-27 |
 | [66](66-refuse-a-root-mount.md) | Refuse a root mount in Flask and Spring | flask, spring, docs | PR #326 |
-| [67](67-partitioned-tables.md) | Partitioned tables: browse the parent and keep its relationships | spec, ports, conformance, docs | — |
+| [67](67-partitioned-tables.md) | Partitioned tables: browse the parent and keep its relationships | spec, ports, conformance, docs | PR #358 |
 
 ## Reference
 

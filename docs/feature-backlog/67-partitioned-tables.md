@@ -1,6 +1,6 @@
 # Partitioned tables: browse the parent and keep its relationships
 
-> **Status:** DONE · **Area:** spec, ports, conformance, docs
+> **Status:** DONE · **Area:** spec, ports, conformance, docs · **Ref:** PR #358
 
 Postgres partitioned tables (`relkind = 'p'`) are left out of the table
 list, the allow-list and foreign-key metadata. A user cannot open the
