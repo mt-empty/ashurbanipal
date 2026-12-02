@@ -1,6 +1,6 @@
 import { reportError } from "../core/dom.js";
 import { joinInView, knownScopeKey, scopeIdentity, state, viewHref } from "../core/state.js";
-import { readStored, writeStored } from "../core/storage.js";
+import { mountStorageKey, readStored, writeStored } from "../core/storage.js";
 import type { JoinDef } from "../core/types.js";
 import { joinLabel } from "../lib/join-def.js";
 import { parseJoin } from "../lib/join-dsl.js";
@@ -16,9 +16,10 @@ import { isScopeKey } from "../lib/scope-key.js";
 import { hasJoinChips, type JoinChip, setJoinChips } from "./table-chips.js";
 
 // Saved joins live in their own localStorage key, outside the view blob: they
-// are the user's own list, grouped by source and schema, and the server never
-// sees them. Text is canonical, so equal joins compare equal as strings.
-const SAVED_KEY = "ashurbanipal_saved_joins";
+// are the user's own list, kept per mount and grouped by source and schema,
+// and the server never sees them. Text is canonical, so equal joins compare
+// equal as strings.
+const SAVED_KEY = mountStorageKey("ashurbanipal_saved_joins");
 
 // Read once and kept until this page writes or another tab does.
 let stored: SavedStore | null = null;

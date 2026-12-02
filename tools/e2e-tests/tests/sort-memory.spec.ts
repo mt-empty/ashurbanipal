@@ -1,5 +1,14 @@
 import { expect, test } from "./support/fixtures";
-import { gotoApp, refuseSort, rejectSort, selectTable, tableKey, uiState, waitForIdle } from "./support/helpers";
+import {
+  gotoApp,
+  refuseSort,
+  rejectSort,
+  selectTable,
+  tableKey,
+  uiState,
+  VIEW_KEY,
+  waitForIdle,
+} from "./support/helpers";
 
 test("a table keeps the sort last chosen on it when you leave and come back", async ({ page }) => {
   await gotoApp(page);
@@ -34,12 +43,12 @@ test("the sort note's ✕ clears the sort, and the table stays unsorted when you
 });
 
 test("a sort stored under a bare table name, from before keys were scoped, is dropped", async ({ page }) => {
-  await page.addInitScript(() => {
+  await page.addInitScript((store) => {
     localStorage.setItem(
-      "ashurbanipal_view",
+      store,
       JSON.stringify({ table: "products", sortByTable: { products: { col: "price", order: "desc" } } }),
     );
-  });
+  }, VIEW_KEY);
   await gotoApp(page);
   await page.locator("#current").getByText("products", { exact: true }).waitFor();
   await expect(page.locator('thead th[data-col]:not([aria-sort="none"])')).toHaveCount(0);
@@ -58,12 +67,15 @@ test("switching to a table that was never sorted carries no sort", async ({ page
 test("a remembered sort column the backend rejects is dropped and the view recovers", async ({ page }) => {
   // Storage from before a schema change: `ghost_col` no longer exists, so
   // the first fetch 400s and loadData must retry unsorted (Option A / R11).
-  await page.addInitScript((key) => {
-    localStorage.setItem(
-      "ashurbanipal_view",
-      JSON.stringify({ table: "products", sortByTable: { [key]: { col: "ghost_col", order: "asc" } } }),
-    );
-  }, tableKey("products"));
+  await page.addInitScript(
+    ({ store, key }) => {
+      localStorage.setItem(
+        store,
+        JSON.stringify({ table: "products", sortByTable: { [key]: { col: "ghost_col", order: "asc" } } }),
+      );
+    },
+    { store: VIEW_KEY, key: tableKey("products") },
+  );
   await rejectSort(page, "ghost_col");
 
   await gotoApp(page);
@@ -112,12 +124,12 @@ test("a stale remembered sort is dropped without discarding a shared link's filt
   // dead column, while the link's ?filter= is perfectly valid. The sort is
   // this visitor's incidental state, the filter is the link's whole point —
   // so the sort is dropped first and the filtered view still renders.
-  await page.addInitScript((key) => {
-    localStorage.setItem(
-      "ashurbanipal_view",
-      JSON.stringify({ sortByTable: { [key]: { col: "ghost_col", order: "asc" } } }),
-    );
-  }, tableKey("orders"));
+  await page.addInitScript(
+    ({ store, key }) => {
+      localStorage.setItem(store, JSON.stringify({ sortByTable: { [key]: { col: "ghost_col", order: "asc" } } }));
+    },
+    { store: VIEW_KEY, key: tableKey("orders") },
+  );
   await rejectSort(page, "ghost_col");
 
   await gotoApp(page, `?table=orders&filter=${encodeURIComponent("status = completed")}`);

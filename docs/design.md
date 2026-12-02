@@ -103,8 +103,11 @@ design.
     sender's view.
   - `localStorage` rather than a cookie, because the server never needs it
     and so gains no parsing surface.
-  - `localStorage` is per-origin, so two services on one origin would share
-    state. Accepted.
+  - `localStorage` is per-origin, and services behind one reverse proxy can
+    share an origin. State about a service's data (the view, saved joins) is
+    keyed by the viewer's mount, so it never shows on another service.
+    Preferences about the viewer itself (theme, panel layout) are kept per
+    origin.
 
 The rules a change must not break are in `ui-guidelines.md` and
 `frontend-style-guide.md`.

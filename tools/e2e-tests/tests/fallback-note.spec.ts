@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "./support/fixtures";
-import { gotoApp, selectTable, tableData, tableList, waitForIdle } from "./support/helpers";
+import { gotoApp, selectTable, tableData, tableList, VIEW_KEY, waitForIdle } from "./support/helpers";
 
 // A name the page URL asked for that this instance lacks falls back as before
 // (R5), and now says so in #view-notice. A name restored from localStorage
@@ -46,9 +46,9 @@ test("a URL filter naming a missing column is removed with a note", async ({ pag
 });
 
 test("a stale table restored from localStorage resets without a note", async ({ page }) => {
-  await page.addInitScript(() => {
-    localStorage.setItem("ashurbanipal_view", JSON.stringify({ table: "nosuchtable" }));
-  });
+  await page.addInitScript((key) => {
+    localStorage.setItem(key, JSON.stringify({ table: "nosuchtable" }));
+  }, VIEW_KEY);
   await gotoApp(page);
   await expect(page.locator("#current")).not.toHaveText("—");
   await expect(note(page)).toBeHidden();

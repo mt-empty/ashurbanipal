@@ -1,5 +1,5 @@
 import { expect, test } from "./support/fixtures";
-import { gotoApp, selectTable, urlParam, waitForIdle } from "./support/helpers";
+import { gotoApp, SAVED_JOINS_KEY, selectTable, urlParam, waitForIdle } from "./support/helpers";
 import {
   expandTableChips,
   gotoJoin,
@@ -273,7 +273,7 @@ test("a saved join becomes a chip after the table chips that survives a reload a
 });
 
 test("unreadable saved joins are discarded, and saving a join still works", async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem("ashurbanipal_saved_joins", "{not json"));
+  await page.addInitScript((key) => localStorage.setItem(key, "{not json"), SAVED_JOINS_KEY);
   await openJoinOverlay(page);
   await expect(page.locator("#error")).toBeEmpty();
   await expect(page.locator("#tables li.join-chip.saved")).toHaveCount(0);
@@ -287,11 +287,13 @@ test("unreadable saved joins are discarded, and saving a join still works", asyn
 });
 
 test("a saved-joins entry not keyed by source and schema is dropped on the next save", async ({ page }) => {
-  await page.addInitScript(() =>
-    localStorage.setItem(
-      "ashurbanipal_saved_joins",
-      JSON.stringify({ junk: [{ name: "stray", text: "FROM orders o LEFT JOIN users u ON o.user_id = u.id" }] }),
-    ),
+  await page.addInitScript(
+    (key) =>
+      localStorage.setItem(
+        key,
+        JSON.stringify({ junk: [{ name: "stray", text: "FROM orders o LEFT JOIN users u ON o.user_id = u.id" }] }),
+      ),
+    SAVED_JOINS_KEY,
   );
   await openJoinOverlay(page);
   await writeSql(page, ORDERS_USERS);
