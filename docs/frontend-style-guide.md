@@ -237,6 +237,10 @@ a broken page.
   URL-only, never `localStorage`. Authorship is the line for what may ever
   be persisted at all: a filter the user typed persists; a value the UI
   copied from a fetched row does not (`ui-guidelines.md` R6).
+- Tabs share the view blob. In `core/store.ts`, a write re-reads it and adds
+  only this tab's own changes to the per-table maps (hidden columns, sorts,
+  schema per source). A tab follows other tabs' writes, except its open view
+  and the open table's entries, which stay as its grid shows them.
 - Stale or malformed persisted state (an unknown table, unparseable JSON,
   a filter that no longer parses) resets to the default view. It never
   wedges the UI or errors; whether it says so is `ui-guidelines.md` R6d.

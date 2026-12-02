@@ -420,11 +420,94 @@ function tableEntry<T>(map: Record<string, T>, table: string): T | undefined {
 }
 
 // `undefined` deletes the entry.
-function setTableEntry<T>(map: Record<string, T>, table: string, value: T | undefined): void {
+function setTableEntry<K extends "hiddenColumns" | "sortByTable">(
+  name: K,
+  table: string,
+  value: State[K][string] | undefined,
+): void {
   const key = knownScopeKey(table);
   if (key === null) return;
+  const map = state[name] as Record<string, State[K][string]>;
   if (value === undefined) delete map[key];
   else map[key] = value;
+  unwritten[name].add(key);
+}
+
+// The per-table maps in a stored blob, each only if the blob has it. Keyed per
+// table so hiding a column on one table never hides a same-named column on
+// another. A key not shaped [source, schema, table] is dropped, so the next
+// persist() removes it.
+type StoredMaps = Pick<State, "hiddenColumns" | "sortByTable" | "schemaBySource">;
+
+function storedMaps(saved: Record<string, unknown>): Partial<StoredMaps> {
+  const maps: Partial<StoredMaps> = {};
+  if (isPlainObject(saved.hiddenColumns)) {
+    maps.hiddenColumns = {};
+    for (const [key, cols] of Object.entries(saved.hiddenColumns)) {
+      if (!isScopeKey(key, 3) || !Array.isArray(cols)) continue;
+      const clean = cols.filter((c) => typeof c === "string");
+      if (clean.length) maps.hiddenColumns[key] = clean;
+    }
+  }
+  if (isPlainObject(saved.sortByTable)) {
+    maps.sortByTable = {};
+    for (const [key, v] of Object.entries(saved.sortByTable)) {
+      if (isScopeKey(key, 3) && isPlainObject(v) && typeof v.col === "string") {
+        maps.sortByTable[key] = { col: v.col, order: v.order === "desc" ? "desc" : "asc" };
+      }
+    }
+  }
+  // Keyed by source name; values are plain schema-name strings.
+  if (isPlainObject(saved.schemaBySource)) {
+    maps.schemaBySource = {};
+    for (const [source, schema] of Object.entries(saved.schemaBySource)) {
+      if (typeof schema === "string") maps.schemaBySource[source] = schema;
+    }
+  }
+  return maps;
+}
+
+function storedMapsIn(raw: string | null): Partial<StoredMaps> {
+  try {
+    const saved: unknown = JSON.parse(raw ?? "{}");
+    return isPlainObject(saved) ? storedMaps(saved) : {};
+  } catch {
+    return {};
+  }
+}
+
+// Entries this tab changed and has not written yet.
+const unwritten = {
+  hiddenColumns: new Set<string>(),
+  sortByTable: new Set<string>(),
+  schemaBySource: new Set<string>(),
+};
+
+// `base` with this tab's entries for `keys` copied over it; a map `base` lacks is this tab's.
+function withOwn<T>(base: Record<string, T> | undefined, own: Record<string, T>, keys: Iterable<string>) {
+  const out = { ...(base ?? own) };
+  for (const key of keys) {
+    if (Object.hasOwn(own, key)) out[key] = own[key];
+    else delete out[key];
+  }
+  return out;
+}
+
+function overlay(base: Partial<StoredMaps>, keys: Record<keyof StoredMaps, Iterable<string>>): StoredMaps {
+  return {
+    hiddenColumns: withOwn(base.hiddenColumns, state.hiddenColumns, keys.hiddenColumns),
+    sortByTable: withOwn(base.sortByTable, state.sortByTable, keys.sortByTable),
+    schemaBySource: withOwn(base.schemaBySource, state.schemaBySource, keys.schemaBySource),
+  };
+}
+
+// Takes the maps another tab wrote, but the open table's entries stay as this
+// tab's grid shows them.
+function adoptMaps(base: Partial<StoredMaps>): void {
+  const table = tableNameInView();
+  const open = table === null ? null : knownScopeKey(table);
+  const keys = open === null ? [] : [open];
+  Object.assign(state, overlay(base, { hiddenColumns: keys, sortByTable: keys, schemaBySource: [] }));
 }
 
 // Restores the persisted view (never the filter — ui-guidelines R6). A
@@ -440,29 +523,7 @@ export function restoreFromStorage(): void {
     // isFinite, not just typeof: a corrupted NaN/Infinity is still type
     // "number" but breaks the pager arithmetic in grid.ts that divides by it.
     if (typeof saved.limit === "number" && Number.isFinite(saved.limit)) state.limit = saved.limit;
-    // Keyed per table so hiding a column on one table never hides a
-    // same-named column on another. A key not shaped [source, schema, table]
-    // is dropped, so the next persist() removes it.
-    if (isPlainObject(saved.hiddenColumns)) {
-      for (const [key, cols] of Object.entries(saved.hiddenColumns)) {
-        if (!isScopeKey(key, 3) || !Array.isArray(cols)) continue;
-        const clean = cols.filter((c) => typeof c === "string");
-        if (clean.length) state.hiddenColumns[key] = clean;
-      }
-    }
-    if (isPlainObject(saved.sortByTable)) {
-      for (const [key, v] of Object.entries(saved.sortByTable)) {
-        if (isScopeKey(key, 3) && isPlainObject(v) && typeof v.col === "string") {
-          state.sortByTable[key] = { col: v.col, order: v.order === "desc" ? "desc" : "asc" };
-        }
-      }
-    }
-    // Keyed by source name; values are plain schema-name strings.
-    if (isPlainObject(saved.schemaBySource)) {
-      for (const [source, schema] of Object.entries(saved.schemaBySource)) {
-        if (typeof schema === "string") state.schemaBySource[source] = schema;
-      }
-    }
+    if (isPlainObject(saved)) Object.assign(state, storedMaps(saved));
   } catch (e) {
     // A corrupt persisted blob (truncated write, pre-migration schema) otherwise
     // reverts the view to defaults with no trace.
@@ -471,18 +532,31 @@ export function restoreFromStorage(): void {
   }
 }
 
+// Keeps this tab's maps current with other tabs' writes, so a read before its
+// next persist() sees them. A value another tab removed is ignored: that tab
+// found it unreadable. A clear empties the maps.
+window.addEventListener("storage", (e) => {
+  if (e.key === null) adoptMaps({ hiddenColumns: {}, sortByTable: {}, schemaBySource: {} });
+  else if (e.key === UI_KEY && e.newValue !== null) adoptMaps(storedMapsIn(e.newValue));
+});
+
+// Another tab may have written since this one last heard, so the maps written
+// are what is stored now plus this tab's unwritten entries.
 export function persist(): void {
-  const { limit, hiddenColumns, sortByTable, schemaBySource } = state;
+  const { limit } = state;
   const { source, schema } = state.scope;
   const table = startTable(state.view);
+  const maps = overlay(storedMapsIn(readStored(UI_KEY)), unwritten);
   // The caller almost always follows persist() with a loadData()/loadTables()
   // the user still needs. This blob grows per table/source touched, so a quota
   // failure is plausible on a long session — warn so it isn't wholly invisible.
-  writeStored(
+  const written = writeStored(
     UI_KEY,
-    JSON.stringify({ source, schema, table, limit, hiddenColumns, sortByTable, schemaBySource }),
+    JSON.stringify({ source, schema, table, limit, ...maps }),
     "ashurbanipal: could not persist view state",
   );
+  if (written) for (const keys of Object.values(unwritten)) keys.clear();
+  adoptMaps(maps);
 }
 
 // Names of columns no longer in view are dropped after each load
@@ -508,7 +582,7 @@ export function setHiddenColumns(next: readonly string[]): void {
   if (view === null) return;
   switch (view.kind) {
     case "table":
-      setTableEntry(state.hiddenColumns, view.table, next.length ? [...next] : undefined);
+      setTableEntry("hiddenColumns", view.table, next.length ? [...next] : undefined);
       persist();
       return;
     case "join":
@@ -543,7 +617,7 @@ export function setSort(sort: string | null, order: "asc" | "desc" = "asc"): voi
 export function rememberSort(): void {
   const table = tableNameInView();
   if (!table) return;
-  setTableEntry(state.sortByTable, table, state.sort ? { col: state.sort, order: state.order } : undefined);
+  setTableEntry("sortByTable", table, state.sort ? { col: state.sort, order: state.order } : undefined);
   sortRisk.set(false); // came from a click on a live header
   persist();
 }
@@ -559,7 +633,7 @@ export function applyStoredSort(table: string | null): void {
 // The backend rejected a restored sort column (400). Drop it so the caller
 // can retry unsorted (ui-guidelines R5).
 function dropStoredSort(table: string | null): void {
-  if (table) setTableEntry(state.sortByTable, table, undefined);
+  if (table) setTableEntry("sortByTable", table, undefined);
   state.sort = null;
   state.order = "asc";
   sortRisk.set(false);
@@ -594,7 +668,7 @@ const NOT_THE_INPUTS = new Set(["query_timeout", "invalid_join", "not_readable"]
 export function dropStaleSort(req: ViewRequest, code: string | undefined): ViewRequest | null {
   if (!req.restoredSort || NOT_THE_INPUTS.has(code ?? "")) return null;
   const table = startTable(req.view);
-  if (table !== null) setTableEntry(state.sortByTable, table, undefined);
+  if (table !== null) setTableEntry("sortByTable", table, undefined);
   persist();
   return { ...req, sort: null, order: "asc", restoredSort: false };
 }
@@ -605,7 +679,10 @@ const FILTER_FAULTS = new Set(["unknown_column", "invalid_filter", "invalid_para
 // source's default. Only a schema switch records one, so a single-schema
 // source never gets an entry.
 export function rememberSchema(): void {
-  if (state.scope.kind === "known") state.schemaBySource[state.scope.source] = state.scope.schema;
+  if (state.scope.kind === "known") {
+    state.schemaBySource[state.scope.source] = state.scope.schema;
+    unwritten.schemaBySource.add(state.scope.source);
+  }
   persist();
 }
 
