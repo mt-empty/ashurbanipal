@@ -15,15 +15,15 @@ sqlx = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = { version = "1", default-features = false, features = ["std", "serde", "parse"] }
-futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+futures-util = { version = "0.3.7", default-features = false, features = ["alloc"] }
 # `rustls` selects `aws-lc-rs`; `sqlx`'s TLS feature in the workspace manifest must match.
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 flate2 = "1"
 # `log`: with no tracing subscriber installed, warnings still reach a host's
 # `log` logger (env_logger and the like).
-tracing = { version = "0.1", features = ["log"] }
+tracing = { version = "0.1.40", features = ["log"] }
 # Already in the tree via sqlx/reqwest; bounds the MySQL version probe.
-tokio = { version = "1", default-features = false, features = ["time"], optional = true }
+tokio = { version = "1.54.1", default-features = false, features = ["time"], optional = true }
 
 [dev-dependencies]
 # Current-thread only: every `#[tokio::test]` here is single-threaded and the
