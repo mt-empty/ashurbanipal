@@ -6,6 +6,11 @@ name: _go-build-test
 
 on:
   workflow_call:
+    inputs:
+      newest-dependencies:
+        description: Also test with every dependency at its newest release. Off for releases, which must not depend on what upstream published that day.
+        type: boolean
+        default: false
 
 env:
   DATABASE_URL: postgres://ashurbanipal:ashurbanipal@localhost:5432/ashurbanipal
@@ -107,4 +112,5 @@ jobs:
         run: go test -race -tags sqlite,mysql ./...
 
       - name: Test on the newest dependencies
+        if: inputs.newest-dependencies
         run: tools/check-go-latest.sh
