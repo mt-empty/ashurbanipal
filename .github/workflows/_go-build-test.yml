@@ -105,3 +105,6 @@ jobs:
       - name: Test
         working-directory: implementations/go-nethttp
         run: go test -race -tags sqlite,mysql ./...
+
+      - name: Test on the newest dependencies
+        run: tools/check-go-latest.sh

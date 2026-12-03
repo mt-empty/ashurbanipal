@@ -24,6 +24,10 @@ description = "go test -race with the sqlite and mysql build tags (integration_t
 run = "go test -race -tags sqlite,mysql ./..."
 dir = "implementations/go-nethttp"
 
+["go:latest-check"]
+description = "vet and test with every dependency at its newest release (go.mod holds the minimums)"
+run = "tools/check-go-latest.sh"
+
 ["go:demo"]
 description = "run the demo host app at http://localhost:4000/__ashurbanipal"
 run = "go run ./cmd/demo"
