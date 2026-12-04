@@ -50,6 +50,9 @@ url_api = "https://api.github.com/repos/zizmorcore/zizmor/releases/assets/703541
 provenance = "github-attestations"
 
 [tools."aqua:zizmorcore/zizmor"."platforms.linux-arm64-musl"]
+checksum = "sha256:cb152b207f815116d7fa1c1ee4614f61578803351395052908095e79adfd9fd0"
+url = "https://github.com/zizmorcore/zizmor/releases/download/v1.32.0/zizmor-aarch64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/zizmorcore/zizmor/releases/assets/703541931"
 provenance = "github-attestations"
 
 [tools."aqua:zizmorcore/zizmor"."platforms.linux-x64"]
@@ -59,6 +62,9 @@ url_api = "https://api.github.com/repos/zizmorcore/zizmor/releases/assets/703541
 provenance = "github-attestations"
 
 [tools."aqua:zizmorcore/zizmor"."platforms.linux-x64-musl"]
+checksum = "sha256:bb110cc765eca9cd7efb2e284a956be5974c60027b0970f16397d86208a9957b"
+url = "https://github.com/zizmorcore/zizmor/releases/download/v1.32.0/zizmor-x86_64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/zizmorcore/zizmor/releases/assets/703541932"
 provenance = "github-attestations"
 
 [tools."aqua:zizmorcore/zizmor"."platforms.macos-arm64"]
@@ -77,6 +83,98 @@ provenance = "github-attestations"
 checksum = "sha256:d284a16e09d9df4ce2c000357e7b59bd531be093bea5718a1ce225b449b59d49"
 url = "https://github.com/zizmorcore/zizmor/releases/download/v1.32.0/zizmor-x86_64-pc-windows-msvc.zip"
 url_api = "https://api.github.com/repos/zizmorcore/zizmor/releases/assets/703541929"
+provenance = "github-attestations"
+
+[[tools."github:taiki-e/cargo-hack"]]
+version = "0.6.46"
+backend = "github:taiki-e/cargo-hack"
+
+[tools."github:taiki-e/cargo-hack"."platforms.linux-arm64"]
+checksum = "sha256:6194a409da4a47bc7a7407583b6cbeba8ee98c1fbfb81d57f1e337124aa111ba"
+url = "https://github.com/taiki-e/cargo-hack/releases/download/v0.6.46/cargo-hack-aarch64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/taiki-e/cargo-hack/releases/assets/698521742"
+provenance = "github-attestations"
+
+[tools."github:taiki-e/cargo-hack"."platforms.linux-arm64-musl"]
+checksum = "sha256:2d6f3b8f73c53214195255a89a3dfd91520ad35254c7621fd5e9254e5751625d"
+url = "https://github.com/taiki-e/cargo-hack/releases/download/v0.6.46/cargo-hack-aarch64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/taiki-e/cargo-hack/releases/assets/698520407"
+provenance = "github-attestations"
+
+[tools."github:taiki-e/cargo-hack"."platforms.linux-x64"]
+checksum = "sha256:ff1b9441986e494d32ce46a7c5a25af1cda3a18da2cde306b2f96dd0e7055b28"
+url = "https://github.com/taiki-e/cargo-hack/releases/download/v0.6.46/cargo-hack-x86_64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/taiki-e/cargo-hack/releases/assets/698520256"
+provenance = "github-attestations"
+
+[tools."github:taiki-e/cargo-hack"."platforms.linux-x64-musl"]
+checksum = "sha256:82875b396319288894d4c213389a107039756e37f0f7eb299ed15f5d4ad269cf"
+url = "https://github.com/taiki-e/cargo-hack/releases/download/v0.6.46/cargo-hack-x86_64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/taiki-e/cargo-hack/releases/assets/698520790"
+provenance = "github-attestations"
+
+[tools."github:taiki-e/cargo-hack"."platforms.macos-arm64"]
+checksum = "sha256:9ad9fae78158671df8161b1803bb6b9f6a8b0081adc70a5c2bb91dff5ec4044d"
+url = "https://github.com/taiki-e/cargo-hack/releases/download/v0.6.46/cargo-hack-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/taiki-e/cargo-hack/releases/assets/698520811"
+provenance = "github-attestations"
+
+[tools."github:taiki-e/cargo-hack"."platforms.macos-x64"]
+checksum = "sha256:d59a46947429dfa58e1c2f9b644e878580f85c3001b0f26854eeaa9da5b00fc4"
+url = "https://github.com/taiki-e/cargo-hack/releases/download/v0.6.46/cargo-hack-x86_64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/taiki-e/cargo-hack/releases/assets/698521192"
+provenance = "github-attestations"
+
+[tools."github:taiki-e/cargo-hack"."platforms.windows-x64"]
+checksum = "sha256:c647159f27352aa1a28c3383a937802c71dbda048a15a628e086c7bad4b57fa0"
+url = "https://github.com/taiki-e/cargo-hack/releases/download/v0.6.46/cargo-hack-x86_64-pc-windows-msvc.zip"
+url_api = "https://api.github.com/repos/taiki-e/cargo-hack/releases/assets/698522469"
+provenance = "github-attestations"
+
+[[tools."github:taiki-e/cargo-minimal-versions"]]
+version = "0.1.39"
+backend = "github:taiki-e/cargo-minimal-versions"
+
+[tools."github:taiki-e/cargo-minimal-versions"."platforms.linux-arm64"]
+checksum = "sha256:9b54e2e9589b900a3cf65f24beef9e4ededb076ea0e00bc3e5154d0c768dd0ca"
+url = "https://github.com/taiki-e/cargo-minimal-versions/releases/download/v0.1.39/cargo-minimal-versions-aarch64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/taiki-e/cargo-minimal-versions/releases/assets/778627618"
+provenance = "github-attestations"
+
+[tools."github:taiki-e/cargo-minimal-versions"."platforms.linux-arm64-musl"]
+checksum = "sha256:389cc1bf6be43d5cbe12d289e68319276639861fe95195578571f2c8d430411d"
+url = "https://github.com/taiki-e/cargo-minimal-versions/releases/download/v0.1.39/cargo-minimal-versions-aarch64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/taiki-e/cargo-minimal-versions/releases/assets/778627534"
+provenance = "github-attestations"
+
+[tools."github:taiki-e/cargo-minimal-versions"."platforms.linux-x64"]
+checksum = "sha256:6002c1d0d1cb4f4d7a5982cc2fd6b03c695d41ecdb615e758c9bca2119ce27fa"
+url = "https://github.com/taiki-e/cargo-minimal-versions/releases/download/v0.1.39/cargo-minimal-versions-x86_64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/taiki-e/cargo-minimal-versions/releases/assets/778626253"
+provenance = "github-attestations"
+
+[tools."github:taiki-e/cargo-minimal-versions"."platforms.linux-x64-musl"]
+checksum = "sha256:185f79ddcf6fc7ef55419353f75ffca325df303d5917a84453669e3b8e2cab2c"
+url = "https://github.com/taiki-e/cargo-minimal-versions/releases/download/v0.1.39/cargo-minimal-versions-x86_64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/taiki-e/cargo-minimal-versions/releases/assets/778627536"
+provenance = "github-attestations"
+
+[tools."github:taiki-e/cargo-minimal-versions"."platforms.macos-arm64"]
+checksum = "sha256:6b9d18a773613d3f5a67f137c1066b1e96c2c637a334d784b1fdc17e43fbde0c"
+url = "https://github.com/taiki-e/cargo-minimal-versions/releases/download/v0.1.39/cargo-minimal-versions-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/taiki-e/cargo-minimal-versions/releases/assets/778626909"
+provenance = "github-attestations"
+
+[tools."github:taiki-e/cargo-minimal-versions"."platforms.macos-x64"]
+checksum = "sha256:7a75b78335706a87e29e226b471aab927910548cc4aac2e2eae9a933e5daf139"
+url = "https://github.com/taiki-e/cargo-minimal-versions/releases/download/v0.1.39/cargo-minimal-versions-x86_64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/taiki-e/cargo-minimal-versions/releases/assets/778626856"
+provenance = "github-attestations"
+
+[tools."github:taiki-e/cargo-minimal-versions"."platforms.windows-x64"]
+checksum = "sha256:276a4ab18553d91051919360295c0f614e993dd8d4c2427636deb34d718fe75a"
+url = "https://github.com/taiki-e/cargo-minimal-versions/releases/download/v0.1.39/cargo-minimal-versions-x86_64-pc-windows-msvc.zip"
+url_api = "https://api.github.com/repos/taiki-e/cargo-minimal-versions/releases/assets/778628795"
 provenance = "github-attestations"
 
 [[tools.go]]

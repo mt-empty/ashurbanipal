@@ -7,6 +7,8 @@ java = "temurin-21"
 uv = "latest"
 "aqua:orhun/git-cliff" = "2"
 "aqua:zizmorcore/zizmor" = "1"
+"github:taiki-e/cargo-hack" = "0.6"
+"github:taiki-e/cargo-minimal-versions" = "0.1"
 
 [settings]
 # Pin every tool's exact resolved version + checksum in mise.lock (committed);
