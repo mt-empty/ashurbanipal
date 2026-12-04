@@ -33,17 +33,17 @@ import { noteLoadOk, noteTickFailed, setFetching, setRowChangeChips } from "../f
 import { rememberColumnWidths, useWidthScope, widthScopeOf } from "../features/column-widths.js";
 import { hideColumnNotes, renderColumnMenu, renderHeader, renderRows, updatePager } from "../features/grid.js";
 import { gridIsStale, syncGridLock } from "../features/grid-lock.js";
-import { seedColumns, tableColumns } from "../features/join-catalog.js";
+import { joinWire, seedColumns } from "../features/join-catalog.js";
 import { openJoinDialog, refreshSavedChips } from "../features/join-dialog.js";
 import { clearJoinNotice, showJoinNotice, splitColumnKey, updateJoinChrome } from "../features/join-view.js";
 import { olderServerMessage, textOrderNotice } from "../features/json-path.js";
 import { setLoadingBar } from "../features/load-bar.js";
+import { syncRowCount } from "../features/row-count.js";
 import { setActiveTable, setTableChipLoading } from "../features/table-chips.js";
 import { loadTableMeta, type TableMeta, tableMeta } from "../features/table-meta.js";
 import { syncUrl } from "../features/view-history.js";
 import { offerViewNotice, syncViewNotice } from "../features/view-notice.js";
-import { joinLabel, tablesToExpand, toWire } from "../lib/join-def.js";
-import { JOIN_MAX_BYTES } from "../lib/join-dsl.js";
+import { joinLabel } from "../lib/join-def.js";
 import { changedRowsText } from "../lib/row-diff.js";
 import { distinctRefs } from "../lib/table-ref.js";
 import { isCurrentLoad, type LoadDataOpts, nextLoadToken } from "./reload.js";
@@ -100,26 +100,8 @@ function plainError(e: unknown, view: View): unknown {
     : e;
 }
 
-// `alias.*` has no wire form, so those tables' column names come from the catalog.
 async function joinPath(def: JoinDef, params: URLSearchParams): Promise<string> {
-  const names = new Map<number, string[]>();
-  await Promise.all(
-    tablesToExpand(def).map(async (position) => {
-      // A table gone from the catalog is the join's problem, answered in its dialog like the server's invalid_join.
-      const columns = await tableColumns(refFor(def.tables[position])).catch((e: unknown) => {
-        throw e instanceof ApiError && e.code === "unknown_table" ? new ApiError(e.message, "invalid_join") : e;
-      });
-      names.set(
-        position,
-        columns.map((c) => c.name),
-      );
-    }),
-  );
-  const wire = JSON.stringify(toWire(def, (position) => names.get(position) ?? []));
-  // The server rejects a longer `join` (spec/protocol.md §5.11.1); say why before sending.
-  if (new TextEncoder().encode(wire).length > JOIN_MAX_BYTES)
-    throw new ApiError("This join lists too many columns. Untick some columns or remove a table.", "invalid_join");
-  params.set("join", wire);
+  params.set("join", await joinWire(def));
   return `/tables/join?${params}`;
 }
 
@@ -255,6 +237,7 @@ async function runLoad({
   syncViewNotice(req);
   syncGridLock();
   if (req === null) {
+    syncRowCount(null, false);
     updateViewChrome();
     hideColumnNotes();
     setStatus("");
@@ -274,6 +257,8 @@ async function runLoad({
     data = await fetchViewData(req, auto);
   } catch (e) {
     if (superseded()) return;
+    // A submitted filter is state before its rows arrive, so a failed load still clears a count of the old one.
+    syncRowCount(currentRequest(), false);
     if (auto) {
       noteTickFailed(plainError(e, view));
       return;
@@ -348,6 +333,7 @@ async function runLoad({
   // The await above yields; a table switch during the transition supersedes
   // this load, and its pager/#status must not overwrite the newer one's.
   if (superseded()) return;
+  syncRowCount(req, reason === "refresh" || reason === "auto");
   updatePager(data);
   markTiming("rows-rendered", reason);
   // Incoming references and composite FKs change what the grid links; unique columns, which ▾ it offers.

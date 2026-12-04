@@ -18,12 +18,13 @@ const menuItem = (page: Page, name: string) => page.locator(`#columns-pop-list l
 test("hiding a column removes it from the grid and updates the hidden-count indicator", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "products");
-  await expect(page.locator("#columns-btn")).toHaveText("columns");
+  const total = Number((await page.locator("#columns-btn").textContent())?.match(/^(\d+) columns$/)?.[1]);
+  expect(total).toBeGreaterThan(1);
 
   await page.locator("#columns-btn").click();
   await page.locator("#columns-pop-list label", { hasText: "price" }).locator("input").uncheck();
 
-  await expect(page.locator("#columns-btn")).toHaveText("columns (1 hidden)");
+  await expect(page.locator("#columns-btn")).toHaveText(`${total - 1} of ${total} columns`);
   await expect(page.locator('th[data-col="price"]')).toHaveClass(/col-hidden/);
   const priceCells = page.locator('td[data-col="price"]');
   const count = await priceCells.count();
@@ -100,7 +101,9 @@ test("a stored hidden column the table no longer has is not counted and is dropp
   );
   await gotoApp(page);
   await page.locator("#current").getByText("orders", { exact: true }).waitFor();
-  await expect(page.locator("#columns-btn")).toHaveText("columns (1 hidden)");
+  await expect(page.locator("#columns-btn")).toHaveText(/^(\d+) of (\d+) columns$/);
+  const [, shown, total] = (await page.locator("#columns-btn").textContent())?.match(/^(\d+) of (\d+)/) ?? [];
+  expect(Number(total) - Number(shown)).toBe(1);
   await expect(page.locator('th[data-col="status"]')).toHaveClass(/col-hidden/);
   expect((await uiState(page)).hiddenColumns[key]).toEqual(["status"]);
 });
@@ -119,7 +122,7 @@ test("hidden columns stay with their schema: a same-named table elsewhere is una
   await waitForIdle(page);
   await selectTable(page, "users");
   await expect(page.locator('th[data-col="id"]')).not.toHaveClass(/col-hidden/);
-  await expect(page.locator("#columns-btn")).toHaveText("columns");
+  await expect(page.locator("#columns-btn")).toHaveText(/^\d+ columns$/);
 
   const back = page.waitForResponse((r) => dataWith("schema", "public")(r) && r.ok());
   await page.locator("#schema-select").selectOption("public");
@@ -150,13 +153,12 @@ test("none and all on a join heading hide and show that table's columns and band
   await page.getByRole("button", { name: "hide all users u columns" }).click();
   await expect(page.locator('th.band[data-band="1"]')).toHaveClass(/col-hidden/);
   await expect(users.locator(".cols-count")).toHaveText(/^0 of \d+$/);
-  await expect(page.locator("#row-meta")).toHaveText(/ · (\d+) of (\d+) columns$/);
+  await expect(page.locator("#columns-btn")).toHaveText(/^(\d+) of (\d+) columns$/);
 
   await page.getByRole("button", { name: "show all users u columns" }).click();
   await expect(page.locator('th.band[data-band="1"]')).not.toHaveClass(/col-hidden/);
   await expect(users.locator(".cols-count")).toHaveText(/^(\d+) of \1$/);
-  await expect(page.locator("#row-meta")).toHaveText(/ · \d+ columns$/);
-  await expect(page.locator("#columns-btn")).toHaveText("columns");
+  await expect(page.locator("#columns-btn")).toHaveText(/^\d+ columns$/);
 });
 
 test("hiding every column says so, and Show all brings them back", async ({ page }) => {
@@ -165,12 +167,12 @@ test("hiding every column says so, and Show all brings them back", async ({ page
   await page.locator("#columns-btn").click();
   await page.getByRole("button", { name: "hide all products columns" }).click();
   await expect(page.locator("#all-hidden-text")).toHaveText(/^All \d+ columns are hidden\.$/);
-  await expect(page.locator("#row-meta")).toHaveText(/ · 0 of \d+ columns$/);
+  await expect(page.locator("#columns-btn")).toHaveText(/^0 of \d+ columns$/);
 
   await page.keyboard.press("Escape");
   await page.locator("#all-hidden-show").click();
   await expect(page.locator("#all-hidden")).toBeHidden();
-  await expect(page.locator("#columns-btn")).toHaveText("columns");
+  await expect(page.locator("#columns-btn")).toHaveText(/^\d+ columns$/);
   await expect(page.locator('th[data-col="price"]')).not.toHaveClass(/col-hidden/);
 });
 

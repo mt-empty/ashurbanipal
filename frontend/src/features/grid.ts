@@ -5,7 +5,6 @@ import {
   getAppliedFilterAst,
   hiddenColumns,
   joinInView,
-  noCountsFor,
   setHiddenColumns,
   setSort,
   state,
@@ -14,14 +13,7 @@ import {
 import type { Column, Row, View, ViewData } from "../core/types.js";
 import type { KeyDescription } from "../lib/column-key.js";
 import { eqClause, filterClause } from "../lib/filter-dsl.js";
-import {
-  APPROX_COUNT_TITLE,
-  formatApproxCount,
-  formatCellValue,
-  rendersAsJson,
-  VIEW_TITLE,
-  warnBadJsonCell,
-} from "../lib/format.js";
+import { formatCellValue, rendersAsJson, warnBadJsonCell } from "../lib/format.js";
 import { type RowChanges, rowKey } from "../lib/row-diff.js";
 import { eqButton, fkLink, keyIcon, typeChip } from "./column-parts.js";
 import { columnMinWidth } from "./column-widths.js";
@@ -40,7 +32,7 @@ import {
 import { caseOnlyHint, matchSpans } from "./json-path.js";
 import { jsonLeafActions, jsonTreeOf, openRecordView } from "./record-view.js";
 import { openReferencedByPopover } from "./referenced-by.js";
-import { listedTableKind } from "./table-chips.js";
+import { knownCount, onCountChange } from "./row-count.js";
 import { keyDescriptionOf, type TableMeta, tableMeta } from "./table-meta.js";
 import { navigateWithSeededFilter } from "./view-history.js";
 
@@ -301,7 +293,6 @@ function setHidden(next: readonly string[]): void {
   countColumns();
   refreshBands();
   syncColumnChrome();
-  writeRowMeta();
 }
 
 function setColumnHidden(name: string, hide: boolean): void {
@@ -311,21 +302,6 @@ function setColumnHidden(name: string, hide: boolean): void {
 
 function sortedColumn(): Column | undefined {
   return state.sort === null ? undefined : columnsInView.find((c) => columnKey(c) === state.sort);
-}
-
-// The rows part of #row-meta, set by updatePager once a load has rendered.
-let rowsMeta = "";
-
-function setRowsMeta(text: string, title: string | null): void {
-  rowsMeta = text;
-  writeRowMeta();
-  if (title === null) $("row-meta").removeAttribute("title");
-  else $("row-meta").title = title;
-}
-
-function writeRowMeta(): void {
-  const { shown, total } = counts;
-  $("row-meta").textContent = `${rowsMeta} · ${shown < total ? `${shown} of ${total}` : total} columns`;
 }
 
 const sortArrow = (): string => (state.order === "desc" ? "↓" : "↑");
@@ -340,7 +316,7 @@ export function hideColumnNotes(): void {
 // and after every toggle.
 function syncColumnChrome(): void {
   const { hidden, shown, total } = counts;
-  $("columns-btn").textContent = shown < total ? `columns (${total - shown} hidden)` : "columns";
+  $("columns-btn").textContent = shown < total ? `${shown} of ${total} columns` : `${total} columns`;
 
   const sorted = sortedColumn();
   for (const item of $("columns-pop-list").querySelectorAll<HTMLElement>("label[data-name]")) {
@@ -506,20 +482,26 @@ export function renderRows(data: ViewData, { newRowKeys, changedCells, pkNames }
   });
 }
 
-export function updatePager(data: ViewData): void {
+// The page label reads the exact count once one is known (features/row-count.ts).
+let pagedData: ViewData | null = null;
+
+function writePageLabel(): void {
+  if (pagedData === null) return;
   const page = Math.floor(state.offset / state.limit) + 1;
+  const count = knownCount();
+  const pages = count === null ? 0 : Math.max(1, Math.ceil(count / state.limit));
+  if (count !== null && page <= pages) $("page").textContent = `page ${page} of ${pages}`;
+  // A join has no total (spec/protocol.md §5.11.4): the page says whether more follows.
+  else if (joinInView())
+    $("page").textContent = `page ${page} · ${pagedData.has_more ? "more rows available" : "last page"}`;
+  else $("page").textContent = `page ${page}`;
+}
+
+onCountChange(writePageLabel);
+
+export function updatePager(data: ViewData): void {
+  pagedData = data;
   $<HTMLButtonElement>("prev").disabled = state.offset === 0;
-  if (joinInView()) {
-    // A join has no total (spec/protocol.md §5.11.4): the page says whether more follows.
-    $("page").textContent = `page ${page} · ${data.has_more ? "more rows available" : "last page"}`;
-    setRowsMeta(` · ${data.rows.length}${data.has_more ? "+" : ""} rows`, null);
-    $<HTMLButtonElement>("next").disabled = !data.has_more;
-    return;
-  }
-  $("page").textContent = `page ${page}`;
-  const table = tableInView();
-  if (table && listedTableKind(table.table) === "view") setRowsMeta(" · view", VIEW_TITLE);
-  else if (noCountsFor(state.scope.source)) setRowsMeta("", null);
-  else setRowsMeta(` · ${formatApproxCount(data.total_approx ?? -1)} rows`, APPROX_COUNT_TITLE);
-  $<HTMLButtonElement>("next").disabled = data.rows.length < state.limit;
+  $<HTMLButtonElement>("next").disabled = joinInView() ? !data.has_more : data.rows.length < state.limit;
+  writePageLabel();
 }

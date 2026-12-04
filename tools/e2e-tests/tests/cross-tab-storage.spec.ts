@@ -99,7 +99,9 @@ test("another tab hiding a column on the table open here leaves this grid as it 
   await heard;
 
   await hideColumn(page, "name");
-  await expect(page.locator("#columns-btn")).toHaveText("columns (1 hidden)");
+  await expect(page.locator("#columns-btn")).toHaveText(/^(\d+) of (\d+) columns$/);
+  const [, shown, total] = (await page.locator("#columns-btn").textContent())?.match(/^(\d+) of (\d+)/) ?? [];
+  expect(Number(total) - Number(shown)).toBe(1);
   await expect(page.locator('th[data-col="price"]')).not.toHaveClass(/col-hidden/);
   expect((await uiState(page)).hiddenColumns[tableKey("products")]).toEqual(["name"]);
 });

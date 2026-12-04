@@ -393,6 +393,9 @@ mark.json-match { background: var(--json-match-bg); color: inherit; border-radiu
 #filter { flex: 1; min-width: 0; border: none; border-radius: 8px; background: transparent;
           color: transparent; caret-color: CanvasText; appearance: none; position: relative; }
 #filter::placeholder { color: var(--text-muted); opacity: 1; }
+/* The ring goes round the whole field, so the count at its end reads as part of it. */
+#filter:focus-visible { outline: none; }
+#filter-wrap:has(#filter:focus-visible) { outline: 2px solid var(--chip-active-bg); outline-offset: 1px; }
 #filter::selection { color: transparent; background: color-mix(in srgb, Highlight 40%, transparent); }
 #filter-hl { position: absolute; inset: 0; overflow: hidden; pointer-events: none;
              display: flex; align-items: center; white-space: pre; }
@@ -410,6 +413,26 @@ mark.json-match { background: var(--json-match-bg); color: inherit; border-radiu
   #filter { color: CanvasText; }
   #filter-hl { display: none; }
 }
+/* After the input (and its native clear button), so long filter text scrolls under nothing. */
+#row-count { flex: none; display: flex; align-items: center; gap: .15rem; padding-right: .35rem;
+             font-size: .75rem; white-space: nowrap; }
+#count-btn { display: inline-flex; align-items: center; gap: .35rem; padding: .2rem .55rem;
+             border: 1px solid var(--border-strong); border-radius: 6px; background: canvas;
+             font: inherit; color: CanvasText; cursor: pointer; }
+#count-btn:hover:not(:disabled, [aria-disabled]) { background: var(--hover); }
+#count-btn:is(:disabled, [aria-disabled]) { color: var(--text-muted); cursor: default; }
+#count-result { padding: 0 .2rem 0 .4rem; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+#count-result b { color: CanvasText; font-weight: 600; }
+#count-result.stale b { color: var(--text-muted); font-weight: 500;
+                        text-decoration: underline dotted; text-underline-offset: 3px; }
+#count-result.slow { color: var(--warning); text-decoration: underline dotted; text-underline-offset: 3px; }
+#count-again { display: inline-flex; align-items: center; justify-content: center; min-width: 1.6rem;
+               min-height: 1.6rem; padding: 0; border: none; border-radius: 6px; background: none;
+               font: inherit; font-size: .875rem; color: var(--text-muted); cursor: pointer; }
+#count-again:hover { background: var(--hover); color: CanvasText; }
+.count-spinner { width: .55rem; height: .55rem; border-radius: 50%; border: 1.5px solid currentColor;
+                 border-top-color: transparent; animation: spin .6s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .count-spinner { animation: none; border-top-color: currentColor; } }
 #apply { background: var(--chip-active-bg); color: var(--chip-active-fg); border: none;
          border-radius: 8px; padding: 0 1.1rem; font: inherit; cursor: pointer; }
 /* Visually hidden but still in the accessibility tree — the aria-live

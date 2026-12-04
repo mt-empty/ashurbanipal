@@ -422,6 +422,9 @@ mark.json-match { background: var(--json-match-bg); color: inherit; border-radiu
 #filter { flex: 1; min-width: 0; border: none; border-radius: 8px; background: transparent;
           color: transparent; caret-color: CanvasText; appearance: none; position: relative; }
 #filter::placeholder { color: var(--text-muted); opacity: 1; }
+/* The ring goes round the whole field, so the count at its end reads as part of it. */
+#filter:focus-visible { outline: none; }
+#filter-wrap:has(#filter:focus-visible) { outline: 2px solid var(--chip-active-bg); outline-offset: 1px; }
 #filter::selection { color: transparent; background: color-mix(in srgb, Highlight 40%, transparent); }
 #filter-hl { position: absolute; inset: 0; overflow: hidden; pointer-events: none;
              display: flex; align-items: center; white-space: pre; }
@@ -439,6 +442,26 @@ mark.json-match { background: var(--json-match-bg); color: inherit; border-radiu
   #filter { color: CanvasText; }
   #filter-hl { display: none; }
 }
+/* After the input (and its native clear button), so long filter text scrolls under nothing. */
+#row-count { flex: none; display: flex; align-items: center; gap: .15rem; padding-right: .35rem;
+             font-size: .75rem; white-space: nowrap; }
+#count-btn { display: inline-flex; align-items: center; gap: .35rem; padding: .2rem .55rem;
+             border: 1px solid var(--border-strong); border-radius: 6px; background: canvas;
+             font: inherit; color: CanvasText; cursor: pointer; }
+#count-btn:hover:not(:disabled, [aria-disabled]) { background: var(--hover); }
+#count-btn:is(:disabled, [aria-disabled]) { color: var(--text-muted); cursor: default; }
+#count-result { padding: 0 .2rem 0 .4rem; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+#count-result b { color: CanvasText; font-weight: 600; }
+#count-result.stale b { color: var(--text-muted); font-weight: 500;
+                        text-decoration: underline dotted; text-underline-offset: 3px; }
+#count-result.slow { color: var(--warning); text-decoration: underline dotted; text-underline-offset: 3px; }
+#count-again { display: inline-flex; align-items: center; justify-content: center; min-width: 1.6rem;
+               min-height: 1.6rem; padding: 0; border: none; border-radius: 6px; background: none;
+               font: inherit; font-size: .875rem; color: var(--text-muted); cursor: pointer; }
+#count-again:hover { background: var(--hover); color: CanvasText; }
+.count-spinner { width: .55rem; height: .55rem; border-radius: 50%; border: 1.5px solid currentColor;
+                 border-top-color: transparent; animation: spin .6s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .count-spinner { animation: none; border-top-color: currentColor; } }
 #apply { background: var(--chip-active-bg); color: var(--chip-active-fg); border: none;
          border-radius: 8px; padding: 0 1.1rem; font: inherit; cursor: pointer; }
 /* Visually hidden but still in the accessibility tree — the aria-live
@@ -1033,6 +1056,7 @@ thead tr.bands + tr th { top: var(--band-h); }
             <div id="filter-hl" aria-hidden="true"><span id="filter-hl-text"></span></div>
             <input id="filter" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="filter-suggest-list" spellcheck="false" enterkeyhint="search" placeholder="filter: col OP val AND … — OP: = != > < >= <= LIKE ILIKE (or col IS [NOT] NULL)" title="filter: col OP val AND … — OP: = != > < >= <= LIKE ILIKE (or col IS [NOT] NULL)" autocomplete="off">
             <div id="filter-suggest" hidden><div id="filter-suggest-heading" class="section-label" hidden></div><div id="filter-suggest-list" role="listbox" aria-label="filter suggestions"></div></div>
+            <span id="row-count"><button id="count-btn" type="button" disabled>count rows</button><span id="count-result" tabindex="-1" hidden></span><button id="count-again" type="button" hidden aria-label="count again" title="count again">↻</button></span>
           </div>
           <button id="apply">apply</button>
         </form>
@@ -1045,7 +1069,7 @@ thead tr.bands + tr th { top: var(--band-h); }
         <button id="view-notice-close" type="button" aria-label="Close this note">✕</button>
       </div>
       <div id="meta">
-        <span id="meta-title"><strong id="current">—</strong><span id="row-meta"></span><span id="sort-note" hidden> · sorted by <code id="sort-note-col"></code> <span id="sort-note-dir"></span> <button id="sort-note-show" type="button">show it</button><button id="sort-note-clear" type="button" aria-label="clear sort" title="clear sort">✕</button></span><span id="row-updated" hidden></span></span>
+        <span id="meta-title"><strong id="current">—</strong><span id="sort-note" hidden> · sorted by <code id="sort-note-col"></code> <span id="sort-note-dir"></span> <button id="sort-note-show" type="button">show it</button><button id="sort-note-clear" type="button" aria-label="clear sort" title="clear sort">✕</button></span><span id="row-updated" hidden></span></span>
         <span id="row-chips"><span id="row-new-chip" hidden></span><span id="row-changed-chip" hidden></span></span>
         <output id="status" aria-live="polite" class="sr-only"></output>
         <span id="actions">
@@ -1241,12 +1265,12 @@ function dropExpired() {
 function prefetch(path, kind, ttlMs = Number.POSITIVE_INFINITY) {
   const now = dropExpired();
   const [route, params] = splitPath(path);
-  const key = keyOf(route, params);
-  if (prefetched.some((p) => p.key === key)) return;
+  const key2 = keyOf(route, params);
+  if (prefetched.some((p) => p.key === key2)) return;
   const response = fetch(API + path);
   response.catch(() => {
   });
-  prefetched.push({ kind, route, params, key, response, expires: now + ttlMs });
+  prefetched.push({ kind, route, params, key: key2, response, expires: now + ttlMs });
 }
 function clearPrefetched(kind) {
   prefetched = prefetched.filter((p) => p.kind !== kind);
@@ -1262,8 +1286,8 @@ function nameStartupDefault(param, value, among = {}) {
 }
 function takePrefetched(path) {
   dropExpired();
-  const key = keyOf(...splitPath(path));
-  const found = prefetched.find((p) => p.key === key);
+  const key2 = keyOf(...splitPath(path));
+  const found = prefetched.find((p) => p.key === key2);
   if (!found) return void 0;
   prefetched = prefetched.filter((p) => p !== found);
   if (found.kind === "boot") return found.response;
@@ -1549,6 +1573,30 @@ function buildApiReference() {
       },
       {
         method: "GET",
+        path: `${base}/tables/count`,
+        summary: "The exact number of rows GET /tables/data would return across all pages for the same table and filter. It runs a full count, so a large table can take seconds; over the query timeout it is a 500 with `code: query_timeout`. A bad table or filter gets the same 400 as GET /tables/data.",
+        params: [
+          { name: "source", required: false, notes: "same as GET /schemas" },
+          { name: "schema", required: false, notes: "same as GET /tables" },
+          { name: "table", required: true, notes: "same as GET /tables/data" },
+          { name: "filter", required: false, notes: "same as GET /tables/data" }
+        ],
+        example_response: { count: 34 }
+      },
+      {
+        method: "GET",
+        path: `${base}/tables/join/count`,
+        summary: "The exact number of rows GET /tables/join would return across all pages for the same join and filter; a LEFT join that matches several rows counts each. `columns` is validated but does not change the count. Over the query timeout it is a 500 with `code: query_timeout`. A bad join or filter gets the same 400 as GET /tables/join.",
+        params: [
+          { name: "source", required: false, notes: "same as GET /schemas" },
+          { name: "schema", required: false, notes: "same as GET /tables/join" },
+          { name: "join", required: true, notes: "same as GET /tables/join" },
+          { name: "filter", required: false, notes: "same as GET /tables/join" }
+        ],
+        example_response: { count: 212 }
+      },
+      {
+        method: "GET",
         path: `${base}/siblings`,
         summary: "Other related services configured for this instance, with live health status.",
         params: [],
@@ -1612,11 +1660,11 @@ var FilterDslError = class extends Error {
     this.index = index;
   }
 };
-function badPathKey(key) {
-  if (key === "") return "a key can't be empty";
-  if (/["\\]/.test(key)) return `a key can't contain " or \\`;
-  for (const c of key) if (c < " ") return "a key can't contain a control character";
-  if (utf8.encode(key).length > PATH_MAX_KEY_BYTES) return `a key is at most ${PATH_MAX_KEY_BYTES} bytes`;
+function badPathKey(key2) {
+  if (key2 === "") return "a key can't be empty";
+  if (/["\\]/.test(key2)) return `a key can't contain " or \\`;
+  for (const c of key2) if (c < " ") return "a key can't contain a control character";
+  if (utf8.encode(key2).length > PATH_MAX_KEY_BYTES) return `a key is at most ${PATH_MAX_KEY_BYTES} bytes`;
   return null;
 }
 function arrowAt(text, i) {
@@ -1741,10 +1789,10 @@ function parseFilterDsl(input2, aliases) {
     const start = pos;
     const c = peek();
     if (c === "'") {
-      const key = parseQuotedValue();
-      const bad = badPathKey(key);
+      const key2 = parseQuotedValue();
+      const bad = badPathKey(key2);
       if (bad) throw err(bad, start);
-      return key;
+      return key2;
     }
     if (c !== null && c >= "0" && c <= "9") {
       while (/^[0-9]$/.test(peek() ?? "")) pos += 1;
@@ -2625,14 +2673,14 @@ function collectRowChanges(prev, next, opts) {
   const newRowKeys = /* @__PURE__ */ new Set();
   const changedCells = /* @__PURE__ */ new Map();
   for (const row2 of next.rows) {
-    const key = rowKey(pkNames, row2);
-    const before = prevRows.get(key);
+    const key2 = rowKey(pkNames, row2);
+    const before = prevRows.get(key2);
     if (!before) {
-      newRowKeys.add(key);
+      newRowKeys.add(key2);
       continue;
     }
     const changed = shared.filter((n) => before[n] !== row2[n]);
-    if (changed.length) changedCells.set(key, new Set(changed));
+    if (changed.length) changedCells.set(key2, new Set(changed));
   }
   return { newRowKeys, changedCells, pkNames };
 }
@@ -2652,9 +2700,9 @@ function scopeKey(source, schema, ...rest) {
 function visitKey(source, schema, ...rest) {
   return JSON.stringify([source, schema, ...rest]);
 }
-function isScopeKey(key, parts) {
+function isScopeKey(key2, parts) {
   try {
-    const v = JSON.parse(key);
+    const v = JSON.parse(key2);
     return Array.isArray(v) && v.length === parts && v.every((s) => typeof s === "string");
   } catch {
     return false;
@@ -2694,17 +2742,17 @@ function tableParams(ref, extra = {}) {
 function mountStorageKey(name) {
   return storageKeyForMount(name, MOUNT);
 }
-function readStored(key) {
+function readStored(key2) {
   try {
-    return localStorage.getItem(key);
+    return localStorage.getItem(key2);
   } catch {
     return null;
   }
 }
-function writeStored(key, value, failure) {
+function writeStored(key2, value, failure) {
   try {
-    if (value === null) localStorage.removeItem(key);
-    else localStorage.setItem(key, value);
+    if (value === null) localStorage.removeItem(key2);
+    else localStorage.setItem(key2, value);
     return true;
   } catch (e) {
     if (failure) console.warn(failure, e);
@@ -2713,7 +2761,7 @@ function writeStored(key, value, failure) {
 }
 var RETIRED_KEYS = ["ashurbanipal_ui", "ashurbanipal_joins", "ashurbanipal_view", "ashurbanipal_saved_joins"];
 function dropRetiredKeys() {
-  for (const key of RETIRED_KEYS) writeStored(key, null);
+  for (const key2 of RETIRED_KEYS) writeStored(key2, null);
 }
 
 // src/core/store.ts
@@ -2935,32 +2983,32 @@ function qualifiedTable(ref) {
   return schema && (manySchemas() || state.noDefaultSchema) ? `${schema}.${ref.table}` : ref.table;
 }
 function tableEntry(map, table) {
-  const key = knownScopeKey(table);
-  return key === null ? void 0 : map[key];
+  const key2 = knownScopeKey(table);
+  return key2 === null ? void 0 : map[key2];
 }
 function setTableEntry(name, table, value) {
-  const key = knownScopeKey(table);
-  if (key === null) return;
+  const key2 = knownScopeKey(table);
+  if (key2 === null) return;
   const map = state[name];
-  if (value === void 0) delete map[key];
-  else map[key] = value;
-  unwritten[name].add(key);
+  if (value === void 0) delete map[key2];
+  else map[key2] = value;
+  unwritten[name].add(key2);
 }
 function storedMaps(saved) {
   const maps = {};
   if (isPlainObject(saved.hiddenColumns)) {
     maps.hiddenColumns = {};
-    for (const [key, cols] of Object.entries(saved.hiddenColumns)) {
-      if (!isScopeKey(key, 3) || !Array.isArray(cols)) continue;
+    for (const [key2, cols] of Object.entries(saved.hiddenColumns)) {
+      if (!isScopeKey(key2, 3) || !Array.isArray(cols)) continue;
       const clean = cols.filter((c) => typeof c === "string");
-      if (clean.length) maps.hiddenColumns[key] = clean;
+      if (clean.length) maps.hiddenColumns[key2] = clean;
     }
   }
   if (isPlainObject(saved.sortByTable)) {
     maps.sortByTable = {};
-    for (const [key, v] of Object.entries(saved.sortByTable)) {
-      if (isScopeKey(key, 3) && isPlainObject(v) && typeof v.col === "string") {
-        maps.sortByTable[key] = { col: v.col, order: v.order === "desc" ? "desc" : "asc" };
+    for (const [key2, v] of Object.entries(saved.sortByTable)) {
+      if (isScopeKey(key2, 3) && isPlainObject(v) && typeof v.col === "string") {
+        maps.sortByTable[key2] = { col: v.col, order: v.order === "desc" ? "desc" : "asc" };
       }
     }
   }
@@ -2987,9 +3035,9 @@ var unwritten = {
 };
 function withOwn(base, own2, keys) {
   const out = { ...base ?? own2 };
-  for (const key of keys) {
-    if (Object.hasOwn(own2, key)) out[key] = own2[key];
-    else delete out[key];
+  for (const key2 of keys) {
+    if (Object.hasOwn(own2, key2)) out[key2] = own2[key2];
+    else delete out[key2];
   }
   return out;
 }
@@ -3194,7 +3242,7 @@ function lastRowsForView() {
 }
 function diffRows(data, highlightNew) {
   const nowScope = rowDiffKey();
-  const result = collectRowChanges(lastPayload, data, {
+  const result2 = collectRowChanges(lastPayload, data, {
     highlightNew,
     sameScope: lastRowDiffKey === nowScope
   });
@@ -3202,7 +3250,7 @@ function diffRows(data, highlightNew) {
   lastPayloadView = viewIdentity();
   lastRowDiffKey = nowScope;
   if (data.rows.length > 0) lastFull = { view: viewIdentity(), data };
-  return result;
+  return result2;
 }
 
 // src/core/url-intent.ts
@@ -3418,10 +3466,10 @@ function showViewNotice(text) {
 }
 var offeredFor = null;
 function offerViewNotice(text) {
-  const key = noticeKey(state.view, state.filter);
-  if (key === offeredFor) return;
-  offeredFor = key;
-  if (text !== null && shownFor !== key) showViewNotice(text);
+  const key2 = noticeKey(state.view, state.filter);
+  if (key2 === offeredFor) return;
+  offeredFor = key2;
+  if (text !== null && shownFor !== key2) showViewNotice(text);
 }
 function showBootFallbackNote() {
   shownSwaps = swapsFrom(takeUrlIntent(), {
@@ -3870,8 +3918,8 @@ function displayName(col) {
   return col.column ?? col.name;
 }
 var QUALIFIED = /^(?:([A-Za-z_][A-Za-z0-9_]*)|"((?:[^"]|"")+)")\.(.+)$/s;
-function splitColumnKey(key, def) {
-  const m = QUALIFIED.exec(key);
+function splitColumnKey(key2, def) {
+  const m = QUALIFIED.exec(key2);
   if (!def || !m) return null;
   const alias = m[1] ?? m[2].replaceAll('""', '"');
   const join = def.tables.findIndex((t) => effectiveName(t) === alias);
@@ -3955,7 +4003,7 @@ function buildEmptyJoin(onLeft) {
 }
 
 // src/features/overlay-highlight.ts
-function attachOverlayHighlight(field, render7) {
+function attachOverlayHighlight(field, render8) {
   const proto = field instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
   const valueProp = Object.getOwnPropertyDescriptor(proto, "value");
   if (valueProp?.get && valueProp.set) {
@@ -3967,13 +4015,13 @@ function attachOverlayHighlight(field, render7) {
       },
       set(v) {
         set.call(this, v);
-        render7();
+        render8();
       }
     });
   }
-  field.addEventListener("input", render7);
-  new ResizeObserver(render7).observe(field);
-  render7();
+  field.addEventListener("input", render8);
+  new ResizeObserver(render8).observe(field);
+  render8();
 }
 function tokenSpans(text, tokens, isError) {
   return tokens.map((t) => {
@@ -4374,8 +4422,8 @@ function fuzzyScore(query, text) {
   }
   return score * 100 - t.length;
 }
-function fuzzyFilter(query, items, key) {
-  return items.map((item) => ({ item, score: fuzzyScore(query.trim(), key(item)) })).filter((m) => m.score !== null).sort((a, b) => b.score - a.score).map((m) => m.item);
+function fuzzyFilter(query, items, key2) {
+  return items.map((item) => ({ item, score: fuzzyScore(query.trim(), key2(item)) })).filter((m) => m.score !== null).sort((a, b) => b.score - a.score).map((m) => m.item);
 }
 
 // src/features/dropdown.ts
@@ -4425,11 +4473,11 @@ function renderRows(opts, query) {
   }
 }
 var pickable = () => [...pop().querySelectorAll(".dd-row:not(.blocked)")];
-function open(button, opts) {
+function open(button2, opts) {
   if (anchor) anchor.style.anchorName = "";
-  anchor = button;
+  anchor = button2;
   current = opts;
-  button.style.anchorName = "--dd-anchor";
+  button2.style.anchorName = "--dd-anchor";
   const list = $("dd-pop-list");
   list.setAttribute("aria-label", opts.ariaLabel);
   const box = search();
@@ -4444,17 +4492,17 @@ function open(button, opts) {
   else start?.focus();
 }
 function createDropdown(opts) {
-  const button = el("button");
-  button.type = "button";
-  button.className = `dd${opts.mono ? " mono" : ""}${opts.invalid ? " bad" : ""}`;
-  button.setAttribute("aria-label", opts.ariaLabel);
-  button.setAttribute("aria-haspopup", "listbox");
+  const button2 = el("button");
+  button2.type = "button";
+  button2.className = `dd${opts.mono ? " mono" : ""}${opts.invalid ? " bad" : ""}`;
+  button2.setAttribute("aria-label", opts.ariaLabel);
+  button2.setAttribute("aria-haspopup", "listbox");
   const picked = opts.options.find((o) => o.value === opts.value);
   const text = opts.display ?? picked?.label ?? opts.placeholder;
-  button.textContent = `${text} \u25BE`;
-  if (!picked && opts.display === void 0) button.classList.add("empty");
-  button.onclick = () => open(button, opts);
-  return button;
+  button2.textContent = `${text} \u25BE`;
+  if (!picked && opts.display === void 0) button2.classList.add("empty");
+  button2.onclick = () => open(button2, opts);
+  return button2;
 }
 search().addEventListener("input", () => {
   if (current) renderRows(current, search().value);
@@ -4518,20 +4566,20 @@ function createPromiseCache() {
   const done = /* @__PURE__ */ new Map();
   const inflight = /* @__PURE__ */ new Map();
   return {
-    get(key, load) {
-      if (done.has(key)) return Promise.resolve(done.get(key));
-      const pending = inflight.get(key);
+    get(key2, load) {
+      if (done.has(key2)) return Promise.resolve(done.get(key2));
+      const pending = inflight.get(key2);
       if (pending) return pending;
       const request = load().then((value) => {
-        if (inflight.get(key) === request) done.set(key, value);
+        if (inflight.get(key2) === request) done.set(key2, value);
         return value;
       }).finally(() => {
-        if (inflight.get(key) === request) inflight.delete(key);
+        if (inflight.get(key2) === request) inflight.delete(key2);
       });
-      inflight.set(key, request);
+      inflight.set(key2, request);
       return request;
     },
-    peek: (key) => done.get(key),
+    peek: (key2) => done.get(key2),
     clear() {
       done.clear();
       inflight.clear();
@@ -4734,14 +4782,14 @@ async function loadTables({
     const chip = qs(li, "a");
     qs(li, ".chip-name").textContent = t.name;
     const countEl = qs(li, ".count");
-    const count = listCount(t.kind, counts2?.get(t.name), counts2 !== null);
-    if (count) {
-      countEl.textContent = count;
+    const count2 = listCount(t.kind, counts2?.get(t.name), counts2 !== null);
+    if (count2) {
+      countEl.textContent = count2;
       countEl.title = listCountTitle(t.kind);
     } else {
       countEl.remove();
     }
-    listed.set(t.name, { count, kind: t.kind });
+    listed.set(t.name, { count: count2, kind: t.kind });
     chip.dataset.table = t.name;
     const kind = kindLabel(t.kind);
     const named = kind ? `${t.name} (${kind})` : t.name;
@@ -4969,29 +5017,29 @@ function catalogVersion() {
   return version;
 }
 function seedColumns(table, columns) {
-  const key = refKey(table);
-  if (resolved.has(key)) return;
-  resolved.set(key, columns);
+  const key2 = refKey(table);
+  if (resolved.has(key2)) return;
+  resolved.set(key2, columns);
   version++;
-  cache2.set(key, Promise.resolve(columns));
+  cache2.set(key2, Promise.resolve(columns));
 }
 function tableColumns(table) {
-  const key = refKey(table);
-  let columns = cache2.get(key);
+  const key2 = refKey(table);
+  let columns = cache2.get(key2);
   if (!columns) {
     const params = tableParams(table, { limit: "1", offset: "0" });
     const started = generation;
     const asked2 = api(`/tables/data?${params}`).then((d) => {
       if (started === generation) {
-        resolved.set(key, d.columns);
+        resolved.set(key2, d.columns);
         version++;
       }
       return d.columns;
     });
-    cache2.set(key, asked2);
+    cache2.set(key2, asked2);
     asked2.catch((e) => {
       const lasting = e instanceof ApiError && (e.code === "unknown_table" || e.code === "not_readable");
-      if (!lasting && cache2.get(key) === asked2) cache2.delete(key);
+      if (!lasting && cache2.get(key2) === asked2) cache2.delete(key2);
     });
     columns = asked2;
   }
@@ -5006,24 +5054,24 @@ function knownCatalog() {
   );
 }
 function tablesIn(scope2) {
-  const key = scopeQuery(scope2);
-  let read2 = schemaTables.get(key);
+  const key2 = scopeQuery(scope2);
+  let read2 = schemaTables.get(key2);
   if (!read2) {
     const started = generation;
-    read2 = Promise.all([api(`/tables${key}`), readTableCounts(scope2)]).then(
+    read2 = Promise.all([api(`/tables${key2}`), readTableCounts(scope2)]).then(
       ([{ tables }, counts2]) => {
         if (started !== generation) return;
         schemaTablesRead.set(
-          key,
+          key2,
           tables.map((t) => ({ name: t.name, count: listCount(t.kind, counts2?.get(t.name), counts2 !== null) }))
         );
         version++;
       }
     );
-    schemaTables.set(key, read2);
+    schemaTables.set(key2, read2);
     read2.catch((e) => {
       if (started !== generation) return;
-      schemaTablesFailed.set(key, e instanceof Error ? e.message : String(e));
+      schemaTablesFailed.set(key2, e instanceof Error ? e.message : String(e));
       console.warn("ashurbanipal: the join builder could not list a schema's tables", e);
       version++;
     });
@@ -5051,23 +5099,41 @@ function knownSchemas(own2) {
   return Object.fromEntries(state.schemas.map((s) => [s, catalogOf(s)]));
 }
 function indexedColumns(table) {
-  const key = refKey(table);
-  let found = indexes.get(key);
+  const key2 = refKey(table);
+  let found = indexes.get(key2);
   if (!found) {
     const asked2 = generation;
     found = tableStructure(table).then(
       (s) => new Set(s.indexes.map((i) => i.columns[0])),
       () => /* @__PURE__ */ new Set()
     ).then((set) => {
-      if (asked2 === generation) indexesRead.set(key, set);
+      if (asked2 === generation) indexesRead.set(key2, set);
       return set;
     });
-    indexes.set(key, found);
+    indexes.set(key2, found);
   }
   return found;
 }
 function readIndexedColumns(table) {
   return indexesRead.get(refKey(table));
+}
+async function joinWire(def) {
+  const names = /* @__PURE__ */ new Map();
+  await Promise.all(
+    tablesToExpand(def).map(async (position) => {
+      const columns = await tableColumns(refFor(def.tables[position])).catch((e) => {
+        throw e instanceof ApiError && e.code === "unknown_table" ? new ApiError(e.message, "invalid_join") : e;
+      });
+      names.set(
+        position,
+        columns.map((c) => c.name)
+      );
+    })
+  );
+  const wire = JSON.stringify(toWire(def, (position) => names.get(position) ?? []));
+  if (new TextEncoder().encode(wire).length > JOIN_MAX_BYTES)
+    throw new ApiError("This join lists too many columns. Untick some columns or remove a table.", "invalid_join");
+  return wire;
 }
 
 // src/features/join-form.ts
@@ -5109,13 +5175,13 @@ function mountJoinForm(root2, onChange) {
       const fk = first && first.leftColumn === "" && first.rightColumn === "" ? foreignKey(i + 1) : null;
       if (fk) j.on[0] = fk;
     });
-    render7();
+    render8();
     onChange();
   }
   const changed = (fromMenu = false) => {
     const active = document.activeElement;
     const focused = fromMenu ? lastDropdownLabel() : root2.contains(active) ? active?.getAttribute("aria-label") : null;
-    render7();
+    render8();
     if (focused) root2.querySelector(`[aria-label="${CSS.escape(focused)}"]`)?.focus();
     onChange();
   };
@@ -5334,13 +5400,13 @@ function mountJoinForm(root2, onChange) {
       const cols = columnsAt(pos);
       if (cols.length === 0) continue;
       const chosen = draft.columns[pos];
-      const count = chosen === null ? cols.length : chosen.length;
+      const count2 = chosen === null ? cols.length : chosen.length;
       total += cols.length;
-      picked += count;
+      picked += count2;
       const card = el("div", "j-card");
       const h = el("h3");
       const title = el("span", "j-card-name", nameAt(pos));
-      const tally = el("span", void 0, `${count} of ${cols.length}`);
+      const tally = el("span", void 0, `${count2} of ${cols.length}`);
       const pick = (all) => () => {
         draft.columns[pos] = all ? null : [];
         changed();
@@ -5378,7 +5444,7 @@ function mountJoinForm(root2, onChange) {
     wrap2.append(el("div", "jlab", `Columns \xB7 ${picked} of ${total}`), grid);
     return wrap2;
   }
-  function render7() {
+  function render8() {
     const parts = [];
     parts.push(el("div", "jlab", "Start from"));
     const start = el("div", "j-start");
@@ -5420,7 +5486,7 @@ function mountJoinForm(root2, onChange) {
   return {
     setDraft(next) {
       draft = next;
-      render7();
+      render8();
     },
     draft: () => draft,
     problem() {
@@ -5441,7 +5507,7 @@ var MAX_SAVED_NAME = 60;
 var MAX_SAVED_TEXT = 32768;
 var isPlainObject2 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 var dict = (from) => Object.assign(/* @__PURE__ */ Object.create(null), from);
-var own = (o, key) => o && Object.hasOwn(o, key) ? o[key] : void 0;
+var own = (o, key2) => o && Object.hasOwn(o, key2) ? o[key2] : void 0;
 function sanitizeEntries(raw) {
   if (!Array.isArray(raw)) return [];
   const seen = /* @__PURE__ */ new Set();
@@ -5508,7 +5574,7 @@ window.addEventListener("storage", (e) => {
 function read() {
   if (stored) return stored;
   try {
-    stored = sanitizeSaved(JSON.parse(readStored(SAVED_KEY) || "{}"), (key) => isScopeKey(key, 2));
+    stored = sanitizeSaved(JSON.parse(readStored(SAVED_KEY) || "{}"), (key2) => isScopeKey(key2, 2));
   } catch (e) {
     console.warn("ashurbanipal: discarding unreadable saved joins", e);
     stored = {};
@@ -5530,9 +5596,9 @@ function savedJoinFor(text) {
 function saveJoin(name, text, replacing) {
   const scope2 = knownScopeKey();
   if (scope2 === null) return "Saved joins need the source and schema, which didn't load.";
-  const result = withSaved(read(), scope2, { name, text }, replacing);
-  if ("error" in result) return result.error;
-  return write(result.store) ? null : "This browser would not store the join.";
+  const result2 = withSaved(read(), scope2, { name, text }, replacing);
+  if ("error" in result2) return result2.error;
+  return write(result2.store) ? null : "This browser would not store the join.";
 }
 function deleteSavedJoin(name) {
   const scope2 = knownScopeKey();
@@ -5542,9 +5608,9 @@ var lastRendered = "";
 function renderSavedChips(actions) {
   const saved = savedJoins();
   const current2 = joinInView();
-  const key = JSON.stringify([scopeIdentity(), current2?.text, saved]);
-  if (key === lastRendered && hasJoinChips()) return;
-  lastRendered = key;
+  const key2 = JSON.stringify([scopeIdentity(), current2?.text, saved]);
+  if (key2 === lastRendered && hasJoinChips()) return;
+  lastRendered = key2;
   const inSaved = saved.some((s) => s.text === current2?.text);
   const chips = saved.map((s) => {
     const active = s.text === current2?.text;
@@ -5593,10 +5659,10 @@ function renderSavedChips(actions) {
 }
 
 // src/features/column-parts.ts
-function keyIcon(key) {
-  const icon = el("span", "key-icon", key?.icon ?? "");
+function keyIcon(key2) {
+  const icon = el("span", "key-icon", key2?.icon ?? "");
   icon.setAttribute("aria-hidden", "true");
-  if (key) icon.title = key.label;
+  if (key2) icon.title = key2.label;
   return icon;
 }
 function typeChip(col) {
@@ -5658,7 +5724,7 @@ function createSuggestList(opts) {
   const accept = (i) => {
     if (matches[i] && !matches[i].blocked) opts.accept(matches[i], head);
   };
-  const render7 = () => {
+  const render8 = () => {
     list.replaceChildren(
       ...matches.map((suggestion, i) => {
         const btn = el("button");
@@ -5693,15 +5759,15 @@ function createSuggestList(opts) {
   const field = input2;
   field.addEventListener("keydown", (e) => {
     if (matches.length === 0) return;
-    const count = matches.length;
+    const count2 = matches.length;
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      index = (index + 1) % count;
-      render7();
+      index = (index + 1) % count2;
+      render8();
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      index = index <= 0 ? count - 1 : index - 1;
-      render7();
+      index = index <= 0 ? count2 - 1 : index - 1;
+      render8();
     } else if (e.key === "Enter" && index >= 0) {
       e.preventDefault();
       accept(index);
@@ -5726,7 +5792,7 @@ function createSuggestList(opts) {
         opts.heading.hidden = !heading;
       }
       index = -1;
-      render7();
+      render8();
       popup.hidden = false;
       opts.place?.();
       input2.setAttribute("aria-expanded", "true");
@@ -5806,19 +5872,19 @@ function mountJoinSql(onChange) {
     }
     return memo.result;
   };
-  function render7() {
+  function render8() {
     const text = field.value;
     field.style.height = "";
     if (field.scrollHeight > field.clientHeight) field.style.height = `${field.scrollHeight}px`;
-    const result = text.trim() ? parse() : null;
-    const error = result && "error" in result && result.error.index < text.trimEnd().length ? result.error : null;
+    const result2 = text.trim() ? parse() : null;
+    const error = result2 && "error" in result2 && result2.error.index < text.trimEnd().length ? result2.error : null;
     const tokens = tokenizeJoinText(text);
     const [from, to] = error ? errorSpan(text, tokens, error.index, error.code) : [-1, -1];
     const shown = tokens.map((t) => t.kind === "punct" ? { ...t, kind: "op" } : t);
     hlText.replaceChildren(...tokenSpans(text, shown, (t) => t.kind !== "space" && t.start >= from && t.start < to));
     hlText.append("\n");
   }
-  attachOverlayHighlight(field, render7);
+  attachOverlayHighlight(field, render8);
   const place2 = () => {
     const before = field.value.slice(0, field.selectionStart);
     const line = before.split("\n").length;
@@ -5889,14 +5955,14 @@ function mountJoinSql(onChange) {
     const earlier = ctx.declared.map(refFor).map((table) => ({ table, columns: cachedColumns(table) ?? [] }));
     const withKey = [];
     const rest = [];
-    for (const { name: table, count } of candidates) {
+    for (const { name: table, count: count2 } of candidates) {
       const clause = used.has(table) ? void 0 : foreignKeyClause(ctx, earlier, taken, refFor({ schema, table }));
       if (clause) withKey.push({ label: clause, insert: `${clause} `, tag: "foreign key" });
       else
         rest.push({
           label: table,
           insert: `${quoteJoinName(table)} `,
-          note: used.has(table) ? "already used \xB7 add as alias" : count
+          note: used.has(table) ? "already used \xB7 add as alias" : count2
         });
     }
     return [...withKey, ...rest];
@@ -5958,7 +6024,7 @@ function mountJoinSql(onChange) {
       tablesIn(schemaRefFor(schema)).then(
         () => {
           prefetch2();
-          render7();
+          render8();
           onChange();
         },
         () => {
@@ -5971,7 +6037,7 @@ function mountJoinSql(onChange) {
     if (wanted.length === 0) return;
     void Promise.allSettled(wanted.map(tableColumns)).then((results) => {
       if (!anyRead(results)) return;
-      render7();
+      render8();
       onChange();
     });
   }
@@ -6159,8 +6225,8 @@ var handoff = null;
 var untouched = () => handoff !== null && sql.text() === handoff.text;
 function problem() {
   if (mode === "form") return form.problem() ?? "";
-  const result = sql.text().trim() ? sql.parse() : null;
-  return result && "error" in result ? `Line ${result.error.line}: ${result.error.message}` : "";
+  const result2 = sql.text().trim() ? sql.parse() : null;
+  return result2 && "error" in result2 ? `Line ${result2.error.line}: ${result2.error.message}` : "";
 }
 function refresh() {
   const bad = problem();
@@ -6233,12 +6299,12 @@ function switchToLeftJoin() {
   if (def) applyJoin({ ...def, joins: def.joins.map((j) => ({ ...j, type: "left" })) });
 }
 runBtn.onclick = () => {
-  const result = mode === "sql" ? sql.parse() : draftToDef(form.draft());
-  if ("error" in result) {
-    $("join-error").textContent = typeof result.error === "string" ? result.error : problem();
+  const result2 = mode === "sql" ? sql.parse() : draftToDef(form.draft());
+  if ("error" in result2) {
+    $("join-error").textContent = typeof result2.error === "string" ? result2.error : problem();
     return;
   }
-  const req = joinRequest(result.def);
+  const req = joinRequest(result2.def);
   const name = $("join-name").value.trim();
   if (name !== "") {
     const failure = saveJoin(name, req.view.text, editingSaved);
@@ -6343,11 +6409,11 @@ function scanJson(text) {
         for (; ; ) {
           ws();
           if (text[i] !== '"') throw new ScanError();
-          const key = string();
+          const key2 = string();
           ws();
           if (text[i] !== ":") throw new ScanError();
           i++;
-          entries.push({ key: key.value, keyStart: key.start, node: value(depth + 1) });
+          entries.push({ key: key2.value, keyStart: key2.start, node: value(depth + 1) });
           ws();
           if (text[i] === ",") i++;
           else if (text[i] === "}") {
@@ -6396,9 +6462,9 @@ function scanJson(text) {
     throw e;
   }
 }
-function entryOf(node, key) {
+function entryOf(node, key2) {
   if (node?.kind !== "object") return void 0;
-  for (let i = node.entries.length - 1; i >= 0; i--) if (node.entries[i].key === key) return node.entries[i];
+  for (let i = node.entries.length - 1; i >= 0; i--) if (node.entries[i].key === key2) return node.entries[i];
   return void 0;
 }
 function nodeAt(root2, path) {
@@ -6431,10 +6497,10 @@ function keysAt(docs, path) {
     if (node?.kind === "object") {
       keys.clear();
       for (let i = node.entries.length - 1; i >= 0; i--) {
-        const { key, node: child } = node.entries[i];
-        if (!keys.has(key)) {
-          keys.add(key);
-          note(key, child);
+        const { key: key2, node: child } = node.entries[i];
+        if (!keys.has(key2)) {
+          keys.add(key2);
+          note(key2, child);
         }
       }
     } else if (node?.kind === "array") for (const [i, child] of node.items.entries()) note(i, child);
@@ -6682,26 +6748,26 @@ function expireTableMeta() {
   loads.clear();
 }
 function loadTableMeta(ref) {
-  const key = refKey(ref);
-  let load = loads.get(key);
+  const key2 = refKey(ref);
+  let load = loads.get(key2);
   if (!load) {
-    load = fetchTableMeta(ref, key, () => loads.get(key) === load);
-    loads.set(key, load);
+    load = fetchTableMeta(ref, key2, () => loads.get(key2) === load);
+    loads.set(key2, load);
   }
   return load;
 }
-async function fetchTableMeta(ref, key, current2) {
+async function fetchTableMeta(ref, key2, current2) {
   const [structure, entries] = await Promise.allSettled([tableStructure(ref), fetchReferencedBy(ref)]);
   if (!current2()) return;
   const failed = [structure, entries].filter((r) => r.status === "rejected");
   for (const r of failed) console.warn("ashurbanipal: table metadata lookup failed", r.reason);
-  if (failed.length > 0 && metas.has(key)) return;
+  if (failed.length > 0 && metas.has(key2)) return;
   const meta = buildMeta(
     structure.status === "fulfilled" ? structure.value : null,
     entries.status === "fulfilled" ? entries.value : null
   );
   const shape = JSON.stringify([meta.referrers, [...meta.compositeFkOf], [...meta.uniqueColumns]]);
-  if (metas.get(key)?.shape !== shape) metas.set(key, { meta, shape });
+  if (metas.get(key2)?.shape !== shape) metas.set(key2, { meta, shape });
 }
 
 // src/features/filter-ui.ts
@@ -6848,14 +6914,14 @@ async function fetchCommonValues(table, column) {
   return (await api(`/tables/common-values?${params}`)).values;
 }
 function commonValuesFor(table, column) {
-  const key = refKey(table, column);
-  let values = commonValueCache.get(key);
+  const key2 = refKey(table, column);
+  let values = commonValueCache.get(key2);
   if (!values) {
     values = fetchCommonValues(table, column).then((rows) => rows.map((v) => v.value)).catch((e) => {
       console.warn("ashurbanipal: common values for suggestions failed", e);
       return [];
     });
-    commonValueCache.set(key, values);
+    commonValueCache.set(key2, values);
   }
   return values;
 }
@@ -6993,7 +7059,7 @@ async function showCommonValues(e, table, column, filterName2) {
   list.replaceChildren(loading2);
   $("cv-pop").showPopover();
   const token = ++cvRequestToken;
-  const key = refKey(table, column);
+  const key2 = refKey(table, column);
   let values;
   try {
     values = await fetchCommonValues(table, column);
@@ -7005,7 +7071,7 @@ async function showCommonValues(e, table, column, filterName2) {
   }
   if (token !== cvRequestToken) return;
   if (values.length === 0) {
-    emptyCommonValues.add(key);
+    emptyCommonValues.add(key2);
     markNoCommonValues(btn);
   }
   renderCommonValues(values, table, filterName2);
@@ -7037,8 +7103,8 @@ var keyOf2 = (name, label2) => JSON.stringify([name, label2 ?? null]);
 function firstEntries(siblings) {
   const first = /* @__PURE__ */ new Map();
   for (const s of siblings) {
-    const key = keyOf2(s.name, s.label);
-    if (!first.has(key)) first.set(key, s);
+    const key2 = keyOf2(s.name, s.label);
+    if (!first.has(key2)) first.set(key2, s);
   }
   return first;
 }
@@ -7071,9 +7137,9 @@ function listedSiblings(siblings) {
   const copies = /* @__PURE__ */ new Map();
   for (const s of siblings) copies.set(keyOf2(s.name, s.label), (copies.get(keyOf2(s.name, s.label)) ?? 0) + 1);
   return siblings.flatMap((s) => {
-    const key = keyOf2(s.name, s.label);
-    if (s.label !== void 0) return first.get(key) === s ? [] : [{ sibling: s, note: `${s.label} \xB7 duplicate` }];
-    return [(copies.get(key) ?? 0) > 1 ? { sibling: s, note: hostOf(s.base_url) } : { sibling: s }];
+    const key2 = keyOf2(s.name, s.label);
+    if (s.label !== void 0) return first.get(key2) === s ? [] : [{ sibling: s, note: `${s.label} \xB7 duplicate` }];
+    return [(copies.get(key2) ?? 0) > 1 ? { sibling: s, note: hostOf(s.base_url) } : { sibling: s }];
   });
 }
 function hostOf(baseUrl) {
@@ -7091,7 +7157,7 @@ function sameViewHref(baseUrl, search2) {
     return baseUrl;
   }
   url.pathname = url.pathname.replace(/\/+$/, "");
-  for (const [key, value] of new URLSearchParams(search2)) url.searchParams.set(key, value);
+  for (const [key2, value] of new URLSearchParams(search2)) url.searchParams.set(key2, value);
   return url.toString();
 }
 
@@ -7430,7 +7496,7 @@ function foldDoc(doc, node = doc.root) {
   }
   if (node.kind === "object") {
     const last = new Map(node.entries.map((e) => [e.key, e.node]));
-    const entries = [...last].map(([key, value]) => ({ key, node: foldDoc(doc, value) }));
+    const entries = [...last].map(([key2, value]) => ({ key: key2, node: foldDoc(doc, value) }));
     return entries.length === 0 ? { kind: "empty", open: "{", close: "}" } : { kind: "container", open: "{", close: "}", entries };
   }
   if (node.kind === "string") return stringNode(node.value);
@@ -7506,10 +7572,10 @@ function renderNode(node, prefix, comma, path, opts) {
   treeNode.append(openLine, children, closeLine);
   return treeNode;
 }
-function keyPrefix(key) {
+function keyPrefix(key2) {
   const span = document.createElement("span");
   span.className = "json-key";
-  span.textContent = JSON.stringify(key);
+  span.textContent = JSON.stringify(key2);
   return [span, ": "];
 }
 function scalarSpan(node) {
@@ -7610,7 +7676,7 @@ function buildRecordEntries(columns, row2, ctx) {
       nodes.push(heading);
     }
     for (const col of group.columns) {
-      const key = keyDescriptionOf(col, meta);
+      const key2 = keyDescriptionOf(col, meta);
       const dt = el("dt");
       const name = el("span", "record-name", displayName(col));
       name.title = columnKey(col, def);
@@ -7619,7 +7685,7 @@ function buildRecordEntries(columns, row2, ctx) {
       const dd = raw == null ? nullValue() : fieldValue(col, raw, row2, ctx);
       const note = fieldNote(col, meta?.compositeFkOf.get(col.name));
       if (note) dd.appendChild(el("span", "record-note", note));
-      const field = [keyIcon(key), dt, dd, fieldActions(col, raw, ctx)];
+      const field = [keyIcon(key2), dt, dd, fieldActions(col, raw, ctx)];
       for (const part of field) part.dataset.col = col.name;
       nodes.push(...field);
     }
@@ -7695,6 +7761,163 @@ function openRecordView(columns, rows, index, def) {
   viewTransition(open2).catch((e) => console.warn("ashurbanipal: opening the record view failed", e));
 }
 
+// src/features/row-count.ts
+var filterInput2 = $("filter");
+var button = $("count-btn");
+var result = $("count-result");
+var again = $("count-again");
+var numberFormat = new Intl.NumberFormat("en");
+var phase = "idle";
+var key = null;
+var count = 0;
+var countedAt = /* @__PURE__ */ new Date(0);
+var seq = 0;
+var inFlight2 = null;
+var listener = null;
+function dropCount() {
+  seq++;
+  inFlight2?.abort();
+  inFlight2 = null;
+}
+function countKey(req) {
+  return JSON.stringify([scopeRef(), viewKey(req.view), req.filter ? req.ast : []]);
+}
+async function countPath(req) {
+  const params = scopeParams(scopeRef());
+  if (req.filter) params.set("filter", JSON.stringify(req.ast));
+  if (req.view.kind === "join") {
+    params.set("join", await joinWire(req.view.def));
+    return `/tables/join/count?${params}`;
+  }
+  params.set("table", req.view.table);
+  return `/tables/count?${params}`;
+}
+function filterEdited() {
+  return filterInput2.value.trim() !== state.filter.trim();
+}
+function setPhase(next) {
+  phase = next;
+  render7();
+  listener?.();
+}
+function render7() {
+  const counted = phase === "done" || phase === "stale";
+  button.hidden = counted || phase === "slow";
+  result.hidden = phase === "idle" || phase === "counting";
+  again.hidden = phase !== "stale" && phase !== "slow";
+  result.classList.toggle("stale", phase === "stale");
+  result.classList.toggle("slow", phase === "slow");
+  button.toggleAttribute("aria-disabled", phase === "counting");
+  if (phase === "counting") {
+    button.disabled = false;
+    button.removeAttribute("title");
+    button.replaceChildren(spinner(), "counting\u2026");
+    return;
+  }
+  if (phase === "idle") {
+    const edited = filterEdited();
+    button.disabled = key === null || edited;
+    if (edited) button.title = "apply the filter first";
+    else button.removeAttribute("title");
+    button.textContent = state.filter ? "count matches" : "count rows";
+    return;
+  }
+  if (phase === "slow") {
+    result.textContent = "too slow to count";
+    result.title = "the database stopped the count at its time limit";
+    again.title = "try again";
+    again.setAttribute("aria-label", "try again");
+    return;
+  }
+  const number = document.createElement("b");
+  number.textContent = numberFormat.format(count);
+  result.replaceChildren(number, ` ${state.filter ? "match" : count === 1 ? "row" : "rows"}`);
+  result.title = phase === "stale" ? `counted at ${formatClock(countedAt)}; rows may have changed since` : `counted at ${formatClock(countedAt)}`;
+  again.title = "count again";
+  again.setAttribute("aria-label", "count again");
+}
+function spinner() {
+  const el2 = document.createElement("span");
+  el2.className = "count-spinner";
+  el2.setAttribute("aria-hidden", "true");
+  return el2;
+}
+function announcement(n) {
+  const one = n === 1;
+  if (state.filter) return `${numberFormat.format(n)} ${one ? "row matches" : "rows match"}`;
+  return `${numberFormat.format(n)} ${one ? "row" : "rows"}`;
+}
+function keepFocus(had) {
+  if (!had) return;
+  const target = !button.hidden ? button : !again.hidden ? again : result;
+  target.focus({ preventScroll: true });
+}
+async function runCount() {
+  const req = currentRequest();
+  if (phase === "counting" || req === null || !scopeSettled() || countKey(req) !== key || filterEdited()) return;
+  const hadFocus = $("row-count").contains(document.activeElement);
+  dropCount();
+  const mine = seq;
+  const abort = new AbortController();
+  inFlight2 = abort;
+  setPhase("counting");
+  keepFocus(hadFocus);
+  setStatus("counting rows\u2026");
+  const settled = (next) => {
+    const focused = $("row-count").contains(document.activeElement);
+    setPhase(next);
+    keepFocus(focused);
+  };
+  try {
+    const { count: n } = await api(await countPath(req), { signal: abort.signal });
+    if (mine !== seq) return;
+    inFlight2 = null;
+    count = n;
+    countedAt = /* @__PURE__ */ new Date();
+    settled("done");
+    setStatus(announcement(n));
+  } catch (e) {
+    if (mine !== seq) return;
+    inFlight2 = null;
+    setStatus("");
+    if (e instanceof ApiError && e.code === "query_timeout") {
+      settled("slow");
+      return;
+    }
+    settled("idle");
+    reportError(e);
+  }
+}
+function syncRowCount(req, refreshed) {
+  const next = req === null || !scopeSettled() ? null : countKey(req);
+  if (next !== key) {
+    key = next;
+    dropCount();
+    setPhase("idle");
+  } else if (refreshed && phase === "done") {
+    setPhase("stale");
+  } else {
+    render7();
+  }
+}
+function knownCount() {
+  return phase === "done" || phase === "stale" ? count : null;
+}
+function onCountChange(fn) {
+  listener = fn;
+}
+button.addEventListener("click", () => void runCount());
+again.addEventListener("click", () => void runCount());
+filterInput2.addEventListener("input", () => {
+  if (phase === "idle") {
+    render7();
+    return;
+  }
+  if (!filterEdited()) return;
+  dropCount();
+  setPhase("idle");
+});
+
 // src/features/grid.ts
 var columnsInView2 = [];
 var viewInGrid = null;
@@ -7727,10 +7950,10 @@ function renderHeader(columns) {
     const nameEl = el("button", "col-name sort-btn", displayName(col));
     nameEl.type = "button";
     nameEl.title = col.comment ? `${fullName} \u2014 ${col.comment}` : fullName;
-    const key = keyDescriptionOf(col, meta);
-    if (key) {
-      head.append(keyIcon(key), nameEl, " ");
-      th.setAttribute("aria-label", col.comment ? `${label2}, ${key.label}, ${col.comment}` : `${label2}, ${key.label}`);
+    const key2 = keyDescriptionOf(col, meta);
+    if (key2) {
+      head.append(keyIcon(key2), nameEl, " ");
+      th.setAttribute("aria-label", col.comment ? `${label2}, ${key2.label}, ${col.comment}` : `${label2}, ${key2.label}`);
     } else {
       head.append(nameEl, " ");
     }
@@ -7890,7 +8113,6 @@ function setHidden(next) {
   countColumns();
   refreshBands();
   syncColumnChrome();
-  writeRowMeta();
 }
 function setColumnHidden(name, hide) {
   const current2 = hiddenColumns();
@@ -7899,17 +8121,6 @@ function setColumnHidden(name, hide) {
 function sortedColumn() {
   return state.sort === null ? void 0 : columnsInView2.find((c) => columnKey(c) === state.sort);
 }
-var rowsMeta = "";
-function setRowsMeta(text, title) {
-  rowsMeta = text;
-  writeRowMeta();
-  if (title === null) $("row-meta").removeAttribute("title");
-  else $("row-meta").title = title;
-}
-function writeRowMeta() {
-  const { shown, total } = counts;
-  $("row-meta").textContent = `${rowsMeta} \xB7 ${shown < total ? `${shown} of ${total}` : total} columns`;
-}
 var sortArrow = () => state.order === "desc" ? "\u2193" : "\u2191";
 function hideColumnNotes() {
   $("sort-note").hidden = true;
@@ -7917,7 +8128,7 @@ function hideColumnNotes() {
 }
 function syncColumnChrome() {
   const { hidden, shown, total } = counts;
-  $("columns-btn").textContent = shown < total ? `columns (${total - shown} hidden)` : "columns";
+  $("columns-btn").textContent = shown < total ? `${shown} of ${total} columns` : `${total} columns`;
   const sorted = sortedColumn();
   for (const item of $("columns-pop-list").querySelectorAll("label[data-name]")) {
     const name = item.dataset.name;
@@ -7965,20 +8176,20 @@ function groupButton(action, label2, names) {
   };
   return btn;
 }
-function buildMenuItem(col, key) {
+function buildMenuItem(col, key2) {
   const label2 = el("label");
   label2.dataset.name = col.name;
   const input2 = el("input");
   input2.type = "checkbox";
   input2.onchange = () => setColumnHidden(col.name, !input2.checked);
   const fullName = columnKey(col);
-  if (fullName !== displayName(col) || key)
-    input2.setAttribute("aria-label", key ? `${fullName}, ${key.label}` : fullName);
+  if (fullName !== displayName(col) || key2)
+    input2.setAttribute("aria-label", key2 ? `${fullName}, ${key2.label}` : fullName);
   const text = el("span", "cols-name", displayName(col));
   text.title = fullName;
   const type = el("span", "cols-type", col.type);
   type.title = col.type;
-  label2.append(input2, keyIcon(key), text, type, el("span", "cols-sorted"));
+  label2.append(input2, keyIcon(key2), text, type, el("span", "cols-sorted"));
   return label2;
 }
 function buildMenuGroup(group, keys) {
@@ -8029,9 +8240,9 @@ function renderRows2(data, { newRowKeys, changedCells, pkNames } = { pkNames: []
   tbody.replaceChildren(
     ...data.rows.map((row2, index) => {
       const tr = el("tr");
-      const key = pkNames.length ? rowKey(pkNames, row2) : "";
-      if (newRowKeys?.has(key)) tr.classList.add("row-new");
-      const changed = changedCells?.get(key);
+      const key2 = pkNames.length ? rowKey(pkNames, row2) : "";
+      if (newRowKeys?.has(key2)) tr.classList.add("row-new");
+      const changed = changedCells?.get(key2);
       tr.appendChild(buildRowActionCell(data.columns, data.rows, index));
       for (const col of data.columns) {
         tr.appendChild(buildCell(col, row2, ctx, changed?.has(col.name)));
@@ -8045,21 +8256,23 @@ function renderRows2(data, { newRowKeys, changedCells, pkNames } = { pkNames: []
     }
   });
 }
-function updatePager(data) {
+var pagedData = null;
+function writePageLabel() {
+  if (pagedData === null) return;
   const page = Math.floor(state.offset / state.limit) + 1;
+  const count2 = knownCount();
+  const pages = count2 === null ? 0 : Math.max(1, Math.ceil(count2 / state.limit));
+  if (count2 !== null && page <= pages) $("page").textContent = `page ${page} of ${pages}`;
+  else if (joinInView())
+    $("page").textContent = `page ${page} \xB7 ${pagedData.has_more ? "more rows available" : "last page"}`;
+  else $("page").textContent = `page ${page}`;
+}
+onCountChange(writePageLabel);
+function updatePager(data) {
+  pagedData = data;
   $("prev").disabled = state.offset === 0;
-  if (joinInView()) {
-    $("page").textContent = `page ${page} \xB7 ${data.has_more ? "more rows available" : "last page"}`;
-    setRowsMeta(` \xB7 ${data.rows.length}${data.has_more ? "+" : ""} rows`, null);
-    $("next").disabled = !data.has_more;
-    return;
-  }
-  $("page").textContent = `page ${page}`;
-  const table = tableInView();
-  if (table && listedTableKind(table.table) === "view") setRowsMeta(" \xB7 view", VIEW_TITLE);
-  else if (noCountsFor(state.scope.source)) setRowsMeta("", null);
-  else setRowsMeta(` \xB7 ${formatApproxCount(data.total_approx ?? -1)} rows`, APPROX_COUNT_TITLE);
-  $("next").disabled = data.rows.length < state.limit;
+  $("next").disabled = joinInView() ? !data.has_more : data.rows.length < state.limit;
+  writePageLabel();
 }
 
 // src/bootstrap/controller.ts
@@ -8086,22 +8299,7 @@ function plainError(e, view) {
   return e instanceof ApiError && e.code === "not_readable" ? new Error(`you don't have access to ${tableLabelOf(startRef(view))}`) : e;
 }
 async function joinPath(def, params) {
-  const names = /* @__PURE__ */ new Map();
-  await Promise.all(
-    tablesToExpand(def).map(async (position) => {
-      const columns = await tableColumns(refFor(def.tables[position])).catch((e) => {
-        throw e instanceof ApiError && e.code === "unknown_table" ? new ApiError(e.message, "invalid_join") : e;
-      });
-      names.set(
-        position,
-        columns.map((c) => c.name)
-      );
-    })
-  );
-  const wire = JSON.stringify(toWire(def, (position) => names.get(position) ?? []));
-  if (new TextEncoder().encode(wire).length > JOIN_MAX_BYTES)
-    throw new ApiError("This join lists too many columns. Untick some columns or remove a table.", "invalid_join");
-  params.set("join", wire);
+  params.set("join", await joinWire(def));
   return `/tables/join?${params}`;
 }
 function reportJoinFailure(e, def, next, replaceHistory) {
@@ -8213,6 +8411,7 @@ async function runLoad({
   syncViewNotice(req);
   syncGridLock();
   if (req === null) {
+    syncRowCount(null, false);
     updateViewChrome();
     hideColumnNotes();
     setStatus("");
@@ -8229,6 +8428,7 @@ async function runLoad({
     data = await fetchViewData(req, auto);
   } catch (e) {
     if (superseded()) return;
+    syncRowCount(currentRequest(), false);
     if (auto) {
       noteTickFailed(plainError(e, view));
       return;
@@ -8281,6 +8481,7 @@ async function runLoad({
     releaseBusy();
   }
   if (superseded()) return;
+  syncRowCount(req, reason === "refresh" || reason === "auto");
   updatePager(data);
   markTiming("rows-rendered", reason);
   (tableMetaLoad ?? Promise.all(metaTables.map((t) => loadTableMeta(t)))).then(() => {
