@@ -1,14 +1,14 @@
 name: _go-build-test
 
-# Shared by go-conformance.yml and go-nethttp-publish.yml, so a release runs
-# the same build, vet and test gate as a pull request, MySQL and MariaDB
-# included.
+# Shared by go-conformance.yml, go-nethttp-publish.yml and
+# go-newest-dependencies.yml, so a release runs the same build, vet and test
+# gate as a pull request, MySQL and MariaDB included.
 
 on:
   workflow_call:
     inputs:
       newest-dependencies:
-        description: Also test with every dependency at its newest release. Off for releases, which must not depend on what upstream published that day.
+        description: Also test with every dependency at its newest release. Only go-newest-dependencies.yml sets it, so pull requests and releases never depend on what upstream published that day.
         type: boolean
         default: false
 

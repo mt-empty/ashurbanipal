@@ -47,8 +47,8 @@ description = "spring-boot-starter implementation checks: build, test"
 depends = ["spring:check"]
 
 [tasks.go]
-description = "go-nethttp implementation checks: build, vet, fmt-check, test, newest-dependency test"
-depends = ["go:build", "go:vet", "go:fmt-check", "go:test", "go:latest-check"]
+description = "go-nethttp implementation checks: build, vet, fmt-check, test"
+depends = ["go:build", "go:vet", "go:fmt-check", "go:test"]
 
 [tasks.node]
 description = "node-express implementation checks: lint, typecheck, build, test"

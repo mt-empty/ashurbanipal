@@ -35,8 +35,6 @@ permissions:
 jobs:
   build-and-test:
     uses: ./.github/workflows/_go-build-test.yml
-    with:
-      newest-dependencies: true
 
   conformance:
     name: Go — conformance kit (external-URL path)
