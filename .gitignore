@@ -29,7 +29,7 @@ tools/bombadil/results/
 
 # Gradle (implementations/spring-boot-starter)
 implementations/spring-boot-starter/**/build/
-implementations/spring-boot-starter/.gradle/
+implementations/spring-boot-starter/**/.gradle/
 implementations/spring-boot-starter/**/out/
 implementations/spring-boot-starter/**/.kotlin/
 *.gitignore/

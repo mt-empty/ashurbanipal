@@ -2,7 +2,7 @@
 
 A read-only database browser for your Spring Boot app. Part of [Ashurbanipal](https://github.com/mt-empty/ashurbanipal).
 
-Requires Java 21+ and Spring Boot 4.
+Requires Java 17+, Spring Boot 4.0.9+ and, in Kotlin apps, Kotlin 2.2+.
 
 ## Install
 

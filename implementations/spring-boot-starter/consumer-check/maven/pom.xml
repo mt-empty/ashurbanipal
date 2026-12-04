@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-parent</artifactId>
+    <version>4.0.9</version>
+    <relativePath/>
+  </parent>
+  <groupId>io.github.mt-empty.ashurbanipal</groupId>
+  <artifactId>consumer-check</artifactId>
+  <version>0.0.1</version>
+
+  <repositories>
+    <repository>
+      <id>starter-under-test</id>
+      <url>file://${project.basedir}/../../build/repo</url>
+    </repository>
+  </repositories>
+
+  <dependencies>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-web</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-jdbc</artifactId>
+    </dependency>
+  </dependencies>
+
+  <profiles>
+    <profile>
+      <id>starter</id>
+      <dependencies>
+        <dependency>
+          <groupId>io.github.mt-empty</groupId>
+          <artifactId>ashurbanipal-spring-boot-starter</artifactId>
+          <version>${starter.version}</version>
+        </dependency>
+      </dependencies>
+    </profile>
+  </profiles>
+</project>

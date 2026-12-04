@@ -69,7 +69,10 @@ jobs:
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: "21"
+          # The last version listed becomes JAVA_HOME.
+          java-version: |
+            17
+            21
           cache: gradle
 
       # `./gradlew build` runs `vendorFrontend` (PORTING.md's vendoring
@@ -79,6 +82,15 @@ jobs:
       - name: Build and test (fixture runner, kill-switch, live-DB integration)
         working-directory: implementations/spring-boot-starter
         run: ./gradlew build
+
+      - name: Test on the published minimums (Spring Boot 4.0.9, Java 17)
+        working-directory: implementations/spring-boot-starter
+        run: >-
+          ./gradlew test -PspringBootVersion=4.0.9 -PtestJavaVersion=17
+          -Porg.gradle.java.installations.fromEnv=JAVA_HOME_17_X64
+
+      - name: Check what a host app resolves
+        run: bash implementations/spring-boot-starter/consumer-check/check.sh
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

@@ -1,3 +1,5 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
 import java.security.MessageDigest
 
 plugins {
@@ -10,10 +12,6 @@ plugins {
 group = "io.github.mt-empty"
 version = "0.16.0"
 
-// Toolchain pinned to whatever JDK is actually installed in this devcontainer
-// (JDK 21 via mise — no JDK 17 available to auto-detect or download here).
-// The starter's own source targets a JDK 17+ baseline for broadest reach
-// as an embedded library; nothing here uses a 21-only language feature.
 java {
     toolchain {
         languageVersion.set(JavaLanguageVersion.of(21))
@@ -26,24 +24,50 @@ java {
     withJavadocJar()
 }
 
+// The published minimums (JDK 17, Kotlin 2.2), independent of the build toolchain.
 kotlin {
     jvmToolchain(21)
+    coreLibrariesVersion = "2.2.21"
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
+        languageVersion.set(KotlinVersion.KOTLIN_2_2)
+        apiVersion.set(KotlinVersion.KOTLIN_2_2)
+        // Annotations on constructor properties must reach the field too, which 2.2 does not do by default.
+        freeCompilerArgs.addAll("-Xjdk-release=17", "-Xannotation-default-target=param-property")
+    }
+}
+
+tasks.withType<JavaCompile> {
+    options.release.set(17)
 }
 
 repositories {
     mavenCentral()
 }
 
-dependencyLocking {
-    lockAllConfigurations()
+// -PspringBootVersion=x builds and tests against another Boot release; the lockfile covers only the default.
+val springBootOverride = providers.gradleProperty("springBootVersion").orNull
+
+if (springBootOverride == null) {
+    dependencyLocking {
+        lockAllConfigurations()
+    }
+}
+
+// Version management for this build only: no published variant extends it, so
+// hosts get the minimums declared below and no platform.
+val buildPlatform = configurations.dependencyScope("buildPlatform")
+listOf("compileClasspath", "runtimeClasspath", "testCompileClasspath", "testRuntimeClasspath").forEach {
+    configurations.named(it) { extendsFrom(buildPlatform.get()) }
 }
 
 dependencies {
-    val springBootBom = platform("org.springframework.boot:spring-boot-dependencies:4.1.2")
-    implementation(springBootBom)
-    compileOnly(springBootBom)
-    // Newer than Spring Boot 4.1.2's managed Jackson; the higher platform wins.
-    implementation(platform("tools.jackson:jackson-bom:3.3.0"))
+    // The default stays a literal so Dependabot can update it.
+    if (springBootOverride == null) {
+        buildPlatform(platform("org.springframework.boot:spring-boot-dependencies:4.1.2"))
+    } else {
+        buildPlatform(platform("org.springframework.boot:spring-boot-dependencies:$springBootOverride"))
+    }
     // The Kotlin Gradle plugin's build-time BouncyCastle (never shipped) resolves a
     // version affected by GHSA-9pwp-9qqc-pr26; the four bc* artifacts must stay aligned.
     constraints {
@@ -60,10 +84,11 @@ dependencies {
     // comes from the host's own spring-boot-starter-web at runtime — adding
     // it as `implementation` would make this "starter-lean" module drag in
     // the full servlet stack for hosts that provide their own.
-    implementation("org.springframework.boot:spring-boot-autoconfigure")
-    implementation("org.springframework:spring-jdbc")
-    implementation("tools.jackson.module:jackson-module-kotlin")
-    implementation("org.jetbrains.kotlin:kotlin-reflect")
+    // Published minimums: the versions Spring Boot 4.0.9 manages, the oldest release with no known advisory.
+    implementation("org.springframework.boot:spring-boot-autoconfigure:4.0.9")
+    implementation("org.springframework:spring-jdbc:7.0.10")
+    implementation("tools.jackson.module:jackson-module-kotlin:3.1.7")
+    implementation("org.jetbrains.kotlin:kotlin-reflect:2.2.21")
     compileOnly("org.springframework:spring-webmvc")
     compileOnly("jakarta.servlet:jakarta.servlet-api")
     // SqliteSource needs Xerial's own org.sqlite.ProgressHandler class at
@@ -109,6 +134,9 @@ tasks.withType<Test> {
     environment("MYSQL_TEST_URL", System.getenv("MYSQL_TEST_URL") ?: "")
     environment("MARIADB_TEST_URL", System.getenv("MARIADB_TEST_URL") ?: "")
     environment("CI", System.getenv("CI") ?: "")
+    providers.gradleProperty("testJavaVersion").orNull?.let { version ->
+        javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(version)) })
+    }
     // Fixture and seed files live at the repo root, shared with every other
     // implementation's test suite rather than duplicated into
     // src/test/resources.
@@ -211,12 +239,8 @@ publishing {
             }
         }
     }
-    // Inert on purpose: shape only, no credentials wired, never executed
-    // by CI in this repo. Actual publishing goes through nmcp (settings.gradle.kts)
-    // instead, which reads the "maven" publication directly rather than via
-    // `publish`/`PublishToMavenRepository` — this placeholder just keeps
-    // the `publishing {}` block's `repositories` non-empty, which Gradle
-    // otherwise warns about.
+    // A local directory, no credentials: consumer-check/check.sh resolves the
+    // starter from it. Real publishing goes through nmcp (settings.gradle.kts).
     repositories {
         maven {
             name = "placeholder"
