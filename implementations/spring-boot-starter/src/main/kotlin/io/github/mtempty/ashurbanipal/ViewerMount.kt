@@ -2,7 +2,7 @@ package io.github.mtempty.ashurbanipal
 
 import org.springframework.core.env.Environment
 
-/** The ten API routes, relative to the mount (`spec/protocol.md` §3). */
+/** The twelve API routes, relative to the mount (`spec/protocol.md` §3). */
 internal val VIEWER_API_PATHS = listOf(
     "/api/sources",
     "/api/schemas",
@@ -13,6 +13,8 @@ internal val VIEWER_API_PATHS = listOf(
     "/api/tables/referenced-by",
     "/api/tables/structure",
     "/api/tables/join",
+    "/api/tables/count",
+    "/api/tables/join/count",
     "/api/siblings",
 )
 

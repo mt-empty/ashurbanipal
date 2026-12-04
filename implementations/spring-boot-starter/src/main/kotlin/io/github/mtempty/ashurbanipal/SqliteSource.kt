@@ -236,22 +236,50 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
         return allowedTables().map { CountEntry(it, -1L) }
     }
 
+    /** Resolves every table of [spec] on [conn], then plans the join (`spec/protocol.md` §5.11.5). */
+    private fun planJoinOn(conn: Connection, spec: JoinSpec, opts: JoinOpts): JoinPlan {
+        val allowed = allowedTablesOn(conn)
+        val refs = spec.tableRefs()
+        tableSchemas(refs, ONLY_SCHEMA, listOf(ONLY_SCHEMA))
+        val names = refs.map { it.table }
+        val metas = HashMap<String, TableMeta>()
+        for (name in names) {
+            if (name in metas) continue
+            if (name !in allowed) throw BadJoinException("unknown table \"$name\"")
+            metas[name] = tableMeta(conn, name)
+        }
+        return planJoin(spec, names.map { metas.getValue(it) }, opts)
+    }
+
+    override fun countTable(schema: String?, table: String, filter: List<Condition>?): Long {
+        checkSchema(schema)
+        return bounded(queryTimeoutSecs) { conn ->
+            val realTable = requireTableOn(conn, table)
+            val meta = tableMeta(conn, realTable)
+            val whereClause = filter?.let { tableWhereClause(it, meta, SQLITE_DIALECT) } ?: WhereClause("", emptyList())
+            // Identifiers are catalog-validated as in queryTable; every value is a bound parameter.
+            query(conn, "select count(*) from ${quoteIdent(realTable)}${whereClause.sql}", whereClause.values) { rs ->
+                rs.getLong(1)
+            }.single()
+        }
+    }
+
+    override fun countJoin(schema: String?, spec: JoinSpec, filter: List<Condition>?): Long {
+        checkSchema(schema)
+        return bounded(queryTimeoutSecs) { conn ->
+            val plan = planJoinOn(conn, spec, JoinOpts.forCount(filter))
+            // Built from catalog names and generated aliases only.
+            val (body, values) = buildJoinCount(plan, SQLITE_DIALECT)
+            query(conn, "select $body", values) { rs -> rs.getLong(1) }.single()
+        }
+    }
+
     override fun queryJoin(schema: String?, spec: JoinSpec, opts: JoinOpts): JoinData {
         checkSchema(schema)
         // One connection and one deadline for the catalog lookups and the
         // select (spec/protocol.md §5.11.5).
         return bounded(queryTimeoutSecs) { conn ->
-            val allowed = allowedTablesOn(conn)
-            val refs = spec.tableRefs()
-            tableSchemas(refs, ONLY_SCHEMA, listOf(ONLY_SCHEMA))
-            val names = refs.map { it.table }
-            val metas = HashMap<String, TableMeta>()
-            for (name in names) {
-                if (name in metas) continue
-                if (name !in allowed) throw BadJoinException("unknown table \"$name\"")
-                metas[name] = tableMeta(conn, name)
-            }
-            val plan = planJoin(spec, names.map { metas.getValue(it) }, opts)
+            val plan = planJoinOn(conn, spec, opts)
 
             // The statement is built from catalog names and generated aliases
             // only; every value is a bound parameter.

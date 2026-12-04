@@ -229,6 +229,12 @@ interface DbSource {
 
     /** Rows from the tables a join names (`spec/protocol.md` §5.11). */
     fun queryJoin(schema: String?, spec: JoinSpec, opts: JoinOpts): JoinData
+
+    /** The exact number of rows [queryTable] returns across all pages for [filter] (`spec/protocol.md` §5.12.1). */
+    fun countTable(schema: String?, table: String, filter: List<Condition>?): Long
+
+    /** The exact number of rows [queryJoin] returns across all pages for [spec] and [filter] (`spec/protocol.md` §5.12.2). */
+    fun countJoin(schema: String?, spec: JoinSpec, filter: List<Condition>?): Long
 }
 
 internal fun readCell(rs: java.sql.ResultSet, index: Int): String? = try {

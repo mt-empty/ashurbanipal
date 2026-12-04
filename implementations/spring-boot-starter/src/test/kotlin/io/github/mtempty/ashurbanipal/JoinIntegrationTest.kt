@@ -14,7 +14,7 @@ import kotlin.system.measureTimeMillis
 /**
  * `GET /api/tables/join` (`spec/protocol.md` §5.11) against Postgres catalog
  * types the conformance seed cannot vary: enum identity, arrays, and the
- * timeout label. One schema per test so JUnit's method order cannot make two
+ * timeout label (also for the §5.12 counts). One schema per test so JUnit's method order cannot make two
  * of them race over one `create schema`.
  */
 class JoinIntegrationTest {
@@ -166,6 +166,36 @@ class JoinIntegrationTest {
                 val ok = source.queryJoin(s, pair("a", "id", "b", "id"), opts)
                 assertEquals(10, ok.rows.size)
                 assertTrue(ok.hasMore)
+            }
+        }
+    }
+
+    @Test
+    fun `slow counts are a query timeout and release the connection`() {
+        val s = "ashb_test_spring_count_slow"
+        withSchema(
+            s,
+            "create table $s.a as select g as id, g % 2 as k from generate_series(1, 20000) g",
+            "create table $s.b as select g as id, g % 2 as k from generate_series(1, 20000) g",
+            "create view $s.sleepy as select 1 as one from pg_sleep(3)",
+        ) {
+            val (source, ds) = source(1)
+            ds.use {
+                fun timesOut(block: () -> Unit): Boolean = try {
+                    block()
+                    false
+                } catch (e: Exception) {
+                    isQueryTimeout(e)
+                }
+                val elapsedMs = measureTimeMillis {
+                    assertTrue(timesOut { source.countTable(s, "sleepy", null) }, "table count")
+                    // 200M matching pairs to count.
+                    assertTrue(timesOut { source.countJoin(s, pair("a", "k", "b", "k"), null) }, "join count")
+                }
+                assertTrue(elapsedMs < 5_000, "took ${elapsedMs}ms")
+
+                assertEquals(20_000L, source.countTable(s, "a", null))
+                assertEquals(20_000L, source.countJoin(s, pair("a", "id", "b", "id"), null))
             }
         }
     }

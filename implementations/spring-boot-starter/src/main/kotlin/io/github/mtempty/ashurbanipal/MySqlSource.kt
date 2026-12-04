@@ -385,8 +385,8 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
         },
     )
 
-    override fun queryJoin(schema: String?, spec: JoinSpec, opts: JoinOpts): JoinData = inReadOnlyTransaction {
-        val variant = variant()
+    /** Resolves the request's schema and every table of [spec], then plans the join (`spec/protocol.md` §5.11.5). */
+    private fun planJoinInTransaction(variant: Variant, schema: String?, spec: JoinSpec, opts: JoinOpts): Pair<JoinPlan, String> {
         val listed = listAllowedSchemas(variant)
         val realSchema = resolveSchemaAmong(variant, listed, schema)
         val refs = spec.tableRefs()
@@ -399,7 +399,37 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
                 tableMeta(variant, schemas[i], ref.table)
             }
         }
-        val plan = planJoin(spec, tables, opts)
+        return planJoin(spec, tables, opts) to realSchema
+    }
+
+    override fun countTable(schema: String?, table: String, filter: List<Condition>?): Long = inReadOnlyTransaction {
+        val variant = variant()
+        val realSchema = resolveSchema(variant, schema)
+        val realTable = requireTable(variant, realSchema, table)
+        val meta = tableMeta(variant, realSchema, realTable)
+        val whereClause = filter?.let { tableWhereClause(it, meta, MYSQL_DIALECT) } ?: WhereClause("", emptyList())
+        // Identifiers are catalog-validated as in queryTable; every value is a bound parameter.
+        val body = "count(*) from ${quoteIdentMysql(realSchema)}.${quoteIdentMysql(realTable)}${whereClause.sql}"
+        scanCount(timedSelect(variant, queryTimeoutSecs, body), whereClause.values, realTable)
+    }
+
+    override fun countJoin(schema: String?, spec: JoinSpec, filter: List<Condition>?): Long = inReadOnlyTransaction {
+        val variant = variant()
+        val (plan, _) = planJoinInTransaction(variant, schema, spec, JoinOpts.forCount(filter))
+        // Built from catalog names and generated aliases only.
+        val (body, values) = buildJoinCount(plan, MYSQL_DIALECT)
+        scanCount(timedSelect(variant, queryTimeoutSecs, body), values, spec.table)
+    }
+
+    private fun scanCount(sql: String, values: List<String>, table: String): Long = try {
+        query(dataSource, sql, values) { rs -> rs.getLong(1) }.single()
+    } catch (e: SQLException) {
+        throw mapSelectError(e, table, values.isNotEmpty())
+    }
+
+    override fun queryJoin(schema: String?, spec: JoinSpec, opts: JoinOpts): JoinData = inReadOnlyTransaction {
+        val variant = variant()
+        val (plan, realSchema) = planJoinInTransaction(variant, schema, spec, opts)
 
         // The statement is built from catalog names and generated aliases
         // only; every value is a bound parameter.
