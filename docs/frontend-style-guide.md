@@ -34,7 +34,7 @@ src/
                api-reference, theme,
                join-dialog / join-form / join-sql / join-view / join-saved /
                join-catalog, dropdown (the join builder), suggest-list, overlay-highlight
-  core/        api, dom, types, state (+ store, url), url-intent, perf-marks
+  core/        api, app-name, dom, types, state (+ store, url), url-intent, perf-marks
   lib/         column-key, filter-dsl, filter-tokens, fuzzy, join-dsl, join-def, join-draft,
                join-tokens, join-types, join-saved, json-tree, format, row-diff,
                scope-key, fallback-note, sibling-matrix
