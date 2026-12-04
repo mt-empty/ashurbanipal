@@ -586,13 +586,18 @@ interface FilterTerm {
   col: ColMeta;
 }
 
+/** Numbered placeholders of a page statement start after limit and offset. */
+export const PAGE_FIRST_PARAM = 3;
+/** A count statement binds only filter values. */
+export const COUNT_FIRST_PARAM = 1;
+
 /**
  * The conditions joined by their logic, without `where`, and the values in
- * placeholder order. Numbered placeholders start at $3, after limit and offset.
+ * placeholder order. Numbered placeholders start at `firstParam`.
  */
-function filterSql(terms: FilterTerm[], d: JoinDialect): { clause: string; values: string[] } {
+function filterSql(terms: FilterTerm[], d: JoinDialect, firstParam: number): { clause: string; values: string[] } {
   const values: string[] = [];
-  let next = 3;
+  let next = firstParam;
   const bind = (v: string): string => {
     values.push(v);
     return d.numbered ? `$${next++}` : "?";
@@ -634,14 +639,16 @@ function filterSql(terms: FilterTerm[], d: JoinDialect): { clause: string; value
 }
 
 /**
- * The data route's ` where …` ("" without conditions) and its values, with
+ * A single-table ` where …` ("" without conditions) and its values, with
  * each condition's column checked against the live catalog's columns
- * (spec/protocol.md §5.4.2).
+ * (spec/protocol.md §5.4.2). `firstParam` is {@link PAGE_FIRST_PARAM} or
+ * {@link COUNT_FIRST_PARAM}.
  */
 export function tableWhereClause(
   conditions: Condition[],
   table: TableMeta,
   d: JoinDialect,
+  firstParam: number,
 ): { where: string; values: string[] } {
   const terms = conditions.map((cond, i): FilterTerm => {
     const col = table.columns[columnIndex(table, cond.column)];
@@ -653,7 +660,7 @@ export function tableWhereClause(
     checkTypedValues(col, cond);
     return { cond, expr: d.quote(col.name), col };
   });
-  const { clause, values } = filterSql(terms, d);
+  const { clause, values } = filterSql(terms, d, firstParam);
   return { where: clause ? ` where ${clause}` : "", values };
 }
 
@@ -690,14 +697,49 @@ export function joinOrderKeys(tables: TableMeta[], ons: [number, number, number]
  * others bind filter values first, then limit, then offset.
  */
 export function buildJoinSelect(plan: JoinPlan, d: JoinDialect): { body: string; values: string[] } {
-  const alias = (pos: number, col: number): string => `t${pos}.${d.quote(plan.tables[pos].columns[col].name)}`;
+  const alias = (pos: number, col: number): string => joinAlias(plan, d, pos, col);
   const selectList = plan.selection.map(([p, c], i) => `${d.castText(alias(p, c))} as c${i}`).join(", ");
+  const { sql: fromWhere, values } = joinFromWhere(plan, d, PAGE_FIRST_PARAM);
+  let sql = `${selectList} ${fromWhere}`;
+  sql += orderByClause(
+    plan.sort,
+    joinOrderKeys(plan.tables, plan.ons),
+    plan.descending,
+    ([p, c]) => alias(p, c),
+    (a, b) => a[0] === b[0] && a[1] === b[1],
+  );
+  sql += d.numbered ? " limit $1 offset $2" : " limit ? offset ?";
+  return { body: sql, values };
+}
+
+/**
+ * Renders `count(*) as n from …` (no leading `select`, as {@link buildJoinSelect})
+ * over the same joins and filter, and the filter values in placeholder order
+ * (spec/protocol.md §5.12.2).
+ */
+export function buildJoinCount(plan: JoinPlan, d: JoinDialect): { body: string; values: string[] } {
+  const { sql, values } = joinFromWhere(plan, d, COUNT_FIRST_PARAM);
+  return { body: `count(*) as n ${sql}`, values };
+}
+
+/** The planning input of a join count: the filter, with no paging or sort. */
+export function countJoinOpts(filter: Condition[]): JoinOpts {
+  return { limit: 0, offset: 0, descending: false, filter };
+}
+
+function joinAlias(plan: JoinPlan, d: JoinDialect, pos: number, col: number): string {
+  return `t${pos}.${d.quote(plan.tables[pos].columns[col].name)}`;
+}
+
+/** `from … [join … on …]… [where …]`, shared by the page and the count. */
+function joinFromWhere(plan: JoinPlan, d: JoinDialect, firstParam: number): { sql: string; values: string[] } {
+  const alias = (pos: number, col: number): string => joinAlias(plan, d, pos, col);
   const fromItem = (pos: number): string => {
     const { schema, name } = plan.tables[pos];
     return schema !== undefined ? `${d.quote(schema)}.${d.quote(name)} t${pos}` : `${d.quote(name)} t${pos}`;
   };
 
-  let sql = `${selectList} from ${fromItem(0)}`;
+  let sql = `from ${fromItem(0)}`;
   plan.left.forEach((isLeft, i) => {
     const position = i + 1;
     // Right column first: SQLite compares with the left operand's collation, which key pruning (joinOrderKeys) relies on.
@@ -708,17 +750,10 @@ export function buildJoinSelect(plan: JoinPlan, d: JoinDialect): { body: string;
   const { clause, values } = filterSql(
     plan.filter.map(({ cond, pos, col }) => ({ cond, expr: alias(pos, col), col: plan.tables[pos].columns[col] })),
     d,
+    firstParam,
   );
   if (clause) sql += ` where ${clause}`;
-  sql += orderByClause(
-    plan.sort,
-    joinOrderKeys(plan.tables, plan.ons),
-    plan.descending,
-    ([p, c]) => alias(p, c),
-    (a, b) => a[0] === b[0] && a[1] === b[1],
-  );
-  sql += d.numbered ? " limit $1 offset $2" : " limit ? offset ?";
-  return { body: sql, values };
+  return { sql, values };
 }
 
 /** The §5.4.1 shape of a column. */

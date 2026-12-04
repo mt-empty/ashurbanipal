@@ -62,6 +62,14 @@ class FakeDbSource implements DbSource {
   async queryJoin(): Promise<JoinData> {
     return { columns: [], rows: [], has_more: false };
   }
+
+  async countTable(): Promise<number> {
+    return 1;
+  }
+
+  async countJoin(): Promise<number> {
+    return 1;
+  }
 }
 
 const alpha: NamedSource = { name: "alpha", source: new FakeDbSource("alpha") };
@@ -100,6 +108,8 @@ describe("multi-source support", () => {
       "/__ashurbanipal/api/tables/data?source=nonexistent&table=t",
       "/__ashurbanipal/api/tables/common-values?source=nonexistent&table=t&column=c",
       "/__ashurbanipal/api/tables/join?source=nonexistent&join=%7B%7D",
+      "/__ashurbanipal/api/tables/count?source=nonexistent&table=t",
+      "/__ashurbanipal/api/tables/join/count?source=nonexistent&join=%7B%7D",
     ]) {
       const { status } = await getJson(path);
       expect(status, path).toBe(400);

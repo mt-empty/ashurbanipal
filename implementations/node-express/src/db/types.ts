@@ -152,6 +152,10 @@ export interface DbSource {
   structure(schema: string | undefined, table: string, timeoutMs: number): Promise<Structure>;
   /** Rows from the tables a join names (`spec/protocol.md` §5.11). */
   queryJoin(schema: string | undefined, spec: JoinSpec, opts: JoinOpts, timeoutMs: number): Promise<JoinData>;
+  /** The exact number of rows `queryTable` returns across all pages for `filter` (`spec/protocol.md` §5.12.1). */
+  countTable(schema: string | undefined, table: string, filter: Condition[], timeoutMs: number): Promise<number>;
+  /** The exact number of rows `queryJoin` returns across all pages for `spec` and `filter` (`spec/protocol.md` §5.12.2). */
+  countJoin(schema: string | undefined, spec: JoinSpec, filter: Condition[], timeoutMs: number): Promise<number>;
 }
 
 /** Double-quotes a name by doubling embedded `"`; callers pass only names already matched against the live catalog (spec/protocol.md §6). */

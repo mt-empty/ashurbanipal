@@ -1,20 +1,26 @@
 import type { Database } from "sqlite3";
 import { NotAllowedError } from "../errors.js";
+import type { Condition } from "../filter.js";
 import {
   BadJoinError,
+  buildJoinCount,
   buildJoinSelect,
+  COUNT_FIRST_PARAM,
   type ColMeta,
   type ColumnClass,
   columnInfo,
+  countJoinOpts,
   groupUniqueKeys,
   type JoinData,
   type JoinDialect,
   type JoinOpts,
+  type JoinPlan,
   type JoinSpec,
   joinColumnInfos,
   joinRows,
   joinTableRefs,
   jsonPathString,
+  PAGE_FIRST_PARAM,
   planJoin,
   type TableMeta,
   type TypedCompare,
@@ -332,26 +338,58 @@ export class SqliteSource implements DbSource {
     return tables.map((table) => ({ table, approx_rows: -1 }));
   }
 
+  /** Resolves every table of `spec`, then plans the join (spec/protocol.md §5.11.5). The caller owns the deadline. */
+  private async planJoinUnbounded(spec: JoinSpec, opts: JoinOpts): Promise<JoinPlan> {
+    const allowed = await allowedTablesUnbounded(this.db);
+    const refs = joinTableRefs(spec);
+    tableSchemas(refs, ONLY_SCHEMA, [ONLY_SCHEMA]);
+    const names = refs.map((r) => r.table);
+    const metas = new Map<string, TableMeta>();
+    for (const name of names) {
+      if (metas.has(name)) continue;
+      if (!findExact(allowed, name)) throw new BadJoinError(`unknown table "${name}"`);
+      metas.set(name, await tableMeta(this.db, name));
+    }
+    return planJoin(
+      spec,
+      names.map((n) => metas.get(n) as TableMeta),
+      opts,
+    );
+  }
+
+  async countTable(schema: string | undefined, table: string, filter: Condition[], timeoutMs: number): Promise<number> {
+    checkSchema(schema);
+    return bounded(this.db, timeoutMs, async () => {
+      const realTable = requireExact(await allowedTablesUnbounded(this.db), table, "table");
+      const meta = await tableMeta(this.db, realTable);
+      const { where, values } = tableWhereClause(filter, meta, JOIN_DIALECT, COUNT_FIRST_PARAM);
+      // Identifiers are catalog-validated as in queryTable; every value is a bound ? parameter.
+      const rows = await dbAll<{ n: number }>(
+        this.db,
+        `select count(*) as n from ${quoteIdent(realTable)}${where}`,
+        values,
+      );
+      return rows[0].n;
+    });
+  }
+
+  async countJoin(schema: string | undefined, spec: JoinSpec, filter: Condition[], timeoutMs: number): Promise<number> {
+    checkSchema(schema);
+    return bounded(this.db, timeoutMs, async () => {
+      const plan = await this.planJoinUnbounded(spec, countJoinOpts(filter));
+      // Built from catalog names and generated aliases only.
+      const { body, values } = buildJoinCount(plan, JOIN_DIALECT);
+      const rows = await dbAll<{ n: number }>(this.db, `select ${body}`, values);
+      return rows[0].n;
+    });
+  }
+
   async queryJoin(schema: string | undefined, spec: JoinSpec, opts: JoinOpts, timeoutMs: number): Promise<JoinData> {
     checkSchema(schema);
     // One connection, one deadline for the catalog lookups and the select
     // (spec/protocol.md §5.11.5).
     return bounded(this.db, timeoutMs, async () => {
-      const allowed = await allowedTablesUnbounded(this.db);
-      const refs = joinTableRefs(spec);
-      tableSchemas(refs, ONLY_SCHEMA, [ONLY_SCHEMA]);
-      const names = refs.map((r) => r.table);
-      const metas = new Map<string, TableMeta>();
-      for (const name of names) {
-        if (metas.has(name)) continue;
-        if (!findExact(allowed, name)) throw new BadJoinError(`unknown table "${name}"`);
-        metas.set(name, await tableMeta(this.db, name));
-      }
-      const plan = planJoin(
-        spec,
-        names.map((n) => metas.get(n) as TableMeta),
-        opts,
-      );
+      const plan = await this.planJoinUnbounded(spec, opts);
 
       // The statement is built from catalog names and generated aliases
       // only; every value is a bound ? parameter.
@@ -378,7 +416,12 @@ export class SqliteSource implements DbSource {
     const columnNames = columns.map((c) => c.name);
     const sort = opts.sort === undefined ? undefined : requireExact(columnNames, opts.sort, "column");
 
-    const { where: whereClause, values: filterValues } = tableWhereClause(opts.filter, meta, JOIN_DIALECT);
+    const { where: whereClause, values: filterValues } = tableWhereClause(
+      opts.filter,
+      meta,
+      JOIN_DIALECT,
+      PAGE_FIRST_PARAM,
+    );
     const quotedTable = quoteIdent(realTable);
 
     // Aliased back to the real column name: an un-aliased CAST(...)

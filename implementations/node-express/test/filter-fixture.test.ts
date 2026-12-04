@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { FilterError, NOT_ALLOWED_CODE, NotAllowedError } from "../src/errors.js";
 import { parseFilter } from "../src/filter.js";
-import { type TableMeta, tableWhereClause } from "../src/join.js";
+import { PAGE_FIRST_PARAM, type TableMeta, tableWhereClause } from "../src/join.js";
 import { type Engine, engineCatalog, engines, readFixture } from "./catalog-fixture.js";
 
 // Consumes spec/fixtures/filter-builder-tests.json (schema: spec/fixtures/README.md).
@@ -51,7 +51,7 @@ function runCase(engine: Engine, table: TableMeta, c: FixtureCase): Outcome {
     return { error: STRUCTURAL };
   }
   try {
-    return tableWhereClause(conditions, table, engine.dialect);
+    return tableWhereClause(conditions, table, engine.dialect, PAGE_FIRST_PARAM);
   } catch (err) {
     if (err instanceof NotAllowedError) return { error: NOT_ALLOWED_CODE[err.kind] };
     if (err instanceof FilterError) return { error: "invalid_value" };

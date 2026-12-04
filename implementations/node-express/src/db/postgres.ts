@@ -1,18 +1,24 @@
 import type { Pool, PoolClient } from "pg";
 import { assertSafeTimeoutMs, mapSelectDenied, NotAllowedError } from "../errors.js";
+import type { Condition } from "../filter.js";
 import {
+  buildJoinCount,
   buildJoinSelect,
+  COUNT_FIRST_PARAM,
   type ColMeta,
   type ColumnClass,
   columnInfo,
+  countJoinOpts,
   groupUniqueKeys,
   type JoinData,
   type JoinDialect,
   type JoinOpts,
+  type JoinPlan,
   type JoinSpec,
   joinColumnInfos,
   joinRows,
   joinTableRefs,
+  PAGE_FIRST_PARAM,
   planJoin,
   type TableMeta,
   type TypedCompare,
@@ -439,27 +445,68 @@ export class PostgresSource implements DbSource {
     return groupUniqueKeys(rows.map((r) => ({ ...r, usable: r.primary || r.usable })));
   }
 
+  /** Resolves the request's schema and every table of `spec` on `client`, then plans the join (spec/protocol.md §5.11.5). */
+  private async planJoinOn(
+    client: PoolClient,
+    schema: string | undefined,
+    spec: JoinSpec,
+    opts: JoinOpts,
+  ): Promise<{ plan: JoinPlan; realSchema: string }> {
+    const listed = await this.allowedSchemas(client);
+    const realSchema = await this.resolveSchemaAmong(client, listed, schema);
+    const refs = joinTableRefs(spec);
+    const schemas = tableSchemas(refs, realSchema, listed);
+    const metas = new Map<string, TableMeta>();
+    const tables: TableMeta[] = [];
+    for (const [i, { table }] of refs.entries()) {
+      const key = JSON.stringify([schemas[i], table]);
+      if (!metas.has(key)) {
+        try {
+          const oid = await this.readableTableOid(client, schemas[i], table);
+          metas.set(key, await this.tableMeta(client, schemas[i], table, oid));
+        } catch (err) {
+          throw unknownJoinTable(err, table);
+        }
+      }
+      tables.push(metas.get(key) as TableMeta);
+    }
+    return { plan: planJoin(spec, tables, opts), realSchema };
+  }
+
+  async countTable(schema: string | undefined, table: string, filter: Condition[], timeoutMs: number): Promise<number> {
+    return this.withTimeout(timeoutMs, async (client) => {
+      const realSchema = await this.resolveSchema(client, schema);
+      const oid = await this.readableTableOid(client, realSchema, table);
+      const meta = await this.tableMeta(client, realSchema, table, oid);
+      const { where, values } = tableWhereClause(filter, meta, JOIN_DIALECT, COUNT_FIRST_PARAM);
+      // Identifiers are catalog-validated as in queryTable; every value is a bound $N parameter.
+      const { rows } = await client
+        .query<{ n: string | number }>(
+          `select count(*) as n from ${quoteIdent(realSchema)}.${quoteIdent(table)}${where}`,
+          values,
+        )
+        .catch((err: unknown) => {
+          throw mapSelectDenied(err, table, undefined, values.length > 0);
+        });
+      return Number(rows[0].n);
+    });
+  }
+
+  async countJoin(schema: string | undefined, spec: JoinSpec, filter: Condition[], timeoutMs: number): Promise<number> {
+    return this.withTimeout(timeoutMs, async (client) => {
+      const { plan } = await this.planJoinOn(client, schema, spec, countJoinOpts(filter));
+      // Built from catalog names and generated aliases only.
+      const { body, values } = buildJoinCount(plan, JOIN_DIALECT);
+      const { rows } = await client.query<{ n: string | number }>(`select ${body}`, values).catch((err: unknown) => {
+        throw mapSelectDenied(err, spec.table, undefined, values.length > 0);
+      });
+      return Number(rows[0].n);
+    });
+  }
+
   async queryJoin(schema: string | undefined, spec: JoinSpec, opts: JoinOpts, timeoutMs: number): Promise<JoinData> {
     return this.withTimeout(timeoutMs, async (client) => {
-      const listed = await this.allowedSchemas(client);
-      const realSchema = await this.resolveSchemaAmong(client, listed, schema);
-      const refs = joinTableRefs(spec);
-      const schemas = tableSchemas(refs, realSchema, listed);
-      const metas = new Map<string, TableMeta>();
-      const tables: TableMeta[] = [];
-      for (const [i, { table }] of refs.entries()) {
-        const key = JSON.stringify([schemas[i], table]);
-        if (!metas.has(key)) {
-          try {
-            const oid = await this.readableTableOid(client, schemas[i], table);
-            metas.set(key, await this.tableMeta(client, schemas[i], table, oid));
-          } catch (err) {
-            throw unknownJoinTable(err, table);
-          }
-        }
-        tables.push(metas.get(key) as TableMeta);
-      }
-      const plan = planJoin(spec, tables, opts);
+      const { plan, realSchema } = await this.planJoinOn(client, schema, spec, opts);
 
       // The statement is built from catalog names and generated aliases
       // only; every value is a bound $N parameter.
@@ -487,7 +534,12 @@ export class PostgresSource implements DbSource {
 
       const sort = opts.sort === undefined ? undefined : requireExact(columnNames, opts.sort, "column");
 
-      const { where: whereClause, values: filterValues } = tableWhereClause(opts.filter, meta, JOIN_DIALECT);
+      const { where: whereClause, values: filterValues } = tableWhereClause(
+        opts.filter,
+        meta,
+        JOIN_DIALECT,
+        PAGE_FIRST_PARAM,
+      );
 
       const selectList = columns.map((col) => `${quoteIdent(col.name)}::text`).join(", ");
 
