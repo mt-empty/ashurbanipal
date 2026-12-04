@@ -102,7 +102,7 @@ subtasks, and top-level `check` runs them all:
 
 ```sh
 mise run check                       # everything CI would run: every umbrella task below
-mise run rust                        # rust:fmt-check + rust:lint + rust:test + rust:integration-test
+mise run rust                        # rust:fmt-check + rust:lint + rust:test + rust:integration-test + rust:tls-check
 mise run spring                      # spring gradle build + test
 mise run go                          # go build/vet/fmt-check + test (go-nethttp)
 mise run node                        # node lint + typecheck + build + test (node-express)
