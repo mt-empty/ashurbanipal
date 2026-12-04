@@ -149,9 +149,8 @@ main { height: 100%; overflow: auto; scrollbar-gutter: stable; scroll-padding-le
 
 /* ==== Top bar ==== */
 #topbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--gap-lg); }
-h1 { font-size: .9rem; margin: 0; font-weight: 600; }
-h1 a { color: inherit; text-decoration: none; }
-h1 a:hover { text-decoration: underline; text-underline-offset: .15em; }
+h1 { font-size: .9rem; margin: 0; font-weight: 600; max-width: 16rem; min-width: 0;
+     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #scope { display: flex; align-items: center; gap: var(--gap); }
 #topbar-end { margin-left: auto; display: flex; align-items: center; gap: var(--gap); }
 /* Hidden by default (single-source / single-schema deployments never show
@@ -623,6 +622,8 @@ dialog dl .record-acts:hover { opacity: 1; }
 /* Lives in the dialog header, so it stays visible regardless of hover —
    a standalone action, not a per-field affordance. */
 .dialog-head-title { display: flex; align-items: center; gap: .5rem; }
+.dialog-head-title a { color: inherit; text-decoration: none; }
+.dialog-head-title a:hover { text-decoration: underline; text-underline-offset: .15em; }
 .dialog-head .copy { position: static; top: auto; transform: none; opacity: 1;
                      border: 1px solid var(--border); border-radius: 4px;
                      padding: .1rem .4rem; font-size: .85em; }
@@ -989,7 +990,7 @@ thead tr.bands + tr th { top: var(--band-h); }
 <main id="main">
   <div id="masthead">
     <header id="topbar">
-      <h1><a href="https://github.com/mt-empty/ashurbanipal" target="_blank" rel="noopener">Ashurbanipal</a></h1>
+      <h1 id="app-name">Ashurbanipal</h1>
       <div id="scope">
         <div id="source-select-wrap" hidden>
           <label for="source-select" class="scope-label">source</label>
@@ -1169,7 +1170,7 @@ FROM table [alias]
 
 <dialog id="api-help-dialog" closedby="any">
   <div class="dialog-head">
-    <span class="dialog-head-title"><strong>API reference (for AI agents)</strong><button id="api-help-copy" class="copy" aria-label="copy API reference as JSON"><span class="copy-icon">⧉</span></button></span>
+    <span class="dialog-head-title"><strong><a href="https://github.com/mt-empty/ashurbanipal" target="_blank" rel="noopener">Ashurbanipal</a> API reference (for AI agents)</strong><button id="api-help-copy" class="copy" aria-label="copy API reference as JSON" autofocus><span class="copy-icon">⧉</span></button></span>
     <form method="dialog"><button type="submit" aria-label="close">✕</button></form>
   </div>
   <pre id="api-help-pre"></pre>
@@ -3954,7 +3955,7 @@ function buildEmptyJoin(onLeft) {
 }
 
 // src/features/overlay-highlight.ts
-function attachOverlayHighlight(field, render6) {
+function attachOverlayHighlight(field, render7) {
   const proto = field instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
   const valueProp = Object.getOwnPropertyDescriptor(proto, "value");
   if (valueProp?.get && valueProp.set) {
@@ -3966,13 +3967,13 @@ function attachOverlayHighlight(field, render6) {
       },
       set(v) {
         set.call(this, v);
-        render6();
+        render7();
       }
     });
   }
-  field.addEventListener("input", render6);
-  new ResizeObserver(render6).observe(field);
-  render6();
+  field.addEventListener("input", render7);
+  new ResizeObserver(render7).observe(field);
+  render7();
 }
 function tokenSpans(text, tokens, isError) {
   return tokens.map((t) => {
@@ -5108,13 +5109,13 @@ function mountJoinForm(root2, onChange) {
       const fk = first && first.leftColumn === "" && first.rightColumn === "" ? foreignKey(i + 1) : null;
       if (fk) j.on[0] = fk;
     });
-    render6();
+    render7();
     onChange();
   }
   const changed = (fromMenu = false) => {
     const active = document.activeElement;
     const focused = fromMenu ? lastDropdownLabel() : root2.contains(active) ? active?.getAttribute("aria-label") : null;
-    render6();
+    render7();
     if (focused) root2.querySelector(`[aria-label="${CSS.escape(focused)}"]`)?.focus();
     onChange();
   };
@@ -5377,7 +5378,7 @@ function mountJoinForm(root2, onChange) {
     wrap2.append(el("div", "jlab", `Columns \xB7 ${picked} of ${total}`), grid);
     return wrap2;
   }
-  function render6() {
+  function render7() {
     const parts = [];
     parts.push(el("div", "jlab", "Start from"));
     const start = el("div", "j-start");
@@ -5419,7 +5420,7 @@ function mountJoinForm(root2, onChange) {
   return {
     setDraft(next) {
       draft = next;
-      render6();
+      render7();
     },
     draft: () => draft,
     problem() {
@@ -5657,7 +5658,7 @@ function createSuggestList(opts) {
   const accept = (i) => {
     if (matches[i] && !matches[i].blocked) opts.accept(matches[i], head);
   };
-  const render6 = () => {
+  const render7 = () => {
     list.replaceChildren(
       ...matches.map((suggestion, i) => {
         const btn = el("button");
@@ -5696,11 +5697,11 @@ function createSuggestList(opts) {
     if (e.key === "ArrowDown") {
       e.preventDefault();
       index = (index + 1) % count;
-      render6();
+      render7();
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       index = index <= 0 ? count - 1 : index - 1;
-      render6();
+      render7();
     } else if (e.key === "Enter" && index >= 0) {
       e.preventDefault();
       accept(index);
@@ -5725,7 +5726,7 @@ function createSuggestList(opts) {
         opts.heading.hidden = !heading;
       }
       index = -1;
-      render6();
+      render7();
       popup.hidden = false;
       opts.place?.();
       input2.setAttribute("aria-expanded", "true");
@@ -5805,7 +5806,7 @@ function mountJoinSql(onChange) {
     }
     return memo.result;
   };
-  function render6() {
+  function render7() {
     const text = field.value;
     field.style.height = "";
     if (field.scrollHeight > field.clientHeight) field.style.height = `${field.scrollHeight}px`;
@@ -5817,7 +5818,7 @@ function mountJoinSql(onChange) {
     hlText.replaceChildren(...tokenSpans(text, shown, (t) => t.kind !== "space" && t.start >= from && t.start < to));
     hlText.append("\n");
   }
-  attachOverlayHighlight(field, render6);
+  attachOverlayHighlight(field, render7);
   const place2 = () => {
     const before = field.value.slice(0, field.selectionStart);
     const line = before.split("\n").length;
@@ -5957,7 +5958,7 @@ function mountJoinSql(onChange) {
       tablesIn(schemaRefFor(schema)).then(
         () => {
           prefetch2();
-          render6();
+          render7();
           onChange();
         },
         () => {
@@ -5970,7 +5971,7 @@ function mountJoinSql(onChange) {
     if (wanted.length === 0) return;
     void Promise.allSettled(wanted.map(tableColumns)).then((results) => {
       if (!anyRead(results)) return;
-      render6();
+      render7();
       onChange();
     });
   }
@@ -7010,6 +7011,27 @@ async function showCommonValues(e, table, column, filterName2) {
   renderCommonValues(values, table, filterName2);
 }
 
+// src/core/app-name.ts
+var PRODUCT_NAME = "Ashurbanipal";
+var instance = null;
+var viewTitle = null;
+function render5() {
+  const full = instance ? `${instance.name} (${instance.label})` : PRODUCT_NAME;
+  const header = $("app-name");
+  header.textContent = instance?.name ?? PRODUCT_NAME;
+  header.title = instance ? full : "";
+  document.title = viewTitle ? `${viewTitle} \u2014 ${full}` : full;
+}
+function setServiceInstance(next) {
+  if (next?.name === instance?.name && next?.label === instance?.label) return;
+  instance = next;
+  render5();
+}
+function setViewTitle(title) {
+  viewTitle = title;
+  render5();
+}
+
 // src/lib/sibling-matrix.ts
 var keyOf2 = (name, label2) => JSON.stringify([name, label2 ?? null]);
 function firstEntries(siblings) {
@@ -7020,29 +7042,29 @@ function firstEntries(siblings) {
   }
   return first;
 }
-function isOwnEntry(instance, s) {
-  return instance !== void 0 && s.name === instance.name && s.label === instance.label;
+function isOwnEntry(instance2, s) {
+  return instance2 !== void 0 && s.name === instance2.name && s.label === instance2.label;
 }
-function buildSiblingMatrix({ instance, siblings }) {
+function buildSiblingMatrix({ instance: instance2, siblings }) {
   const labelled = siblings.filter((s) => s.label !== void 0);
-  if (!instance && labelled.length === 0) return null;
+  if (!instance2 && labelled.length === 0) return null;
   const labels = [...new Set(labelled.map((s) => s.label))];
   const names = [...new Set(labelled.map((s) => s.name))];
-  if (instance && !labels.includes(instance.label)) labels.unshift(instance.label);
-  if (instance && !names.includes(instance.name)) names.unshift(instance.name);
+  if (instance2 && !labels.includes(instance2.label)) labels.unshift(instance2.label);
+  if (instance2 && !names.includes(instance2.name)) names.unshift(instance2.name);
   const first = firstEntries(labelled);
-  const ownCol = instance ? labels.indexOf(instance.label) : -1;
+  const ownCol = instance2 ? labels.indexOf(instance2.label) : -1;
   const rows = names.map((name) => {
-    const isInstance = instance?.name === name;
+    const isInstance = instance2?.name === name;
     const cells = labels.map((label2) => {
-      if (isInstance && instance?.label === label2) return { kind: "here" };
+      if (isInstance && instance2?.label === label2) return { kind: "here" };
       const sibling = first.get(keyOf2(name, label2));
       return sibling ? { kind: "link", sibling, sameView: isInstance } : { kind: "missing" };
     });
     const nameLink = !isInstance && ownCol >= 0 && cells[ownCol].kind === "link" ? ownCol : null;
     return { name, isInstance, cells, nameLink };
   });
-  return { labels, ownLabel: instance?.label ?? null, rows };
+  return { labels, ownLabel: instance2?.label ?? null, rows };
 }
 function listedSiblings(siblings) {
   const first = firstEntries(siblings);
@@ -7128,7 +7150,7 @@ async function loadSiblings() {
   clearTimeout(retryTimer);
   retryTimer = void 0;
   retryDelay = FRESH_MS;
-  render5(body);
+  render6(body);
 }
 function renderWarnings(warnings) {
   $("siblings-warnings").hidden = warnings.length === 0;
@@ -7142,9 +7164,10 @@ function renderWarnings(warnings) {
     })
   );
 }
-function render5(body) {
+function render6(body) {
   const { siblings } = body;
   setNoticePlace(body.instance?.label ?? null);
+  setServiceInstance(body.instance ?? null);
   const others = siblings.filter((s) => !isOwnEntry(body.instance, s));
   const warnings = body.warnings ?? [];
   $("siblings").hidden = others.length === 0 && warnings.length === 0;
@@ -8138,7 +8161,7 @@ async function fetchViewData(req, auto) {
     }
   }
 }
-function viewTitle(view) {
+function viewTitle2(view) {
   if (view === null) return null;
   switch (view.kind) {
     case "table":
@@ -8157,13 +8180,13 @@ function failedLoadError(e, view, next) {
   const plain = plainError(e, view);
   const switching = next !== void 0 && viewKey(next.view) !== viewKey(state.view) || gridIsStale();
   if (!switching || plain !== e) return plain;
-  return new Error(`Couldn't open ${viewTitle(view)}: ${e instanceof Error ? e.message : String(e)}`);
+  return new Error(`Couldn't open ${viewTitle2(view)}: ${e instanceof Error ? e.message : String(e)}`);
 }
 function updateViewChrome() {
-  const title = viewTitle(state.view);
+  const title = viewTitle2(state.view);
   setActiveTable(tableNameInView());
   $("current").textContent = title ?? "\u2014";
-  document.title = title ? `${title} \u2014 Ashurbanipal` : "Ashurbanipal";
+  setViewTitle(title);
 }
 function loadData2(opts = {}) {
   if (!scopeSettled()) return Promise.resolve();

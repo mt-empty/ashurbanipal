@@ -1,4 +1,5 @@
 import { ApiError, api, clearPrefetched, prefetch } from "../core/api.js";
+import { setViewTitle } from "../core/app-name.js";
 import { $, clearError, reportError, setStatus, viewTransition } from "../core/dom.js";
 import { type LoadReason, markTiming } from "../core/perf-marks.js";
 import {
@@ -222,7 +223,7 @@ function updateViewChrome(): void {
   const title = viewTitle(state.view);
   setActiveTable(tableNameInView());
   $("current").textContent = title ?? "—";
-  document.title = title ? `${title} — Ashurbanipal` : "Ashurbanipal";
+  setViewTitle(title);
 }
 
 export function loadData(opts: LoadDataOpts = {}): Promise<void> {

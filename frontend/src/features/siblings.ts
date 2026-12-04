@@ -1,4 +1,5 @@
 import { api } from "../core/api.js";
+import { setServiceInstance } from "../core/app-name.js";
 import { $, el } from "../core/dom.js";
 import type { SiblingsResponse } from "../core/types.js";
 import {
@@ -111,6 +112,7 @@ function renderWarnings(warnings: string[]): void {
 function render(body: SiblingsResponse): void {
   const { siblings } = body;
   setNoticePlace(body.instance?.label ?? null);
+  setServiceInstance(body.instance ?? null);
   // The instance's own entry is in the list for its position, not its health.
   const others = siblings.filter((s) => !isOwnEntry(body.instance, s));
   const warnings = body.warnings ?? [];

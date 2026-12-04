@@ -172,6 +172,42 @@ test("the fallback note names this instance's label", async ({ page }) => {
   );
 });
 
+test("the header names this instance's service, and the tab title adds its label", async ({ page }) => {
+  await mockSiblings(page, LABELLED);
+  await gotoApp(page);
+  await expect(page.locator("#app-name")).toHaveText("orders");
+  await expect(page.locator("#app-name")).toHaveAttribute("title", "orders (dev)");
+  await expect(page.locator("#app-name a")).toHaveCount(0);
+  await selectTable(page, "products");
+  await expect(page).toHaveTitle("products — orders (dev)");
+});
+
+test("a long service name is cut off in the header, not wrapped", async ({ page }) => {
+  const name = "customer-billing-reconciliation-service-eu-west-and-more";
+  await mockSiblings(page, { ...LABELLED, instance: { name, label: "dev" } });
+  await gotoApp(page);
+  const header = page.locator("#app-name");
+  await expect(header).toHaveText(name);
+  const box = await header.evaluate((el) => ({
+    client: el.clientWidth,
+    scroll: el.scrollWidth,
+    lines: el.getClientRects().length,
+  }));
+  expect(box.scroll).toBeGreaterThan(box.client);
+  expect(box.lines).toBe(1);
+  await expect(header).toHaveCSS("text-overflow", "ellipsis");
+});
+
+test("without an instance the header and tab title say Ashurbanipal", async ({ page }) => {
+  await mockSiblings(page, { siblings: LABELLED.siblings });
+  await gotoApp(page);
+  // The pill only appears once the siblings response has been rendered.
+  await expect(page.locator("#siblings")).toBeVisible();
+  await selectTable(page, "products");
+  await expect(page.locator("#app-name")).toHaveText("Ashurbanipal");
+  await expect(page).toHaveTitle("products — Ashurbanipal");
+});
+
 test("labels without an instance still show the grid, with nothing marked", async ({ page }) => {
   await mockSiblings(page, { siblings: LABELLED.siblings });
   await gotoApp(page);
