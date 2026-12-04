@@ -64,7 +64,7 @@ fn orders_extra(kind: &str) -> Value {
     })
 }
 
-fn three_tables() -> Value {
+pub(crate) fn three_tables() -> Value {
     json!({
         "table": "orders",
         "joins": [
@@ -540,7 +540,7 @@ async fn tables_resolve_only_in_the_requested_schema() {
     assert_problem_code(resp, 400, "invalid_join", "orders is not in other_schema").await;
 }
 
-fn shipments_orders(base_schema: Option<&str>, orders_schema: Option<&str>) -> Value {
+pub(crate) fn shipments_orders(base_schema: Option<&str>, orders_schema: Option<&str>) -> Value {
     let mut join = json!({
         "table": "shipments",
         "joins": [{

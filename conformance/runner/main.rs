@@ -8,6 +8,7 @@ mod assert;
 mod backend;
 mod common;
 mod common_values;
+mod count;
 mod filter_dsl;
 mod host_allow_list;
 mod html_and_siblings;

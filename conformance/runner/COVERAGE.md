@@ -278,6 +278,19 @@ Out of scope for this runner — see [Explicitly out of scope](#explicitly-out-o
 | `P5.11-FILTER-PATH` | A §5.11.3 condition may carry `path` beside `join` | `json_path::the_join_route_takes_a_path_on_a_joined_table` |
 | `P5.11-HEADER` | Carries the protocol version header on 200 and 400 | `join::every_response_carries_the_protocol_version_header` |
 
+## §5.12 `GET /api/tables/count`, `GET /api/tables/join/count`
+
+| ID | Requirement | Test |
+|---|---|---|
+| `P5.12-TABLE-COUNT` | `count` is a JSON integer equal to the rows §5.4 returns across all pages, with and without a filter; no match is 0; an empty filter counts every row | `count::table_count_equals_the_rows_paging_returns` |
+| `P5.12-TABLE-ERRORS` | A missing or unknown table, or a bad filter (unknown column, malformed, a `join` key), gets the same 400 code as §5.4 | `count::table_count_rejects_what_the_data_route_rejects` |
+| `P5.12-JOIN-COUNT` | `count` equals the rows §5.11 returns across all pages: a `LEFT` join with several matches per row, three tables, a filter on a joined table; `columns` does not change it | `count::join_count_equals_the_rows_paging_returns` |
+| `P5.12-JOIN-ERRORS` | A missing or bad `join`, an unknown `columns` entry, or an out-of-range filter position gets the same 400 code as §5.11 | `count::join_count_rejects_what_the_join_route_rejects` |
+| `P5.12-CROSS-SCHEMA` | A table naming its own `schema` counts as §5.11 pages it (Postgres, MySQL); on SQLite another schema → 400 `invalid_join` | `count::join_count_follows_a_tables_own_schema` |
+| `P5.12-PARAMS` | Explicit default `schema` resolves like an absent one; unknown `schema` → 400 `unknown_schema`; unknown `source` → 400 | `count::source_and_schema_params_resolve_like_the_other_routes` |
+| `P5.12-HEADER` | Both routes carry the protocol version and `nosniff` headers and set no cookie | `protocol::every_api_response_carries_the_protocol_version_header` |
+| `P5.12-TIMEOUT` | A timed-out count is a 500 `query_timeout` | not provokable over black-box HTTP: each port's own count timeout test |
+
 ## §6 Server invariants
 
 | ID | Requirement | Test |
