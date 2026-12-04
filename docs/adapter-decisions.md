@@ -570,6 +570,13 @@ failures. The detection per engine:
 `sqlx`'s `tls-rustls` feature, has two providers and must call
 `CryptoProvider::install_default()`.
 
+## Flask — PyMySQL before 1.2
+
+**Accepted gap:** below PyMySQL 1.2, MySQL's default `caching_sha2_password`
+sign-in without TLS needs the `cryptography` package, which the `mysql` extra
+doesn't install. A host there adds it (`pymysql[rsa]`) or connects over TLS.
+`mise run flask:min-check` installs it.
+
 ## Backends per port
 
 Every port ships Postgres, MySQL/MariaDB and SQLite sources. Each is an

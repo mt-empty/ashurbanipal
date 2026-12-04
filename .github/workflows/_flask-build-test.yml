@@ -110,6 +110,15 @@ jobs:
         working-directory: implementations/flask-python
         run: uv run pytest -q
 
+      # Same steps as `mise run flask:min-check`.
+      - name: Test on the declared minimum dependencies
+        working-directory: implementations/flask-python
+        env:
+          UV_RESOLUTION: lowest-direct
+        run: |
+          uv run --isolated --extra postgres --extra mysql python -c "from importlib.metadata import version; print(*(f'{p} {version(p)}' for p in ['flask', 'werkzeug', 'jinja2', 'psycopg', 'pymysql']), sep='\n')"
+          uv run --isolated --extra postgres --extra mysql --with 'pytest>=9.2' --with 'cryptography>=46' pytest -q
+
       # Importing the built wheel re-verifies the frontend copy's sha256
       # (PORTING.md's vendoring contract, hardening checklist item 3).
       - name: Build + import the wheel
