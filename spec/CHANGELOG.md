@@ -17,7 +17,8 @@ bakes in the JSON-AST filter representation as its baseline.
 Routes added since first publication under the additive-optional policy,
 all keeping v1 (they change nothing an existing caller observes — see
 `spec/protocol.md` §7): §5.7 `/api/schemas`, §5.8 `/api/sources`, §5.9
-`/api/tables/referenced-by`, §5.10 `/api/tables/structure`, §5.11 `/api/tables/join`.
+`/api/tables/referenced-by`, §5.10 `/api/tables/structure`, §5.11 `/api/tables/join`, §5.12
+`/api/tables/count` and `/api/tables/join/count`.
 
 §5.4.3 no longer calls the engine's text cast timezone-independent. A
 zone-aware type (Postgres `timestamptz`, MySQL/MariaDB `TIMESTAMP`) renders

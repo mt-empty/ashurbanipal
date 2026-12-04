@@ -25,7 +25,7 @@ interpreted as described in RFC 2119.
   UI and API (see §3).
 - **Resolved source** — which registered `DbSource` one operation targets,
   for implementations that register more than one (§5.8). Every route
-  that takes a `source` parameter (§5.2–§5.5, §5.7, §5.9–§5.11) resolves it the same
+  that takes a `source` parameter (§5.2–§5.5, §5.7, §5.9–§5.12) resolves it the same
   way:
   - **Absent** — resolves to the first-registered source, which §5.8
     reports as `default`.
@@ -42,7 +42,7 @@ interpreted as described in RFC 2119.
 - **Resolved schema** — the namespace of tables one operation browses,
   within that operation's resolved source, for engines that have a
   schema concept above a single database. Every route that takes a
-  `schema` parameter (§5.2–§5.5, §5.9–§5.11) resolves it the same way:
+  `schema` parameter (§5.2–§5.5, §5.9–§5.12) resolves it the same way:
   - **Absent** — resolves to the connection's own default (on Postgres:
     `current_schema()`), which §5.7 reports as `default`. When the
     connection has no default (§5.7's `default` is `null`), the request
@@ -96,22 +96,22 @@ interpreted as described in RFC 2119.
   - **500** — server error: `database_error`, or `query_timeout` (§6).
     A `database_error` `title` MUST NOT carry the engine's error text or
     any SQL; implementations SHOULD log that detail server-side instead.
-- Every API response (§5.2–§5.11), success or error, MUST carry the
+- Every API response (§5.2–§5.12), success or error, MUST carry the
   protocol version header (§7).
-- Every API response (§5.2–§5.11), success or error, MUST carry
+- Every API response (§5.2–§5.12), success or error, MUST carry
   `X-Content-Type-Options: nosniff`, so a browser never renders request
   text echoed in a body (a rejected table name in `title`, say) as HTML.
 
 ## 3. Mount contract
 
-- The UI is served at `{mount}`; the ten API routes live at
+- The UI is served at `{mount}`; the twelve API routes live at
   `{mount}/api/...`.
 - `{mount}` is implementation-defined. `/__ashurbanipal` is the
   conventional default, not a requirement. It MUST NOT be the root path:
   a root mount would take `/` and `/api/...` from the host. An
   implementation MUST refuse a root mount when it builds the router.
 - The viewer's own requests are a `GET` or `HEAD` to `{mount}` or one of
-  the ten API routes. Mounting the viewer MUST NOT change how the host
+  the twelve API routes. Mounting the viewer MUST NOT change how the host
   answers any other request: a host route elsewhere under `{mount}`, one
   that only shares its prefix (`{mount}-admin`), or one on a viewer path
   with another method keeps its own response, and so does the host's own
@@ -1105,7 +1105,7 @@ comparison uses the columns' native types.
   effective limit, returns at most the effective limit, and sets `has_more`
   to whether that extra row existed.
 - `total_approx` is never present. A join has no cheap count, and §5.4.4's
-  figure does not apply.
+  figure does not apply. §5.12 is the explicit way to get an exact one.
 
 #### 5.11.5 Execution
 
@@ -1119,6 +1119,63 @@ comparison uses the columns' native types.
 - A timed-out join is a 500 with `code: "query_timeout"` (§2, §6).
 - See `docs/adapter-decisions.md` for per-engine column classes, text
   collation handling, and accepted gaps.
+
+### 5.12 Counts
+
+An exact count of the rows a §5.4 or §5.11 request would return across
+all its pages. A count is a separate route, never a field of §5.4 or
+§5.11, so a page never waits for one. A client asks for it explicitly.
+
+#### 5.12.1 `GET {mount}/api/tables/count`
+
+| Param    | Required | Rules                                       |
+|----------|----------|---------------------------------------------|
+| `source` | no       | As §5.4.                                    |
+| `schema` | no       | As §5.4.                                    |
+| `table`  | yes      | As §5.4.                                    |
+| `filter` | no       | As §5.4: the same JSON AST (§5.4.2), the same validation and the same errors. |
+
+Response:
+
+```json
+{ "count": 1234 }
+```
+
+- `count` MUST equal the number of rows §5.4 returns across all pages for
+  the same `table` and `filter`: one `count(*)` with the same `WHERE`
+  clause §5.4 builds. It is exact, never an estimate, and never capped.
+- `count` is a JSON integer. §5.4.3's string rule covers cell values, and
+  a count is not one.
+- Other §5.4 parameters (`sort`, `order`, `limit`, `offset`) are not part
+  of this route. An implementation MAY ignore them.
+
+#### 5.12.2 `GET {mount}/api/tables/join/count`
+
+| Param    | Required | Rules                                       |
+|----------|----------|---------------------------------------------|
+| `source` | no       | As §5.11.                                   |
+| `schema` | no       | As §5.11.                                   |
+| `join`   | yes      | As §5.11.1: the same JSON object, the same validation and the same errors. `columns` is validated but does not change the count. |
+| `filter` | no       | As §5.11.3, including each condition's `join` position. |
+
+The response is the same `{ "count": 1234 }`.
+
+- `count` MUST equal the number of rows §5.11 returns across all pages
+  for the same `join` and `filter`: one `count(*)` over the same `FROM`,
+  joins and `WHERE` clause. A `LEFT` join that matches several rows
+  counts each of them, as paging shows them.
+- Other §5.11 parameters (`sort`, `sort_join`, `order`, `limit`,
+  `offset`) are not part of this route. An implementation MAY ignore them.
+
+#### 5.12.3 Execution
+
+- §5.12.1 runs as §5.4 and §5.12.2 as §5.11.5: source and schema resolved
+  once, as the first statement of the operation's one transaction, and
+  every statement of the operation on that connection.
+- A count is bounded by §6's timeout like any other query. A timed-out
+  count is a 500 with `code: "query_timeout"`.
+- The count and any page run in separate transactions, so a count MAY
+  differ from what paging later shows when rows change in between.
 
 ## 6. Server invariants
 
@@ -1146,7 +1203,8 @@ These hold across all routes:
 - **Single-table data queries.** A data response MUST retrieve rows from
   exactly one browsed table and MUST NOT combine user rows from multiple
   tables. The one exception is §5.11, which combines rows only from the
-  tables its request names, by the joins it describes. FK navigation in the
+  tables its request names, by the joins it describes, and §5.12.2, which
+  counts those same rows. FK navigation in the
   UI is two sequential single-table queries.
   Catalog and metadata queries MAY join system catalogs when needed to
   satisfy this protocol.
@@ -1155,7 +1213,7 @@ These hold across all routes:
   reject a `source` value that isn't on §5.8's live list before it
   reaches dispatch — same allow-list-before-use discipline as this
   section's first bullet, applied to source names. A multi-query
-  operation (§5.4, §5.5) MUST stay on that one resolved source's
+  operation (§5.4, §5.5, §5.11, §5.12) MUST stay on that one resolved source's
   connection for every query it issues, the same requirement this
   section already places on schema. Implementations that register
   exactly one source satisfy this trivially.
@@ -1173,7 +1231,7 @@ These hold across all routes:
 
 ## 7. Protocol version
 
-- Every API response (§5.2–§5.11) MUST carry the header
+- Every API response (§5.2–§5.12) MUST carry the header
   `x-ashurbanipal-protocol: 1`.
 - **Versioning policy**: adding an optional response field, an optional
   request parameter, or a wholly new route is still the same version —
@@ -1192,7 +1250,8 @@ These hold across all routes:
   per-table `schema` in §5.11.1's `join` object, and the matching response
   `schema` (§5.11.4), are the sixth: a request without them behaves exactly
   as before. The §3.1 `Host` allow-list is the seventh: it is off unless
-  configured, and changes no response a listed host receives.
+  configured, and changes no response a listed host receives. §5.12's two
+  count routes are the eighth: wholly new routes.
   The §2 change from plain-text error bodies to problem+json *is* a
   serialization change, and would bump the version under the rule above —
   but it landed before any external consumer existed, so this document
