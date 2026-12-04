@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::Limits;
 use crate::db::{
-    default_source, DbError, DbSource, Engine, QueryOpts, ReferencedBy, SchemaListing, TableInfo,
+    default_source, CountOpts, DbError, DbSource, Engine, QueryOpts, ReferencedBy, SchemaListing,
+    TableInfo,
 };
 use crate::filter;
 use crate::join::{JoinOpts, JoinSpec};
@@ -119,6 +120,18 @@ impl From<Vec<(String, f32)>> for CommonValuesResponse {
     }
 }
 
+/// `GET /api/tables/count` and `GET /api/tables/join/count` (§5.12).
+#[derive(Debug, Serialize)]
+pub struct RowCountResponse {
+    pub count: i64,
+}
+
+impl From<i64> for RowCountResponse {
+    fn from(count: i64) -> Self {
+        Self { count }
+    }
+}
+
 /// `GET /api/tables/referenced-by` (§5.9).
 #[derive(Debug, Serialize)]
 pub struct ReferencedByResponse {
@@ -178,6 +191,47 @@ impl DataParams {
             timeout_secs: limits.effective_query_timeout_secs(),
             filter,
         })
+    }
+}
+
+/// `GET /api/tables/count` (§5.12.1).
+#[derive(Debug, Deserialize)]
+pub struct CountParams {
+    pub schema: Option<String>,
+    pub source: Option<String>,
+    pub table: String,
+    pub filter: Option<String>,
+}
+
+impl CountParams {
+    /// Validates the filter as `GET /api/tables/data` does (§5.4.2).
+    pub fn count_opts(&self, limits: &Limits) -> Result<CountOpts, DbError> {
+        Ok(CountOpts {
+            timeout_secs: limits.effective_query_timeout_secs(),
+            filter: parse_filter(self.filter.as_deref(), filter::parse)?,
+        })
+    }
+}
+
+/// `GET /api/tables/join/count` (§5.12.2).
+#[derive(Debug, Deserialize)]
+pub struct JoinCountParams {
+    pub schema: Option<String>,
+    pub source: Option<String>,
+    pub join: String,
+    pub filter: Option<String>,
+}
+
+impl JoinCountParams {
+    /// Parses the `join` value and filter as `GET /api/tables/join` does
+    /// (§5.11.1, §5.11.3), with no paging or sort.
+    pub fn count_request(&self, limits: &Limits) -> Result<(JoinSpec, CountOpts), DbError> {
+        let spec = JoinSpec::parse(&self.join).map_err(|e| DbError::BadJoin(e.0))?;
+        let opts = CountOpts {
+            timeout_secs: limits.effective_query_timeout_secs(),
+            filter: parse_filter(self.filter.as_deref(), filter::parse_for_join)?,
+        };
+        Ok((spec, opts))
     }
 }
 

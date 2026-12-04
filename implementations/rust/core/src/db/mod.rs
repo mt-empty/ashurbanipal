@@ -37,6 +37,28 @@ pub struct QueryOpts {
     pub filter: Option<Vec<Condition>>,
 }
 
+/// Options of `GET /api/tables/count` (`spec/protocol.md` §5.12.1).
+#[derive(Debug, Clone)]
+pub struct CountOpts {
+    pub timeout_secs: u32,
+    pub filter: Option<Vec<Condition>>,
+}
+
+impl CountOpts {
+    /// The planning input of a join count: the filter, with no paging or sort.
+    pub(crate) fn join_opts(self) -> JoinOpts {
+        JoinOpts {
+            limit: 0,
+            offset: 0,
+            sort: None,
+            sort_join: None,
+            descending: false,
+            timeout_secs: self.timeout_secs,
+            filter: self.filter,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum KeyKind {
@@ -446,6 +468,22 @@ pub trait DbSource: Send + Sync + 'static {
         spec: &JoinSpec,
         opts: JoinOpts,
     ) -> impl std::future::Future<Output = Result<JoinData, DbError>> + Send;
+    /// The exact number of rows `query_table` returns across all pages for
+    /// the same filter (`spec/protocol.md` §5.12.1).
+    fn count_table(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+        opts: CountOpts,
+    ) -> impl std::future::Future<Output = Result<i64, DbError>> + Send;
+    /// The exact number of rows `query_join` returns across all pages for
+    /// the same join and filter (`spec/protocol.md` §5.12.2).
+    fn count_join(
+        &self,
+        schema: Option<&str>,
+        spec: &JoinSpec,
+        opts: CountOpts,
+    ) -> impl std::future::Future<Output = Result<i64, DbError>> + Send;
     /// Indexes and constraints of `table` (`spec/protocol.md` §5.10).
     fn structure(
         &self,

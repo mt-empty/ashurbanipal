@@ -1,8 +1,10 @@
 //! `spec/protocol.md` §5.11 against Postgres catalog types the conformance
-//! seed cannot vary: enum identity, arrays, the timeout label, and index
-//! collations.
+//! seed cannot vary: enum identity, arrays, the timeout label (also for the
+//! §5.12 counts), and index collations.
 
-use ashurbanipal_axum::{DbError, DbSource, JoinOpts, JoinSpec, PgPoolSource, QueryOpts};
+use ashurbanipal_axum::{
+    CountOpts, DbError, DbSource, JoinOpts, JoinSpec, PgPoolSource, QueryOpts,
+};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Executor, PgPool};
 
@@ -12,6 +14,7 @@ use pg_cleanup::PgCleanup;
 // One schema per test: they run concurrently.
 const SCHEMA_TYPES: &str = "ashb_test_join_types";
 const SCHEMA_SLOW: &str = "ashb_test_join_slow";
+const SCHEMA_SLOW_COUNT: &str = "ashb_test_count_slow";
 const SCHEMA_COLLATION: &str = "ashb_test_join_collation";
 const SCHEMA_SORT: &str = "ashb_test_join_sort";
 const SCHEMA_KEY_COLLATION: &str = "ashb_test_key_collation";
@@ -140,6 +143,56 @@ async fn a_slow_join_is_a_query_timeout_and_releases_the_connection() {
         .unwrap();
     assert_eq!(ok.rows.len(), 10);
     assert!(ok.has_more);
+}
+
+#[tokio::test]
+async fn slow_counts_are_a_query_timeout_and_release_the_connection() {
+    let s = SCHEMA_SLOW_COUNT;
+    let (pool, _cleanup) = setup(
+        s,
+        &format!(
+            "create table {s}.a as select g as id, g % 2 as k from generate_series(1, 20000) g; \
+             create table {s}.b as select g as id, g % 2 as k from generate_series(1, 20000) g; \
+             create view {s}.sleepy as select 1 as one from pg_sleep(3);"
+        ),
+    )
+    .await;
+    let source = PgPoolSource::new(pool.clone());
+    let started = std::time::Instant::now();
+
+    let count_opts = |timeout_secs| CountOpts {
+        timeout_secs,
+        filter: None,
+    };
+    let table = source.count_table(Some(s), "sleepy", count_opts(1)).await;
+    assert!(
+        matches!(table, Err(DbError::QueryTimeout)),
+        "expected QueryTimeout, got {table:?}"
+    );
+    // 200M matching pairs to count.
+    let join = source
+        .count_join(Some(s), &on("a", "k", "b", "k"), count_opts(1))
+        .await;
+    assert!(
+        matches!(join, Err(DbError::QueryTimeout)),
+        "expected QueryTimeout, got {join:?}"
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+
+    assert_eq!(
+        source
+            .count_table(Some(s), "a", count_opts(5))
+            .await
+            .unwrap(),
+        20000
+    );
+    assert_eq!(
+        source
+            .count_join(Some(s), &on("a", "id", "b", "id"), count_opts(5))
+            .await
+            .unwrap(),
+        20000
+    );
 }
 
 // Postgres rejects a comparison of two different explicit collations, while

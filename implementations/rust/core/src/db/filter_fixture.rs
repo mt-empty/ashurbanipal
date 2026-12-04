@@ -33,7 +33,7 @@ fn run_case(engine: &Engine, table: &join::TableMeta, case: &Value) -> Outcome {
         ),
     };
     let conditions = filter::parse(&raw).map_err(|_| STRUCTURAL.to_string())?;
-    match join::table_where_clause(&conditions, table, engine.dialect) {
+    match join::table_where_clause(&conditions, table, engine.dialect, join::PAGE_FIRST_PARAM) {
         Ok(built) => Ok(built),
         Err(DbError::NotAllowed(NotAllowedDetail { kind, .. })) => Err(kind.code().to_string()),
         Err(DbError::FilterParse(_)) => Err("invalid_value".to_string()),

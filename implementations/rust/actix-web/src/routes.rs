@@ -15,9 +15,9 @@ use actix_web::{Error, HttpRequest, HttpResponse, Scope};
 
 use ashurbanipal::page_encoding::{accepts_gzip, gzip_page};
 use ashurbanipal::protocol_wire::{
-    CommonValuesParams, CommonValuesResponse, CountsResponse, DataParams, JoinParams,
-    ReferencedByResponse, SchemaParams, SchemasResponse, SourceParams, SourcesResponse,
-    TableParams, TablesResponse,
+    CommonValuesParams, CommonValuesResponse, CountParams, CountsResponse, DataParams,
+    JoinCountParams, JoinParams, ReferencedByResponse, RowCountResponse, SchemaParams,
+    SchemasResponse, SourceParams, SourcesResponse, TableParams, TablesResponse,
 };
 use ashurbanipal::{
     resolve_source, Config, DbError, DbSource, HostAllowList, JoinData, ProblemDetails,
@@ -70,8 +70,8 @@ pub fn app_state<S: DbSource>(config: Config, sources: Vec<(String, S)>) -> Data
 
 const MOUNT: &str = "/__ashurbanipal";
 
-/// The ten API routes, relative to the mount (`spec/protocol.md` §3).
-const VIEWER_API_PATHS: [&str; 10] = [
+/// The twelve API routes, relative to the mount (`spec/protocol.md` §3).
+const VIEWER_API_PATHS: [&str; 12] = [
     "/api/sources",
     "/api/schemas",
     "/api/tables",
@@ -81,6 +81,8 @@ const VIEWER_API_PATHS: [&str; 10] = [
     "/api/tables/referenced-by",
     "/api/tables/structure",
     "/api/tables/join",
+    "/api/tables/count",
+    "/api/tables/join/count",
     "/api/siblings",
 ];
 
@@ -135,6 +137,10 @@ pub fn service<S: DbSource>(state: Data<AppState<S>>) -> Scope {
                 )
                 .service(web::resource("/tables/structure").route(web::get().to(structure::<S>)))
                 .service(web::resource("/tables/join").route(web::get().to(table_join::<S>)))
+                .service(web::resource("/tables/count").route(web::get().to(table_count::<S>)))
+                .service(
+                    web::resource("/tables/join/count").route(web::get().to(table_join_count::<S>)),
+                )
                 .service(web::resource("/siblings").route(web::get().to(siblings::<S>))),
         )
 }
@@ -305,6 +311,32 @@ async fn table_join<S: DbSource>(
     Ok(HttpResponse::Ok().json(data))
 }
 
+async fn table_count<S: DbSource>(
+    state: Data<AppState<S>>,
+    params: web::Query<CountParams>,
+) -> Result<HttpResponse, ApiError> {
+    let source = resolve_source(&state.sources, params.source.as_deref())?;
+    let opts = params.count_opts(&state.config.limits)?;
+    let count: RowCountResponse = source
+        .count_table(params.schema.as_deref(), &params.table, opts)
+        .await?
+        .into();
+    Ok(HttpResponse::Ok().json(count))
+}
+
+async fn table_join_count<S: DbSource>(
+    state: Data<AppState<S>>,
+    params: web::Query<JoinCountParams>,
+) -> Result<HttpResponse, ApiError> {
+    let source = resolve_source(&state.sources, params.source.as_deref())?;
+    let (spec, opts) = params.count_request(&state.config.limits)?;
+    let count: RowCountResponse = source
+        .count_join(params.schema.as_deref(), &spec, opts)
+        .await?
+        .into();
+    Ok(HttpResponse::Ok().json(count))
+}
+
 async fn common_values<S: DbSource>(
     state: Data<AppState<S>>,
     params: web::Query<CommonValuesParams>,
@@ -407,6 +439,22 @@ mod kill_switch_tests {
             _spec: &JoinSpec,
             _opts: JoinOpts,
         ) -> Result<JoinData, DbError> {
+            unreachable!("kill switch must 404 before reaching the handler")
+        }
+        async fn count_table(
+            &self,
+            _schema: Option<&str>,
+            _table: &str,
+            _opts: ashurbanipal::CountOpts,
+        ) -> Result<i64, DbError> {
+            unreachable!("kill switch must 404 before reaching the handler")
+        }
+        async fn count_join(
+            &self,
+            _schema: Option<&str>,
+            _spec: &JoinSpec,
+            _opts: ashurbanipal::CountOpts,
+        ) -> Result<i64, DbError> {
             unreachable!("kill switch must 404 before reaching the handler")
         }
     }

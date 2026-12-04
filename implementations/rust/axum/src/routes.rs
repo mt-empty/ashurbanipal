@@ -11,9 +11,9 @@ use axum::Router;
 
 use ashurbanipal::page_encoding::{accepts_gzip, gzip_page};
 use ashurbanipal::protocol_wire::{
-    CommonValuesParams, CommonValuesResponse, CountsResponse, DataParams, JoinParams,
-    ReferencedByResponse, SchemaParams, SchemasResponse, SourceParams, SourcesResponse,
-    TableParams, TablesResponse,
+    CommonValuesParams, CommonValuesResponse, CountParams, CountsResponse, DataParams,
+    JoinCountParams, JoinParams, ReferencedByResponse, RowCountResponse, SchemaParams,
+    SchemasResponse, SourceParams, SourcesResponse, TableParams, TablesResponse,
 };
 use ashurbanipal::{
     resolve_source, Config, DbError, DbSource, HostAllowList, JoinData, ProblemDetails,
@@ -77,6 +77,11 @@ pub fn router<S: DbSource>(config: Config, sources: Vec<(String, S)>) -> Router 
         )
         .route("/__ashurbanipal/api/tables/structure", get(structure::<S>))
         .route("/__ashurbanipal/api/tables/join", get(table_join::<S>))
+        .route("/__ashurbanipal/api/tables/count", get(table_count::<S>))
+        .route(
+            "/__ashurbanipal/api/tables/join/count",
+            get(table_join_count::<S>),
+        )
         .route("/__ashurbanipal/api/siblings", get(siblings::<S>))
         .layer(map_response(stamp_api_headers));
     let viewer = Router::new()
@@ -253,6 +258,34 @@ async fn table_join<S: DbSource>(
     ))
 }
 
+async fn table_count<S: DbSource>(
+    State(state): State<Arc<AppState<S>>>,
+    Query(params): Query<CountParams>,
+) -> Result<Json<RowCountResponse>, ApiError> {
+    let source = resolve_source(&state.sources, params.source.as_deref())?;
+    let opts = params.count_opts(&state.config.limits)?;
+    Ok(Json(
+        source
+            .count_table(params.schema.as_deref(), &params.table, opts)
+            .await?
+            .into(),
+    ))
+}
+
+async fn table_join_count<S: DbSource>(
+    State(state): State<Arc<AppState<S>>>,
+    Query(params): Query<JoinCountParams>,
+) -> Result<Json<RowCountResponse>, ApiError> {
+    let source = resolve_source(&state.sources, params.source.as_deref())?;
+    let (spec, opts) = params.count_request(&state.config.limits)?;
+    Ok(Json(
+        source
+            .count_join(params.schema.as_deref(), &spec, opts)
+            .await?
+            .into(),
+    ))
+}
+
 async fn common_values<S: DbSource>(
     State(state): State<Arc<AppState<S>>>,
     Query(params): Query<CommonValuesParams>,
@@ -360,6 +393,22 @@ mod tests {
             _spec: &JoinSpec,
             _opts: JoinOpts,
         ) -> Result<JoinData, DbError> {
+            unreachable!()
+        }
+        async fn count_table(
+            &self,
+            _schema: Option<&str>,
+            _table: &str,
+            _opts: ashurbanipal::CountOpts,
+        ) -> Result<i64, DbError> {
+            unreachable!()
+        }
+        async fn count_join(
+            &self,
+            _schema: Option<&str>,
+            _spec: &JoinSpec,
+            _opts: ashurbanipal::CountOpts,
+        ) -> Result<i64, DbError> {
             unreachable!()
         }
     }
