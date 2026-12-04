@@ -1,0 +1,23 @@
+name: go-newest-dependencies
+
+# go.mod holds the minimums, which every pull request tests. This tests the
+# newest releases hosts may run, off the pull-request path so an upstream
+# release never blocks unrelated work.
+
+on:
+  schedule:
+    - cron: "41 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    uses: ./.github/workflows/_go-build-test.yml
+    with:
+      newest-dependencies: true

@@ -1,11 +1,16 @@
 name: _go-build-test
 
-# Shared by go-conformance.yml and go-nethttp-publish.yml, so a release runs
-# the same build, vet and test gate as a pull request, MySQL and MariaDB
-# included.
+# Shared by go-conformance.yml, go-nethttp-publish.yml and
+# go-newest-dependencies.yml, so a release runs the same build, vet and test
+# gate as a pull request, MySQL and MariaDB included.
 
 on:
   workflow_call:
+    inputs:
+      newest-dependencies:
+        description: Also test with every direct dependency at its newest release.
+        type: boolean
+        default: false
 
 env:
   DATABASE_URL: postgres://ashurbanipal:ashurbanipal@localhost:5432/ashurbanipal
@@ -105,3 +110,7 @@ jobs:
       - name: Test
         working-directory: implementations/go-nethttp
         run: go test -race -tags sqlite,mysql ./...
+
+      - name: Test on the newest dependencies
+        if: inputs.newest-dependencies
+        run: tools/check-go-latest.sh
