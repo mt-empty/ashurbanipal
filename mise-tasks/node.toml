@@ -31,8 +31,22 @@ dir = "implementations/node-express"
 depends = ["node:install"]
 
 ["node:min-check"]
-description = "typecheck, build and test with each runtime and peer dependency at its declared minimum"
-run = "tools/check-node-minimums.sh"
+description = "typecheck, build and test with every direct dependency at its declared minimum, then reinstall from the lockfile"
+# pnpm prefers versions already in node_modules, and the release-age delay
+# overrides lowest-direct. Peers install from devDependencies, whose ranges must
+# start at the peer minimums.
+run = [
+  "rm -rf node_modules",
+  "pnpm_config_resolution_mode=lowest-direct pnpm_config_minimum_release_age=0 pnpm install --lockfile=false",
+  # The devcontainer's glibc is older than sqlite3's prebuilt binary needs.
+  "npm_config_build_from_source=true pnpm rebuild sqlite3",
+  "pnpm list --depth 0",
+  "pnpm run typecheck",
+  "pnpm run build",
+  "pnpm test",
+  "pnpm install --frozen-lockfile",
+]
+dir = "implementations/node-express"
 
 ["node:test-props-deep"]
 description = "fast-check properties in test/ at 20000 runs each (FC_RUNS overrides); on demand, not in check or CI"
