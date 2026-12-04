@@ -29,7 +29,7 @@ type NamedSource struct {
 	Source DbSource
 }
 
-// viewerAPIPaths are the ten API routes, relative to the mount
+// viewerAPIPaths are the twelve API routes, relative to the mount
 // (spec/protocol.md §3).
 var viewerAPIPaths = []string{
 	"/api/sources",
@@ -41,6 +41,8 @@ var viewerAPIPaths = []string{
 	"/api/tables/referenced-by",
 	"/api/tables/structure",
 	"/api/tables/join",
+	"/api/tables/count",
+	"/api/tables/join/count",
 	"/api/siblings",
 }
 
@@ -99,6 +101,8 @@ func Router(cfg Config, sources []NamedSource) http.Handler {
 	mux.Handle("GET "+base+"/api/tables/referenced-by", withAPIHeaders(referencedByHandler(sources)))
 	mux.Handle("GET "+base+"/api/tables/structure", withAPIHeaders(structureHandler(sources)))
 	mux.Handle("GET "+base+"/api/tables/join", withAPIHeaders(tableJoinHandler(sources, limits)))
+	mux.Handle("GET "+base+"/api/tables/count", withAPIHeaders(tableCountHandler(sources)))
+	mux.Handle("GET "+base+"/api/tables/join/count", withAPIHeaders(tableJoinCountHandler(sources)))
 	mux.Handle("GET "+base+"/api/siblings", withAPIHeaders(siblingsHandler(client, cfg.siblingsView())))
 	return withHostCheck(newHostAllowList(cfg.AllowedHosts), mux)
 }
@@ -361,19 +365,10 @@ func tableDataHandler(sources []NamedSource, limits Limits) http.HandlerFunc {
 		}
 		table := q.Get("table")
 
-		// An empty (or whitespace-only) filter param means "no filter",
-		// same as an absent param; a valid-but-empty JSON array means the
-		// same thing (spec/protocol.md §5.4.2).
-		var conditions []Condition
-		if raw := q.Get("filter"); strings.TrimSpace(raw) != "" {
-			parsed, err := ParseFilter(raw)
-			if err != nil {
-				writeError(w, err)
-				return
-			}
-			if len(parsed) > 0 {
-				conditions = parsed
-			}
+		conditions, err := filterParam(q, ParseFilter)
+		if err != nil {
+			writeError(w, err)
+			return
 		}
 
 		requestedLimit, err := parseSaturating(q, "limit")
@@ -427,6 +422,83 @@ func tableDataHandler(sources []NamedSource, limits Limits) http.HandlerFunc {
 	}
 }
 
+// countResponse is GET /api/tables/count and /api/tables/join/count
+// (spec/protocol.md §5.12).
+type countResponse struct {
+	Count int64 `json:"count"`
+}
+
+// filterParam reads the filter param with parse; an empty param or an empty
+// array means no filter (spec/protocol.md §5.4.2).
+func filterParam(q url.Values, parse func(string) ([]Condition, error)) ([]Condition, error) {
+	raw := q.Get("filter")
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	parsed, err := parse(raw)
+	if err != nil || len(parsed) == 0 {
+		return nil, err
+	}
+	return parsed, nil
+}
+
+func tableCountHandler(sources []NamedSource) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		c, err := resolveSource(sources, querySource(q))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		if !q.Has("table") {
+			httpProblemError(w, http.StatusBadRequest, "invalid_parameter", "table parameter is required")
+			return
+		}
+		conditions, err := filterParam(q, ParseFilter)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		n, err := c.CountTable(r.Context(), querySchema(q), q.Get("table"), conditions)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, countResponse{Count: n})
+	}
+}
+
+func tableJoinCountHandler(sources []NamedSource) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		c, err := resolveSource(sources, querySource(q))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		if !q.Has("join") {
+			httpProblemError(w, http.StatusBadRequest, "invalid_parameter", "join parameter is required")
+			return
+		}
+		spec, err := ParseJoin(q.Get("join"))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		conditions, err := filterParam(q, ParseFilterForJoin)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		n, err := c.CountJoin(r.Context(), querySchema(q), spec, conditions)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, countResponse{Count: n})
+	}
+}
+
 func tableJoinHandler(sources []NamedSource, limits Limits) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -445,16 +517,10 @@ func tableJoinHandler(sources []NamedSource, limits Limits) http.HandlerFunc {
 			return
 		}
 
-		var conditions []Condition
-		if raw := q.Get("filter"); strings.TrimSpace(raw) != "" {
-			parsed, err := ParseFilterForJoin(raw)
-			if err != nil {
-				writeError(w, err)
-				return
-			}
-			if len(parsed) > 0 {
-				conditions = parsed
-			}
+		conditions, err := filterParam(q, ParseFilterForJoin)
+		if err != nil {
+			writeError(w, err)
+			return
 		}
 
 		requestedLimit, err := parseSaturating(q, "limit")

@@ -214,6 +214,12 @@ type DbSource interface {
 	Structure(ctx context.Context, schema *string, table string) (Structure, error)
 	// QueryJoin serves GET /api/tables/join (spec/protocol.md §5.11).
 	QueryJoin(ctx context.Context, schema *string, spec JoinSpec, opts JoinOpts) (JoinData, error)
+	// CountTable is the exact number of rows QueryTable returns across all
+	// pages for filter (spec/protocol.md §5.12.1).
+	CountTable(ctx context.Context, schema *string, table string, filter []Condition) (int64, error)
+	// CountJoin is the exact number of rows QueryJoin returns across all
+	// pages for spec and filter (spec/protocol.md §5.12.2).
+	CountJoin(ctx context.Context, schema *string, spec JoinSpec, filter []Condition) (int64, error)
 }
 
 // queryer is satisfied by both *sql.DB and *sql.Tx — every backend's

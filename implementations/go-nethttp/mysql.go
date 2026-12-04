@@ -404,6 +404,127 @@ func (c *MySQLSource) uniqueKeys(ctx context.Context, tx queryer, variant mysqlV
 	return groupUniqueKeys(parts), nil
 }
 
+// planJoinInTx resolves the request's schema and every table of spec on
+// tx, then plans the join (spec/protocol.md §5.11.5).
+func (c *MySQLSource) planJoinInTx(ctx context.Context, tx *sql.Tx, variant mysqlVariant, schema *string, spec JoinSpec, opts JoinOpts) (*joinPlan, string, error) {
+	listed, err := c.allowedSchemasInTx(ctx, tx, variant)
+	if err != nil {
+		return nil, "", err
+	}
+	realSchema, err := c.resolveSchemaAmong(ctx, tx, variant, listed, schema)
+	if err != nil {
+		return nil, "", err
+	}
+	refs := spec.TableRefs()
+	schemas, err := tableSchemas(refs, realSchema, listed)
+	if err != nil {
+		return nil, "", err
+	}
+	allowed := map[string][]string{}
+	for _, s := range schemas {
+		if _, ok := allowed[s]; !ok {
+			if allowed[s], err = c.allowedTablesInTx(ctx, tx, variant, s); err != nil {
+				return nil, "", err
+			}
+		}
+	}
+	metas := map[[2]string]tableMeta{}
+	tables := make([]tableMeta, len(refs))
+	for i, ref := range refs {
+		key := [2]string{schemas[i], ref.Table}
+		if _, ok := metas[key]; !ok {
+			if _, ok := findExact(allowed[schemas[i]], ref.Table); !ok {
+				return nil, "", badJoin("unknown table %q", ref.Table)
+			}
+			meta, err := c.tableMeta(ctx, tx, variant, schemas[i], ref.Table)
+			if err != nil {
+				return nil, "", err
+			}
+			metas[key] = meta
+		}
+		tables[i] = metas[key]
+	}
+	plan, err := planJoin(spec, tables, opts)
+	if err != nil {
+		return nil, "", err
+	}
+	return plan, realSchema, nil
+}
+
+// CountTable serves GET /api/tables/count (spec/protocol.md §5.12.1).
+func (c *MySQLSource) CountTable(ctx context.Context, schema *string, table string, filter []Condition) (int64, error) {
+	variant, err := c.variantOf(ctx)
+	if err != nil {
+		return 0, err
+	}
+	tx, err := c.pinnedTx(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	realSchema, err := c.resolveSchemaInTx(ctx, tx, variant, schema)
+	if err != nil {
+		return 0, err
+	}
+	tables, err := c.allowedTablesInTx(ctx, tx, variant, realSchema)
+	if err != nil {
+		return 0, err
+	}
+	realTable, err := requireExact(tables, table, NotAllowedTable)
+	if err != nil {
+		return 0, err
+	}
+	meta, err := c.tableMeta(ctx, tx, variant, realSchema, realTable)
+	if err != nil {
+		return 0, err
+	}
+	whereClause, values, err := tableWhereClause(filter, meta, mysqlJoinDialect, countFirstParam)
+	if err != nil {
+		return 0, err
+	}
+	// Identifiers are catalog-validated as in QueryTable; every value is a
+	// bound ? parameter.
+	body := fmt.Sprintf("count(*) from %s.%s%s", quoteIdentMySQL(realSchema), quoteIdentMySQL(realTable), whereClause)
+	return c.scanCount(ctx, tx, timedSelect(variant, c.timeoutSec, body), values, realTable)
+}
+
+// CountJoin serves GET /api/tables/join/count (spec/protocol.md §5.12.2).
+func (c *MySQLSource) CountJoin(ctx context.Context, schema *string, spec JoinSpec, filter []Condition) (int64, error) {
+	variant, err := c.variantOf(ctx)
+	if err != nil {
+		return 0, err
+	}
+	tx, err := c.pinnedTx(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	plan, _, err := c.planJoinInTx(ctx, tx, variant, schema, spec, JoinOpts{Filter: filter})
+	if err != nil {
+		return 0, err
+	}
+	// Built from catalog names and generated aliases only.
+	body, values := buildJoinCount(plan, mysqlJoinDialect)
+	return c.scanCount(ctx, tx, timedSelect(variant, c.timeoutSec, body), values, spec.Table)
+}
+
+func (c *MySQLSource) scanCount(ctx context.Context, tx *sql.Tx, query string, values []string, table string) (int64, error) {
+	args := make([]interface{}, len(values))
+	for i, v := range values {
+		args[i] = v
+	}
+	queryCtx, cancel := c.bounded(ctx)
+	defer cancel()
+	var n int64
+	if err := tx.QueryRowContext(queryCtx, query, args...).Scan(&n); err != nil {
+		return 0, mapSelectDeniedMySQL(err, table, len(values) > 0)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
 // QueryJoin serves GET /api/tables/join (spec/protocol.md §5.11): every
 // lookup and the select run on one pinned transaction.
 func (c *MySQLSource) QueryJoin(ctx context.Context, schema *string, spec JoinSpec, opts JoinOpts) (JoinData, error) {
@@ -416,44 +537,7 @@ func (c *MySQLSource) QueryJoin(ctx context.Context, schema *string, spec JoinSp
 		return JoinData{}, err
 	}
 	defer tx.Rollback()
-	listed, err := c.allowedSchemasInTx(ctx, tx, variant)
-	if err != nil {
-		return JoinData{}, err
-	}
-	realSchema, err := c.resolveSchemaAmong(ctx, tx, variant, listed, schema)
-	if err != nil {
-		return JoinData{}, err
-	}
-	refs := spec.TableRefs()
-	schemas, err := tableSchemas(refs, realSchema, listed)
-	if err != nil {
-		return JoinData{}, err
-	}
-	allowed := map[string][]string{}
-	for _, s := range schemas {
-		if _, ok := allowed[s]; !ok {
-			if allowed[s], err = c.allowedTablesInTx(ctx, tx, variant, s); err != nil {
-				return JoinData{}, err
-			}
-		}
-	}
-	metas := map[[2]string]tableMeta{}
-	tables := make([]tableMeta, len(refs))
-	for i, ref := range refs {
-		key := [2]string{schemas[i], ref.Table}
-		if _, ok := metas[key]; !ok {
-			if _, ok := findExact(allowed[schemas[i]], ref.Table); !ok {
-				return JoinData{}, badJoin("unknown table %q", ref.Table)
-			}
-			meta, err := c.tableMeta(ctx, tx, variant, schemas[i], ref.Table)
-			if err != nil {
-				return JoinData{}, err
-			}
-			metas[key] = meta
-		}
-		tables[i] = metas[key]
-	}
-	plan, err := planJoin(spec, tables, opts)
+	plan, realSchema, err := c.planJoinInTx(ctx, tx, variant, schema, spec, opts)
 	if err != nil {
 		return JoinData{}, err
 	}
@@ -677,7 +761,7 @@ func (c *MySQLSource) QueryTable(ctx context.Context, schema *string, table stri
 	var whereClause string
 	var filterValues []string
 	if len(opts.Filter) > 0 {
-		whereClause, filterValues, err = tableWhereClause(opts.Filter, meta, mysqlJoinDialect)
+		whereClause, filterValues, err = tableWhereClause(opts.Filter, meta, mysqlJoinDialect, pageFirstParam)
 		if err != nil {
 			return TableData{}, err
 		}

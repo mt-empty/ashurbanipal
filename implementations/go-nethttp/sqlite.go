@@ -204,6 +204,106 @@ func (c *SQLiteSource) uniqueKeys(ctx context.Context, q queryer, table string) 
 	return groupUniqueKeys(parts), nil
 }
 
+// planJoinOn resolves every table of spec on conn, then plans the join
+// (spec/protocol.md §5.11.5).
+func (c *SQLiteSource) planJoinOn(ctx context.Context, conn *sql.Conn, spec JoinSpec, opts JoinOpts) (*joinPlan, error) {
+	allowed, err := c.allowedTablesOn(ctx, conn)
+	if err != nil {
+		return nil, err
+	}
+	refs := spec.TableRefs()
+	if _, err := tableSchemas(refs, onlySchema, []string{onlySchema}); err != nil {
+		return nil, err
+	}
+	names := make([]string, len(refs))
+	for i, ref := range refs {
+		names[i] = ref.Table
+	}
+	metas := map[string]tableMeta{}
+	for _, name := range names {
+		if _, ok := metas[name]; ok {
+			continue
+		}
+		if _, ok := findExact(allowed, name); !ok {
+			return nil, badJoin("unknown table %q", name)
+		}
+		meta, err := c.tableMeta(ctx, conn, name)
+		if err != nil {
+			return nil, err
+		}
+		metas[name] = meta
+	}
+	tables := make([]tableMeta, len(names))
+	for i, name := range names {
+		tables[i] = metas[name]
+	}
+	return planJoin(spec, tables, opts)
+}
+
+// CountTable serves GET /api/tables/count (spec/protocol.md §5.12.1).
+func (c *SQLiteSource) CountTable(ctx context.Context, schema *string, table string, filter []Condition) (int64, error) {
+	if err := checkSchema(schema); err != nil {
+		return 0, err
+	}
+	connCtx, connCancel := c.bounded(ctx)
+	conn, err := c.db.Conn(connCtx)
+	connCancel()
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+	realTable, err := c.requireTableOn(ctx, conn, table)
+	if err != nil {
+		return 0, err
+	}
+	meta, err := c.tableMeta(ctx, conn, realTable)
+	if err != nil {
+		return 0, err
+	}
+	whereClause, values, err := tableWhereClause(filter, meta, sqliteJoinDialect, countFirstParam)
+	if err != nil {
+		return 0, err
+	}
+	// Identifiers are catalog-validated as in QueryTable; every value is a
+	// bound ? parameter.
+	return c.scanCount(ctx, conn, fmt.Sprintf("select count(*) from %s%s", quoteIdent(realTable), whereClause), values)
+}
+
+// CountJoin serves GET /api/tables/join/count (spec/protocol.md §5.12.2).
+func (c *SQLiteSource) CountJoin(ctx context.Context, schema *string, spec JoinSpec, filter []Condition) (int64, error) {
+	if err := checkSchema(schema); err != nil {
+		return 0, err
+	}
+	connCtx, connCancel := c.bounded(ctx)
+	conn, err := c.db.Conn(connCtx)
+	connCancel()
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+	plan, err := c.planJoinOn(ctx, conn, spec, JoinOpts{Filter: filter})
+	if err != nil {
+		return 0, err
+	}
+	// Built from catalog names and generated aliases only.
+	body, values := buildJoinCount(plan, sqliteJoinDialect)
+	return c.scanCount(ctx, conn, "select "+body, values)
+}
+
+func (c *SQLiteSource) scanCount(ctx context.Context, conn *sql.Conn, query string, values []string) (int64, error) {
+	args := make([]interface{}, len(values))
+	for i, v := range values {
+		args[i] = v
+	}
+	queryCtx, cancel := c.bounded(ctx)
+	defer cancel()
+	var n int64
+	if err := conn.QueryRowContext(queryCtx, query, args...).Scan(&n); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
 // QueryJoin serves GET /api/tables/join (spec/protocol.md §5.11): every
 // lookup and the select run on one pinned connection.
 func (c *SQLiteSource) QueryJoin(ctx context.Context, schema *string, spec JoinSpec, opts JoinOpts) (JoinData, error) {
@@ -218,38 +318,7 @@ func (c *SQLiteSource) QueryJoin(ctx context.Context, schema *string, spec JoinS
 	}
 	defer conn.Close()
 
-	allowed, err := c.allowedTablesOn(ctx, conn)
-	if err != nil {
-		return JoinData{}, err
-	}
-
-	refs := spec.TableRefs()
-	if _, err := tableSchemas(refs, onlySchema, []string{onlySchema}); err != nil {
-		return JoinData{}, err
-	}
-	names := make([]string, len(refs))
-	for i, ref := range refs {
-		names[i] = ref.Table
-	}
-	metas := map[string]tableMeta{}
-	for _, name := range names {
-		if _, ok := metas[name]; ok {
-			continue
-		}
-		if _, ok := findExact(allowed, name); !ok {
-			return JoinData{}, badJoin("unknown table %q", name)
-		}
-		meta, err := c.tableMeta(ctx, conn, name)
-		if err != nil {
-			return JoinData{}, err
-		}
-		metas[name] = meta
-	}
-	tables := make([]tableMeta, len(names))
-	for i, name := range names {
-		tables[i] = metas[name]
-	}
-	plan, err := planJoin(spec, tables, opts)
+	plan, err := c.planJoinOn(ctx, conn, spec, opts)
 	if err != nil {
 		return JoinData{}, err
 	}
@@ -500,7 +569,7 @@ func (c *SQLiteSource) QueryTable(ctx context.Context, schema *string, table str
 	var whereClause string
 	var filterValues []string
 	if len(opts.Filter) > 0 {
-		whereClause, filterValues, err = tableWhereClause(opts.Filter, meta, sqliteJoinDialect)
+		whereClause, filterValues, err = tableWhereClause(opts.Filter, meta, sqliteJoinDialect, pageFirstParam)
 		if err != nil {
 			return TableData{}, err
 		}

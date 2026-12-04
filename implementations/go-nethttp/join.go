@@ -844,10 +844,10 @@ type filterTerm struct {
 
 // filterSQL joins the conditions by their logic, without "where", and
 // returns the values in placeholder order. Numbered placeholders start at
-// $3, after limit and offset.
-func filterSQL(terms []filterTerm, d joinDialect) (string, []string) {
+// firstParam.
+func filterSQL(terms []filterTerm, d joinDialect, firstParam int) (string, []string) {
 	var values []string
-	next := 3
+	next := firstParam
 	bind := func(v string) string {
 		values = append(values, v)
 		if !d.numbered {
@@ -926,10 +926,19 @@ func filterSQL(terms []filterTerm, d joinDialect) (string, []string) {
 	return clause.String(), values
 }
 
-// tableWhereClause renders the data route's " where …" ("" without
+const (
+	// pageFirstParam: numbered placeholders of a page statement start after
+	// limit and offset.
+	pageFirstParam = 3
+	// countFirstParam: a count statement binds only filter values.
+	countFirstParam = 1
+)
+
+// tableWhereClause renders a single-table " where …" ("" without
 // conditions) and its values, with each condition's column checked against
-// the live catalog's columns (spec/protocol.md §5.4.2).
-func tableWhereClause(conditions []Condition, table tableMeta, d joinDialect) (string, []string, error) {
+// the live catalog's columns (spec/protocol.md §5.4.2). firstParam is
+// pageFirstParam or countFirstParam.
+func tableWhereClause(conditions []Condition, table tableMeta, d joinDialect, firstParam int) (string, []string, error) {
 	terms := make([]filterTerm, 0, len(conditions))
 	for i, c := range conditions {
 		idx, err := table.index(c.Column)
@@ -955,7 +964,7 @@ func tableWhereClause(conditions []Condition, table tableMeta, d joinDialect) (s
 		}
 		terms = append(terms, filterTerm{cond: c, expr: d.quote(col.name), col: col})
 	}
-	clause, values := filterSQL(terms, d)
+	clause, values := filterSQL(terms, d, firstParam)
 	if clause == "" {
 		return "", values, nil
 	}
@@ -967,13 +976,39 @@ func tableWhereClause(conditions []Condition, table tableMeta, d joinDialect) (s
 // values in placeholder order. Numbered dialects reserve $1/$2 for limit and
 // offset; others bind filter values first, then limit, then offset.
 func buildJoinSelect(p *joinPlan, d joinDialect) (string, []string) {
-	alias := func(pos, col int) string {
-		return fmt.Sprintf("t%d.%s", pos, d.quote(p.tables[pos].columns[col].name))
-	}
+	alias := func(pos, col int) string { return joinAlias(p, d, pos, col) }
 	parts := make([]string, len(p.selection))
 	for i, s := range p.selection {
 		parts[i] = fmt.Sprintf("%s as c%d", d.castText(alias(s[0], s[1])), i)
 	}
+	fromWhere, values := joinFromWhere(p, d, pageFirstParam)
+	var sb strings.Builder
+	sb.WriteString(strings.Join(parts, ", ") + " " + fromWhere)
+	sb.WriteString(orderByClause(p.sort, joinOrderKeys(p.tables, p.ons), p.descending, func(k [2]int) string { return alias(k[0], k[1]) }))
+	if d.numbered {
+		sb.WriteString(" limit $1 offset $2")
+	} else {
+		sb.WriteString(" limit ? offset ?")
+	}
+	return sb.String(), values
+}
+
+// buildJoinCount renders "count(*) from …" (no leading select, as
+// buildJoinSelect) over the same joins and filter, and the filter values in
+// placeholder order (spec/protocol.md §5.12.2).
+func buildJoinCount(p *joinPlan, d joinDialect) (string, []string) {
+	fromWhere, values := joinFromWhere(p, d, countFirstParam)
+	return "count(*) " + fromWhere, values
+}
+
+func joinAlias(p *joinPlan, d joinDialect, pos, col int) string {
+	return fmt.Sprintf("t%d.%s", pos, d.quote(p.tables[pos].columns[col].name))
+}
+
+// joinFromWhere renders "from … [join … on …]… [where …]", shared by the
+// page and the count.
+func joinFromWhere(p *joinPlan, d joinDialect, firstParam int) (string, []string) {
+	alias := func(pos, col int) string { return joinAlias(p, d, pos, col) }
 	fromItem := func(pos int) string {
 		t := p.tables[pos]
 		name := d.quote(t.name)
@@ -983,8 +1018,7 @@ func buildJoinSelect(p *joinPlan, d joinDialect) (string, []string) {
 		return fmt.Sprintf("%s t%d", name, pos)
 	}
 	var sb strings.Builder
-	sb.WriteString(strings.Join(parts, ", "))
-	sb.WriteString(" from " + fromItem(0))
+	sb.WriteString("from " + fromItem(0))
 	for i, left := range p.left {
 		position := i + 1
 		kind := "inner join"
@@ -1003,15 +1037,9 @@ func buildJoinSelect(p *joinPlan, d joinDialect) (string, []string) {
 	for i, rc := range p.filter {
 		terms[i] = filterTerm{cond: rc.cond, expr: alias(rc.pos, rc.col), col: p.tables[rc.pos].columns[rc.col]}
 	}
-	clause, values := filterSQL(terms, d)
+	clause, values := filterSQL(terms, d, firstParam)
 	if clause != "" {
 		sb.WriteString(" where " + clause)
-	}
-	sb.WriteString(orderByClause(p.sort, joinOrderKeys(p.tables, p.ons), p.descending, func(k [2]int) string { return alias(k[0], k[1]) }))
-	if d.numbered {
-		sb.WriteString(" limit $1 offset $2")
-	} else {
-		sb.WriteString(" limit ? offset ?")
 	}
 	return sb.String(), values
 }

@@ -47,7 +47,7 @@ func runFilterFixtureCase(t *testing.T, e fixtureEngine, table tableMeta, tc fil
 	if err != nil {
 		return filterFixtureOutcome{Error: filterFixtureStructural}
 	}
-	where, values, err := tableWhereClause(conditions, table, e.dialect)
+	where, values, err := tableWhereClause(conditions, table, e.dialect, pageFirstParam)
 	var notAllowed *NotAllowedError
 	var filterError *FilterError
 	switch {
