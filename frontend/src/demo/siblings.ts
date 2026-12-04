@@ -1,4 +1,4 @@
-// The demos' /api/siblings answer: labelled, so they show the service × label
+// The demo's /api/siblings answer: labelled, so they show the service × label
 // grid (spec/protocol.md §5.6). Hosts are example.com (RFC 2606), never real.
 
 export const SIBLINGS_INSTANCE = { name: "shop (demo)", label: "dev" };

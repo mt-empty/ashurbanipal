@@ -1,7 +1,6 @@
 -- The `tracker` demo source: wearable trackers in a fulfilment warehouse.
 -- Synthetic and deterministic. Keep every table at or under 30,000 rows:
--- ANALYZE then reads every row, so its statistics (and the synthetic page's
--- snapshot of them) are the same on every build.
+-- ANALYZE then reads every row, so its statistics are the same on every load.
 create table zones (
   id smallint primary key,
   code text not null unique,

@@ -1,6 +1,6 @@
 name: _demo-smoke
 
-# Shared by demo.yml (pull requests and pushes that touch the demos) and
+# Shared by demo.yml (pull requests and pushes that touch the demo) and
 # pages.yml (every deploy), so both gates run the same smoke.
 
 on:
@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   test-demo:
-    name: Playwright smoke of both demos (chromium, firefox, webkit)
+    name: Playwright smoke of the demo (chromium, firefox, webkit)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

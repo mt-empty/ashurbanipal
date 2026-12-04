@@ -46,10 +46,10 @@ mise run check
 This runs everything CI runs. `mise tasks` lists the smaller tasks, such as
 `mise run rust` or `mise run frontend:test-e2e-quick`.
 
-`frontend:build-check` and `frontend:build-demo-check` compare the built pages
-with the last commit, and on a mismatch they restore the committed copy. Run
-them after you commit, or they discard your rebuild. If one ran first, rebuild
-with `node build.mjs` in `frontend/`, then run `mise run frontend:sync-ports`.
+`frontend:build-check` compares the built page with the last commit, and on a
+mismatch it restores the committed copy. Run it after you commit, or it
+discards your rebuild. If it ran first, rebuild with `node build.mjs` in
+`frontend/`, then run `mise run frontend:sync-ports`.
 `mise run frontend:build` may skip the rebuild, because the restored file is
 newer than `frontend/src/`.
 

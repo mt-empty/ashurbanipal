@@ -60,11 +60,10 @@ Two kinds of component — `docs/design.md` §3 has the full architecture:
   commit their vendored copy, Spring/Node/Flask regenerate theirs
   ephemerally (`PORTING.md` has the mechanics). axum embeds its copy,
   `implementations/rust/axum/frontend/dbviewer.html`, via `include_str!`
-  in `src/routes.rs`. The GitHub Pages demos come from
-  `frontend/src/demo/seeds/*.sql`: `docs/demo/` (committed, a build-time
-  snapshot) and `docs/demo/live/` (PGlite, built only by `pages.yml`). The
-  live demo's backend imports `implementations/node-express/src/` — the one
-  place `frontend/` depends on a port.
+  in `src/routes.rs`. The GitHub Pages demo, `docs/demo/live/`, runs
+  `frontend/src/demo/seeds/*.sql` on PGlite and is built only by
+  `pages.yml`. Its backend imports `implementations/node-express/src/` —
+  the one place `frontend/` depends on a port.
 - **Backend** — one per port, each an independent implementation of
   `spec/protocol.md`. Rust's is a three-crate Cargo workspace at
   `implementations/rust/`: `core/` (framework-agnostic — config,
@@ -107,7 +106,7 @@ mise run spring                      # spring gradle build + test
 mise run go                          # go build/vet/fmt-check + test (go-nethttp)
 mise run node                        # node lint + typecheck + build + test (node-express)
 mise run flask                       # flask lint + fmt-check + typecheck + test + built-wheel import (flask-python, ruff + mypy + pytest via uv)
-mise run frontend                    # frontend lint, cycle + api-reference checks, typecheck, unit tests, build/ports/demo sync checks, full e2e suite
+mise run frontend                    # frontend lint, cycle + api-reference checks, typecheck, unit tests, build/ports sync checks, full e2e suite
 mise run conformance                 # seed sync check + conformance:test + conformance:schema-test
 mise run docs                        # readme.md versions vs. the publishing ledger; feature-backlog index vs. entry headers
 mise run changelog                   # each port's CHANGELOG.md top section matches its manifest version

@@ -1,5 +1,5 @@
 -- The `shop` demo source: a small store. Synthetic and deterministic (no
--- random()), so a rebuild reproduces the synthetic page byte for byte.
+-- random()), so every load shows the same rows.
 -- example.com/.org/.net are reserved for documentation (RFC 2606).
 
 create schema reporting;

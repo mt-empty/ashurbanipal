@@ -105,15 +105,15 @@ The suite above runs on Postgres. `E2E_BACKEND=sqlite|mysql` points the same
 loaded from `conformance/seed/seed.mysql.sql`, named `ashurbanipal`, at
 `E2E_MYSQL_URL` (default `MYSQL_TEST_URL`).
 
-### The GitHub Pages demos
+### The GitHub Pages demo
 
-`mise run frontend:test-demo` builds both demos (`docs/demo/` and the
-uncommitted `docs/demo/live/`) and smokes them on all three browsers with
+`mise run frontend:test-demo` builds the demo (the uncommitted
+`docs/demo/live/`) and smokes it on all three browsers with
 `playwright.demo.config.ts`, from `demo/*.demo.ts`. It serves `docs/` as
-Pages does, not a port. The demos answer `fetch` inside the page, so
+Pages does, not a port. The demo answers `fetch` inside the page, so
 Playwright sees no network response for `/api/*`: wait on what the page
 shows. The `demo.yml` workflow runs it, plus the conformance kit against the
-live demo's backend; `pages.yml` runs it again before every deploy.
+demo's backend; `pages.yml` runs it again before every deploy.
 
 ## 6. Measure coverage on demand
 
