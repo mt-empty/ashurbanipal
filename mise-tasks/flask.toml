@@ -32,7 +32,15 @@ depends = ["flask:install"]
 
 ["flask:min-check"]
 description = "pytest with each runtime dependency at its declared minimum"
-run = "tools/check-flask-minimums.sh"
+# --isolated leaves uv.lock alone. --with packages need a lower bound, or the
+# lowest resolution picks ancient releases.
+env = { UV_RESOLUTION = "lowest-direct" }
+run = [
+  "uv run --isolated --extra postgres --extra mysql python -c \"from importlib.metadata import version; print(*(f'{p} {version(p)}' for p in ['flask', 'werkzeug', 'jinja2', 'psycopg', 'pymysql']), sep='\\n')\"",
+  # PyMySQL before 1.2 needs cryptography for MySQL's default sign-in without TLS.
+  "uv run --isolated --extra postgres --extra mysql --with 'pytest>=9.2' --with 'cryptography>=46' pytest -q",
+]
+dir = "implementations/flask-python"
 
 ["flask:dist-check"]
 description = "uv build (wheel from sdist, as the publish job does), then import the wheel in a clean venv"

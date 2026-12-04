@@ -575,7 +575,7 @@ failures. The detection per engine:
 **Accepted gap:** below PyMySQL 1.2, MySQL's default `caching_sha2_password`
 sign-in without TLS needs the `cryptography` package, which the `mysql` extra
 doesn't install. A host there adds it (`pymysql[rsa]`) or connects over TLS.
-`tools/check-flask-minimums.sh` installs it.
+`mise run flask:min-check` installs it.
 
 ## Backends per port
 
