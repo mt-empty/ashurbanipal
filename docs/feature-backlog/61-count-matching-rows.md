@@ -43,10 +43,20 @@ every other query. A cold cache or network storage will be several times
 slower, so the timeout will trigger on large tables. That is acceptable
 as long as the UI explains it (§4).
 
-A join count was not measured. It can cost more than a table count: an
-unindexed join key, or a `LEFT` join that multiplies rows, makes the
-engine join every row before it can count. The same timeout bounds it,
-and §5.11 already caps a join at 4 tables.
+A join count costs more than a table count: an unindexed join key, or a
+`LEFT` join that multiplies rows, makes the engine join every row before
+it can count. Measured 2026-12-04 on the same setup, with no index on
+any join key:
+
+| Query | Rows counted | Time |
+|---|---|---|
+| `count(*)`, 10M rows | 10M | 0.34 s |
+| Inner join, 10M rows to 100,000 | 10M | 0.86 s |
+| `LEFT` join that triples the rows | 30M | 1.61 s |
+| Three tables, both joins `LEFT` | 30M | 1.60 s |
+
+That is two to five times a table count, well inside the timeout. The
+same timeout bounds it, and §5.11 already caps a join at 4 tables.
 
 A cap (`LIMIT 10001` inside the count) was considered. It is not needed
 when the count runs only on a click, and an exact number is more useful.
@@ -108,7 +118,13 @@ The response is the same `{ "count": 1234 }`.
 - A `count` button next to the row meta in the pager, in both a table
   view and a join view. It shows with and without a filter. In a table
   view without a filter, it replaces a stale or missing estimate with
-  the real number. In a join view, it replaces `50+ rows`.
+  the real number. In a join view, it replaces `50+ rows`. On a view
+  (story 25), whose meta reads `· view` today, it gives the first number.
+- With a filter, a table view still shows the whole-table estimate
+  (`· ~10M rows`, from `updatePager` in `frontend/src/features/grid.ts`)
+  next to a filtered grid. The design round decides how the estimate and
+  `1,234 rows match` read together, or whether the estimate is hidden
+  while a filter is on.
 - Click: the button shows a loading state (R9), then the meta reads
   `· 1,234 rows match` (or `· 1,234 rows` with no filter). A table view
   calls `/tables/count`, a join view `/tables/join/count`.
@@ -116,8 +132,11 @@ The response is the same `{ "count": 1234 }`.
   back to the button. In a join view, that includes editing the join or
   switching to another saved join. Paging, sorting and showing or hiding
   columns keep it, because they do not change which rows match.
-- With a known count, a join view's pager can say `page 2 of 25`, and
-  the `next` button no longer depends on `has_more` alone.
+- With a known count, the pager can say `page 2 of 25`, in a join view
+  and in a table view. The count is only a label: `next` keeps following
+  `has_more` in a join view and a short page in a table view. The count
+  and each page run in separate transactions, so rows added in between,
+  or an auto-refresh, can make the count stale while paging stays right.
 - Auto-refresh (story 38) does not count again on its own. A count that
   may be stale after a refresh is marked as such, for example with a
   muted "counted 2 min ago" title. See §7.
@@ -162,8 +181,12 @@ The response is the same `{ "count": 1234 }`.
 - Conformance for the join route on every port and engine: the count
   equals the number of rows §5.11 returns across all pages for the same
   `join` and `filter`, including a `LEFT` join with several matches per
-  row, a filter on a joined table, and a cross-schema join; a bad `join`
-  gets the same 400 as §5.11.
+  row, and a filter on a joined table; a bad `join` gets the same 400 as
+  §5.11. A cross-schema join on Postgres and MySQL/MariaDB. SQLite has
+  only `main` (story 44 §5), so there it runs only the rejection of
+  another schema.
+- Once story 62 has shipped: its `matching_rows` equals this count for
+  the same table and filter.
 - A port-local test that a slow count returns `query_timeout`.
 - An e2e spec, run in a table view and a join view: count, change the
   filter and see the result clear, page and see it stay, edit the join
@@ -172,17 +195,19 @@ The response is the same `{ "count": 1234 }`.
 
 ## 8. Open questions
 
-- **Auto-refresh.** Should a refresh count again when a count is
-  showing? Counting again doubles the load per tick. Marking the number
-  as stale is cheaper. Leaning: mark it stale.
-- **One route or two.** This story proposes `/tables/count` and
-  `/tables/join/count`, following the existing `/tables/data` and
-  `/tables/join` split. One route that takes either `table` or `join`
-  would save a route but mix two sets of validation rules.
 - **A longer timeout for counts.** Hosts with large staging tables may
-  want one. Wait until someone asks.
+  want one. Wait until someone asks; the join numbers in §2 leave room.
 
-## 9. Out of scope
+## 9. Decided
+
+- **Auto-refresh.** A refresh does not count again. It marks a showing
+  count as stale (§4). Counting again would double the load per tick.
+- **One route or two.** Two: `/tables/count` and `/tables/join/count`,
+  following the existing `/tables/data` and `/tables/join` split. Each
+  keeps its own validation rules and OpenAPI schema.
+- **Order with story 62.** This story lands first and takes §5.12.
+
+## 10. Out of scope
 
 - Counts per value: story 62.
 - Counting automatically on every filter change.
