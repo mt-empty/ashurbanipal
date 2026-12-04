@@ -34,6 +34,6 @@ implementations/spring-boot-starter/**/out/
 implementations/spring-boot-starter/**/.kotlin/
 *.gitignore/
 
-# Live GitHub Pages demo: built at deploy time (frontend:build-demo-live), never committed
+# GitHub Pages demo: built at deploy time (frontend:build-demo), never committed
 docs/demo/live/
 erase-practice/*

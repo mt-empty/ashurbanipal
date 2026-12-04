@@ -1,7 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 
-// The GitHub Pages demos (docs/demo/ and the uncommitted docs/demo/live/),
-// not dbviewer.html against a port: `mise run frontend:test-demo` builds both first.
+// The GitHub Pages demo (the uncommitted docs/demo/live/), not dbviewer.html
+// against a port: `mise run frontend:test-demo` builds it first.
 const PORT = 4003;
 
 export default defineConfig({
@@ -20,7 +20,7 @@ export default defineConfig({
   ],
   webServer: {
     command: "node ../../frontend/demo-preview.mjs",
-    url: `http://localhost:${PORT}/demo/`,
+    url: `http://localhost:${PORT}/demo/live/`,
     reuseExistingServer: !process.env.CI,
     env: { ...process.env, PORT: String(PORT) },
   },

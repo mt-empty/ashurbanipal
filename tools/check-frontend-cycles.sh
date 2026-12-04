@@ -7,7 +7,7 @@ set -eu
 #      The fix is an import-free seam (bootstrap/reload.ts) or moving a
 #      shared helper to a leaf (lib/format.ts), never a back-edge.
 #   2. no app module (anything not under src/demo/) imports src/demo/ — the
-#      offline-demo backend is bundled only by build-demo.mjs.
+#      GitHub Pages demo is bundled only by build-demo.mjs.
 # See docs/frontend-style-guide.md §1.
 #
 #   check-frontend-cycles.sh    # verify, exit 1 on a cycle or a boundary breach
@@ -103,7 +103,7 @@ for (const b of boundary) {
   console.error("demo boundary: app module imports src/demo/ — " + b);
 }
 if (boundary.length) {
-  console.error("\nsrc/demo/ is the offline-demo backend, bundled only by build-demo.mjs; app code must never import it.");
+  console.error("\nsrc/demo/ is the GitHub Pages demo, bundled only by build-demo.mjs; app code must never import it.");
 }
 if (failed) process.exit(1);
 console.log("frontend/src: no import cycles, no demo-boundary breach");

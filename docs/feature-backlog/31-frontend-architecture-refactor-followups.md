@@ -23,11 +23,11 @@ check on a real OpenAPI and TypeScript parser.
 
 ## 4. `tsconfig` `noUncheckedIndexedAccess`
 
-Its own PR. With the flag on, `tsc` reports 176 errors today, most in the
-join parser and builder (`lib/join-dsl.ts`, `features/join-sql.ts`,
-`lib/join-tokens.ts`, `lib/join-draft.ts`) and in
-`demo/synthetic/serve.ts`. Land it after item 1 if codegen changes the
-type surface.
+Its own PR. With the flag on, `tsc` reports 171 errors (2026-12-04), most
+in the join parser and builder (`lib/join-dsl.ts`, `features/join-sql.ts`,
+`lib/join-tokens.ts`, `lib/join-draft.ts`) and in node-express's
+`src/join.ts`, which the demo imports. Land it after item 1 if codegen
+changes the type surface.
 
 ## 8. Replace `tools/check-frontend-cycles.sh`
 

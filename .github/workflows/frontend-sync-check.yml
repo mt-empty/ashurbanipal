@@ -13,7 +13,6 @@ on:
       - "frontend/tsconfig.test.json"
       - "frontend/test/**"
       - "frontend/*.mjs"
-      - "docs/demo/index.html"
       - "mise-tasks/frontend.toml"
       - "spec/fixtures/parser-tests.json"
       - "implementations/rust/**"
@@ -39,7 +38,6 @@ on:
       - "frontend/tsconfig.test.json"
       - "frontend/test/**"
       - "frontend/*.mjs"
-      - "docs/demo/index.html"
       - "mise-tasks/frontend.toml"
       - "spec/fixtures/parser-tests.json"
       - "implementations/rust/**"
@@ -86,5 +84,4 @@ jobs:
       - run: mise run frontend:explore-check
       - run: mise run frontend:test-unit
       - run: mise run frontend:build-check
-      - run: mise run frontend:build-demo-check
       - run: mise run frontend:check-ports-sync

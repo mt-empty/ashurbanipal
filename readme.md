@@ -8,7 +8,7 @@ No-bullshit database browser for schemaful databases; self-contained, embeddable
 
 The library is named after [Ashurbanipal Library](https://en.wikipedia.org/wiki/Library_of_Ashurbanipal).
 
-**Try it live:** [PGlite in your browser](https://mt-empty.github.io/ashurbanipal/demo/live/) or [the mobile-friendly light demo](https://mt-empty.github.io/ashurbanipal/demo/) (synthetic data, no backend).
+**Try it live:** [PGlite in your browser](https://mt-empty.github.io/ashurbanipal/demo/live/).
 
 ## Why
 

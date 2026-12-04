@@ -1,5 +1,5 @@
-// Serves docs/ the way GitHub Pages does for the demos — gzip for html/js/wasm,
-// no COOP/COEP headers — at http://localhost:4003/demo/ and /demo/live/.
+// Serves docs/ the way GitHub Pages does for the demo — gzip for html/js/wasm,
+// no COOP/COEP headers — at http://localhost:4003/demo/live/.
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { extname, join, normalize } from "node:path";
@@ -45,4 +45,4 @@ createServer((req, res) => {
   } catch {
     res.writeHead(404, { "content-type": "text/plain" }).end("Not Found");
   }
-}).listen(port, () => console.log(`demos at http://localhost:${port}/demo/ and /demo/live/`));
+}).listen(port, () => console.log(`demo at http://localhost:${port}/demo/live/`));

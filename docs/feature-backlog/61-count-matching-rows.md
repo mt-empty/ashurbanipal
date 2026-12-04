@@ -149,8 +149,7 @@ The response is the same `{ "count": 1234 }`.
   `COVERAGE.md`.
 - `frontend/src/features/grid.ts` (`updatePager`, both branches),
   `features/join-view.ts`, `core/api.ts`, `features/api-reference.ts`.
-- The demo backends: `frontend/src/demo/synthetic/serve.ts` needs the
-  route. The live demo picks it up from `implementations/node-express/src/`.
+- The demo picks the route up from `implementations/node-express/src/`.
 - Design canvas: no board covers the pager meta. Add a small round
   (button, loading, result, stale, timeout) before building.
 

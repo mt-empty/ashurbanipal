@@ -1,7 +1,7 @@
-name: GitHub Pages demos
+name: GitHub Pages demo
 
-# The synthetic (docs/demo/) and live PGlite (docs/demo/live/) demos. Their
-# backend imports node-express's PostgresSource, so its sources trigger this too.
+# The PGlite demo (docs/demo/live/). Its backend imports node-express's
+# PostgresSource, so its sources trigger this too.
 on:
   push:
     branches: [main]

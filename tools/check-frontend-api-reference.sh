@@ -7,8 +7,7 @@ set -eu
 #   - frontend/src/core/types.ts   — the FilterOp union
 #   - frontend/src/features/api-reference.ts — the in-app API reference dialog
 #   - frontend/src/lib/filter-dsl.ts    — FILTER_MAX_CONDITIONS
-#   - frontend/src/lib/filter-tokens.ts — FILTER_OPERATORS (filter suggestions
-#     and the synthetic demo backend's op check)
+#   - frontend/src/lib/filter-tokens.ts — FILTER_OPERATORS (filter suggestions)
 # spec/openapi.yaml is the source of truth for the operator set and the
 # condition cap. max_json_bytes has no normative number (spec/protocol.md
 # §5.4.2 only suggests 8192 bytes), so it is checked only for

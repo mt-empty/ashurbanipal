@@ -1,5 +1,5 @@
-// What both GitHub Pages demos share in the page: the fetch override that
-// answers dbviewer.html's /api/* calls, and the mode badge.
+// The GitHub Pages demo's page side: the fetch override that answers
+// dbviewer.html's /api/* calls, and the corner badge.
 import { mountOfPath } from "../lib/mount-key.js";
 import type { ApiResponse } from "./wire.js";
 
@@ -22,17 +22,12 @@ export function installFetch(handle: ApiHandler): void {
   };
 }
 
-/** A fixed corner badge naming the demo's mode, with a link to the other one. Returns a setter for its status text. */
-export function showBadge(label: string, linkText: string, href: string): (status: string) => void {
+/** A fixed corner badge naming the demo. Returns a setter for its status text. */
+export function showBadge(label: string): (status: string) => void {
   const badge = document.createElement("div");
   const text = document.createElement("span");
-  const link = document.createElement("a");
   text.textContent = label;
-  link.textContent = linkText;
-  link.href = href;
-  // Only the link takes clicks, so the badge never blocks a control under it.
-  Object.assign(link.style, { color: "inherit", marginLeft: "0.75em", pointerEvents: "auto" });
-  badge.append(text, link);
+  badge.append(text);
   Object.assign(badge.style, {
     position: "fixed",
     bottom: "0.5rem",
@@ -44,6 +39,7 @@ export function showBadge(label: string, linkText: string, href: string): (statu
     padding: "4px 8px",
     borderRadius: "4px",
     opacity: "0.9",
+    // Never blocks a control under it.
     pointerEvents: "none",
     maxWidth: "calc(100vw - 1rem)",
   });

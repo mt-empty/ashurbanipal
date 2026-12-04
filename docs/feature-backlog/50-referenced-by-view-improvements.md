@@ -155,8 +155,7 @@ false entry stays clickable: an empty filtered grid is a valid answer.
   `frontend/src/features/api-reference.ts` entry.
 - Every port: Rust `core/` (serves axum and actix-web), Go, Node, Flask,
   Spring Boot. Each mirrors its §5.9 route and reuses its filter builder.
-- The synthetic demo backend (`frontend/src/demo/synthetic/serve.ts`)
-  needs the route; the live demo gets it from node-express.
+- The demo gets the route from node-express.
 - A `docs/adapter-decisions.md` row if an engine handles the privilege or
   timeout case differently from the notes above.
 

@@ -1,6 +1,6 @@
 name: GitHub Pages
 
-# Deploys docs/ — the Jekyll-rendered docs and both demos. The live demo
+# Deploys docs/ — the Jekyll-rendered docs and the demo. The demo
 # (docs/demo/live/: its page, PGlite worker, and PGlite's ~11 MB of files) is
 # built here and never committed. Needs Settings → Pages → Source set to
 # "GitHub Actions".
@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   build:
-    name: build docs/ and the demos
+    name: build docs/ and the demo
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -33,7 +33,7 @@ jobs:
           install: false
 
       # Writes docs/demo/live/ before Jekyll runs, so Jekyll copies it into the site as-is.
-      - run: mise run frontend:build-demo-live
+      - run: mise run frontend:build-demo
 
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 

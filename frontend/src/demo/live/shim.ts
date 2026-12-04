@@ -17,7 +17,7 @@ declare global {
 // The host default; time spent starting Postgres doesn't count against it.
 const DEFAULT_TIMEOUT_MS = withDefaults(undefined).queryTimeoutSecs * 1000;
 
-const setStatus = showBadge("Real Postgres 18 (PGlite) in your browser", "Lighter demo →", "../");
+const setStatus = showBadge("Real Postgres 18 (PGlite) in your browser");
 
 interface Pending {
   path: string;

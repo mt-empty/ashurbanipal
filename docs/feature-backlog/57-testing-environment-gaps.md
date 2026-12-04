@@ -13,7 +13,6 @@ Gap IDs use letters so they don't clash with story 33's `B` items.
 
 | Layer | Data | Engines | Browsers | Runs in CI |
 |---|---|---|---|---|
-| Synthetic demo (`docs/demo/`) | `frontend/src/demo/seeds/{shop,tracker}.sql`, snapshotted at build time | Postgres (PGlite 18.6) | 3; 2 smoke tests | `demo.yml` |
 | Live demo (`docs/demo/live/`) | same seeds, PGlite in the browser | Postgres (PGlite 18.6) | 3; 3 smoke tests | `demo.yml` |
 | Live demo backend conformance | `conformance/seed/seed.sql` | PGlite | — | `demo.yml` `live-backend-conformance` |
 | Conformance kit, behavior | `seed.sql`, `seed.mysql.sql`, `seed.sqlite.sql` | see §3 C | — | each `*-conformance.yml` |
@@ -25,9 +24,9 @@ Gap IDs use letters so they don't clash with story 33's `B` items.
 | Property tests (fast-check) | generated input | — | — | `frontend:test-unit`, `node:test`; 20,000-case runs on demand only |
 | Port tests | each test builds its own tables | Postgres; MySQL + MariaDB and SQLite per port | — | each port's build-and-test job |
 
-The demo seeds are checked only by the 5 smoke tests in
-`tools/e2e-tests/demo/demo-pages.demo.ts` (lines 25, 56, 62, 69; the test
-at line 25 runs once per demo). Nothing else reads them.
+The demo seeds are checked only by the 3 smoke tests in
+`tools/e2e-tests/demo/demo-pages.demo.ts` (lines 22, 52, 59). Nothing else
+reads them.
 
 ## 2. Fixture coverage by seed
 
@@ -90,40 +89,9 @@ cross-schema "referenced by" list and cross-schema joins (story 44) can't be
 shown. Enum chips, the JSON tree on a large value (story 51), composite-FK
 cells (story 49) and the binary rendering never appear in the demo.
 *Why it matters:* the demo is the first thing a visitor sees, and the only
-place a reviewer can try a feature without a devcontainer. *Size:* M, but see
-D4 for limits.
+place a reviewer can try a feature without a devcontainer. *Size:* M.
 
-**D3. The synthetic demo has its own filter, sort and paging, and nothing
-checks it against a port.** `frontend/src/demo/synthetic/serve.ts`
-re-implements `/tables/data` in JS. Its typed comparison approximates
-§5.4.2 (numbers and dates by value), but it skips the value check, so a
-bad value matches nothing instead of a 400. It also hard-codes a page cap of 100
-(`serve.ts:178`) and always rejects joins (`serve.ts:198`). It has its own
-JSON path matching too (`serve.ts:155`). The live-backend
-conformance job tests node-express's handlers on PGlite, not `serve.ts`
-(`frontend/src/demo/build/conformance-server.ts:17`). *Why it matters:* the
-synthetic demo can show behavior no port has, and a bug there is invisible
-to CI. *Size:* M — a small differential test that replays a fixed set of
-requests through `serve.ts` and through the live backend on the same seed,
-and accepts only the documented differences.
-
-**D4. The snapshot caps every table at 200 rows and clamps its count.**
-`ROW_CAP = 200` (`frontend/src/demo/build/snapshot.ts:11`) and
-`approxRows: Math.min(approx, data.rows.length)` (`snapshot.ts:37`).
-`tracker.location_pings` has 20,000 rows (`tracker.sql:67-71`), but the
-synthetic page shows 200. Paging deep into a table, large `total_approx`
-figures and the count display can't be shown there. The snapshot takes
-the first rows in the server's default order (`snapshot.ts:8-10`): the full
-primary key, or else the unique index with the fewest key columns
-(`spec/protocol.md:295-296`). A table with neither has no fixed order, so
-its snapshot could change between builds and fail
-`frontend:build-demo-check`. That limits D1: a new PK-less demo table needs
-a unique index, or the snapshot must sort it by every column.
-
-*Size:* S to document; S to sort a keyless table by every column when
-building the snapshot.
-
-**D5. Only 5 smoke tests cover both demos.** They browse, filter `status`,
+**D5. Only 3 smoke tests cover the demo.** They browse, filter `status`,
 open structure, switch source, and run one join (`demo-pages.demo.ts`). No
 test checks the "no estimate" count on `order_items` (`shop.sql:126-128`),
 the PK+FK table, the second schema, or common values. *Size:* S per test.
@@ -218,7 +186,7 @@ tie-break key. *Size:* S.
 (`conformance/runner/table_data.rs:462`) and
 `paging_a_join_over_ties_returns_every_row_once` (`join.rs:226`).
 
-**S8. The role always reads everything.** Conformance, e2e and both demos
+**S8. The role always reads everything.** Conformance, e2e and the demo
 connect as a role that can read every table. The privilege cases
 (`P5.2-SELECT-PRIVILEGE`, `COVERAGE.md:79`) and story 33 B5's MySQL "listed,
 then 400 on click" exist only in port tests. The UI has never been tested
@@ -460,9 +428,8 @@ another; size breaks ties.
 7. **S4**: a real edge-case identifier end to end. The filter box quotes
    such names already; the catalog lookup, SQL and URL encoding have never
    seen one.
-8. **D4**'s sort fix, then **D1**: richer demo seeds. Visitors see the demo
-   first (`readme.md:11`), but no host runs it. D1's new PK-less tables
-   need D4's fix first.
+8. **D1**: richer demo seeds. Visitors see the demo first
+   (`readme.md:11`), but no host runs it.
 9. **E5**, then **E1**: a database client for e2e, then a chosen subset of
    specs on SQLite and MySQL, the second and third quick starts
    (`readme.md:122,183`).
@@ -479,8 +446,7 @@ another; size breaks ties.
 14. **C7**, **C4**, **C3**: MariaDB's structure route and engine
     differences, and mixed-backend sources. Each guards an on-demand route
     or a secondary feature.
-15. **P3**, **V3**, **D3**: per-port topic gaps, the SQLite build version,
-    and the synthetic demo's own `/tables/data`.
+15. **P3**, **V3**: per-port topic gaps and the SQLite build version.
 16. **Q5** and **V4**: a backend timing tool and `mise run check`'s scope.
     Both are tooling only.
 
@@ -488,7 +454,7 @@ another; size breaks ties.
 
 Known and left as they are, so a later review need not raise them again:
 
-- **Both demos run Postgres only.** A second engine in the browser is
+- **The demo runs Postgres only.** A second engine in the browser is
   large work for demo fidelity alone; the e2e mocks cover the rendering.
 - **Two specs run on Chromium only.** `inspection-affordances.spec.ts`
   needs clipboard permissions and `scrollbar-gutter.spec.ts` needs

@@ -1,4 +1,4 @@
-// Response helpers shared by the demos' page shims, the live worker, and the
+// Response helpers shared by the demo's page shim, its worker, and the
 // Node build tools — no DOM, so it loads in all three.
 
 export interface ApiResponse {
