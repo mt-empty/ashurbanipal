@@ -6,9 +6,9 @@ use sqlx::{PgPool, Postgres, Transaction};
 use super::{
     column_key, filter_value_error, group_referenced_by, merge_runs, no_default_schema,
     quote_ident, row_to_json, ColumnInfo, ColumnPair, ColumnRef, ConstraintCheck, ConstraintFk,
-    ConstraintPk, ConstraintUnique, Constraints, DbError, DbSource, Engine, Ident, IndexInfo,
-    NotAllowedKind, QueryOpts, ReferencedBy, SchemaListing, Structure, TableData, TableInfo,
-    TableKind, CATALOG_TIMEOUT_SECS,
+    ConstraintPk, ConstraintUnique, Constraints, CountOpts, DbError, DbSource, Engine, Ident,
+    IndexInfo, NotAllowedKind, QueryOpts, ReferencedBy, SchemaListing, Structure, TableData,
+    TableInfo, TableKind, CATALOG_TIMEOUT_SECS,
 };
 use crate::filter::ValueForm;
 use crate::join::{
@@ -636,6 +636,26 @@ impl PgPoolSource {
 /// §5.4.2 has the cross-backend filter-value rationale). When the request
 /// sorts, an "undefined function" error (SQLSTATE 42883) is the sort column's
 /// type having no ordering operator (`json`, `xml`, geometric types).
+/// Runs a `count(*)` statement on `tx`, binding `values` in order.
+async fn fetch_count(
+    tx: &mut Transaction<'_, Postgres>,
+    sql: String,
+    values: Vec<String>,
+    table: &str,
+) -> Result<i64, DbError> {
+    let filtered = !values.is_empty();
+    // AssertSqlSafe: callers build sql from catalog-validated identifiers,
+    // generated aliases and hardcoded operator fragments; all values are bound.
+    let mut query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql));
+    for value in values {
+        query = query.bind(value);
+    }
+    query
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|e| map_select_denied(e, table, None, filtered))
+}
+
 fn map_select_denied(e: sqlx::Error, table: &str, sort: Option<&str>, filtered: bool) -> DbError {
     if let sqlx::Error::Database(db) = &e {
         match db.code().as_deref() {
@@ -657,6 +677,43 @@ fn map_select_denied(e: sqlx::Error, table: &str, sort: Option<&str>, filtered: 
         }
     }
     DbError::from(e)
+}
+
+impl PgPoolSource {
+    /// Resolves the request's schema and every table of `spec` inside `tx`,
+    /// then plans the join (`spec/protocol.md` §5.11.5).
+    async fn join_plan_in_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        schema: Option<&str>,
+        spec: &JoinSpec,
+        opts: &JoinOpts,
+    ) -> Result<(join::Plan, Ident), DbError> {
+        let listed = self.list_schemas_in_tx(tx).await?;
+        let schema = self.resolve_schema_among_in_tx(tx, &listed, schema).await?;
+        let refs = spec.table_refs();
+        let schemas = join::table_schemas(&refs, &schema, &listed)?;
+        let mut metas: HashMap<(&str, &str), TableMeta> = HashMap::new();
+        let mut tables = Vec::with_capacity(refs.len());
+        for (in_schema, &(_, name)) in schemas.iter().zip(&refs) {
+            let meta = match metas.entry((in_schema.as_str(), name)) {
+                Entry::Occupied(e) => e.into_mut(),
+                Entry::Vacant(e) => {
+                    let found = self
+                        .readable_table_oid_in_tx(tx, in_schema.as_str(), name)
+                        .await
+                        .map_err(join::unknown_join_table)?;
+                    e.insert(
+                        self.table_meta_in_tx(tx, in_schema, &found)
+                            .await
+                            .map_err(join::unknown_join_table)?,
+                    )
+                }
+            };
+            tables.push(meta.clone());
+        }
+        Ok((join::plan(spec, tables, opts)?, schema))
+    }
 }
 
 impl DbSource for PgPoolSource {
@@ -748,7 +805,9 @@ impl DbSource for PgPoolSource {
             .transpose()?;
 
         let (where_clause, filter_values) = match &opts.filter {
-            Some(filter) => join::table_where_clause(filter, &meta, &DIALECT)?,
+            Some(filter) => {
+                join::table_where_clause(filter, &meta, &DIALECT, join::PAGE_FIRST_PARAM)?
+            }
             None => (String::new(), Vec::new()),
         };
 
@@ -810,32 +869,7 @@ impl DbSource for PgPoolSource {
         opts: JoinOpts,
     ) -> Result<JoinData, DbError> {
         let mut tx = self.bounded_tx(opts.timeout_secs).await?;
-        let listed = self.list_schemas_in_tx(&mut tx).await?;
-        let schema = self
-            .resolve_schema_among_in_tx(&mut tx, &listed, schema)
-            .await?;
-        let refs = spec.table_refs();
-        let schemas = join::table_schemas(&refs, &schema, &listed)?;
-        let mut metas: HashMap<(&str, &str), TableMeta> = HashMap::new();
-        let mut tables = Vec::with_capacity(refs.len());
-        for (in_schema, &(_, name)) in schemas.iter().zip(&refs) {
-            let meta = match metas.entry((in_schema.as_str(), name)) {
-                Entry::Occupied(e) => e.into_mut(),
-                Entry::Vacant(e) => {
-                    let found = self
-                        .readable_table_oid_in_tx(&mut tx, in_schema.as_str(), name)
-                        .await
-                        .map_err(join::unknown_join_table)?;
-                    e.insert(
-                        self.table_meta_in_tx(&mut tx, in_schema, &found)
-                            .await
-                            .map_err(join::unknown_join_table)?,
-                    )
-                }
-            };
-            tables.push(meta.clone());
-        }
-        let plan = join::plan(spec, tables, &opts)?;
+        let (plan, schema) = self.join_plan_in_tx(&mut tx, schema, spec, &opts).await?;
         let (body, values) = join::build_select(&plan, &DIALECT);
 
         // AssertSqlSafe: the statement is built from catalog names and
@@ -864,6 +898,47 @@ impl DbSource for PgPoolSource {
             rows,
             has_more,
         })
+    }
+
+    async fn count_table(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+        opts: CountOpts,
+    ) -> Result<i64, DbError> {
+        let mut tx = self.bounded_tx(opts.timeout_secs).await?;
+        let schema = self.resolve_schema_in_tx(&mut tx, schema).await?;
+        let found = self
+            .readable_table_oid_in_tx(&mut tx, schema.as_str(), table)
+            .await?;
+        let meta = self.table_meta_in_tx(&mut tx, &schema, &found).await?;
+        let filter = opts.filter.as_deref().unwrap_or_default();
+        let (where_clause, values) =
+            join::table_where_clause(filter, &meta, &DIALECT, join::COUNT_FIRST_PARAM)?;
+        let sql = format!(
+            "select count(*) from {}.{}{where_clause}",
+            quote_ident(&schema),
+            quote_ident(&found.name)
+        );
+        let count = fetch_count(&mut tx, sql, values, found.name.as_str()).await?;
+        tx.commit().await?;
+        Ok(count)
+    }
+
+    async fn count_join(
+        &self,
+        schema: Option<&str>,
+        spec: &JoinSpec,
+        opts: CountOpts,
+    ) -> Result<i64, DbError> {
+        let mut tx = self.bounded_tx(opts.timeout_secs).await?;
+        let (plan, _) = self
+            .join_plan_in_tx(&mut tx, schema, spec, &opts.join_opts())
+            .await?;
+        let (body, values) = join::build_count(&plan, &DIALECT);
+        let count = fetch_count(&mut tx, format!("select {body}"), values, &spec.table).await?;
+        tx.commit().await?;
+        Ok(count)
     }
 
     async fn common_values(

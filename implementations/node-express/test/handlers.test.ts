@@ -12,6 +12,7 @@ import type {
   TableInfo,
 } from "../src/db/types.js";
 import { UnsortableError } from "../src/errors.js";
+import type { Condition } from "../src/filter.js";
 import { API_PATHS, handleApi, type NamedSource } from "../src/handlers.js";
 import type { JoinData, JoinOpts } from "../src/join.js";
 
@@ -51,6 +52,14 @@ class RecordingSource implements DbSource {
   async queryJoin(_schema: string | undefined, _spec: unknown, opts: JoinOpts): Promise<JoinData> {
     this.record("queryJoin", [opts]);
     return { columns: [], rows: [], has_more: false };
+  }
+  async countTable(schema: string | undefined, table: string, filter: Condition[]): Promise<number> {
+    this.record("countTable", [schema, table, filter]);
+    return 7;
+  }
+  async countJoin(_schema: string | undefined, _spec: unknown, filter: Condition[]): Promise<number> {
+    this.record("countJoin", [filter]);
+    return 3;
   }
 }
 
@@ -108,6 +117,21 @@ describe("handleApi", () => {
     const { sources, source } = setup();
     expect((await call(sources, "/tables/structure", { table: "t" })).status).toBe(200);
     expect(source.calls.map((c) => c.method)).toEqual(["structure"]);
+  });
+
+  it("serves the counts as a JSON number, with the filter parsed", async () => {
+    const { sources, source } = setup();
+    const filter = JSON.stringify([{ column: "c", op: "IS NULL" }]);
+    const table = await call(sources, "/tables/count", { table: "t", filter });
+    expect([table.status, JSON.parse(table.body)]).toEqual([200, { count: 7 }]);
+    const join = await call(sources, "/tables/join/count", { join: JOIN, filter: "" });
+    expect([join.status, JSON.parse(join.body)]).toEqual([200, { count: 3 }]);
+    expect(source.calls).toMatchObject([
+      { method: "countTable", args: [undefined, "t", [{ column: "c", op: "IS NULL" }]] },
+      { method: "countJoin", args: [[]] },
+    ]);
+    expect(JSON.parse((await call(sources, "/tables/count")).body).code).toBe("invalid_parameter");
+    expect(JSON.parse((await call(sources, "/tables/join/count")).body).code).toBe("invalid_parameter");
   });
 
   it("rejects an unknown source before a missing table", async () => {

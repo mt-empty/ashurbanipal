@@ -6,7 +6,7 @@ import { BadJoinError, type JoinOpts, type JoinSpec, parseJoin } from "../src/jo
 import { describeWithEnv } from "./helpers.js";
 
 // Postgres catalog types the conformance seed cannot vary: enum identity,
-// arrays, and the timeout label (spec/protocol.md §5.11). One schema per
+// arrays, and the timeout label (spec/protocol.md §5.11, and §5.12's counts). One schema per
 // describe so concurrent files cannot race each other's DDL.
 const databaseUrl = process.env.DATABASE_URL;
 const maybeDescribe = describeWithEnv("DATABASE_URL");
@@ -63,7 +63,8 @@ maybeDescribe("join against live Postgres", () => {
     await pool.query(`drop schema if exists ${slow} cascade; create schema ${slow};`);
     await pool.query(`
       create table ${slow}.a as select g as id, g % 2 as k from generate_series(1, 20000) g;
-      create table ${slow}.b as select g as id, g % 2 as k from generate_series(1, 20000) g;`);
+      create table ${slow}.b as select g as id, g % 2 as k from generate_series(1, 20000) g;
+      create view ${slow}.sleepy as select 1 as one from pg_sleep(3);`);
   });
 
   afterAll(async () => {
@@ -143,5 +144,19 @@ maybeDescribe("join against live Postgres", () => {
     const ok = await source.queryJoin(slow, pairJoin("a", "id", "b", "id"), opts(), 5000);
     expect(ok.rows).toHaveLength(10);
     expect(ok.has_more).toBe(true);
+  });
+
+  it("names slow counts a query timeout and keeps the pool usable", async () => {
+    const started = Date.now();
+    const failure = (e: unknown) => e;
+    const table = await source.countTable(slow, "sleepy", [], 1000).then(() => undefined, failure);
+    expect(isQueryTimeout(table), String(table)).toBe(true);
+    // 200M matching pairs to count.
+    const join = await source.countJoin(slow, pairJoin("a", "k", "b", "k"), [], 1000).then(() => undefined, failure);
+    expect(isQueryTimeout(join), String(join)).toBe(true);
+    expect(Date.now() - started).toBeLessThan(5000);
+
+    expect(await source.countTable(slow, "a", [], 5000)).toBe(20000);
+    expect(await source.countJoin(slow, pairJoin("a", "id", "b", "id"), [], 5000)).toBe(20000);
   });
 });

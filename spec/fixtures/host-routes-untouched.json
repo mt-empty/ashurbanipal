@@ -11,6 +11,8 @@
     "/api/tables/referenced-by",
     "/api/tables/structure",
     "/api/tables/join",
+    "/api/tables/count",
+    "/api/tables/join/count",
     "/api/siblings"
   ],
   "host_routes": [

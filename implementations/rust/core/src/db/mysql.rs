@@ -7,9 +7,9 @@ use sqlx::{MySql, MySqlPool, Transaction};
 use super::{
     column_key, filter_value_error, group_referenced_by, merge_runs, no_default_schema,
     row_to_json, ColumnInfo, ColumnPair, ColumnRef, ConstraintCheck, ConstraintFk, ConstraintPk,
-    ConstraintUnique, Constraints, DbError, DbSource, Engine, Ident, IndexInfo, NotAllowedKind,
-    QueryOpts, ReferencedBy, SchemaListing, Structure, TableData, TableInfo, TableKind,
-    CATALOG_TIMEOUT_SECS,
+    ConstraintUnique, Constraints, CountOpts, DbError, DbSource, Engine, Ident, IndexInfo,
+    NotAllowedKind, QueryOpts, ReferencedBy, SchemaListing, Structure, TableData, TableInfo,
+    TableKind, CATALOG_TIMEOUT_SECS,
 };
 use crate::filter::ValueForm;
 use crate::join::{
@@ -481,6 +481,26 @@ impl MySqlSource {
 /// 1045 to a role without SET_USER_ID), to `NotAllowed` (`spec/protocol.md`
 /// §2), and a bad value in a filtered query (a cast out of range) to a filter
 /// error.
+/// Runs a `count(*)` statement on `tx`, binding `values` in order.
+async fn fetch_count(
+    tx: &mut Transaction<'_, MySql>,
+    sql: String,
+    values: Vec<String>,
+    table: &str,
+) -> Result<i64, DbError> {
+    let filtered = !values.is_empty();
+    // AssertSqlSafe: callers build sql from catalog-validated identifiers,
+    // generated aliases and hardcoded operator fragments; all values are bound.
+    let mut query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql));
+    for value in values {
+        query = query.bind(value);
+    }
+    query
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|e| map_select_denied(e, table, filtered))
+}
+
 fn map_select_denied(e: sqlx::Error, table: &str, filtered: bool) -> DbError {
     if let sqlx::Error::Database(db) = &e {
         if db
@@ -494,6 +514,54 @@ fn map_select_denied(e: sqlx::Error, table: &str, filtered: bool) -> DbError {
         }
     }
     DbError::from(e)
+}
+
+impl MySqlSource {
+    /// Resolves the request's schema and every table of `spec` inside `tx`,
+    /// then plans the join (`spec/protocol.md` §5.11.5).
+    async fn join_plan_in_tx(
+        &self,
+        tx: &mut Transaction<'_, MySql>,
+        variant: Variant,
+        schema: Option<&str>,
+        spec: &JoinSpec,
+        opts: &JoinOpts,
+    ) -> Result<(join::Plan, Ident), DbError> {
+        let timeout = opts.timeout_secs;
+        let listed = self.list_schemas_in_tx(tx, variant, timeout).await?;
+        let schema = self
+            .resolve_schema_among_in_tx(tx, variant, &listed, schema, timeout)
+            .await?;
+        let refs = spec.table_refs();
+        let schemas = join::table_schemas(&refs, &schema, &listed)?;
+        let mut allowed: HashMap<&str, Vec<Ident>> = HashMap::new();
+        for in_schema in &schemas {
+            if let Entry::Vacant(e) = allowed.entry(in_schema.as_str()) {
+                e.insert(
+                    self.allowed_tables_in_tx(tx, variant, in_schema.as_str(), timeout)
+                        .await?,
+                );
+            }
+        }
+        let mut metas: HashMap<(&str, &str), TableMeta> = HashMap::new();
+        let mut tables = Vec::with_capacity(refs.len());
+        for (in_schema, &(_, name)) in schemas.iter().zip(&refs) {
+            let meta = match metas.entry((in_schema.as_str(), name)) {
+                Entry::Occupied(e) => e.into_mut(),
+                Entry::Vacant(e) => {
+                    let table =
+                        Ident::find_in(&allowed[in_schema.as_str()], name, NotAllowedKind::Table)
+                            .map_err(join::unknown_join_table)?;
+                    e.insert(
+                        self.table_meta_in_tx(tx, variant, in_schema, table, timeout)
+                            .await?,
+                    )
+                }
+            };
+            tables.push(meta.clone());
+        }
+        Ok((join::plan(spec, tables, opts)?, schema))
+    }
 }
 
 impl DbSource for MySqlSource {
@@ -616,7 +684,9 @@ impl DbSource for MySqlSource {
             .transpose()?;
 
         let (where_clause, filter_values) = match &opts.filter {
-            Some(filter) => join::table_where_clause(filter, &meta, &DIALECT)?,
+            Some(filter) => {
+                join::table_where_clause(filter, &meta, &DIALECT, join::PAGE_FIRST_PARAM)?
+            }
             None => (String::new(), Vec::new()),
         };
 
@@ -686,39 +756,9 @@ impl DbSource for MySqlSource {
         let variant = self.variant().await?;
         let mut tx = self.pinned_tx().await?;
         let timeout = opts.timeout_secs;
-        let listed = self.list_schemas_in_tx(&mut tx, variant, timeout).await?;
-        let schema = self
-            .resolve_schema_among_in_tx(&mut tx, variant, &listed, schema, timeout)
+        let (plan, schema) = self
+            .join_plan_in_tx(&mut tx, variant, schema, spec, &opts)
             .await?;
-        let refs = spec.table_refs();
-        let schemas = join::table_schemas(&refs, &schema, &listed)?;
-        let mut allowed: HashMap<&str, Vec<Ident>> = HashMap::new();
-        for in_schema in &schemas {
-            if let Entry::Vacant(e) = allowed.entry(in_schema.as_str()) {
-                e.insert(
-                    self.allowed_tables_in_tx(&mut tx, variant, in_schema.as_str(), timeout)
-                        .await?,
-                );
-            }
-        }
-        let mut metas: HashMap<(&str, &str), TableMeta> = HashMap::new();
-        let mut tables = Vec::with_capacity(refs.len());
-        for (in_schema, &(_, name)) in schemas.iter().zip(&refs) {
-            let meta = match metas.entry((in_schema.as_str(), name)) {
-                Entry::Occupied(e) => e.into_mut(),
-                Entry::Vacant(e) => {
-                    let table =
-                        Ident::find_in(&allowed[in_schema.as_str()], name, NotAllowedKind::Table)
-                            .map_err(join::unknown_join_table)?;
-                    e.insert(
-                        self.table_meta_in_tx(&mut tx, variant, in_schema, table, timeout)
-                            .await?,
-                    )
-                }
-            };
-            tables.push(meta.clone());
-        }
-        let plan = join::plan(spec, tables, &opts)?;
         let (body, values) = join::build_select(&plan, &DIALECT);
 
         // AssertSqlSafe: the statement is built from catalog names and
@@ -744,6 +784,61 @@ impl DbSource for MySqlSource {
                 .collect(),
             has_more,
         })
+    }
+
+    async fn count_table(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+        opts: CountOpts,
+    ) -> Result<i64, DbError> {
+        let variant = self.variant().await?;
+        let mut tx = self.pinned_tx().await?;
+        let timeout = opts.timeout_secs;
+        let schema = self
+            .resolve_schema_in_tx(&mut tx, variant, schema, timeout)
+            .await?;
+        let tables = self
+            .allowed_tables_in_tx(&mut tx, variant, schema.as_str(), timeout)
+            .await?;
+        let table = Ident::find_in(&tables, table, NotAllowedKind::Table)?;
+        let meta = self
+            .table_meta_in_tx(&mut tx, variant, &schema, table, timeout)
+            .await?;
+        let filter = opts.filter.as_deref().unwrap_or_default();
+        let (where_clause, values) =
+            join::table_where_clause(filter, &meta, &DIALECT, join::COUNT_FIRST_PARAM)?;
+        let sql = timed_select(
+            variant,
+            timeout,
+            &format!(
+                "count(*) from {}.{}{where_clause}",
+                quote_ident_mysql(&schema),
+                quote_ident_mysql(table)
+            ),
+        );
+        let count = fetch_count(&mut tx, sql, values, table.as_str()).await?;
+        tx.commit().await?;
+        Ok(count)
+    }
+
+    async fn count_join(
+        &self,
+        schema: Option<&str>,
+        spec: &JoinSpec,
+        opts: CountOpts,
+    ) -> Result<i64, DbError> {
+        let variant = self.variant().await?;
+        let mut tx = self.pinned_tx().await?;
+        let timeout = opts.timeout_secs;
+        let (plan, _) = self
+            .join_plan_in_tx(&mut tx, variant, schema, spec, &opts.join_opts())
+            .await?;
+        let (body, values) = join::build_count(&plan, &DIALECT);
+        let sql = timed_select(variant, timeout, &body);
+        let count = fetch_count(&mut tx, sql, values, &spec.table).await?;
+        tx.commit().await?;
+        Ok(count)
     }
 
     async fn common_values(

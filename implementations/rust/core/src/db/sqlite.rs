@@ -5,9 +5,9 @@ use sqlx::SqlitePool;
 
 use super::{
     column_key, group_referenced_by, merge_runs, quote_ident, row_to_json, ColumnInfo, ColumnPair,
-    ColumnRef, ConstraintFk, ConstraintPk, ConstraintUnique, Constraints, DbError, DbSource,
-    Engine, Ident, IndexInfo, NotAllowedKind, QueryOpts, ReferencedBy, SchemaListing, Structure,
-    TableData, TableInfo, TableKind, CATALOG_TIMEOUT_SECS,
+    ColumnRef, ConstraintFk, ConstraintPk, ConstraintUnique, Constraints, CountOpts, DbError,
+    DbSource, Engine, Ident, IndexInfo, NotAllowedKind, QueryOpts, ReferencedBy, SchemaListing,
+    Structure, TableData, TableInfo, TableKind, CATALOG_TIMEOUT_SECS,
 };
 use crate::join::{
     self, group_unique_keys, table_order_clause, tie_break_keys, ColMeta, ColumnClass, Dialect,
@@ -354,6 +354,44 @@ async fn table_meta(
     })
 }
 
+/// Resolves every table of `spec` on `conn` and plans the join
+/// (`spec/protocol.md` §5.11.5).
+/// Runs a `count(*)` statement on `conn`, binding `values` in order.
+async fn fetch_count(
+    conn: &mut sqlx::SqliteConnection,
+    sql: String,
+    values: Vec<String>,
+) -> Result<i64, DbError> {
+    // AssertSqlSafe: callers build sql from catalog-validated identifiers,
+    // generated aliases and hardcoded operator fragments; all values are bound.
+    let mut query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql));
+    for value in values {
+        query = query.bind(value);
+    }
+    Ok(query.fetch_one(conn).await?)
+}
+
+async fn join_plan_on(
+    conn: &mut sqlx::SqliteConnection,
+    spec: &JoinSpec,
+    opts: &JoinOpts,
+) -> Result<join::Plan, DbError> {
+    join::table_schemas(&spec.table_refs(), &ONLY_SCHEMA, &[ONLY_SCHEMA])?;
+    let names: Vec<&str> = spec.table_refs().iter().map(|&(_, name)| name).collect();
+    let allowed = allowed_tables_on(conn).await?;
+    let mut metas: HashMap<&str, TableMeta> = HashMap::new();
+    for name in &names {
+        if metas.contains_key(name) {
+            continue;
+        }
+        let table = Ident::find_in(&allowed, name, NotAllowedKind::Table)
+            .map_err(join::unknown_join_table)?;
+        metas.insert(name, table_meta(conn, table).await?);
+    }
+    let tables = names.iter().map(|n| metas[n].clone()).collect();
+    join::plan(spec, tables, opts)
+}
+
 impl DbSource for SqliteSource {
     fn engine(&self) -> Engine {
         Engine::Sqlite
@@ -422,7 +460,7 @@ impl DbSource for SqliteSource {
                     .transpose()?;
 
                 let (where_clause, filter_values) = match &opts.filter {
-                    Some(filter) => join::table_where_clause(filter, &meta, &DIALECT)?,
+                    Some(filter) => join::table_where_clause(filter, &meta, &DIALECT, join::PAGE_FIRST_PARAM)?,
                     None => (String::new(), Vec::new()),
                 };
 
@@ -471,24 +509,10 @@ impl DbSource for SqliteSource {
         opts: JoinOpts,
     ) -> Result<JoinData, DbError> {
         check_schema(schema)?;
-        let refs = spec.table_refs();
-        join::table_schemas(&refs, &ONLY_SCHEMA, &[ONLY_SCHEMA])?;
-        let names: Vec<&str> = refs.iter().map(|&(_, name)| name).collect();
         // Catalog lookups and the select share one connection and one
         // deadline (`spec/protocol.md` §5.11.5).
         self.bounded(opts.timeout_secs, async |conn| {
-            let allowed = allowed_tables_on(conn).await?;
-            let mut metas: HashMap<&str, TableMeta> = HashMap::new();
-            for name in &names {
-                if metas.contains_key(name) {
-                    continue;
-                }
-                let table = Ident::find_in(&allowed, name, NotAllowedKind::Table)
-                    .map_err(join::unknown_join_table)?;
-                metas.insert(name, table_meta(conn, table).await?);
-            }
-            let tables = names.iter().map(|n| metas[n].clone()).collect();
-            let plan = join::plan(spec, tables, &opts)?;
+            let plan = join_plan_on(conn, spec, &opts).await?;
             let (body, values) = join::build_select(&plan, &DIALECT);
 
             // AssertSqlSafe: the statement is built from catalog names and
@@ -510,6 +534,43 @@ impl DbSource for SqliteSource {
                     .collect(),
                 has_more,
             })
+        })
+        .await
+    }
+
+    async fn count_table(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+        opts: CountOpts,
+    ) -> Result<i64, DbError> {
+        check_schema(schema)?;
+        self.bounded(opts.timeout_secs, async move |conn| {
+            let tables = allowed_tables_on(conn).await?;
+            let table = Ident::find_in(&tables, table, NotAllowedKind::Table)?;
+            let meta = table_meta(conn, table).await?;
+            let filter = opts.filter.as_deref().unwrap_or_default();
+            let (where_clause, values) =
+                join::table_where_clause(filter, &meta, &DIALECT, join::COUNT_FIRST_PARAM)?;
+            let sql = format!("select count(*) from {}{where_clause}", quote_ident(table));
+            fetch_count(conn, sql, values).await
+        })
+        .await
+    }
+
+    async fn count_join(
+        &self,
+        schema: Option<&str>,
+        spec: &JoinSpec,
+        opts: CountOpts,
+    ) -> Result<i64, DbError> {
+        check_schema(schema)?;
+        let timeout = opts.timeout_secs;
+        let join_opts = opts.join_opts();
+        self.bounded(timeout, async |conn| {
+            let plan = join_plan_on(conn, spec, &join_opts).await?;
+            let (body, values) = join::build_count(&plan, &DIALECT);
+            fetch_count(conn, format!("select {body}"), values).await
         })
         .await
     }

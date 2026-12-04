@@ -71,7 +71,12 @@ data class JoinOpts(
     val sortJoin: Int?,
     val descending: Boolean,
     val filter: List<Condition>?,
-)
+) {
+    companion object {
+        /** A count reads no page and no sort (`spec/protocol.md` §5.12.2). */
+        fun forCount(filter: List<Condition>?) = JoinOpts(0, 0, null, null, false, filter)
+    }
+}
 
 data class JoinColumnInfo(
     val name: String,
@@ -578,15 +583,38 @@ internal fun joinOrderKeys(tables: List<TableMeta>, ons: List<List<Triple<Int, I
  * placeholder order. Bind the values first, then limit, then offset.
  */
 internal fun buildJoinSelect(plan: JoinPlan, d: JoinDialect): Pair<String, List<String>> {
-    fun alias(pos: Int, col: Int) = "t$pos.${d.quote(plan.tables[pos].columns[col].name)}"
+    fun alias(pos: Int, col: Int) = joinAlias(plan, d, pos, col)
+    val selectList = plan.selection.mapIndexed { i, (p, c) -> "${d.castText(alias(p, c))} as c$i" }.joinToString(", ")
+    val (fromWhere, values) = joinFromWhere(plan, d)
+    val sql = StringBuilder("$selectList $fromWhere")
+    sql.append(orderByClause(plan.sort, joinOrderKeys(plan.tables, plan.ons), plan.descending) { (p, c) -> alias(p, c) })
+    sql.append(" limit ? offset ?")
+    return sql.toString() to values
+}
+
+/**
+ * Renders `count(*) from …` (no leading `select`, as [buildJoinSelect]) over
+ * the same joins and filter, and the filter values in placeholder order
+ * (`spec/protocol.md` §5.12.2).
+ */
+internal fun buildJoinCount(plan: JoinPlan, d: JoinDialect): Pair<String, List<String>> {
+    val (fromWhere, values) = joinFromWhere(plan, d)
+    return "count(*) $fromWhere" to values
+}
+
+private fun joinAlias(plan: JoinPlan, d: JoinDialect, pos: Int, col: Int) =
+    "t$pos.${d.quote(plan.tables[pos].columns[col].name)}"
+
+/** `from … [join … on …]… [where …]`, shared by the page and the count. */
+private fun joinFromWhere(plan: JoinPlan, d: JoinDialect): Pair<String, List<String>> {
+    fun alias(pos: Int, col: Int) = joinAlias(plan, d, pos, col)
     fun fromItem(pos: Int): String {
         val t = plan.tables[pos]
         val name = d.quote(t.name)
         return if (t.schema != null) "${d.quote(t.schema)}.$name t$pos" else "$name t$pos"
     }
 
-    val selectList = plan.selection.mapIndexed { i, (p, c) -> "${d.castText(alias(p, c))} as c$i" }.joinToString(", ")
-    val sql = StringBuilder("$selectList from ${fromItem(0)}")
+    val sql = StringBuilder("from ${fromItem(0)}")
     plan.left.forEachIndexed { i, isLeft ->
         val position = i + 1
         // Right column first: SQLite compares with the left operand's collation, which key pruning (joinOrderKeys) relies on.
@@ -599,8 +627,6 @@ internal fun buildJoinSelect(plan: JoinPlan, d: JoinDialect): Pair<String, List<
         d,
     )
     if (clause.isNotEmpty()) sql.append(" where $clause")
-    sql.append(orderByClause(plan.sort, joinOrderKeys(plan.tables, plan.ons), plan.descending) { (p, c) -> alias(p, c) })
-    sql.append(" limit ? offset ?")
     return sql.toString() to values
 }
 

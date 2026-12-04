@@ -16,7 +16,7 @@ import (
 
 // Regression tests for spec/protocol.md §5.11 against Postgres catalog types
 // the conformance seed cannot vary: enum identity, arrays, and the timeout
-// label. One schema per test so they cannot race each other's DDL.
+// label (also for the §5.12 counts). One schema per test so they cannot race each other's DDL.
 
 func pgSource(t *testing.T, timeoutSecs int) *PostgresSource {
 	t.Helper()
@@ -148,6 +148,42 @@ func TestSortingAnUnorderableColumnIsAClientError(t *testing.T) {
 	table, err := source.QueryTable(ctx, &s, "a", QueryOpts{Limit: 10})
 	if err != nil || table.Columns[3].Class != "json" {
 		t.Errorf("domain over jsonb: %v %+v", err, table.Columns)
+	}
+}
+
+func TestSlowCountsAreAQueryTimeoutAndReleaseTheConnection(t *testing.T) {
+	const schema = "ashb_test_go_count_slow"
+	setupSchemaDDL(t, schema, fmt.Sprintf(
+		`create table %[1]s.a as select g as id, g %% 2 as k from generate_series(1, 20000) g;
+		 create table %[1]s.b as select g as id, g %% 2 as k from generate_series(1, 20000) g;
+		 create view %[1]s.sleepy as select 1 as one from pg_sleep(3);`, schema))
+	source := pgSource(t, 1)
+	ctx := context.Background()
+	s := schema
+
+	start := time.Now()
+	if _, err := source.CountTable(ctx, &s, "sleepy", nil); err == nil || !isQueryTimeout(err) {
+		t.Fatalf("table count: want a query timeout, got %v", err)
+	}
+	// 200M matching pairs to count.
+	_, err := source.CountJoin(ctx, &s, pairJoin(t, "a", "k", "b", "k"), nil)
+	if err == nil || !isQueryTimeout(err) {
+		t.Fatalf("join count: want a query timeout, got %v", err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Errorf("the timeouts took %v", time.Since(start))
+	}
+	rec := httptest.NewRecorder()
+	writeError(rec, err)
+	if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), `"code":"query_timeout"`) {
+		t.Errorf("wire answer = %d %s", rec.Code, rec.Body.String())
+	}
+
+	if n, err := source.CountTable(ctx, &s, "a", nil); err != nil || n != 20000 {
+		t.Errorf("the pool must still work after a timeout: %v %d", err, n)
+	}
+	if n, err := source.CountJoin(ctx, &s, pairJoin(t, "a", "id", "b", "id"), nil); err != nil || n != 20000 {
+		t.Errorf("join count after a timeout: %v %d", err, n)
 	}
 }
 

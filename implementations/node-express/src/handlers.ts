@@ -42,6 +42,8 @@ export const API_PATHS = [
   "/tables/referenced-by",
   "/tables/structure",
   "/tables/join",
+  "/tables/count",
+  "/tables/join/count",
   "/siblings",
 ] as const;
 type ApiPath = (typeof API_PATHS)[number];
@@ -95,11 +97,7 @@ async function route(
     case "/tables/data": {
       const src = source();
       const table = required(query, "table");
-      // An empty (or whitespace-only) filter param means "no filter", same
-      // as an absent param; a valid-but-empty JSON array means the same
-      // thing (spec/protocol.md §5.4.2).
-      const rawFilter = query("filter");
-      const filter: Condition[] = rawFilter !== undefined && rawFilter.trim() !== "" ? parseFilter(rawFilter) : [];
+      const filter = filterParam(query, parseFilter);
       const limit = clamp(parseSaturating(query, "limit") ?? limits.defaultPageSize, 1, limits.maxPageSize);
       const offset = Math.max(parseSaturating(query, "offset") ?? 0, 0);
       const sort = query("sort");
@@ -111,9 +109,7 @@ async function route(
     case "/tables/join": {
       const src = source();
       const spec = parseJoin(required(query, "join"));
-      const rawFilter = query("filter");
-      const filter: Condition[] =
-        rawFilter !== undefined && rawFilter.trim() !== "" ? parseFilterForJoin(rawFilter) : [];
+      const filter = filterParam(query, parseFilterForJoin);
       const limit = clamp(parseSaturating(query, "limit") ?? limits.defaultPageSize, 1, limits.maxPageSize);
       const offset = Math.max(parseSaturating(query, "offset") ?? 0, 0);
       const sort = query("sort");
@@ -134,6 +130,16 @@ async function route(
           timeoutMs,
         ),
       );
+    }
+    case "/tables/count": {
+      const src = source();
+      const table = required(query, "table");
+      return json({ count: await src.countTable(schema, table, filterParam(query, parseFilter), timeoutMs) });
+    }
+    case "/tables/join/count": {
+      const src = source();
+      const spec = parseJoin(required(query, "join"));
+      return json({ count: await src.countJoin(schema, spec, filterParam(query, parseFilterForJoin), timeoutMs) });
     }
     case "/tables/common-values": {
       const src = source();
@@ -158,6 +164,12 @@ async function route(
       return { status: 404, headers: apiHeaders("text/plain; charset=utf-8"), body: "Not Found" };
     }
   }
+}
+
+/** The `filter` param parsed with `parse`; an empty param means no filter (spec/protocol.md §5.4.2). */
+function filterParam(query: (key: string) => string | undefined, parse: (raw: string) => Condition[]): Condition[] {
+  const raw = query("filter");
+  return raw !== undefined && raw.trim() !== "" ? parse(raw) : [];
 }
 
 /** What an absent `source` param resolves to, which `/api/sources` reports as `default`. */

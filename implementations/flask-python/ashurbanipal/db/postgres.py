@@ -24,10 +24,12 @@ from ..join import (
     Dialect,
     JoinData,
     JoinOpts,
+    JoinPlan,
     JoinSpec,
     TableMeta,
     TypedCompare,
     UniqueKey,
+    build_count,
     build_select,
     enum_class,
     group_unique_keys,
@@ -49,6 +51,7 @@ from . import (
     ConstraintFk,
     ConstraintPk,
     ConstraintUnique,
+    CountOpts,
     DbSource,
     Engine,
     FilterParseError,
@@ -514,24 +517,59 @@ class PgSource(DbSource):
             (index, primary, column, primary or usable) for index, primary, column, usable in cur.fetchall()
         )
 
+    def _plan_join(
+        self, cur: psycopg.Cursor, listed: list[str], resolved_schema: str, spec: JoinSpec, opts: JoinOpts
+    ) -> JoinPlan:
+        """Resolves every table of `spec` on `cur`, then plans the join
+        (`spec/protocol.md` §5.11.5)."""
+        refs = spec.table_refs()
+        schemas = table_schemas(refs, resolved_schema, listed)
+        metas: dict[tuple[str, str], TableMeta] = {}
+        tables = []
+        for key in zip(schemas, (name for _, name in refs), strict=True):
+            if key not in metas:
+                try:
+                    oid = self._readable_table_oid(cur, *key)
+                    metas[key] = self._table_meta(cur, *key, oid)
+                except NotAllowed as e:
+                    raise unknown_join_table(e, key[1]) from None
+            tables.append(metas[key])
+        return plan_join(spec, tables, opts)
+
+    @wrap_driver_errors(psycopg.Error)
+    def count_table(self, schema: str | None, table: str, opts: CountOpts) -> int:
+        with self._cursor(opts.timeout_secs, lenient_text=True) as cur:
+            resolved_schema = self._resolve_schema(cur, schema)
+            oid = self._readable_table_oid(cur, resolved_schema, table)
+            meta = self._table_meta(cur, resolved_schema, table, oid)
+            where_clause, values = table_where_clause(opts.filter or [], meta, _JOIN_DIALECT)
+            # Identifiers are catalog-validated as in query_table; every value is a bound parameter.
+            with _select_errors(table, None, bool(values)):
+                cur.execute(
+                    f"select count(*) from {_quote_ident(resolved_schema)}.{_quote_ident(table)}{where_clause}",
+                    values,
+                )
+            return int(one_row(cur)[0])
+
+    @wrap_driver_errors(psycopg.Error)
+    def count_join(self, schema: str | None, spec: JoinSpec, opts: CountOpts) -> int:
+        with self._cursor(opts.timeout_secs, lenient_text=True) as cur:
+            listed = self._list_schemas(cur)
+            resolved_schema = self._resolve_schema_among(cur, listed, schema)
+            join_opts = JoinOpts.for_count(opts.timeout_secs, opts.filter)
+            plan = self._plan_join(cur, listed, resolved_schema, spec, join_opts)
+            # Built from catalog names and generated aliases only.
+            body, values = build_count(plan, _JOIN_DIALECT)
+            with _select_errors(spec.table, None, bool(values)):
+                cur.execute(f"select {body}", values)
+            return int(one_row(cur)[0])
+
     @wrap_driver_errors(psycopg.Error)
     def query_join(self, schema: str | None, spec: JoinSpec, opts: JoinOpts) -> JoinData:
         with self._cursor(opts.timeout_secs, lenient_text=True) as cur:
             listed = self._list_schemas(cur)
             resolved_schema = self._resolve_schema_among(cur, listed, schema)
-            refs = spec.table_refs()
-            schemas = table_schemas(refs, resolved_schema, listed)
-            metas: dict[tuple[str, str], TableMeta] = {}
-            tables = []
-            for key in zip(schemas, (name for _, name in refs), strict=True):
-                if key not in metas:
-                    try:
-                        oid = self._readable_table_oid(cur, *key)
-                        metas[key] = self._table_meta(cur, *key, oid)
-                    except NotAllowed as e:
-                        raise unknown_join_table(e, key[1]) from None
-                tables.append(metas[key])
-            plan = plan_join(spec, tables, opts)
+            plan = self._plan_join(cur, listed, resolved_schema, spec, opts)
 
             # The statement is built from catalog names and generated
             # aliases only; every value is a bound parameter.

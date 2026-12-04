@@ -25,6 +25,8 @@ const ROUTES: &[&str] = &[
     "/api/tables/referenced-by?table=users",
     "/api/tables/structure?table=users",
     "/api/tables/join",
+    "/api/tables/count?table=users",
+    "/api/tables/join/count",
     "/api/siblings",
 ];
 

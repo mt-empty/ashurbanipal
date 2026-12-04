@@ -884,11 +884,15 @@ struct FilterTerm<'a> {
     col: &'a ColMeta,
 }
 
+/// Numbered placeholders of a page statement start after limit and offset.
+pub(crate) const PAGE_FIRST_PARAM: usize = 3;
+/// A count statement binds only filter values.
+pub(crate) const COUNT_FIRST_PARAM: usize = 1;
+
 /// The conditions joined by their logic, without `where`, and their values
-/// in placeholder order; numbered placeholders start at `$3`, after limit and
-/// offset.
-fn filter_sql(terms: &[FilterTerm], d: &Dialect) -> (String, Vec<String>) {
-    let mut next_param = 3;
+/// in placeholder order; numbered placeholders start at `first_param`.
+fn filter_sql(terms: &[FilterTerm], d: &Dialect, first_param: usize) -> (String, Vec<String>) {
+    let mut next_param = first_param;
     let mut values = Vec::new();
     let mut bind = |value: String| {
         values.push(value);
@@ -955,13 +959,15 @@ fn filter_sql(terms: &[FilterTerm], d: &Dialect) -> (String, Vec<String>) {
     (clause, values)
 }
 
-/// The data route's ` where …` (empty without conditions) and its values,
+/// A single-table ` where …` (empty without conditions) and its values,
 /// with each condition's column checked against `table`
-/// (`spec/protocol.md` §5.4.2).
+/// (`spec/protocol.md` §5.4.2). `first_param` is [`PAGE_FIRST_PARAM`] or
+/// [`COUNT_FIRST_PARAM`].
 pub(crate) fn table_where_clause(
     conditions: &[Condition],
     table: &TableMeta,
     d: &Dialect,
+    first_param: usize,
 ) -> Result<(String, Vec<String>), DbError> {
     let mut terms = Vec::with_capacity(conditions.len());
     for (i, c) in conditions.iter().enumerate() {
@@ -986,7 +992,7 @@ pub(crate) fn table_where_clause(
             col,
         });
     }
-    let (clause, values) = filter_sql(&terms, d);
+    let (clause, values) = filter_sql(&terms, d, first_param);
     if clause.is_empty() {
         return Ok((String::new(), values));
     }
@@ -1006,10 +1012,7 @@ pub enum IlikeStyle {
 /// and filter values start at `$3`; otherwise bind filter values first,
 /// then limit, then offset.
 pub fn build_select(plan: &Plan, d: &Dialect) -> (String, Vec<String>) {
-    let q = d.quote;
-    let alias =
-        |pos: usize, col: usize| format!("t{pos}.{}", q(&plan.tables[pos].columns[col].name));
-
+    let alias = |pos: usize, col: usize| join_alias(plan, d, pos, col);
     let select_list = plan
         .selection
         .iter()
@@ -1017,7 +1020,38 @@ pub fn build_select(plan: &Plan, d: &Dialect) -> (String, Vec<String>) {
         .map(|(i, &(p, c))| format!("{} as c{i}", (d.cast_text)(&alias(p, c))))
         .collect::<Vec<_>>()
         .join(", ");
+    let (from_where, values) = from_where(plan, d, PAGE_FIRST_PARAM);
+    let mut sql = format!("{select_list} {from_where}");
+    sql.push_str(&order_by_clause(
+        plan.sort,
+        join_order_keys(&plan.tables, &plan.ons),
+        plan.descending,
+        |(p, c)| alias(p, c),
+    ));
+    if d.numbered {
+        sql.push_str(" limit $1 offset $2");
+    } else {
+        sql.push_str(" limit ? offset ?");
+    }
+    (sql, values)
+}
 
+/// Builds `count(*) from …` (no leading `select`, as [`build_select`]) over
+/// the same joins and filter, and returns the filter values in placeholder
+/// order (`spec/protocol.md` §5.12.2).
+pub fn build_count(plan: &Plan, d: &Dialect) -> (String, Vec<String>) {
+    let (from_where, values) = from_where(plan, d, COUNT_FIRST_PARAM);
+    (format!("count(*) {from_where}"), values)
+}
+
+fn join_alias(plan: &Plan, d: &Dialect, pos: usize, col: usize) -> String {
+    format!("t{pos}.{}", (d.quote)(&plan.tables[pos].columns[col].name))
+}
+
+/// `from … [join … on …]… [where …]`, shared by the page and the count.
+fn from_where(plan: &Plan, d: &Dialect, first_param: usize) -> (String, Vec<String>) {
+    let q = d.quote;
+    let alias = |pos: usize, col: usize| join_alias(plan, d, pos, col);
     let from_item = |pos: usize| {
         let table = &plan.tables[pos];
         let name = q(&table.name);
@@ -1026,7 +1060,7 @@ pub fn build_select(plan: &Plan, d: &Dialect) -> (String, Vec<String>) {
             None => format!("{name} t{pos}"),
         }
     };
-    let mut sql = format!("{select_list} from {}", from_item(0));
+    let mut sql = format!("from {}", from_item(0));
     for (i, kind) in plan.kinds.iter().enumerate() {
         let position = i + 1;
         let on = plan.ons[i]
@@ -1051,21 +1085,9 @@ pub fn build_select(plan: &Plan, d: &Dialect) -> (String, Vec<String>) {
             col: &plan.tables[c.pos].columns[c.col],
         })
         .collect();
-    let (clause, values) = filter_sql(&terms, d);
+    let (clause, values) = filter_sql(&terms, d, first_param);
     if !clause.is_empty() {
         sql.push_str(&format!(" where {clause}"));
-    }
-
-    sql.push_str(&order_by_clause(
-        plan.sort,
-        join_order_keys(&plan.tables, &plan.ons),
-        plan.descending,
-        |(p, c)| alias(p, c),
-    ));
-    if d.numbered {
-        sql.push_str(" limit $1 offset $2");
-    } else {
-        sql.push_str(" limit ? offset ?");
     }
     (sql, values)
 }
@@ -1242,7 +1264,8 @@ mod tests {
                 " where (\"d\"::text IN ($3, $4))",
             ),
         ] {
-            let (sql, _) = table_where_clause(&[filter], &table, &dialect).unwrap();
+            let (sql, _) =
+                table_where_clause(&[filter], &table, &dialect, PAGE_FIRST_PARAM).unwrap();
             assert_eq!(sql, want);
         }
     }

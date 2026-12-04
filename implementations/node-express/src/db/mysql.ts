@@ -1,20 +1,26 @@
 import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise";
 import { assertSafeTimeoutMs, mapSelectDeniedMysql, NotAllowedError } from "../errors.js";
+import type { Condition } from "../filter.js";
 import {
   BadJoinError,
+  buildJoinCount,
   buildJoinSelect,
+  COUNT_FIRST_PARAM,
   type ColMeta,
   type ColumnClass,
   columnInfo,
+  countJoinOpts,
   groupUniqueKeys,
   type JoinData,
   type JoinDialect,
   type JoinOpts,
+  type JoinPlan,
   type JoinSpec,
   joinColumnInfos,
   joinRows,
   joinTableRefs,
   jsonPathString,
+  PAGE_FIRST_PARAM,
   planJoin,
   type TableMeta,
   type TypedCompare,
@@ -171,6 +177,7 @@ async function queryRows(
   return rows;
 }
 
+/** The single value of a one-row, one-column result, such as a `count(*)`. */
 // Explicit aliases keep row keys stable across MySQL and MariaDB.
 
 /** MySQL/MariaDB `DbSource` (`spec/protocol.md` §5). */
@@ -494,26 +501,65 @@ export class MySqlSource implements DbSource {
     );
   }
 
+  /** Resolves the request's schema and every table of `spec` on `conn`, then plans the join (spec/protocol.md §5.11.5). */
+  private async planJoinOn(
+    conn: PoolConnection,
+    variant: Variant,
+    schema: string | undefined,
+    spec: JoinSpec,
+    opts: JoinOpts,
+    timeoutMs: number,
+  ): Promise<{ plan: JoinPlan; realSchema: string }> {
+    const listed = await this.listSchemasInTx(conn, variant, timeoutMs);
+    const realSchema = await this.resolveSchemaAmong(conn, variant, listed, schema, timeoutMs);
+    const refs = joinTableRefs(spec);
+    const schemas = tableSchemas(refs, realSchema, listed);
+    const allowed = new Map<string, string[]>();
+    for (const s of new Set(schemas)) allowed.set(s, await this.allowedTablesInTx(conn, variant, s, timeoutMs));
+    const metas = new Map<string, TableMeta>();
+    const tables: TableMeta[] = [];
+    for (const [i, { table }] of refs.entries()) {
+      const key = JSON.stringify([schemas[i], table]);
+      if (!metas.has(key)) {
+        if (!findExact(allowed.get(schemas[i]) as string[], table)) throw new BadJoinError(`unknown table "${table}"`);
+        metas.set(key, await this.tableMeta(conn, variant, schemas[i], table, timeoutMs));
+      }
+      tables.push(metas.get(key) as TableMeta);
+    }
+    return { plan: planJoin(spec, tables, opts), realSchema };
+  }
+
+  async countTable(schema: string | undefined, table: string, filter: Condition[], timeoutMs: number): Promise<number> {
+    return this.withTx(timeoutMs, async (conn, variant) => {
+      const realSchema = await this.resolveSchemaInTx(conn, variant, schema, timeoutMs);
+      const tables = await this.allowedTablesInTx(conn, variant, realSchema, timeoutMs);
+      const realTable = requireExact(tables, table, "table");
+      const meta = await this.tableMeta(conn, variant, realSchema, realTable, timeoutMs);
+      const { where, values } = tableWhereClause(filter, meta, JOIN_DIALECT, COUNT_FIRST_PARAM);
+      // Identifiers are catalog-validated as in queryTable; every value is a bound ? parameter.
+      const body = `count(*) as n from ${quoteIdentMysql(realSchema)}.${quoteIdentMysql(realTable)}${where}`;
+      const rows = await queryRows(conn, timedSelect(variant, timeoutMs, body), values).catch((err: unknown) => {
+        throw mapSelectDeniedMysql(err, realTable, values.length > 0);
+      });
+      return Number(rows[0].n);
+    });
+  }
+
+  async countJoin(schema: string | undefined, spec: JoinSpec, filter: Condition[], timeoutMs: number): Promise<number> {
+    return this.withTx(timeoutMs, async (conn, variant) => {
+      const { plan } = await this.planJoinOn(conn, variant, schema, spec, countJoinOpts(filter), timeoutMs);
+      // Built from catalog names and generated aliases only.
+      const { body, values } = buildJoinCount(plan, JOIN_DIALECT);
+      const rows = await queryRows(conn, timedSelect(variant, timeoutMs, body), values).catch((err: unknown) => {
+        throw mapSelectDeniedMysql(err, spec.table, values.length > 0);
+      });
+      return Number(rows[0].n);
+    });
+  }
+
   async queryJoin(schema: string | undefined, spec: JoinSpec, opts: JoinOpts, timeoutMs: number): Promise<JoinData> {
     return this.withTx(timeoutMs, async (conn, variant) => {
-      const listed = await this.listSchemasInTx(conn, variant, timeoutMs);
-      const realSchema = await this.resolveSchemaAmong(conn, variant, listed, schema, timeoutMs);
-      const refs = joinTableRefs(spec);
-      const schemas = tableSchemas(refs, realSchema, listed);
-      const allowed = new Map<string, string[]>();
-      for (const s of new Set(schemas)) allowed.set(s, await this.allowedTablesInTx(conn, variant, s, timeoutMs));
-      const metas = new Map<string, TableMeta>();
-      const tables: TableMeta[] = [];
-      for (const [i, { table }] of refs.entries()) {
-        const key = JSON.stringify([schemas[i], table]);
-        if (!metas.has(key)) {
-          if (!findExact(allowed.get(schemas[i]) as string[], table))
-            throw new BadJoinError(`unknown table "${table}"`);
-          metas.set(key, await this.tableMeta(conn, variant, schemas[i], table, timeoutMs));
-        }
-        tables.push(metas.get(key) as TableMeta);
-      }
-      const plan = planJoin(spec, tables, opts);
+      const { plan, realSchema } = await this.planJoinOn(conn, variant, schema, spec, opts, timeoutMs);
 
       // The statement is built from catalog names and generated aliases
       // only; every value is a bound ? parameter.
@@ -543,7 +589,12 @@ export class MySqlSource implements DbSource {
       const columnNames = columns.map((c) => c.name);
       const sort = opts.sort === undefined ? undefined : requireExact(columnNames, opts.sort, "column");
 
-      const { where: whereClause, values: filterValues } = tableWhereClause(opts.filter, meta, JOIN_DIALECT);
+      const { where: whereClause, values: filterValues } = tableWhereClause(
+        opts.filter,
+        meta,
+        JOIN_DIALECT,
+        PAGE_FIRST_PARAM,
+      );
 
       // Alias CAST results to the column names expected by cellToJson.
       const selectList = columns

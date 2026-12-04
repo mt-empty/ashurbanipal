@@ -10,7 +10,7 @@ import {
   parseFilter,
   parseFilterForJoin,
 } from "../src/filter.js";
-import { type ColMeta, type TableMeta, tableWhereClause } from "../src/join.js";
+import { type ColMeta, PAGE_FIRST_PARAM, type TableMeta, tableWhereClause } from "../src/join.js";
 import { pathIndex, pathKey, VALUE_OPS, type WireCondition, wireFilter } from "./arbitraries.js";
 import { type Engine, engineCatalog, engines } from "./catalog-fixture.js";
 import { anyString, fc } from "./support/property.js";
@@ -250,8 +250,8 @@ describe("filter SQL (spec/protocol.md §5.4.2: values are bound, never spliced)
         ),
         ([name, a, b]) => {
           const [engine, table] = catalogTables.get(name) as [Engine, TableMeta];
-          const sqlA = tableWhereClause(parseFilter(JSON.stringify(a)), table, engine.dialect);
-          const sqlB = tableWhereClause(parseFilter(JSON.stringify(b)), table, engine.dialect);
+          const sqlA = tableWhereClause(parseFilter(JSON.stringify(a)), table, engine.dialect, PAGE_FIRST_PARAM);
+          const sqlB = tableWhereClause(parseFilter(JSON.stringify(b)), table, engine.dialect, PAGE_FIRST_PARAM);
           expect(sqlB.where).toBe(sqlA.where);
           expect(subsequence(flatValues(a), sqlA.values)).toBe(true);
           expect(subsequence(flatValues(b), sqlB.values)).toBe(true);
@@ -273,7 +273,9 @@ describe("filter SQL (spec/protocol.md §5.4.2: values are bound, never spliced)
           const [engine, table] = catalogTables.get(name) as [Engine, TableMeta];
           const json = JSON.stringify(ast);
           fc.pre(fits(json));
-          expect(() => tableWhereClause(parseFilter(json), table, engine.dialect)).toThrow(NotAllowedError);
+          expect(() => tableWhereClause(parseFilter(json), table, engine.dialect, PAGE_FIRST_PARAM)).toThrow(
+            NotAllowedError,
+          );
         },
       ),
     );

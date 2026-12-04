@@ -28,10 +28,12 @@ from ..join import (
     Dialect,
     JoinData,
     JoinOpts,
+    JoinPlan,
     JoinSpec,
     TableMeta,
     TypedCompare,
     UniqueKey,
+    build_count,
     build_select,
     group_unique_keys,
     json_path_string,
@@ -50,6 +52,7 @@ from . import (
     ConstraintFk,
     ConstraintPk,
     ConstraintUnique,
+    CountOpts,
     DbSource,
     Engine,
     FilterParseError,
@@ -67,6 +70,7 @@ from . import (
     concat_columns,
     group_referenced_by,
     merge_runs,
+    one_row,
     quote_ident,
     same_name,
     wrap_driver_errors,
@@ -406,24 +410,52 @@ class SqliteSource(DbSource):
                 total_approx=-1,
             )
 
+    def _plan_join(self, cur: sqlite3.Cursor, spec: JoinSpec, opts: JoinOpts) -> JoinPlan:
+        """Resolves every table of `spec` on `cur`, then plans the join
+        (`spec/protocol.md` §5.11.5)."""
+        allowed = self._allowed_tables(cur)
+        refs = spec.table_refs()
+        table_schemas(refs, ONLY_SCHEMA, [ONLY_SCHEMA])
+        names = [name for _, name in refs]
+        metas: dict[str, TableMeta] = {}
+        for name in names:
+            if name in metas:
+                continue
+            if name not in allowed:
+                raise BadJoin(f"unknown table {name!r}")
+            metas[name] = self._table_meta(cur, name)
+        return plan_join(spec, [metas[n] for n in names], opts)
+
+    @wrap_driver_errors(sqlite3.Error)
+    def count_table(self, schema: str | None, table: str, opts: CountOpts) -> int:
+        _check_schema(schema)
+        with self._cursor(opts.timeout_secs) as cur:
+            if table not in self._allowed_tables(cur):
+                raise NotAllowed(f"table {table!r}", kind=NotAllowedKind.TABLE)
+            meta = self._table_meta(cur, table)
+            where_clause, values = table_where_clause(opts.filter or [], meta, _JOIN_DIALECT)
+            # Identifiers are catalog-validated as in query_table; every value is a bound parameter.
+            _execute_filtered(cur, f"select count(*) from {quote_ident(table)}{where_clause}", tuple(values))
+            return int(one_row(cur)[0])
+
+    @wrap_driver_errors(sqlite3.Error)
+    def count_join(self, schema: str | None, spec: JoinSpec, opts: CountOpts) -> int:
+        _check_schema(schema)
+        with self._cursor(opts.timeout_secs) as cur:
+            join_opts = JoinOpts.for_count(opts.timeout_secs, opts.filter)
+            plan = self._plan_join(cur, spec, join_opts)
+            # Built from catalog names and generated aliases only.
+            body, values = build_count(plan, _JOIN_DIALECT)
+            _execute_filtered(cur, f"select {body}", tuple(values))
+            return int(one_row(cur)[0])
+
     @wrap_driver_errors(sqlite3.Error)
     def query_join(self, schema: str | None, spec: JoinSpec, opts: JoinOpts) -> JoinData:
         _check_schema(schema)
         # One connection and one deadline for the catalog lookups and the
         # select (spec/protocol.md §5.11.5).
         with self._cursor(opts.timeout_secs) as cur:
-            allowed = self._allowed_tables(cur)
-            refs = spec.table_refs()
-            table_schemas(refs, ONLY_SCHEMA, [ONLY_SCHEMA])
-            names = [name for _, name in refs]
-            metas: dict[str, TableMeta] = {}
-            for name in names:
-                if name in metas:
-                    continue
-                if name not in allowed:
-                    raise BadJoin(f"unknown table {name!r}")
-                metas[name] = self._table_meta(cur, name)
-            plan = plan_join(spec, [metas[n] for n in names], opts)
+            plan = self._plan_join(cur, spec, opts)
 
             # The statement is built from catalog names and generated
             # aliases only; every value is a bound parameter.

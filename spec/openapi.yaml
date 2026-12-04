@@ -522,6 +522,113 @@ paths:
         "500":
           $ref: "#/components/responses/ServerError"
 
+  /tables/count:
+    get:
+      operationId: tableCount
+      summary: Exact count of the rows that match a filter.
+      description: >
+        The number of rows /tables/data returns across all pages for the
+        same `table` and `filter` (spec/protocol.md §5.12.1). Exact and
+        uncapped; bounded by the query timeout like any query.
+      parameters:
+        - $ref: "#/components/parameters/Source"
+        - $ref: "#/components/parameters/Schema"
+        - name: table
+          in: query
+          required: true
+          description: As /tables/data.
+          schema:
+            type: string
+          example: orders
+        - name: filter
+          in: query
+          required: false
+          description: >
+            As /tables/data: the same filter AST, validation and errors.
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 10
+                items:
+                  $ref: "#/components/schemas/FilterCondition"
+      responses:
+        "200":
+          description: The exact row count.
+          headers:
+            x-ashurbanipal-protocol:
+              $ref: "#/components/headers/ProtocolVersion"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/NoSniff"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RowCountResponse"
+        "400":
+          $ref: "#/components/responses/ClientError"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /tables/join/count:
+    get:
+      operationId: tableJoinCount
+      summary: Exact count of the rows a join returns.
+      description: >
+        The number of rows /tables/join returns across all pages for the
+        same `join` and `filter` (spec/protocol.md §5.12.2). A LEFT join
+        that matches several rows counts each of them.
+      parameters:
+        - $ref: "#/components/parameters/Source"
+        - $ref: "#/components/parameters/Schema"
+        - name: join
+          in: query
+          required: true
+          description: >
+            As /tables/join: the same object, validation and 400
+            `invalid_join`. `columns` is validated but does not change the
+            count.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JoinRequest"
+              examples:
+                orders_users:
+                  value:
+                    table: orders
+                    joins:
+                      - type: left
+                        table: users
+                        on:
+                          - left: {join: 0, column: user_id}
+                            right: id
+        - name: filter
+          in: query
+          required: false
+          description: As /tables/join, including each condition's `join` position.
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 10
+                items:
+                  $ref: "#/components/schemas/JoinFilterCondition"
+      responses:
+        "200":
+          description: The exact row count.
+          headers:
+            x-ashurbanipal-protocol:
+              $ref: "#/components/headers/ProtocolVersion"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/NoSniff"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RowCountResponse"
+        "400":
+          $ref: "#/components/responses/ClientError"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
   /siblings:
     get:
       operationId: siblings
@@ -805,6 +912,17 @@ components:
                 description: >
                   Summed over any inheritance children; may be stale or -1
                   before first ANALYZE.
+
+    RowCountResponse:
+      type: object
+      required: [count]
+      additionalProperties: false
+      properties:
+        count:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Exact; a JSON number, not a string (spec/protocol.md §5.12).
 
     CommonValuesResponse:
       type: object

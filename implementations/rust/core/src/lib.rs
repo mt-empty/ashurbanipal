@@ -22,7 +22,7 @@ pub use db::PgPoolSource;
 pub use db::SqliteSource;
 pub use db::{
     default_source, resolve_source, ColumnInfo, ColumnPair, ConstraintCheck, ConstraintFk,
-    ConstraintPk, ConstraintUnique, Constraints, DbError, DbSource, Engine, IndexInfo,
+    ConstraintPk, ConstraintUnique, Constraints, CountOpts, DbError, DbSource, Engine, IndexInfo,
     NotAllowedDetail, NotAllowedKind, ProblemDetails, QueryOpts, ReferencedBy, SchemaListing,
     Source, Structure, TableData, TableInfo, TableKind,
 };

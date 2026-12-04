@@ -40,6 +40,10 @@ data class SchemaEntry(val name: String)
 data class SchemasResponse(val schemas: List<SchemaEntry>, @JsonInclude(JsonInclude.Include.ALWAYS) val default: String?)
 data class TablesResponse(val tables: List<TableInfo>)
 data class CountsResponse(val counts: List<CountEntry>)
+
+/** `GET /api/tables/count` and `/api/tables/join/count` (`spec/protocol.md` §5.12). */
+data class CountResponse(val count: Long)
+
 data class TableDataResponse(
     val columns: List<ColumnInfo>,
     val rows: List<LinkedHashMap<String, String?>>,
@@ -86,6 +90,10 @@ class AshurbanipalController(
 
     /** What an absent `source` resolves to; `/api/sources` reports it as `default`. */
     private fun defaultSourceName(): String = dbSources.keys.first()
+
+    /** The `filter` param; blank, absent or `[]` means no filter (spec/protocol.md §5.4.2). */
+    private fun parseFilterParam(filter: String?, allowJoin: Boolean): List<Condition>? =
+        filter?.takeIf { it.isNotBlank() }?.let { filterValidator.parse(it, allowJoin) }?.takeIf { it.isNotEmpty() }
 
     /** Absent means the first-registered default; present requires an exact match (spec/protocol.md §1). */
     private fun resolveSource(name: String?): DbSource =
@@ -137,10 +145,7 @@ class AshurbanipalController(
         @RequestParam(required = false) sort: String?,
         @RequestParam(required = false) order: String?,
     ): ResponseEntity<TableDataResponse> {
-        // Empty (or whitespace-only) means "no filter", same as an absent
-        // param; a valid-but-empty JSON array means the same thing
-        // (spec/protocol.md §5.4.2).
-        val conditions = filter?.takeIf { it.isNotBlank() }?.let { filterValidator.parse(it) }?.takeIf { it.isNotEmpty() }
+        val conditions = parseFilterParam(filter, allowJoin = false)
 
         val limits = properties.limits
         val requestedLimit = parseSaturating(limit)
@@ -181,9 +186,7 @@ class AshurbanipalController(
         @RequestParam(required = false) order: String?,
     ): ResponseEntity<JoinData> {
         val spec = parseJoin(join)
-        val conditions = filter?.takeIf { it.isNotBlank() }
-            ?.let { filterValidator.parse(it, allowJoin = true) }
-            ?.takeIf { it.isNotEmpty() }
+        val conditions = parseFilterParam(filter, allowJoin = true)
 
         val limits = properties.limits
         val effectiveLimit = (parseSaturating(limit) ?: limits.defaultPageSize.toLong())
@@ -213,6 +216,29 @@ class AshurbanipalController(
             ),
         )
         return apiOk(data)
+    }
+
+    @GetMapping("/api/tables/count")
+    fun tableCount(
+        @RequestParam(required = false) schema: String?,
+        @RequestParam(required = false) source: String?,
+        @RequestParam table: String,
+        @RequestParam(required = false) filter: String?,
+    ): ResponseEntity<CountResponse> {
+        val conditions = parseFilterParam(filter, allowJoin = false)
+        return apiOk(CountResponse(resolveSource(source).countTable(schema, table, conditions)))
+    }
+
+    @GetMapping("/api/tables/join/count")
+    fun tableJoinCount(
+        @RequestParam(required = false) schema: String?,
+        @RequestParam(required = false) source: String?,
+        @RequestParam join: String,
+        @RequestParam(required = false) filter: String?,
+    ): ResponseEntity<CountResponse> {
+        val spec = parseJoin(join)
+        val conditions = parseFilterParam(filter, allowJoin = true)
+        return apiOk(CountResponse(resolveSource(source).countJoin(schema, spec, conditions)))
     }
 
     @GetMapping("/api/tables/common-values")

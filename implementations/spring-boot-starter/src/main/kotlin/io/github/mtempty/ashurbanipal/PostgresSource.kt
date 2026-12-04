@@ -352,7 +352,8 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
         ),
     )
 
-    override fun queryJoin(schema: String?, spec: JoinSpec, opts: JoinOpts): JoinData = inReadOnlyTransaction {
+    /** Resolves the request's schema and every table of [spec], then plans the join (`spec/protocol.md` §5.11.5). */
+    private fun planJoinInTransaction(schema: String?, spec: JoinSpec, opts: JoinOpts): Pair<JoinPlan, String> {
         val listed = listAllowedSchemas()
         val realSchema = resolveSchemaAmong(listed, schema)
         val refs = spec.tableRefs()
@@ -363,7 +364,32 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
                 joinTable(ref.table) { tableMeta(schemas[i], ref.table, readableTableOid(schemas[i], ref.table)) }
             }
         }
-        val plan = planJoin(spec, tables, opts)
+        return planJoin(spec, tables, opts) to realSchema
+    }
+
+    override fun countTable(schema: String?, table: String, filter: List<Condition>?): Long = inReadOnlyTransaction {
+        val realSchema = resolveSchema(schema)
+        val meta = tableMeta(realSchema, table, readableTableOid(realSchema, table))
+        val whereClause = filter?.let { tableWhereClause(it, meta, PG_DIALECT) } ?: WhereClause("", emptyList())
+        // Identifiers are catalog-validated as in queryTable; every value is a bound parameter.
+        scanCount("select count(*) from ${quoteIdent(realSchema)}.${quoteIdent(table)}${whereClause.sql}", whereClause.values, table)
+    }
+
+    override fun countJoin(schema: String?, spec: JoinSpec, filter: List<Condition>?): Long = inReadOnlyTransaction {
+        val (plan, _) = planJoinInTransaction(schema, spec, JoinOpts.forCount(filter))
+        // Built from catalog names and generated aliases only.
+        val (body, values) = buildJoinCount(plan, PG_DIALECT)
+        scanCount("select $body", values, spec.table)
+    }
+
+    private fun scanCount(sql: String, values: List<String>, table: String): Long = try {
+        jdbcTemplate.queryForObject(sql, Long::class.java, *values.toTypedArray()) ?: 0L
+    } catch (e: DataAccessException) {
+        throw mapSelectError(e, table, null, values.isNotEmpty())
+    }
+
+    override fun queryJoin(schema: String?, spec: JoinSpec, opts: JoinOpts): JoinData = inReadOnlyTransaction {
+        val (plan, realSchema) = planJoinInTransaction(schema, spec, opts)
 
         // The statement is built from catalog names and generated aliases
         // only; every value is a bound parameter.

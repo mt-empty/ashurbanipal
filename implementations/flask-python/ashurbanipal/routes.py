@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 import urllib.error
 import urllib.request
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -22,6 +22,7 @@ from .db import (
     BadJoin,
     BadParam,
     ColumnInfo,
+    CountOpts,
     DbError,
     DbSource,
     FilterParseError,
@@ -35,6 +36,7 @@ from .db import (
     Unsortable,
 )
 from .embed import DBVIEWER_HTML, DBVIEWER_HTML_GZIP
+from .filter import Condition
 from .host_allow_list import HostAllowList
 from .join import JoinColumnInfo, JoinOpts, parse_join
 
@@ -47,7 +49,7 @@ _SIBLING_HEALTH_TIMEOUT_SECS = 3
 _log = logging.getLogger(__name__)
 
 
-# The ten API routes (spec/protocol.md §3), relative to the mount.
+# The twelve API routes (spec/protocol.md §3), relative to the mount.
 VIEWER_API_PATHS = (
     "/api/sources",
     "/api/schemas",
@@ -58,6 +60,8 @@ VIEWER_API_PATHS = (
     "/api/tables/referenced-by",
     "/api/tables/structure",
     "/api/tables/join",
+    "/api/tables/count",
+    "/api/tables/join/count",
     "/api/siblings",
 )
 
@@ -197,6 +201,16 @@ def router(config: Config, sources: Sequence[tuple[str, DbSource]], mount: str =
         counts = source.table_counts(schema)
         return jsonify({"counts": [{"table": table, "approx_rows": count} for table, count in counts]})
 
+    def parsed_filter_param(parse: Callable[[str], list[Condition]]) -> list[Condition] | None:
+        """The `filter` param; an empty param or array means no filter (spec/protocol.md §5.4.2)."""
+        raw = request.args.get("filter")
+        if raw is None or not raw.strip():
+            return None
+        try:
+            return parse(raw) or None
+        except filter_module.FilterError as e:
+            raise FilterParseError(str(e)) from None
+
     @bp.get("/api/tables/data")
     def table_data() -> Response:
         source = resolve_source(request.args.get("source"))
@@ -205,14 +219,7 @@ def router(config: Config, sources: Sequence[tuple[str, DbSource]], mount: str =
         if table is None:
             return _problem_response(400, "invalid_parameter", 'missing required "table" parameter')
 
-        raw_filter = request.args.get("filter")
-        parsed_filter = None
-        if raw_filter is not None and raw_filter.strip():
-            try:
-                conditions = filter_module.parse(raw_filter)
-            except filter_module.FilterError as e:
-                return _error_response(FilterParseError(str(e)))
-            parsed_filter = conditions or None
+        parsed_filter = parsed_filter_param(filter_module.parse)
 
         limits = config.limits
         limit = _clamp_int(
@@ -259,14 +266,7 @@ def router(config: Config, sources: Sequence[tuple[str, DbSource]], mount: str =
             return _problem_response(400, "invalid_parameter", 'missing required "join" parameter')
         spec = parse_join(raw_join)
 
-        raw_filter = request.args.get("filter")
-        parsed_filter = None
-        if raw_filter is not None and raw_filter.strip():
-            try:
-                conditions = filter_module.parse_for_join(raw_filter)
-            except filter_module.FilterError as e:
-                return _error_response(FilterParseError(str(e)))
-            parsed_filter = conditions or None
+        parsed_filter = parsed_filter_param(filter_module.parse_for_join)
 
         limits = config.limits
         limit = _clamp_int(
@@ -312,6 +312,29 @@ def router(config: Config, sources: Sequence[tuple[str, DbSource]], mount: str =
                 "has_more": data.has_more,
             }
         )
+
+    @bp.get("/api/tables/count")
+    def table_count() -> Response:
+        source = resolve_source(request.args.get("source"))
+        table = request.args.get("table")
+        if table is None:
+            return _problem_response(400, "invalid_parameter", 'missing required "table" parameter')
+        opts = CountOpts(
+            timeout_secs=config.limits.query_timeout_secs, filter=parsed_filter_param(filter_module.parse)
+        )
+        return jsonify({"count": source.count_table(request.args.get("schema"), table, opts)})
+
+    @bp.get("/api/tables/join/count")
+    def table_join_count() -> Response:
+        source = resolve_source(request.args.get("source"))
+        raw_join = request.args.get("join")
+        if raw_join is None:
+            return _problem_response(400, "invalid_parameter", 'missing required "join" parameter')
+        spec = parse_join(raw_join)
+        opts = CountOpts(
+            timeout_secs=config.limits.query_timeout_secs, filter=parsed_filter_param(filter_module.parse_for_join)
+        )
+        return jsonify({"count": source.count_join(request.args.get("schema"), spec, opts)})
 
     @bp.get("/api/tables/common-values")
     def common_values() -> Response:

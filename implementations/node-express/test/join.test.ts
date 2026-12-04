@@ -8,6 +8,7 @@ import {
   groupUniqueKeys,
   type JoinOpts,
   joinColumnInfos,
+  PAGE_FIRST_PARAM,
   parseJoin,
   planJoin,
   type TableMeta,
@@ -237,10 +238,15 @@ describe("a MySQL zero date on the table route", () => {
       ["2016-02-29", ' where ("d" = $3)'],
       ["0000-00-00", ' where ("d"::text = $3)'],
     ] as const) {
-      expect(tableWhereClause([{ column: "d", op: "=", value }], table, pgDialect).where).toBe(want);
+      expect(tableWhereClause([{ column: "d", op: "=", value }], table, pgDialect, PAGE_FIRST_PARAM).where).toBe(want);
     }
     expect(
-      tableWhereClause([{ column: "d", op: "IN", value: ["2016-02-29", "0000-00-00"] }], table, pgDialect).where,
+      tableWhereClause(
+        [{ column: "d", op: "IN", value: ["2016-02-29", "0000-00-00"] }],
+        table,
+        pgDialect,
+        PAGE_FIRST_PARAM,
+      ).where,
     ).toBe(' where ("d"::text IN ($3, $4))');
   });
 });

@@ -12,7 +12,16 @@ from flask import Flask
 from psycopg.conninfo import make_conninfo
 
 from ashurbanipal import Config, router
-from ashurbanipal.db import BadJoin, FilterParseError, KeyKind, NotAllowed, QueryOpts, QueryTimeout, Unsortable
+from ashurbanipal.db import (
+    BadJoin,
+    CountOpts,
+    FilterParseError,
+    KeyKind,
+    NotAllowed,
+    QueryOpts,
+    QueryTimeout,
+    Unsortable,
+)
 from ashurbanipal.db.postgres import PgSource
 from ashurbanipal.filter import Comparison
 from ashurbanipal.join import JoinOpts, parse_join
@@ -510,7 +519,8 @@ def join_schemas():
         )
         conn.execute(
             f"create table {slow}.a as select g as id, g % 2 as k from generate_series(1, 20000) g; "
-            f"create table {slow}.b as select g as id, g % 2 as k from generate_series(1, 20000) g;"
+            f"create table {slow}.b as select g as id, g % 2 as k from generate_series(1, 20000) g; "
+            f"create view {slow}.sleepy as select 1 as one from pg_sleep(3);"
         )
     yield types, slow, collation, sorting
     with psycopg.connect(DATABASE_URL, autocommit=True) as conn:
@@ -545,6 +555,21 @@ def test_a_slow_join_is_a_query_timeout_and_releases_the_connection(source, join
     assert time.monotonic() - started < 5
     ok = source.query_join(slow, _pair("a", "id", "b", "id"), JoinOpts(limit=10, offset=0, timeout_secs=5))
     assert len(ok.rows) == 10 and ok.has_more is True
+
+
+def test_slow_counts_are_a_query_timeout_and_release_the_connection(source, join_schemas) -> None:
+    import time
+
+    _, slow, _, _ = join_schemas
+    started = time.monotonic()
+    with pytest.raises(QueryTimeout):
+        source.count_table(slow, "sleepy", CountOpts(timeout_secs=1))
+    # 200M matching pairs to count.
+    with pytest.raises(QueryTimeout):
+        source.count_join(slow, _pair("a", "k", "b", "k"), CountOpts(timeout_secs=1))
+    assert time.monotonic() - started < 5
+    assert source.count_table(slow, "a", CountOpts(timeout_secs=5)) == 20000
+    assert source.count_join(slow, _pair("a", "id", "b", "id"), CountOpts(timeout_secs=5)) == 20000
 
 
 def test_text_columns_with_clashing_collations_do_not_join(source, join_schemas) -> None:

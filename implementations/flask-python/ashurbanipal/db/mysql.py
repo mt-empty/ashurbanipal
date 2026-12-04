@@ -22,10 +22,12 @@ from ..join import (
     Dialect,
     JoinData,
     JoinOpts,
+    JoinPlan,
     JoinSpec,
     TableMeta,
     TypedCompare,
     UniqueKey,
+    build_count,
     build_select,
     enum_class,
     group_unique_keys,
@@ -47,6 +49,7 @@ from . import (
     ConstraintFk,
     ConstraintPk,
     ConstraintUnique,
+    CountOpts,
     DbSource,
     Engine,
     FilterParseError,
@@ -526,6 +529,60 @@ class MySqlSource(DbSource):
             for index, column, nullable in cur.fetchall()
         )
 
+    def _plan_join(
+        self, cur: Cursor, variant: str, listed: list[str], resolved_schema: str, spec: JoinSpec, opts: JoinOpts
+    ) -> JoinPlan:
+        """Resolves every table of `spec` on `cur`, then plans the join
+        (`spec/protocol.md` §5.11.5)."""
+        timeout = opts.timeout_secs
+        refs = spec.table_refs()
+        schemas = table_schemas(refs, resolved_schema, listed)
+        allowed = {s: self._allowed_tables(cur, variant, s, timeout) for s in dict.fromkeys(schemas)}
+        metas: dict[tuple[str, str], TableMeta] = {}
+        tables = []
+        for in_schema, (_, name) in zip(schemas, refs, strict=True):
+            if (in_schema, name) not in metas:
+                if name not in allowed[in_schema]:
+                    raise BadJoin(f"unknown table {name!r}")
+                metas[(in_schema, name)] = self._table_meta(cur, variant, in_schema, name, timeout)
+            tables.append(metas[(in_schema, name)])
+        return plan_join(spec, tables, opts)
+
+    @wrap_driver_errors(pymysql.Error)
+    def count_table(self, schema: str | None, table: str, opts: CountOpts) -> int:
+        with self._operation() as conn:
+            variant = self._variant_of(conn)
+            timeout = opts.timeout_secs
+            with conn.cursor() as cur:
+                resolved_schema = self._resolve_schema(cur, variant, schema, timeout)
+                if table not in self._allowed_tables(cur, variant, resolved_schema, timeout):
+                    raise NotAllowed(f"table {table!r}", kind=NotAllowedKind.TABLE)
+                meta = self._table_meta(cur, variant, resolved_schema, table, timeout)
+                where_clause, values = table_where_clause(opts.filter or [], meta, _JOIN_DIALECT)
+                # Identifiers are catalog-validated as in query_table; every value is a bound parameter.
+                body = f"count(*) from {_quote_ident(resolved_schema)}.{_quote_ident(table)}{where_clause}"
+                with _select_errors(table, bool(values)):
+                    cur.execute(_timed_select(variant, timeout, body), values)
+                    count = int(one_row(cur)[0])
+                return count
+
+    @wrap_driver_errors(pymysql.Error)
+    def count_join(self, schema: str | None, spec: JoinSpec, opts: CountOpts) -> int:
+        with self._operation() as conn:
+            variant = self._variant_of(conn)
+            timeout = opts.timeout_secs
+            with conn.cursor() as cur:
+                listed = self._list_schemas(cur, variant, timeout)
+                resolved_schema = self._resolve_schema_among(cur, variant, listed, schema, timeout)
+                join_opts = JoinOpts.for_count(timeout, opts.filter)
+                plan = self._plan_join(cur, variant, listed, resolved_schema, spec, join_opts)
+                # Built from catalog names and generated aliases only.
+                body, values = build_count(plan, _JOIN_DIALECT)
+                with _select_errors(spec.table, bool(values)):
+                    cur.execute(_timed_select(variant, timeout, body), values)
+                    count = int(one_row(cur)[0])
+                return count
+
     @wrap_driver_errors(pymysql.Error)
     def query_join(self, schema: str | None, spec: JoinSpec, opts: JoinOpts) -> JoinData:
         with self._operation() as conn:
@@ -534,18 +591,7 @@ class MySqlSource(DbSource):
             with conn.cursor() as cur:
                 listed = self._list_schemas(cur, variant, timeout)
                 resolved_schema = self._resolve_schema_among(cur, variant, listed, schema, timeout)
-                refs = spec.table_refs()
-                schemas = table_schemas(refs, resolved_schema, listed)
-                allowed = {s: self._allowed_tables(cur, variant, s, timeout) for s in dict.fromkeys(schemas)}
-                metas: dict[tuple[str, str], TableMeta] = {}
-                tables = []
-                for in_schema, (_, name) in zip(schemas, refs, strict=True):
-                    if (in_schema, name) not in metas:
-                        if name not in allowed[in_schema]:
-                            raise BadJoin(f"unknown table {name!r}")
-                        metas[(in_schema, name)] = self._table_meta(cur, variant, in_schema, name, timeout)
-                    tables.append(metas[(in_schema, name)])
-                plan = plan_join(spec, tables, opts)
+                plan = self._plan_join(cur, variant, listed, resolved_schema, spec, opts)
 
                 # The statement is built from catalog names and generated
                 # aliases only; every value is a bound parameter.

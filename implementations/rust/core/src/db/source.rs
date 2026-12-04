@@ -3,8 +3,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use super::{
-    DbError, DbSource, Engine, QueryOpts, ReferencedBy, SchemaListing, Structure, TableData,
-    TableInfo,
+    CountOpts, DbError, DbSource, Engine, QueryOpts, ReferencedBy, SchemaListing, Structure,
+    TableData, TableInfo,
 };
 use crate::join::{JoinData, JoinOpts, JoinSpec};
 
@@ -39,6 +39,18 @@ trait ErasedSource: Send + Sync + 'static {
         spec: &'a JoinSpec,
         opts: JoinOpts,
     ) -> BoxFut<'a, JoinData>;
+    fn count_table<'a>(
+        &'a self,
+        schema: Option<&'a str>,
+        table: &'a str,
+        opts: CountOpts,
+    ) -> BoxFut<'a, i64>;
+    fn count_join<'a>(
+        &'a self,
+        schema: Option<&'a str>,
+        spec: &'a JoinSpec,
+        opts: CountOpts,
+    ) -> BoxFut<'a, i64>;
     fn structure<'a>(&'a self, schema: Option<&'a str>, table: &'a str) -> BoxFut<'a, Structure>;
 }
 
@@ -85,6 +97,22 @@ impl<T: DbSource> ErasedSource for T {
         opts: JoinOpts,
     ) -> BoxFut<'a, JoinData> {
         Box::pin(DbSource::query_join(self, schema, spec, opts))
+    }
+    fn count_table<'a>(
+        &'a self,
+        schema: Option<&'a str>,
+        table: &'a str,
+        opts: CountOpts,
+    ) -> BoxFut<'a, i64> {
+        Box::pin(DbSource::count_table(self, schema, table, opts))
+    }
+    fn count_join<'a>(
+        &'a self,
+        schema: Option<&'a str>,
+        spec: &'a JoinSpec,
+        opts: CountOpts,
+    ) -> BoxFut<'a, i64> {
+        Box::pin(DbSource::count_join(self, schema, spec, opts))
     }
     fn structure<'a>(&'a self, schema: Option<&'a str>, table: &'a str) -> BoxFut<'a, Structure> {
         Box::pin(DbSource::structure(self, schema, table))
@@ -145,6 +173,22 @@ impl DbSource for Source {
         opts: JoinOpts,
     ) -> Result<JoinData, DbError> {
         self.0.query_join(schema, spec, opts).await
+    }
+    async fn count_table(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+        opts: CountOpts,
+    ) -> Result<i64, DbError> {
+        self.0.count_table(schema, table, opts).await
+    }
+    async fn count_join(
+        &self,
+        schema: Option<&str>,
+        spec: &JoinSpec,
+        opts: CountOpts,
+    ) -> Result<i64, DbError> {
+        self.0.count_join(schema, spec, opts).await
     }
     async fn structure(&self, schema: Option<&str>, table: &str) -> Result<Structure, DbError> {
         self.0.structure(schema, table).await
