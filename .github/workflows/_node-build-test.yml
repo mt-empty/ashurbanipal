@@ -108,3 +108,18 @@ jobs:
       - name: Test
         working-directory: implementations/node-express
         run: pnpm test
+
+      # Same steps as `mise run node:min-check`. pnpm prefers versions already in
+      # node_modules, and the release-age delay overrides lowest-direct.
+      - name: Test on the declared minimum dependencies
+        working-directory: implementations/node-express
+        env:
+          pnpm_config_resolution_mode: lowest-direct
+          pnpm_config_minimum_release_age: "0"
+        run: |
+          rm -rf node_modules
+          pnpm install --lockfile=false
+          pnpm list --depth 0
+          pnpm run typecheck
+          pnpm run build
+          pnpm test
