@@ -208,6 +208,32 @@ function buildApiReference() {
       },
       {
         method: "GET",
+        path: `${base}/tables/count`,
+        summary:
+          "The exact number of rows GET /tables/data would return across all pages for the same table and filter. It runs a full count, so a large table can take seconds; over the query timeout it is a 500 with `code: query_timeout`. A bad table or filter gets the same 400 as GET /tables/data.",
+        params: [
+          { name: "source", required: false, notes: "same as GET /schemas" },
+          { name: "schema", required: false, notes: "same as GET /tables" },
+          { name: "table", required: true, notes: "same as GET /tables/data" },
+          { name: "filter", required: false, notes: "same as GET /tables/data" },
+        ],
+        example_response: { count: 34 },
+      },
+      {
+        method: "GET",
+        path: `${base}/tables/join/count`,
+        summary:
+          "The exact number of rows GET /tables/join would return across all pages for the same join and filter; a LEFT join that matches several rows counts each. `columns` is validated but does not change the count. Over the query timeout it is a 500 with `code: query_timeout`. A bad join or filter gets the same 400 as GET /tables/join.",
+        params: [
+          { name: "source", required: false, notes: "same as GET /schemas" },
+          { name: "schema", required: false, notes: "same as GET /tables/join" },
+          { name: "join", required: true, notes: "same as GET /tables/join" },
+          { name: "filter", required: false, notes: "same as GET /tables/join" },
+        ],
+        example_response: { count: 212 },
+      },
+      {
+        method: "GET",
         path: `${base}/siblings`,
         summary: "Other related services configured for this instance, with live health status.",
         params: [],

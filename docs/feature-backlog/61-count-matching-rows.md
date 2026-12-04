@@ -115,36 +115,42 @@ The response is the same `{ "count": 1234 }`.
 
 ## 4. Behaviour
 
-- A `count` button next to the row meta in the pager, in both a table
-  view and a join view. It shows with and without a filter. In a table
-  view without a filter, it replaces a stale or missing estimate with
-  the real number. In a join view, it replaces `50+ rows`. On a view
-  (story 25), whose meta reads `· view` today, it gives the first number.
-- With a filter, a table view still shows the whole-table estimate
-  (`· ~10M rows`, from `updatePager` in `frontend/src/features/grid.ts`)
-  next to a filtered grid. The design round decides how the estimate and
-  `1,234 rows match` read together, or whether the estimate is hidden
-  while a filter is on.
-- Click: the button shows a loading state (R9), then the meta reads
-  `· 1,234 rows match` (or `· 1,234 rows` with no filter). A table view
-  calls `/tables/count`, a join view `/tables/join/count`.
+The design is canvas Round 25 (boards CD, CE and CF). It also reworks
+the bar above the grid, which held too much in one line.
+
+- **Placement.** A button at the end of the filter field, after the
+  browser's own search ✕, in a table view and a join view. It reads
+  `count rows` with no filter applied and `count matches` with one.
+  A table view calls `/tables/count`, a join view `/tables/join/count`.
+- **The bar loses its row text.** The estimate (`~10M rows`) repeats the
+  table list, a join's `50+ rows` says little, and `view` repeats the
+  table list's kind. All three leave the bar.
+- **The columns button names what shows:** `6 of 8 columns`, or
+  `8 columns` when none is hidden. The column count leaves the bar.
+- The name, sort, updated time and change chips stay where they are.
+- **Click:** the button is disabled with a spinner (R9), then reads
+  `1,234 match` (or `1,234 rows` with no filter). Its title says when
+  it counted. The status line announces the number.
+- **The count belongs to the applied filter.** While the field holds
+  text that is not applied, the result clears and the button is
+  disabled, titled "apply the filter first".
 - Changing the filter, table, join, schema or source clears the result
   back to the button. In a join view, that includes editing the join or
   switching to another saved join. Paging, sorting and showing or hiding
   columns keep it, because they do not change which rows match.
-- With a known count, the pager can say `page 2 of 25`, in a join view
-  and in a table view. The count is only a label: `next` keeps following
+- With a known count, the pager says `page 2 of 25`, in a join view and
+  in a table view. The count is only a label: `next` keeps following
   `has_more` in a join view and a short page in a table view. The count
-  and each page run in separate transactions, so rows added in between,
-  or an auto-refresh, can make the count stale while paging stays right.
-- Auto-refresh (story 38) does not count again on its own. A count that
-  may be stale after a refresh is marked as such, for example with a
-  muted "counted 2 min ago" title. See §7.
-- On `query_timeout`: `too slow to count here`, with the full reason in
-  the title ("the database stopped the count at its time limit"). The
-  client does not know the server's timeout value, so the message must
-  not name a number.
-- Other errors use the pager's existing error display.
+  and each page run in separate transactions, so rows added in between
+  can make the count stale while paging stays right.
+- **Refresh.** Neither a refresh nor an auto-refresh tick (story 38)
+  counts again. A count showing at the time turns muted and dotted,
+  with a ↻ to count again.
+- On `query_timeout`: `too slow to count`, with the full reason in the
+  title ("the database stopped the count at its time limit") and a ↻ to
+  try again. The client does not know the server's timeout value, so
+  the message must not name a number.
+- Other errors go to the error bar, and the button returns.
 
 ## 5. Rules this must keep
 
@@ -166,11 +172,13 @@ The response is the same `{ "count": 1234 }`.
   `core/src/join.rs`, with route wiring in `axum/` and `actix-web/`.
 - `conformance/runner/`: a new `count.rs` for both routes, plus
   `COVERAGE.md`.
-- `frontend/src/features/grid.ts` (`updatePager`, both branches),
-  `features/join-view.ts`, `core/api.ts`, `features/api-reference.ts`.
+- `frontend/src/features/row-count.ts` (new), `features/grid.ts`
+  (`updatePager`, the columns button), `features/join-catalog.ts`
+  (the `join` param), `index.html`, `features/api-reference.ts`.
 - The demo picks the route up from `implementations/node-express/src/`.
-- Design canvas: no board covers the pager meta. Add a small round
-  (button, loading, result, stale, timeout) before building.
+- Design canvas: Round 23 (rejected) placed the button in the pager
+  meta; Round 24 redrew the bar; Round 25 (CD, CE, CF) is the chosen
+  mix.
 
 ## 7. What "done" means
 

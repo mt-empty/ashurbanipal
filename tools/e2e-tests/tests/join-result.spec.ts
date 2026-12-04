@@ -22,8 +22,7 @@ test("a join view labels columns by table and pages without a total", async ({ p
   await expect(page.locator("th.band")).toHaveText(["orders o", "users u"]);
   await expect(page.locator("#page")).toHaveText("page 1 · more rows available");
   await expect(page.locator("#next")).toBeEnabled();
-  await expect(page.locator("#row-meta")).toContainText("5+ rows");
-  await expect(page.locator("#row-meta")).not.toContainText("~");
+  await expect(page.locator("#count-btn")).toHaveText("count rows");
   await expect(page.locator("#structure-btn")).toBeHidden();
   await expect(page.locator("#join-edit-btn")).toBeVisible();
   await expect(page.locator("#join-link-btn")).toBeVisible();

@@ -34,7 +34,7 @@ test("paging works at scale against a 13.6k-row table (reviews)", async ({ page 
   await gotoApp(page);
   await selectTable(page, "reviews");
   await expect(page.locator("#page")).toHaveText("page 1");
-  await expect(page.locator("#row-meta")).toHaveText(/^ · ~1\d{4} rows · \d+ columns$/);
+  await expect(page.locator('#tables [data-table="reviews"] .count')).toHaveText(/^~1\d{4}$/);
   const firstIdPage1 = await page.locator("#tbody tr").first().locator('td[data-col="id"] .cell-text').textContent();
 
   await page.locator("#next").click();

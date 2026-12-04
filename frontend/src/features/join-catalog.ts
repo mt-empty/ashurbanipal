@@ -1,8 +1,9 @@
 import { ApiError, api } from "../core/api.js";
 import { refFor, refInScope, schemaRefFor, state } from "../core/state.js";
-import type { Column, SchemaRef, TableListEntry, TableRef, ViewData } from "../core/types.js";
+import type { Column, JoinDef, SchemaRef, TableListEntry, TableRef, ViewData } from "../core/types.js";
 import { listCount } from "../lib/format.js";
-import type { JoinCatalog } from "../lib/join-dsl.js";
+import { tablesToExpand, toWire } from "../lib/join-def.js";
+import { JOIN_MAX_BYTES, type JoinCatalog } from "../lib/join-dsl.js";
 import { refKey, scopeQuery, tableParams } from "../lib/table-ref.js";
 import { tableStructure } from "./structure.js";
 import { listedTableNames, readTableCounts, tableChipCount } from "./table-chips.js";
@@ -164,4 +165,26 @@ export function indexedColumns(table: TableRef): Promise<Set<string>> {
 
 export function readIndexedColumns(table: TableRef): ReadonlySet<string> | undefined {
   return indexesRead.get(refKey(table));
+}
+
+// `alias.*` has no wire form, so those tables' column names come from the catalog.
+export async function joinWire(def: JoinDef): Promise<string> {
+  const names = new Map<number, string[]>();
+  await Promise.all(
+    tablesToExpand(def).map(async (position) => {
+      // A table gone from the catalog is the join's problem, answered in its dialog like the server's invalid_join.
+      const columns = await tableColumns(refFor(def.tables[position])).catch((e: unknown) => {
+        throw e instanceof ApiError && e.code === "unknown_table" ? new ApiError(e.message, "invalid_join") : e;
+      });
+      names.set(
+        position,
+        columns.map((c) => c.name),
+      );
+    }),
+  );
+  const wire = JSON.stringify(toWire(def, (position) => names.get(position) ?? []));
+  // The server rejects a longer `join` (spec/protocol.md §5.11.1); say why before sending.
+  if (new TextEncoder().encode(wire).length > JOIN_MAX_BYTES)
+    throw new ApiError("This join lists too many columns. Untick some columns or remove a table.", "invalid_join");
+  return wire;
 }

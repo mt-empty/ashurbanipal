@@ -35,8 +35,7 @@ test("a SQLite source shows no table counts anywhere", async ({ page }) => {
   await openJoinOverlay(page);
 
   await expect(page.locator('#tables a[data-table="users"] .count')).toHaveCount(0);
-  await expect(page.locator("#row-meta")).not.toContainText("rows");
-  await expect(page.locator("#row-meta")).toContainText("columns");
+  await expect(page.locator("#meta-title")).not.toContainText("rows");
 
   await openJoinTablePicker(page);
   await expect(usersOption(page)).toBeVisible();
@@ -48,7 +47,6 @@ test("a Postgres table with no estimate yet still shows ?", async ({ page }) => 
   await openJoinOverlay(page);
 
   await expect(page.locator('#tables a[data-table="users"] .count')).toHaveText("?");
-  await expect(page.locator("#row-meta")).toContainText("? rows");
 
   await openJoinTablePicker(page);
   await expect(usersOption(page).locator(".dd-note")).toHaveText("?");

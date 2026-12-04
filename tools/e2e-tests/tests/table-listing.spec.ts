@@ -45,10 +45,10 @@ test("a view and a materialized view name their kind in the tooltip and the coun
   await expect(mv.locator(".count")).toHaveAttribute("title", /^materialized view: /);
 });
 
-test("a view reads like a table: rows, filter, and 'view' in place of a row count", async ({ page }) => {
+test("a view reads like a table: rows, filter, and an exact count on request", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "active_users");
-  await expect(page.locator("#row-meta")).toHaveText(/^ · view/);
+  await expect(page.locator("#count-btn")).toBeEnabled();
   const email = (await page.locator('#tbody tr td[data-col="email"] .cell-text').first().textContent()) ?? "";
   await applyFilter(page, `email = ${email}`);
   await expect(page.locator("#tbody tr")).toHaveCount(1);

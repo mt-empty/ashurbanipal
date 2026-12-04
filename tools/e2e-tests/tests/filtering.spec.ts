@@ -1,10 +1,8 @@
 import { expect, test } from "./support/fixtures";
 import { applyFilter, clearFilterViaSearchEvent, gotoApp, selectTable } from "./support/helpers";
 
-// total_approx (the pager's "~N rows") is deliberately the whole table's
-// pg_class.reltuples estimate regardless of any applied filter — same
-// "cheap over exact" philosophy as /table-counts (see docs/design.md §4) —
-// so these assert on actual row content, not that summary count.
+// total_approx is the whole table's estimate whatever the filter, so these
+// assert on actual row content, not a count.
 const statusCells = (page: import("@playwright/test").Page) => page.locator('#tbody td[data-col="status"] .cell-text');
 
 // Under full test parallelism, several workers hit the one shared demo
