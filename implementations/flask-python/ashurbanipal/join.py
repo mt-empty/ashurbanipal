@@ -394,6 +394,11 @@ class JoinOpts:
     descending: bool = False
     filter: list[Condition] | None = None
 
+    @classmethod
+    def for_count(cls, timeout_secs: int, filter: list[Condition] | None) -> JoinOpts:
+        """The planning input of a join count: the filter, with no paging or sort."""
+        return cls(limit=0, offset=0, timeout_secs=timeout_secs, filter=filter)
+
 
 @dataclass
 class JoinColumnInfo:
@@ -728,16 +733,40 @@ def build_select(plan: JoinPlan, d: Dialect) -> tuple[str, list[str]]:
     """
 
     def alias(pos: int, col: int) -> str:
-        return f"t{pos}.{d.quote(plan.tables[pos].columns[col].name)}"
+        return _join_alias(plan, d, pos, col)
 
     select_list = ", ".join(f"{d.cast_text(alias(p, c))} as c{i}" for i, (p, c) in enumerate(plan.selection))
+    from_where, values = _join_from_where(plan, d)
+    sql = f"{select_list} {from_where}"
+    sql += order_by_clause(plan.sort, join_order_keys(plan.tables, plan.ons), plan.descending, lambda k: alias(*k))
+    sql += f" limit {d.placeholder} offset {d.placeholder}"
+    return sql, values
+
+
+def build_count(plan: JoinPlan, d: Dialect) -> tuple[str, list[str]]:
+    """Renders `count(*) from …` (no leading `select`, as `build_select`)
+    over the same joins and filter, and the filter values in placeholder
+    order (`spec/protocol.md` §5.12.2)."""
+    from_where, values = _join_from_where(plan, d)
+    return f"count(*) {from_where}", values
+
+
+def _join_alias(plan: JoinPlan, d: Dialect, pos: int, col: int) -> str:
+    return f"t{pos}.{d.quote(plan.tables[pos].columns[col].name)}"
+
+
+def _join_from_where(plan: JoinPlan, d: Dialect) -> tuple[str, list[str]]:
+    """`from … [join … on …]… [where …]`, shared by the page and the count."""
+
+    def alias(pos: int, col: int) -> str:
+        return _join_alias(plan, d, pos, col)
 
     def from_item(pos: int) -> str:
         t = plan.tables[pos]
         name = d.quote(t.name)
         return f"{d.quote(t.schema)}.{name} t{pos}" if t.schema is not None else f"{name} t{pos}"
 
-    sql = f"{select_list} from {from_item(0)}"
+    sql = f"from {from_item(0)}"
     for i, is_left in enumerate(plan.left):
         position = i + 1
         # Right column first: SQLite compares with the left operand's collation,
@@ -748,9 +777,6 @@ def build_select(plan: JoinPlan, d: Dialect) -> tuple[str, list[str]]:
     clause, values = _filter_sql(
         [(rc.cond, alias(rc.pos, rc.col), plan.tables[rc.pos].columns[rc.col]) for rc in plan.filter], d
     )
-    ph = d.placeholder
     if clause:
         sql += f" where {clause}"
-    sql += order_by_clause(plan.sort, join_order_keys(plan.tables, plan.ons), plan.descending, lambda k: alias(*k))
-    sql += f" limit {ph} offset {ph}"
     return sql, values

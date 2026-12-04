@@ -198,6 +198,14 @@ class QueryOpts:
     filter: list[Condition] | None = None
 
 
+@dataclass
+class CountOpts:
+    """Options of `GET /api/tables/count` (`spec/protocol.md` §5.12.1)."""
+
+    timeout_secs: int
+    filter: list[Condition] | None = None
+
+
 class DbError(Exception):
     """Base class every DbSource raises; routes.py maps subclasses to HTTP status."""
 
@@ -356,6 +364,18 @@ class DbSource(abc.ABC):
     @abc.abstractmethod
     def query_join(self, schema: str | None, spec: JoinSpec, opts: JoinOpts) -> JoinData:
         """Rows from the tables a join names (spec/protocol.md §5.11)."""
+        ...
+
+    @abc.abstractmethod
+    def count_table(self, schema: str | None, table: str, opts: CountOpts) -> int:
+        """The exact number of rows `query_table` returns across all pages for the
+        same filter (spec/protocol.md §5.12.1)."""
+        ...
+
+    @abc.abstractmethod
+    def count_join(self, schema: str | None, spec: JoinSpec, opts: CountOpts) -> int:
+        """The exact number of rows `query_join` returns across all pages for the
+        same join and filter (spec/protocol.md §5.12.2)."""
         ...
 
 
