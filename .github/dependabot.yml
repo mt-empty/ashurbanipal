@@ -3,7 +3,7 @@ updates:
   - package-ecosystem: cargo
     directory: "/implementations/rust"
     # Keeps the minimums hosts must meet (PORTING.md, "Host dependencies").
-    versioning-strategy: increase-if-necessary
+    versioning-strategy: lockfile-only
     schedule:
       interval: weekly
     cooldown:
