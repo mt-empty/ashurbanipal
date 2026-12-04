@@ -66,6 +66,12 @@ description = "cargo test --features sqlite --test multi_source_sqlite: axum's S
 run = "cargo test --features sqlite --test multi_source_sqlite"
 dir = "implementations/rust/axum"
 
+["rust:min-versions"]
+description = "cargo minimal-versions check --direct: the workspace builds with every direct dependency at its declared minimum; not in `rust` or `check`"
+# Rewrites Cargo.lock and strips dev-dependencies while it runs, so it must not run beside other cargo tasks.
+run = "cargo minimal-versions check --direct --workspace --all-features"
+dir = "implementations/rust"
+
 ["rust:lint"]
 description = "cargo clippy, denying warnings"
 run = "cargo clippy -- -D warnings"

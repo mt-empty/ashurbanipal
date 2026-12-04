@@ -2,7 +2,7 @@
 
 A read-only database browser you mount inside your [Actix Web](https://actix.rs) app. Part of [Ashurbanipal](https://github.com/mt-empty/ashurbanipal).
 
-Requires Rust 1.94+, actix-web 4, and sqlx 0.9.
+Requires Rust 1.94+, actix-web 4.18.2+, and sqlx 0.9.
 
 ## Install
 

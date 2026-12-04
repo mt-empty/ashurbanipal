@@ -215,6 +215,7 @@ dependencies = [
 name = "ashurbanipal-actix-web"
 version = "0.16.0"
 dependencies = [
+ "actix-http",
  "actix-web",
  "ashurbanipal",
  "dotenvy",

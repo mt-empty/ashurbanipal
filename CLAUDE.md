@@ -121,6 +121,7 @@ mise run rust:integration-test-actix     # actix-web's Postgres-backed tests/mul
 mise run rust:lint                       # cargo clippy -- -D warnings
 mise run rust:fmt-check
 mise run rust:backends                   # sqlite/mysql feature lint + unit + integration tests; not in `rust` or `check` — needs MYSQL_TEST_URL, MARIADB_TEST_URL
+mise run rust:min-versions               # build with every direct dependency at its declared minimum; not in `rust` or `check` (rewrites Cargo.lock while it runs)
 mise run rust:dev-sqlite / rust:dev-mysql / rust:dev-mixed   # rust:dev on SQLite, MySQL, or Postgres + SQLite in one router
 mise run rust:demo                       # host demo app at http://localhost:4000/__ashurbanipal
 mise run rust:demo-sibling               # second instance on 4001, to demo sibling health-poll

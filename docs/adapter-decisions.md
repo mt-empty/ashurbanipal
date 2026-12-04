@@ -570,6 +570,13 @@ failures. The detection per engine:
 `sqlx`'s `tls-rustls` feature, has two providers and must call
 `CryptoProvider::install_default()`.
 
+## Rust — bundled SQLite
+
+**Accepted gap:** `sqlx-sqlite` 0.9.0 caps `libsqlite3-sys` below the release
+that fixes RUSTSEC-2026-0459 (bundled SQLite before 3.54.0). `cargo audit`
+ignores it in `rust-axum-conformance.yml`; drop both once `sqlx` allows
+`libsqlite3-sys` 0.39.
+
 ## Flask — PyMySQL before 1.2
 
 **Accepted gap:** below PyMySQL 1.2, MySQL's default `caching_sha2_password`
