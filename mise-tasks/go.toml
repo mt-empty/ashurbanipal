@@ -25,7 +25,7 @@ run = "go test -race -tags sqlite,mysql ./..."
 dir = "implementations/go-nethttp"
 
 ["go:latest-check"]
-description = "vet and test with every dependency at its newest release (go.mod holds the minimums); weekly in CI, not in `go` or `check`"
+description = "vet and test with every direct dependency at its newest release (go.mod holds the minimums); weekly in CI, not in `go` or `check`"
 run = "tools/check-go-latest.sh"
 
 ["go:demo"]

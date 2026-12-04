@@ -8,7 +8,7 @@ on:
   workflow_call:
     inputs:
       newest-dependencies:
-        description: Also test with every dependency at its newest release. Only go-newest-dependencies.yml sets it, so pull requests and releases never depend on what upstream published that day.
+        description: Also test with every direct dependency at its newest release.
         type: boolean
         default: false
 

@@ -127,7 +127,7 @@ mise run rust:demo-sibling               # second instance on 4001, to demo sibl
 mise run rust:dev                        # demo app, auto-rebuild/restart on Rust sources or axum's vendored dbviewer.html (watchexec)
 mise run actix:demo / actix:dev          # same pair, for the actix-web adapter
 mise run go:demo / go:dev                # same pair, for go-nethttp
-mise run go:latest-check                 # go-nethttp tests with every dependency at its newest release; weekly in CI, not in `go` or `check`
+mise run go:latest-check                 # go-nethttp tests with every direct dependency at its newest release; weekly in CI, not in `go` or `check`
 mise run node:demo / node:dev            # same pair, for node-express
 mise run flask:demo / flask:dev          # same pair, for flask-python
 mise run spring:demo / spring:dev        # same pair, for spring-boot-starter (port 4100, not 4000)
