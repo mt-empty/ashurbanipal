@@ -8,8 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // PostgresSource implements the Postgres backend (`spec/protocol.md` §5).
@@ -25,10 +23,36 @@ func NewPostgresSource(db *sql.DB, queryTimeoutSecs int) *PostgresSource {
 
 var _ DbSource = (*PostgresSource)(nil)
 
+// pgError matches a driver error by method, not by pgx's type, so the
+// library compiles in no Postgres driver; pgx's *pgconn.PgError satisfies it.
+type pgError interface {
+	error
+	SQLState() string
+}
+
+func asPgError(err error) (pgError, bool) {
+	var pgErr pgError
+	return pgErr, errors.As(err, &pgErr)
+}
+
+// pgErrorMessage is the primary message alone. pgx formats Error() as
+// "SEVERITY: message (SQLSTATE code)", and the severity may be localized.
+func pgErrorMessage(pgErr pgError) string {
+	text := pgErr.Error()
+	msg, ok := strings.CutSuffix(text, " (SQLSTATE "+pgErr.SQLState()+")")
+	if !ok {
+		return text
+	}
+	if _, rest, found := strings.Cut(msg, ": "); found {
+		return rest
+	}
+	return msg
+}
+
 func init() {
 	registerTimeoutDetector(func(err error) bool {
-		var pgErr *pgconn.PgError
-		return errors.As(err, &pgErr) && pgErr.Code == "57014"
+		pgErr, ok := asPgError(err)
+		return ok && pgErr.SQLState() == "57014"
 	})
 }
 
@@ -633,8 +657,7 @@ func (c *PostgresSource) scanValueCounts(ctx context.Context, tx *sql.Tx, query 
 	queryCtx, cancel := c.bounded(ctx)
 	defer cancel()
 	mapErr := func(err error) error {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "42883" {
+		if pgErr, ok := asPgError(err); ok && pgErr.SQLState() == "42883" {
 			return &UngroupableError{Column: column}
 		}
 		return mapSelectDenied(err, table, nil, len(values) > 0)
@@ -797,9 +820,9 @@ func (c *PostgresSource) TableCounts(ctx context.Context, schema *string) ([]Cou
 // request sorts, an "undefined function" error (SQLSTATE 42883) is the sort
 // column's type having no ordering operator (json, xml, geometric types).
 func mapSelectDenied(err error, table string, sort *string, filtered bool) error {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		switch pgErr.Code {
+	if pgErr, ok := asPgError(err); ok {
+		code := pgErr.SQLState()
+		switch code {
 		case "42883":
 			if sort != nil {
 				return &UnsortableError{Column: *sort}
@@ -807,8 +830,8 @@ func mapSelectDenied(err error, table string, sort *string, filtered bool) error
 		case "42501", "55000":
 			return &NotAllowedError{Kind: NotAllowedNotReadable, What: fmt.Sprintf("table %q", table)}
 		}
-		if filtered && isBadValueSQLState(pgErr.Code) {
-			return filterErr("value invalid for this backend: %s", pgErr.Message)
+		if filtered && isBadValueSQLState(code) {
+			return filterErr("value invalid for this backend: %s", pgErrorMessage(pgErr))
 		}
 	}
 	return err

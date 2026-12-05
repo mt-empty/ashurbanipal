@@ -345,6 +345,10 @@ func TestNulByteInFilterValueIsRejectedWith400(t *testing.T) {
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("got status %d, want 400", resp.StatusCode)
 	}
+	body, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(body), "value invalid for this backend: ") || strings.Contains(string(body), "SQLSTATE") {
+		t.Errorf("detail should carry only the primary message: %s", body)
+	}
 }
 
 // Postgres text can never hold a NUL byte, so this can never match a real
