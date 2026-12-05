@@ -22,7 +22,32 @@
   "linter": {
     "enabled": true,
     "rules": {
-      "preset": "recommended"
+      "preset": "recommended",
+      "suspicious": {
+        "noImportCycles": "error"
+      }
     }
-  }
+  },
+  "overrides": [
+    {
+      "includes": ["src/**", "!src/demo/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["../demo/**", "../../demo/**"],
+                    "message": "src/demo/ is the GitHub Pages demo, bundled only by build-demo.mjs; app code must not import it."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
 }
