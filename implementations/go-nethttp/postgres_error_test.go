@@ -77,3 +77,20 @@ func TestLibraryCompilesInNoPostgresDriver(t *testing.T) {
 		}
 	}
 }
+
+// The untagged build links nothing outside the standard library.
+func TestUntaggedLibraryImportsOnlyTheStandardLibrary(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go tool not on PATH")
+	}
+	out, err := exec.Command("go", "list", "-deps", "-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", ".").Output()
+	if err != nil {
+		t.Fatalf("go list -deps: %v", err)
+	}
+	self := "github.com/mt-empty/ashurbanipal/implementations/go-nethttp"
+	for pkg := range strings.FieldsSeq(string(out)) {
+		if pkg != self {
+			t.Errorf("untagged library imports %s", pkg)
+		}
+	}
+}
