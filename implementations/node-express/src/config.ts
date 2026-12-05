@@ -38,7 +38,8 @@ export interface Sibling {
   name: string;
   label?: string;
   baseUrl: string;
-  healthPath: string;
+  /** Absent or empty: listed but never health-checked. */
+  healthPath?: string;
 }
 
 export interface Config {

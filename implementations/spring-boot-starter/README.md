@@ -98,7 +98,7 @@ Set these under `ashurbanipal:`:
 | `limits.query-timeout-secs` | `5` | How long one query may run, in seconds. |
 | `allowed-hosts` | empty (no check) | Host names the viewer answers to, as `name` or `name:port`. Other hosts get a 404. |
 | `instance` | none | This service's `name` and `label`. |
-| `siblings` | none | Other services to show. Each has `name`, `base-url`, `health-path` and an optional `label`. |
+| `siblings` | none | Other services to show. Each has `name` and `base-url`, and optionally `health-path` and `label`. Without `health-path` it is listed but not checked. |
 | `sources` | one Postgres source | Databases to browse. Each has a `name`, a `backend` (`postgres`, `mysql` or `sqlite`) and an optional `data-source-bean`. |
 
 ```yaml

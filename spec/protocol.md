@@ -644,7 +644,7 @@ Response:
 
 ### 5.6 `GET {mount}/api/siblings`
 
-Configured sibling services with live health status.
+Configured sibling services with live health status, where checked.
 
 Response:
 
@@ -690,6 +690,8 @@ Response:
 - `siblings` keeps configuration order. A client that lays siblings out in
   a grid SHOULD take rows and columns from it, so the layout is the same on
   every instance that shares the list.
+- A sibling's health path is optional. Absent and empty mean the same:
+  the sibling is listed but never health-checked.
 - Health checks are performed synchronously per request: an HTTP GET to
   each sibling's configured health path, resolved against the sibling's
   **origin** (scheme + host + port of `base_url`), not against the
@@ -697,6 +699,9 @@ Response:
 - `healthy` is `true` iff the check returned a 2xx status. Any failure —
   non-2xx, network error, timeout, unresolvable URL — is `false`, never
   an error response.
+- `healthy` is `null` iff no check was made for a sibling that is not this
+  instance: it has no health path, or the implementation cannot make
+  health checks. `null` is never an error and adds no `warnings` entry.
 - Checks SHOULD run in parallel and MUST be individually bounded by a
   timeout (reference: 3 s) so one dead sibling can't stall the response.
 

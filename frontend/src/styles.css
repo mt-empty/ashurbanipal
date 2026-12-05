@@ -502,6 +502,7 @@ mark.json-match { background: var(--json-match-bg); color: inherit; border-radiu
 .dot { display: inline-block; width: .6em; height: .6em; border-radius: 50%;
        background: #999; flex: none; }
 .dot.up { background: var(--success); } .dot.down { background: var(--danger); }
+.dot.unchecked { background: var(--text-muted); }
 #siblings-btn { display: inline-flex; align-items: center; gap: .4rem; background: none;
                 border: none; font: inherit; font-size: .8rem; color: var(--text-muted);
                 padding: .25rem .5rem; border-radius: 6px; cursor: pointer;

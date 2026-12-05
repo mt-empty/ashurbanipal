@@ -18,14 +18,16 @@ type SiblingStatus struct {
 	Name    string `json:"name"`
 	Label   string `json:"label,omitempty"`
 	BaseURL string `json:"base_url"`
-	Healthy bool   `json:"healthy"`
+	// Healthy is nil when no check was made; it encodes as null, never omitted.
+	Healthy *bool `json:"healthy"`
 }
 
 // checkSiblings fans health checks out in parallel via errgroup, one GET
-// per sibling against its resolved health URL. A check failure (network
-// error, non-2xx, timeout, unresolvable URL) yields healthy=false, never
-// an error response — errgroup's error return is unused for exactly that
-// reason (spec/protocol.md §5.6: "never an error response").
+// per sibling against its resolved health URL. A sibling with no health
+// path is never checked (healthy=null). A check failure (network error,
+// non-2xx, timeout, unresolvable URL) yields healthy=false, never an error
+// response — errgroup's error return is unused for exactly that reason
+// (spec/protocol.md §5.6: "never an error response").
 func checkSiblings(ctx context.Context, client *http.Client, view siblingsView) []SiblingStatus {
 	statuses := make([]SiblingStatus, len(view.Siblings))
 	g, ctx := errgroup.WithContext(ctx)
@@ -34,9 +36,13 @@ func checkSiblings(ctx context.Context, client *http.Client, view siblingsView) 
 		g.Go(func() error {
 			statuses[i] = SiblingStatus{Name: sibling.Name, Label: sibling.Label, BaseURL: sibling.BaseURL}
 			if view.isInstance(sibling) {
-				statuses[i].Healthy = true
+				statuses[i].Healthy = new(true)
 				return nil
 			}
+			if sibling.HealthPath == "" {
+				return nil
+			}
+			statuses[i].Healthy = new(false)
 			healthURL, ok := siblingHealthURL(sibling.BaseURL, sibling.HealthPath)
 			if !ok {
 				return nil
@@ -52,7 +58,9 @@ func checkSiblings(ctx context.Context, client *http.Client, view siblingsView) 
 				return nil
 			}
 			defer resp.Body.Close()
-			statuses[i].Healthy = resp.StatusCode >= 200 && resp.StatusCode < 300
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				*statuses[i].Healthy = true
+			}
 			return nil
 		})
 	}

@@ -726,6 +726,7 @@ mod tests {
         health_path = "/health"
     "#;
 
+    #[cfg(feature = "siblings")]
     #[tokio::test]
     async fn siblings_report_this_instance_in_place_without_a_check() {
         let config = Config::from_toml(LABELLED).unwrap();

@@ -291,7 +291,7 @@ function buildApiReference() {
       {
         method: "GET",
         path: `${base}/siblings`,
-        summary: "Other related services configured for this instance, with live health status.",
+        summary: "Other related services configured for this instance, with live health status where checked.",
         params: [],
         example_response: {
           siblings: [{ name: "billing", base_url: "https://billing.internal.vpn/__ashurbanipal", healthy: true }],

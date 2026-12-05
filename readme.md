@@ -255,7 +255,7 @@ Option names and the mount path vary by port. See the port's README.
 | `limits.query_timeout_secs` | `5` | How long one query may run, in seconds. |
 | `allowed_hosts` | empty (no check) | Host names the viewer answers to, as `name` or `name:port`. Other hosts get a 404. |
 | `instance` | none | This service's `name` and `label`. |
-| `siblings` | none | Other services to show. Each has `name`, `base_url`, `health_path` and an optional `label`. |
+| `siblings` | none | Other services to show. Each has `name` and `base_url`, and optionally `health_path` and `label`. Without `health_path` it is listed but not checked. |
 
 ## Implementations
 

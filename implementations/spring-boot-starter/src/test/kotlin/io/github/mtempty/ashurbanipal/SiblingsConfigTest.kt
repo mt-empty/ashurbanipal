@@ -3,7 +3,9 @@ package io.github.mtempty.ashurbanipal
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
 import org.springframework.boot.test.context.runner.WebApplicationContextRunner
+import com.fasterxml.jackson.annotation.JsonInclude
 import tools.jackson.databind.ObjectMapper
+import tools.jackson.databind.json.JsonMapper
 
 /** `/api/siblings` instance and label handling (`spec/protocol.md` §5.6); port 9 refuses at once, so every check is a fast `healthy: false`. */
 class SiblingsConfigTest {
@@ -49,6 +51,23 @@ class SiblingsConfigTest {
                     }
                     """,
                 ),
+            )
+        }
+    }
+
+    @Test
+    fun `reports a sibling without a health path as unchecked, even under a non-null mapper`() {
+        runner(
+            "ashurbanipal.siblings[3].name=links",
+            "ashurbanipal.siblings[3].base-url=$unreachable",
+        ).run { context ->
+            assertThat(context).hasNotFailed()
+            val body = context.getBean(AshurbanipalController::class.java).siblings().body
+            val mapper = JsonMapper.builder()
+                .changeDefaultPropertyInclusion { it.withValueInclusion(JsonInclude.Include.NON_NULL) }
+                .build()
+            assertThat(mapper.readTree(mapper.writeValueAsString(body)).get("siblings").get(3)).isEqualTo(
+                mapper.readTree("""{ "name": "links", "base_url": "$unreachable", "healthy": null }"""),
             )
         }
     }

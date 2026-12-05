@@ -100,7 +100,10 @@ data class Instance(
     val label: String = "",
 )
 
-/** `label` is last so a positional `Sibling(name, baseUrl, healthPath)` keeps its meaning. */
+/**
+ * `label` is last so a positional `Sibling(name, baseUrl, healthPath)` keeps its meaning.
+ * An empty [healthPath] means the sibling is listed but never health-checked.
+ */
 data class Sibling(
     val name: String = "",
     val baseUrl: String = "",

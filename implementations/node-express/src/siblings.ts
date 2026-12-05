@@ -8,7 +8,8 @@ export interface SiblingStatus {
   name: string;
   label?: string;
   base_url: string;
-  healthy: boolean;
+  /** null when no check was made. */
+  healthy: boolean | null;
 }
 
 // Resolves healthPath against baseUrl's origin (scheme + host + port),
@@ -24,7 +25,8 @@ function siblingHealthUrl(baseUrl: string, healthPath: string): string | undefin
 
 /**
  * Fans health checks out in parallel, one GET per sibling against its
- * resolved health URL. A check failure (network error, non-2xx, timeout,
+ * resolved health URL. A sibling with no health path is never checked
+ * (healthy=null). A check failure (network error, non-2xx, timeout,
  * unresolvable URL) yields healthy=false, never an error response
  * (spec/protocol.md §5.6).
  */
@@ -35,9 +37,14 @@ export async function checkSiblings(siblings: Sibling[], instance?: Instance): P
         name: sibling.name,
         ...(sibling.label !== undefined && { label: sibling.label }),
         base_url: sibling.baseUrl,
-        healthy: isInstance(instance, sibling),
+        healthy: null,
       };
-      if (status.healthy) return status;
+      if (isInstance(instance, sibling)) {
+        status.healthy = true;
+        return status;
+      }
+      if (!sibling.healthPath) return status;
+      status.healthy = false;
       const healthUrl = siblingHealthUrl(sibling.baseUrl, sibling.healthPath);
       if (!healthUrl) return status;
 

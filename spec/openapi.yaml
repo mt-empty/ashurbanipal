@@ -1331,12 +1331,14 @@ components:
               base_url:
                 type: string
               healthy:
-                type: boolean
+                type: ["boolean", "null"]
                 description: >
                   For this instance's own entry, always true and never
-                  checked. Otherwise true iff a GET to the sibling's health
-                  path (resolved against its origin) returned 2xx within
-                  the timeout.
+                  checked. Otherwise null when no check was made (the
+                  sibling has no health path, or the server cannot make
+                  health checks), else true iff a GET to the sibling's
+                  health path (resolved against its origin) returned 2xx
+                  within the timeout.
         warnings:
           type: array
           minItems: 1

@@ -43,6 +43,16 @@ configuration is never rejected: an incomplete `instance` is ignored, an
 empty `label` is dropped, and duplicates are kept, each reported in an
 optional `warnings` array that is absent when there is nothing to report.
 
+`/api/siblings` (§5.6) `healthy` changed from a boolean to `true`, `false`
+or `null`. `null` means no check was made: the sibling has no health path,
+or the implementation cannot make health checks. A sibling's health path is
+now optional; absent and empty both mean it is never checked, so a port
+that used to probe the origin root for an empty path no longer does. A type
+change is not additive; it lands in place under §7's alpha exception, with
+every port, the conformance runner and the bundled UI changing together.
+A tab opened before the upgrade shows an unchecked sibling as down until it
+reloads.
+
 Error bodies (§2) changed from plain text (`text/plain`) to RFC 9457
 Problem Details (`application/problem+json`), adding a stable
 machine-readable `code`. This is a serialization change that would

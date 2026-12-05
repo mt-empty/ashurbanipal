@@ -67,6 +67,17 @@ func TestSiblingsWithoutInstanceOmitInstanceAndLabel(t *testing.T) {
 	}
 }
 
+func TestSiblingWithoutAHealthPathIsNotChecked(t *testing.T) {
+	cfg := Config{Enabled: true, Siblings: []Sibling{{Name: "billing", BaseURL: unreachable}}}
+	got := getSiblings(t, cfg)
+	want := map[string]any{
+		"siblings": []any{map[string]any{"name": "billing", "base_url": unreachable, "healthy": nil}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("GET /api/siblings = %v, want %v", got, want)
+	}
+}
+
 func TestSiblingConfigMistakesAreKeptAndWarned(t *testing.T) {
 	for name, tc := range map[string]struct {
 		mutate   func(*Config)

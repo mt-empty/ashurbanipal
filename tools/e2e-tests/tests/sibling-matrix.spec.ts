@@ -324,6 +324,39 @@ test("a clean config shows no warnings", async ({ page }) => {
   await expect(page.locator("#siblings-summary")).toHaveText("Other services · 1 down");
 });
 
+test("an unchecked sibling is grey and says not checked, never down", async ({ page }) => {
+  const body = structuredClone(LABELLED) as { instance: unknown; siblings: Record<string, unknown>[] };
+  body.siblings[4].healthy = null;
+  body.siblings.push({ name: "legacy", base_url: base("legacy", "x"), healthy: null });
+  await mockSiblings(page, body);
+  await gotoApp(page);
+  await expect(page.locator("#siblings-summary")).toHaveText("Other services · 1 down · 2 not checked");
+  await expect(page.locator("#siblings-dot")).toHaveClass("dot down");
+  await openMatrix(page);
+  await expect(cell(page, "users", 0)).toHaveText("not checked");
+  await expect(cell(page, "users", 0).locator(".dot")).toHaveClass("dot unchecked");
+  await expect(cell(page, "users", 0).locator("a")).toHaveAttribute("aria-label", "users in dev: not checked");
+  const row = page.locator("#siblings-list > a");
+  await expect(row.locator(".sibling-state")).toHaveText("not checked");
+  await expect(row.locator(".dot")).toHaveAttribute("aria-label", "not checked");
+});
+
+test("with nothing down, unchecked siblings turn the pill grey", async ({ page }) => {
+  const body = structuredClone(LABELLED) as { instance: unknown; siblings: Record<string, unknown>[] };
+  body.siblings[3].healthy = null;
+  await page.route("**/api/siblings", (r) =>
+    r.fulfill({ contentType: "application/json", body: JSON.stringify(body) }),
+  );
+  await gotoApp(page);
+  await expect(page.locator("#siblings-summary")).toHaveText("Other services · 3 up · 1 not checked");
+  await expect(page.locator("#siblings-dot")).toHaveClass("dot unchecked");
+
+  for (const s of body.siblings.slice(1)) s.healthy = null;
+  await page.reload();
+  await expect(page.locator("#siblings-summary")).toHaveText("Other services · 4 not checked");
+  await expect(page.locator("#siblings-dot")).toHaveClass("dot unchecked");
+});
+
 test("a failed refresh keeps the last good list and label", async ({ page }) => {
   await page.clock.install();
   let fail = false;

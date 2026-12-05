@@ -8,9 +8,9 @@
 //!
 //! - instance `conformance` / `a`
 //! - siblings, in order: `conformance`/`a` (this instance), `conformance`/`b`,
-//!   `other`/`a` twice (a deliberate duplicate), all at
-//!   `http://127.0.0.1:9/__ashurbanipal` (port 9 refuses at once, so every
-//!   check made is a fast `healthy: false`)
+//!   `other`/`a` twice (a deliberate duplicate), then `other`/`b` with no
+//!   health path, all at `http://127.0.0.1:9/__ashurbanipal` (port 9 refuses
+//!   at once, so every check made is a fast `healthy: false`)
 
 use crate::assert::assert_exact;
 use crate::common::TestServer;
@@ -80,8 +80,24 @@ async fn labels_are_echoed_in_configuration_order() {
             { "name": "conformance", "label": "b", "base_url": UNREACHABLE, "healthy": false },
             { "name": "other", "label": "a", "base_url": UNREACHABLE, "healthy": false },
             { "name": "other", "label": "a", "base_url": UNREACHABLE, "healthy": false },
+            { "name": "other", "label": "b", "base_url": UNREACHABLE, "healthy": null },
         ]),
         "GET /api/siblings siblings",
+    );
+}
+
+/// `null`, present and not omitted: no health path means no check, and no
+/// warning either.
+#[tokio::test]
+async fn a_sibling_without_a_health_path_is_not_checked() {
+    let srv = TestServer::spawn().await;
+    let Some(body) = labelled_siblings(&srv).await else {
+        return;
+    };
+    assert_exact(
+        body["siblings"][4].clone(),
+        serde_json::json!({ "name": "other", "label": "b", "base_url": UNREACHABLE, "healthy": null }),
+        "GET /api/siblings sibling without a health path",
     );
 }
 

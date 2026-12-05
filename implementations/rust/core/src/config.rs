@@ -54,11 +54,16 @@ impl Limits {
 pub struct Sibling {
     pub name: String,
     pub base_url: String,
-    pub health_path: String,
+    pub health_path: Option<String>,
     pub label: Option<String>,
 }
 
 impl Sibling {
+    /// `None` when absent or empty: the sibling is listed but never checked.
+    pub fn health_path(&self) -> Option<&str> {
+        self.health_path.as_deref().filter(|path| !path.is_empty())
+    }
+
     fn is(&self, instance: &Instance) -> bool {
         self.name == instance.name && self.label.as_deref() == Some(instance.label.as_str())
     }
