@@ -164,6 +164,8 @@ async fn unknown_source_is_rejected_with_400_on_every_source_aware_route() {
         "/__ashurbanipal/api/tables/join?source=nonexistent&join=%7B%7D",
         "/__ashurbanipal/api/tables/count?source=nonexistent&table=t",
         "/__ashurbanipal/api/tables/join/count?source=nonexistent&join=%7B%7D",
+        "/__ashurbanipal/api/tables/value-counts?source=nonexistent&table=t&column=id",
+        "/__ashurbanipal/api/tables/join/value-counts?source=nonexistent&join=%7B%7D&column=id",
     ] {
         assert_eq!(
             get_status(&app, path).await,

@@ -291,6 +291,19 @@ Out of scope for this runner — see [Explicitly out of scope](#explicitly-out-o
 | `P5.12-HEADER` | Both routes carry the protocol version and `nosniff` headers and set no cookie | `protocol::every_api_response_carries_the_protocol_version_header` |
 | `P5.12-TIMEOUT` | A timed-out count is a 500 `query_timeout` | not provokable over black-box HTTP: each port's own count timeout test |
 
+## §5.13 `GET /api/tables/value-counts`, `GET /api/tables/join/value-counts`
+
+| ID | Requirement | Test |
+|---|---|---|
+| `P5.13-TABLE-COUNTS` | Only `values`, `group_count` and `matching_rows`; at most 25 entries, largest count first, ties by value byte by byte, `null` last; the groups sum to `matching_rows` when all are returned; `matching_rows` equals §5.12.1's count; with and without a filter, on a column with `NULL`s and one with more than 25 values | `value_counts::table_value_counts_match_the_rows_they_filter_back_to` |
+| `P5.13-ROUND-TRIP` | Each `value`, as an `=` filter (`IS NULL` for `null`) beside the request's filter, matches exactly its `count` | `value_counts::table_value_counts_match_the_rows_they_filter_back_to`, `value_counts::join_value_counts_match_the_rows_they_filter_back_to` |
+| `P5.13-TABLE-EMPTY` | No matching rows → `values: []`, `group_count: 0`, `matching_rows: 0` | `value_counts::no_matching_rows_is_no_groups` |
+| `P5.13-TABLE-ERRORS` | Unknown `column` → 400 `unknown_column`; missing `column` → 400; a type with no equality → 400 `ungroupable_column` (Postgres seed); a bad table or filter gets the same 400 code as §5.4 | `value_counts::table_value_counts_reject_bad_requests` |
+| `P5.13-JOIN-COUNTS` | The same rules over §5.11's rows: a `LEFT` join that repeats rows, a column at a later `column_join`, three tables, a filter on a joined table; `matching_rows` equals §5.12.2's count | `value_counts::join_value_counts_match_the_rows_they_filter_back_to` |
+| `P5.13-JOIN-ERRORS` | `column_join` out of range or not a number → 400 `invalid_parameter`; unknown column at that position → 400 `unknown_column`; a bad `join` or filter gets the same 400 code as §5.11 | `value_counts::join_value_counts_reject_bad_requests` |
+| `P5.13-HEADER` | Both routes carry the protocol version and `nosniff` headers and set no cookie | `protocol::every_api_response_carries_the_protocol_version_header` |
+| `P5.13-TIMEOUT` | A timed-out request is a 500 `query_timeout` | not provokable over black-box HTTP: each port's own value-counts timeout test |
+
 ## §6 Server invariants
 
 | ID | Requirement | Test |

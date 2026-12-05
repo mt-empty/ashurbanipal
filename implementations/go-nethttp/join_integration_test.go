@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -184,6 +185,50 @@ func TestSlowCountsAreAQueryTimeoutAndReleaseTheConnection(t *testing.T) {
 	}
 	if n, err := source.CountJoin(ctx, &s, pairJoin(t, "a", "id", "b", "id"), nil); err != nil || n != 20000 {
 		t.Errorf("join count after a timeout: %v %d", err, n)
+	}
+}
+
+func TestValueCountsGroupByTypeAndTimeOutLikeAnyQuery(t *testing.T) {
+	const schema = "ashb_test_go_value_counts"
+	setupSchemaDDL(t, schema, fmt.Sprintf(
+		`create table %[1]s.a as select g as id, g %% 2 as k from generate_series(1, 20000) g;
+		 create table %[1]s.b as select g as id, g %% 2 as k from generate_series(1, 20000) g;
+		 create view %[1]s.sleepy as select 1 as one from pg_sleep(3);
+		 create table %[1]s.n (x numeric, j json);
+		 insert into %[1]s.n values (1.00, '{}'), (1.0, '{}'), (2, null);`, schema))
+	source := pgSource(t, 1)
+	ctx := context.Background()
+	s := schema
+
+	start := time.Now()
+	if _, err := source.ValueCounts(ctx, &s, "sleepy", "one", nil); err == nil || !isQueryTimeout(err) {
+		t.Fatalf("table value counts: want a query timeout, got %v", err)
+	}
+	// 200M matching pairs to group.
+	_, err := source.ValueCountsJoin(ctx, &s, pairJoin(t, "a", "k", "b", "k"), 1, "k", nil)
+	if err == nil || !isQueryTimeout(err) {
+		t.Fatalf("join value counts: want a query timeout, got %v", err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Errorf("the timeouts took %v", time.Since(start))
+	}
+
+	// Grouped by the numeric itself: 1.0 and 1.00 are one group, shown as its smallest rendering.
+	got, err := source.ValueCounts(ctx, &s, "n", "x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	one, two := "1.0", "2"
+	want := ValueCounts{Values: []ValueCount{{Value: &one, Count: 2}, {Value: &two, Count: 1}}, GroupCount: 2, MatchingRows: 3}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("numeric groups = %+v, want %+v", got, want)
+	}
+
+	_, err = source.ValueCounts(ctx, &s, "n", "j", nil)
+	rec := httptest.NewRecorder()
+	writeError(rec, err)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"ungroupable_column"`) {
+		t.Errorf("json column: %d %s", rec.Code, rec.Body.String())
 	}
 }
 

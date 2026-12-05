@@ -14,6 +14,12 @@ internal val PG_DIALECT = JoinDialect(
     castText = { "$it::text" },
     castParam = { ph, target -> "$ph::$target" },
     ilike = "native",
+    // collate "C" makes the minimum and the tie order byte order, whatever the column's collation.
+    valueCounts = { group, fromWhere ->
+        "v, n, group_count, total from (select min($group::text collate \"C\") as v, " +
+            "count(*) as n, count(*) over () as group_count, (sum(count(*)) over ())::int8 as total " +
+            "$fromWhere group by $group) g order by n desc, g.v collate \"C\" nulls last limit $VALUE_COUNTS_LIMIT"
+    },
     // (col -> ?::text -> ?::int ->> ?::text): one bind per step; the cast picks
     // the key or index form of the operator, on json and jsonb alike.
     jsonPath = { expr, path ->
@@ -385,6 +391,38 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
     private fun scanCount(sql: String, values: List<String>, table: String): Long = try {
         jdbcTemplate.queryForObject(sql, Long::class.java, *values.toTypedArray()) ?: 0L
     } catch (e: DataAccessException) {
+        throw mapSelectError(e, table, null, values.isNotEmpty())
+    }
+
+    override fun valueCounts(schema: String?, table: String, column: String, filter: List<Condition>?): ValueCounts =
+        inReadOnlyTransaction {
+            val realSchema = resolveSchema(schema)
+            val meta = tableMeta(realSchema, table, readableTableOid(realSchema, table))
+            // Identifiers are catalog-validated as in queryTable; every value is a bound parameter.
+            val from = "${quoteIdent(realSchema)}.${quoteIdent(table)}"
+            val (body, values) = buildTableValueCounts(meta, from, column, filter, PG_DIALECT)
+            scanValueCounts("select $body", values, table, column)
+        }
+
+    override fun valueCountsJoin(
+        schema: String?,
+        spec: JoinSpec,
+        columnJoin: Int,
+        column: String,
+        filter: List<Condition>?,
+    ): ValueCounts = inReadOnlyTransaction {
+        val (plan, _) = planJoinInTransaction(schema, spec, JoinOpts.forCount(filter))
+        // Built from catalog names and generated aliases only.
+        val (body, values) = buildJoinValueCounts(plan, PG_DIALECT, columnJoin, column)
+        scanValueCounts("select $body", values, spec.table, column)
+    }
+
+    private fun scanValueCounts(sql: String, values: List<String>, table: String, column: String): ValueCounts = try {
+        valueCountsOf(jdbcTemplate.query(sql, RowMapper { rs, _ -> valueCountRow(rs) }, *values.toTypedArray()))
+    } catch (e: DataAccessException) {
+        val sqlState = (e.mostSpecificCause as? SQLException)?.sqlState
+        // An undefined function here is the column's type having no equality operator.
+        if (sqlState == "42883") throw UngroupableException(column)
         throw mapSelectError(e, table, null, values.isNotEmpty())
     }
 

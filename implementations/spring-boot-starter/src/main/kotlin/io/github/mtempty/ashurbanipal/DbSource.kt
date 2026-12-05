@@ -235,7 +235,39 @@ interface DbSource {
 
     /** The exact number of rows [queryJoin] returns across all pages for [spec] and [filter] (`spec/protocol.md` §5.12.2). */
     fun countJoin(schema: String?, spec: JoinSpec, filter: List<Condition>?): Long
+
+    /** The rows [queryTable] returns across all pages for [filter], grouped by [column] (`spec/protocol.md` §5.13.1). */
+    fun valueCounts(schema: String?, table: String, column: String, filter: List<Condition>?): ValueCounts
+
+    /**
+     * The rows [queryJoin] returns across all pages for [spec] and [filter],
+     * grouped by [column] of the table at [columnJoin] (`spec/protocol.md` §5.13.2).
+     */
+    fun valueCountsJoin(schema: String?, spec: JoinSpec, columnJoin: Int, column: String, filter: List<Condition>?): ValueCounts
 }
+
+/** One group of a value-counts response; [value] is null for the NULLs. */
+data class ValueCount(val value: String?, val count: Long)
+
+/** The most common values of one column (`spec/protocol.md` §5.13.1). */
+data class ValueCounts(
+    val values: List<ValueCount>,
+    @JsonProperty("group_count") val groupCount: Long,
+    @JsonProperty("matching_rows") val matchingRows: Long,
+)
+
+/** One value-counts row: the value read as a page cell is read, its count, the group count and the row total. */
+internal data class ValueCountRow(val value: String?, val count: Long, val groupCount: Long, val total: Long)
+
+internal fun valueCountRow(rs: java.sql.ResultSet): ValueCountRow =
+    ValueCountRow(readCell(rs, 1), rs.getLong(2), rs.getLong(3), rs.getLong(4))
+
+/** No rows is no groups. */
+internal fun valueCountsOf(rows: List<ValueCountRow>): ValueCounts = ValueCounts(
+    values = rows.map { ValueCount(it.value, it.count) },
+    groupCount = rows.firstOrNull()?.groupCount ?: 0,
+    matchingRows = rows.firstOrNull()?.total ?: 0,
+)
 
 internal fun readCell(rs: java.sql.ResultSet, index: Int): String? = try {
     rs.getString(index)

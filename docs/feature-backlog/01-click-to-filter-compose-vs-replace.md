@@ -10,7 +10,10 @@ Every click-to-filter action replaces `#filter` wholly. They all call
 - the cell's `=` button and the null cell's `IS NULL` button
   (`features/grid.ts`);
 - the record view's `=` button (`features/record-view.ts`);
-- a value in the common-values dropdown (`features/filter-ui.ts`).
+- a value in the common-values dropdown (`features/filter-ui.ts`), whether
+  it comes from the statistics or from story 62's exact counts. Counts are
+  taken over the current filter, so they are the case where adding to it
+  matters most.
 
 With a filter applied (`status = active`), a click on another cell's `=`
 button should add to it, not start over:

@@ -17,6 +17,7 @@ from ..join import (
     OTHER,
     TEXT,
     UUID,
+    VALUE_COUNTS_LIMIT,
     ColMeta,
     ColumnClass,
     Dialect,
@@ -29,6 +30,8 @@ from ..join import (
     UniqueKey,
     build_count,
     build_select,
+    build_table_value_counts,
+    build_value_counts,
     enum_class,
     group_unique_keys,
     json_path_string,
@@ -63,6 +66,8 @@ from . import (
     TableData,
     TableInfo,
     TableKind,
+    ValueCounts,
+    ValueCountsOpts,
     column_key,
     concat_columns,
     group_referenced_by,
@@ -148,6 +153,15 @@ _JOIN_DIALECT = Dialect(
     ilike="lowered-like",
     text_bare=True,
     json_path=_json_path,
+    # The binary cast makes the minimum and the tie order byte order without
+    # utf8mb4_bin's trailing-space padding; the outer cast reads the bytes back
+    # in the connection's character set, as the page's own cast does.
+    value_counts=lambda group, from_where: (
+        f"cast(g.v as char) as v, n, group_count, total from ("
+        f"select min(cast(cast({group} as char) as binary)) as v, count(*) as n, "
+        f"count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total "
+        f"{from_where} group by {group}) g order by n desc, g.v is null, g.v limit {VALUE_COUNTS_LIMIT}"
+    ),
 )
 
 
@@ -582,6 +596,53 @@ class MySqlSource(DbSource):
                     cur.execute(_timed_select(variant, timeout, body), values)
                     count = int(one_row(cur)[0])
                 return count
+
+    @wrap_driver_errors(pymysql.Error)
+    def value_counts(self, schema: str | None, table: str, opts: ValueCountsOpts) -> ValueCounts:
+        with self._operation() as conn:
+            variant = self._variant_of(conn)
+            timeout = opts.timeout_secs
+            with conn.cursor() as cur:
+                resolved_schema = self._resolve_schema(cur, variant, schema, timeout)
+                if table not in self._allowed_tables(cur, variant, resolved_schema, timeout):
+                    raise NotAllowed(f"table {table!r}", kind=NotAllowedKind.TABLE)
+                meta = self._table_meta(cur, variant, resolved_schema, table, timeout)
+                # Identifiers are catalog-validated as in query_table; every value is a bound parameter.
+                from_ = f"{_quote_ident(resolved_schema)}.{_quote_ident(table)}"
+                body, values = build_table_value_counts(meta, from_, opts.column, opts.filter or [], _JOIN_DIALECT)
+                return self._fetch_value_counts(conn, cur, _timed_select(variant, timeout, body), values, table)
+
+    @wrap_driver_errors(pymysql.Error)
+    def value_counts_join(
+        self, schema: str | None, spec: JoinSpec, column_join: int, opts: ValueCountsOpts
+    ) -> ValueCounts:
+        with self._operation() as conn:
+            variant = self._variant_of(conn)
+            timeout = opts.timeout_secs
+            with conn.cursor() as cur:
+                listed = self._list_schemas(cur, variant, timeout)
+                resolved_schema = self._resolve_schema_among(cur, variant, listed, schema, timeout)
+                join_opts = JoinOpts.for_count(timeout, opts.filter)
+                plan = self._plan_join(cur, variant, listed, resolved_schema, spec, join_opts)
+                # Built from catalog names and generated aliases only.
+                body, values = build_value_counts(plan, _JOIN_DIALECT, column_join, opts.column)
+                return self._fetch_value_counts(
+                    conn, cur, _timed_select(variant, timeout, body), values, spec.table
+                )
+
+    @staticmethod
+    def _fetch_value_counts(
+        conn: pymysql.connections.Connection, cur: Any, sql: str, values: list[str], table: str
+    ) -> ValueCounts:
+        """Runs a value-counts statement, reading each value as query_join reads a cell."""
+        conn.use_unicode = False
+        try:
+            with _select_errors(table, bool(values)):
+                cur.execute(sql, values)
+                rows = cur.fetchall()
+        finally:
+            conn.use_unicode = True
+        return ValueCounts.from_rows(rows, lambda v: _decode_cell(v, conn.encoding))
 
     @wrap_driver_errors(pymysql.Error)
     def query_join(self, schema: str | None, spec: JoinSpec, opts: JoinOpts) -> JoinData:

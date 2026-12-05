@@ -58,6 +58,15 @@ var sqliteJoinDialect = joinDialect{
 	numbered:  false,
 	ilike:     ilikeLike,
 	jsonPath:  sqliteJSONPath,
+	// A cast keeps the column's own collation (NOCASE, say), so collate binary
+	// makes the minimum and the tie order byte order.
+	valueCounts: func(group, fromWhere string) string {
+		return fmt.Sprintf(`v, n, group_count, total from (`+
+			`select min(cast(%[1]s as text) collate binary) as v, count(*) as n, `+
+			`count(*) over () as group_count, sum(count(*)) over () as total `+
+			`%[2]s group by %[1]s) g order by n desc, g.v is null, g.v collate binary limit %[3]d`,
+			group, fromWhere, valueCountsLimit)
+	},
 }
 
 // sqliteJSONPath: SQLite does not enforce a declared JSON type and
@@ -288,6 +297,74 @@ func (c *SQLiteSource) CountJoin(ctx context.Context, schema *string, spec JoinS
 	// Built from catalog names and generated aliases only.
 	body, values := buildJoinCount(plan, sqliteJoinDialect)
 	return c.scanCount(ctx, conn, "select "+body, values)
+}
+
+// ValueCounts serves GET /api/tables/value-counts (spec/protocol.md §5.13.1).
+func (c *SQLiteSource) ValueCounts(ctx context.Context, schema *string, table, column string, filter []Condition) (ValueCounts, error) {
+	if err := checkSchema(schema); err != nil {
+		return ValueCounts{}, err
+	}
+	connCtx, connCancel := c.bounded(ctx)
+	conn, err := c.db.Conn(connCtx)
+	connCancel()
+	if err != nil {
+		return ValueCounts{}, err
+	}
+	defer conn.Close()
+	realTable, err := c.requireTableOn(ctx, conn, table)
+	if err != nil {
+		return ValueCounts{}, err
+	}
+	meta, err := c.tableMeta(ctx, conn, realTable)
+	if err != nil {
+		return ValueCounts{}, err
+	}
+	// Identifiers are catalog-validated as in QueryTable; every value is a
+	// bound ? parameter.
+	body, values, err := buildTableValueCounts(meta, quoteIdent(realTable), column, filter, sqliteJoinDialect)
+	if err != nil {
+		return ValueCounts{}, err
+	}
+	return c.scanValueCounts(ctx, conn, "select "+body, values)
+}
+
+// ValueCountsJoin serves GET /api/tables/join/value-counts (spec/protocol.md §5.13.2).
+func (c *SQLiteSource) ValueCountsJoin(ctx context.Context, schema *string, spec JoinSpec, columnJoin int, column string, filter []Condition) (ValueCounts, error) {
+	if err := checkSchema(schema); err != nil {
+		return ValueCounts{}, err
+	}
+	connCtx, connCancel := c.bounded(ctx)
+	conn, err := c.db.Conn(connCtx)
+	connCancel()
+	if err != nil {
+		return ValueCounts{}, err
+	}
+	defer conn.Close()
+	plan, err := c.planJoinOn(ctx, conn, spec, JoinOpts{Filter: filter})
+	if err != nil {
+		return ValueCounts{}, err
+	}
+	// Built from catalog names and generated aliases only.
+	body, values, err := buildJoinValueCounts(plan, sqliteJoinDialect, columnJoin, column)
+	if err != nil {
+		return ValueCounts{}, err
+	}
+	return c.scanValueCounts(ctx, conn, "select "+body, values)
+}
+
+func (c *SQLiteSource) scanValueCounts(ctx context.Context, conn *sql.Conn, query string, values []string) (ValueCounts, error) {
+	args := make([]interface{}, len(values))
+	for i, v := range values {
+		args[i] = v
+	}
+	queryCtx, cancel := c.bounded(ctx)
+	defer cancel()
+	rows, err := conn.QueryContext(queryCtx, query, args...)
+	if err != nil {
+		return ValueCounts{}, err
+	}
+	defer rows.Close()
+	return scanValueCounts(rows)
 }
 
 func (c *SQLiteSource) scanCount(ctx context.Context, conn *sql.Conn, query string, values []string) (int64, error) {

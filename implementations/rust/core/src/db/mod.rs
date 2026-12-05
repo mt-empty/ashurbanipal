@@ -59,6 +59,67 @@ impl CountOpts {
     }
 }
 
+/// Options of `GET /api/tables/value-counts` and its join form
+/// (`spec/protocol.md` §5.13).
+#[derive(Debug, Clone)]
+pub struct ValueCountsOpts {
+    pub timeout_secs: u32,
+    pub filter: Option<Vec<Condition>>,
+    pub column: String,
+}
+
+impl ValueCountsOpts {
+    /// The planning input of a join's value counts: the filter, with no paging or sort.
+    pub(crate) fn join_opts(&self) -> JoinOpts {
+        CountOpts {
+            timeout_secs: self.timeout_secs,
+            filter: self.filter.clone(),
+        }
+        .join_opts()
+    }
+}
+
+/// One group of a value-counts response; `value` is `None` for the `NULL`s.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ValueCount {
+    pub value: Option<String>,
+    pub count: i64,
+}
+
+/// The most common values of one column (`spec/protocol.md` §5.13.1).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ValueCounts {
+    pub values: Vec<ValueCount>,
+    pub group_count: i64,
+    pub matching_rows: i64,
+}
+
+impl ValueCounts {
+    /// From `(value, count, group count, row total)` rows, the value read as
+    /// [`row_to_json`] reads a cell; no rows is no groups.
+    pub(crate) fn from_rows<R>(rows: &[R]) -> Result<Self, DbError>
+    where
+        R: sqlx::Row,
+        usize: sqlx::ColumnIndex<R>,
+        for<'r> Option<String>: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+        for<'r> i64: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    {
+        let mut out = Self::default();
+        for row in rows {
+            let value = row
+                .try_get::<Option<String>, _>(0)
+                .unwrap_or_else(|_| Some("<undecodable>".to_string()));
+            out.values.push(ValueCount {
+                value,
+                count: row.try_get(1)?,
+            });
+            out.group_count = row.try_get(2)?;
+            out.matching_rows = row.try_get(3)?;
+        }
+        Ok(out)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum KeyKind {
@@ -300,6 +361,9 @@ pub enum DbError {
     /// A `sort` on a column whose type has no ordering (`spec/protocol.md`
     /// §5.4). Maps to `unsortable_column`.
     Unsortable(String),
+    /// A value-counts `column` whose type has no equality (`spec/protocol.md`
+    /// §5.13). Maps to `ungroupable_column`.
+    Ungroupable(String),
     /// The engine's own timeout signal (`impl From<sqlx::Error>`).
     QueryTimeout,
     Sqlx(sqlx::Error),
@@ -323,6 +387,7 @@ impl DbError {
             Self::BadJoin(_) => (400, "invalid_join"),
             Self::BadParameter(_) => (400, "invalid_parameter"),
             Self::Unsortable(_) => (400, "unsortable_column"),
+            Self::Ungroupable(_) => (400, "ungroupable_column"),
             Self::QueryTimeout => (500, "query_timeout"),
             Self::Sqlx(_) => (500, "database_error"),
         };
@@ -351,6 +416,9 @@ impl std::fmt::Display for DbError {
             Self::BadParameter(reason) => write!(f, "invalid parameter: {reason}"),
             Self::Unsortable(column) => {
                 write!(f, "cannot sort by {column}: its type has no ordering")
+            }
+            Self::Ungroupable(column) => {
+                write!(f, "cannot group by {column}: its type has no equality")
             }
             Self::QueryTimeout => write!(f, "query timed out"),
             Self::Sqlx(e) => write!(f, "database error: {e}"),
@@ -484,6 +552,24 @@ pub trait DbSource: Send + Sync + 'static {
         spec: &JoinSpec,
         opts: CountOpts,
     ) -> impl std::future::Future<Output = Result<i64, DbError>> + Send;
+    /// The rows `query_table` returns across all pages for the same filter,
+    /// grouped by one column (`spec/protocol.md` §5.13.1).
+    fn value_counts(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+        opts: ValueCountsOpts,
+    ) -> impl std::future::Future<Output = Result<ValueCounts, DbError>> + Send;
+    /// The rows `query_join` returns across all pages for the same join and
+    /// filter, grouped by one column of the table at `column_join`
+    /// (`spec/protocol.md` §5.13.2).
+    fn value_counts_join(
+        &self,
+        schema: Option<&str>,
+        spec: &JoinSpec,
+        column_join: usize,
+        opts: ValueCountsOpts,
+    ) -> impl std::future::Future<Output = Result<ValueCounts, DbError>> + Send;
     /// Indexes and constraints of `table` (`spec/protocol.md` §5.10).
     fn structure(
         &self,

@@ -23,6 +23,7 @@ from ..join import (
     TIME,
     UNTYPED,
     UUID,
+    VALUE_COUNTS_LIMIT,
     ColMeta,
     ColumnClass,
     Dialect,
@@ -35,6 +36,8 @@ from ..join import (
     UniqueKey,
     build_count,
     build_select,
+    build_table_value_counts,
+    build_value_counts,
     group_unique_keys,
     json_path_string,
     plan_join,
@@ -66,6 +69,8 @@ from . import (
     TableData,
     TableInfo,
     TableKind,
+    ValueCounts,
+    ValueCountsOpts,
     column_key,
     concat_columns,
     group_referenced_by,
@@ -161,6 +166,15 @@ _JOIN_DIALECT = Dialect(
     placeholder="?",
     ilike="like",
     json_path=_json_path,
+    # A cast keeps the column's own collation (NOCASE, say), so collate binary
+    # makes the minimum and the tie order byte order.
+    value_counts=lambda group, from_where: (
+        f"v, n, group_count, total from ("
+        f"select min(cast({group} as text) collate binary) as v, count(*) as n, "
+        f"count(*) over () as group_count, sum(count(*)) over () as total "
+        f"{from_where} group by {group}) g "
+        f"order by n desc, g.v is null, g.v collate binary limit {VALUE_COUNTS_LIMIT}"
+    ),
 )
 
 
@@ -448,6 +462,33 @@ class SqliteSource(DbSource):
             body, values = build_count(plan, _JOIN_DIALECT)
             _execute_filtered(cur, f"select {body}", tuple(values))
             return int(one_row(cur)[0])
+
+    @wrap_driver_errors(sqlite3.Error)
+    def value_counts(self, schema: str | None, table: str, opts: ValueCountsOpts) -> ValueCounts:
+        _check_schema(schema)
+        with self._cursor(opts.timeout_secs) as cur:
+            if table not in self._allowed_tables(cur):
+                raise NotAllowed(f"table {table!r}", kind=NotAllowedKind.TABLE)
+            meta = self._table_meta(cur, table)
+            # Identifiers are catalog-validated as in query_table; every value is a bound parameter.
+            body, values = build_table_value_counts(
+                meta, quote_ident(table), opts.column, opts.filter or [], _JOIN_DIALECT
+            )
+            _execute_filtered(cur, f"select {body}", tuple(values))
+            return ValueCounts.from_rows(cur.fetchall(), lambda v: v)
+
+    @wrap_driver_errors(sqlite3.Error)
+    def value_counts_join(
+        self, schema: str | None, spec: JoinSpec, column_join: int, opts: ValueCountsOpts
+    ) -> ValueCounts:
+        _check_schema(schema)
+        with self._cursor(opts.timeout_secs) as cur:
+            join_opts = JoinOpts.for_count(opts.timeout_secs, opts.filter)
+            plan = self._plan_join(cur, spec, join_opts)
+            # Built from catalog names and generated aliases only.
+            body, values = build_value_counts(plan, _JOIN_DIALECT, column_join, opts.column)
+            _execute_filtered(cur, f"select {body}", tuple(values))
+            return ValueCounts.from_rows(cur.fetchall(), lambda v: v)
 
     @wrap_driver_errors(sqlite3.Error)
     def query_join(self, schema: str | None, spec: JoinSpec, opts: JoinOpts) -> JoinData:

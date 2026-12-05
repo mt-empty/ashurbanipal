@@ -629,6 +629,144 @@ paths:
         "500":
           $ref: "#/components/responses/ServerError"
 
+  /tables/value-counts:
+    get:
+      operationId: tableValueCounts
+      summary: Rows per value of one column, over the rows that match a filter.
+      description: >
+        Groups the rows /tables/data returns across all pages for the same
+        `table` and `filter` by one column (spec/protocol.md §5.13.1). At
+        most 25 groups, largest count first; `group_count` and
+        `matching_rows` cover every group. Bounded by the query timeout
+        like any query.
+      parameters:
+        - $ref: "#/components/parameters/Source"
+        - $ref: "#/components/parameters/Schema"
+        - name: table
+          in: query
+          required: true
+          description: As /tables/data.
+          schema:
+            type: string
+          example: orders
+        - name: column
+          in: query
+          required: true
+          description: >
+            A real column of `table`. Unknown yields 400 `unknown_column`;
+            a type with no equality yields 400 `ungroupable_column`.
+          schema:
+            type: string
+          example: status
+        - name: filter
+          in: query
+          required: false
+          description: >
+            As /tables/data: the same filter AST, validation and errors.
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 10
+                items:
+                  $ref: "#/components/schemas/FilterCondition"
+      responses:
+        "200":
+          description: The most common values and their counts.
+          headers:
+            x-ashurbanipal-protocol:
+              $ref: "#/components/headers/ProtocolVersion"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/NoSniff"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ValueCountsResponse"
+        "400":
+          $ref: "#/components/responses/ClientError"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
+  /tables/join/value-counts:
+    get:
+      operationId: tableJoinValueCounts
+      summary: Rows per value of one column, over the rows a join returns.
+      description: >
+        Groups the rows /tables/join returns across all pages for the same
+        `join` and `filter` by one column of one of its tables
+        (spec/protocol.md §5.13.2). A LEFT join that matches several rows
+        counts each of them, and its unmatched side is the null group.
+      parameters:
+        - $ref: "#/components/parameters/Source"
+        - $ref: "#/components/parameters/Schema"
+        - name: join
+          in: query
+          required: true
+          description: >
+            As /tables/join: the same object, validation and 400
+            `invalid_join`. `columns` is validated but does not change the
+            counts.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JoinRequest"
+              examples:
+                orders_users:
+                  value:
+                    table: orders
+                    joins:
+                      - type: left
+                        table: users
+                        on:
+                          - left: {join: 0, column: user_id}
+                            right: id
+        - name: column
+          in: query
+          required: true
+          description: >
+            A real column of the table at `column_join`. Unknown yields 400
+            `unknown_column`; a type with no equality yields 400
+            `ungroupable_column`.
+          schema:
+            type: string
+          example: status
+        - name: column_join
+          in: query
+          required: false
+          description: >
+            Table position of `column`, default 0. Out of range yields 400
+            `invalid_parameter`.
+          schema:
+            type: integer
+            minimum: 0
+        - name: filter
+          in: query
+          required: false
+          description: As /tables/join, including each condition's `join` position.
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 10
+                items:
+                  $ref: "#/components/schemas/JoinFilterCondition"
+      responses:
+        "200":
+          description: The most common values and their counts.
+          headers:
+            x-ashurbanipal-protocol:
+              $ref: "#/components/headers/ProtocolVersion"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/NoSniff"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ValueCountsResponse"
+        "400":
+          $ref: "#/components/responses/ClientError"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
   /siblings:
     get:
       operationId: siblings
@@ -927,6 +1065,42 @@ components:
           format: int64
           minimum: 0
           description: Exact; a JSON number, not a string (spec/protocol.md §5.12).
+
+    ValueCountsResponse:
+      type: object
+      required: [values, group_count, matching_rows]
+      additionalProperties: false
+      properties:
+        values:
+          type: array
+          maxItems: 25
+          description: >
+            Largest count first; ties by value compared byte by byte, null
+            last (spec/protocol.md §5.13.1).
+          items:
+            type: object
+            required: [value, count]
+            additionalProperties: false
+            properties:
+              value:
+                type: ["string", "null"]
+                description: >
+                  The smallest §5.4.3 rendering in the group, or null for
+                  the group of NULLs.
+              count:
+                type: integer
+                format: int64
+                minimum: 1
+        group_count:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Number of groups, including any not returned.
+        matching_rows:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Sum of every group's count; equals the matching count route's `count`.
 
     CommonValuesResponse:
       type: object
@@ -1438,5 +1612,6 @@ components:
             - invalid_parameter
             - not_readable
             - unsortable_column
+            - ungroupable_column
             - database_error
             - query_timeout

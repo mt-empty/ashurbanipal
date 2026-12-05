@@ -14,7 +14,7 @@ import kotlin.system.measureTimeMillis
 /**
  * `GET /api/tables/join` (`spec/protocol.md` §5.11) against Postgres catalog
  * types the conformance seed cannot vary: enum identity, arrays, and the
- * timeout label (also for the §5.12 counts). One schema per test so JUnit's method order cannot make two
+ * timeout label (also for the §5.12 and §5.13 counts). One schema per test so JUnit's method order cannot make two
  * of them race over one `create schema`.
  */
 class JoinIntegrationTest {
@@ -196,6 +196,42 @@ class JoinIntegrationTest {
 
                 assertEquals(20_000L, source.countTable(s, "a", null))
                 assertEquals(20_000L, source.countJoin(s, pair("a", "id", "b", "id"), null))
+            }
+        }
+    }
+
+    @Test
+    fun `value counts group by type and time out like any query`() {
+        val s = "ashb_test_spring_value_counts"
+        withSchema(
+            s,
+            "create table $s.a as select g as id, g % 2 as k from generate_series(1, 20000) g",
+            "create table $s.b as select g as id, g % 2 as k from generate_series(1, 20000) g",
+            "create view $s.sleepy as select 1 as one from pg_sleep(3)",
+            "create table $s.n (x numeric, j json)",
+            "insert into $s.n values (1.00, '{}'), (1.0, '{}'), (2, null)",
+        ) {
+            val (source, ds) = source(1)
+            ds.use {
+                fun timesOut(block: () -> Unit): Boolean = try {
+                    block()
+                    false
+                } catch (e: Exception) {
+                    isQueryTimeout(e)
+                }
+                val elapsedMs = measureTimeMillis {
+                    assertTrue(timesOut { source.valueCounts(s, "sleepy", "one", null) }, "table value counts")
+                    // 200M matching pairs to group.
+                    assertTrue(timesOut { source.valueCountsJoin(s, pair("a", "k", "b", "k"), 1, "k", null) }, "join value counts")
+                }
+                assertTrue(elapsedMs < 5_000, "took ${elapsedMs}ms")
+
+                // Grouped by the numeric itself: 1.0 and 1.00 are one group, shown as its smallest rendering.
+                assertEquals(
+                    ValueCounts(listOf(ValueCount("1.0", 2), ValueCount("2", 1)), groupCount = 2, matchingRows = 3),
+                    source.valueCounts(s, "n", "x", null),
+                )
+                assertThrows(UngroupableException::class.java) { source.valueCounts(s, "n", "j", null) }
             }
         }
     }

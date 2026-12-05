@@ -1,12 +1,12 @@
 import { Pool } from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { PostgresSource } from "../src/db/postgres.js";
-import { isQueryTimeout, UnsortableError } from "../src/errors.js";
+import { isQueryTimeout, UngroupableError, UnsortableError } from "../src/errors.js";
 import { BadJoinError, type JoinOpts, type JoinSpec, parseJoin } from "../src/join.js";
 import { describeWithEnv } from "./helpers.js";
 
 // Postgres catalog types the conformance seed cannot vary: enum identity,
-// arrays, and the timeout label (spec/protocol.md §5.11, and §5.12's counts). One schema per
+// arrays, and the timeout label (spec/protocol.md §5.11, and §5.12's and §5.13's counts). One schema per
 // describe so concurrent files cannot race each other's DDL.
 const databaseUrl = process.env.DATABASE_URL;
 const maybeDescribe = describeWithEnv("DATABASE_URL");
@@ -64,7 +64,9 @@ maybeDescribe("join against live Postgres", () => {
     await pool.query(`
       create table ${slow}.a as select g as id, g % 2 as k from generate_series(1, 20000) g;
       create table ${slow}.b as select g as id, g % 2 as k from generate_series(1, 20000) g;
-      create view ${slow}.sleepy as select 1 as one from pg_sleep(3);`);
+      create view ${slow}.sleepy as select 1 as one from pg_sleep(3);
+      create table ${slow}.n (x numeric, j json);
+      insert into ${slow}.n values (1.00, '{}'), (1.0, '{}'), (2, null);`);
   });
 
   afterAll(async () => {
@@ -158,5 +160,30 @@ maybeDescribe("join against live Postgres", () => {
 
     expect(await source.countTable(slow, "a", [], 5000)).toBe(20000);
     expect(await source.countJoin(slow, pairJoin("a", "id", "b", "id"), [], 5000)).toBe(20000);
+  });
+
+  it("groups value counts by type, and names slow ones a query timeout", async () => {
+    const started = Date.now();
+    const failure = (e: unknown) => e;
+    const table = await source.valueCounts(slow, "sleepy", "one", [], 1000).then(() => undefined, failure);
+    expect(isQueryTimeout(table), String(table)).toBe(true);
+    // 200M matching pairs to group.
+    const join = await source
+      .valueCountsJoin(slow, pairJoin("a", "k", "b", "k"), 1, "k", [], 1000)
+      .then(() => undefined, failure);
+    expect(isQueryTimeout(join), String(join)).toBe(true);
+    expect(Date.now() - started).toBeLessThan(5000);
+
+    // Grouped by the numeric itself: 1.0 and 1.00 are one group, shown as its smallest rendering.
+    expect(await source.valueCounts(slow, "n", "x", [], 5000)).toEqual({
+      values: [
+        { value: "1.0", count: 2 },
+        { value: "2", count: 1 },
+      ],
+      group_count: 2,
+      matching_rows: 3,
+    });
+    const json = await source.valueCounts(slow, "n", "j", [], 5000).then(() => undefined, failure);
+    expect(json).toBeInstanceOf(UngroupableError);
   });
 });

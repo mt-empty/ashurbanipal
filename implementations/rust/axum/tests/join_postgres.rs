@@ -1,9 +1,10 @@
 //! `spec/protocol.md` §5.11 against Postgres catalog types the conformance
 //! seed cannot vary: enum identity, arrays, the timeout label (also for the
-//! §5.12 counts), and index collations.
+//! §5.12 counts and §5.13 value counts), and index collations.
 
 use ashurbanipal_axum::{
-    CountOpts, DbError, DbSource, JoinOpts, JoinSpec, PgPoolSource, QueryOpts,
+    CountOpts, DbError, DbSource, JoinOpts, JoinSpec, PgPoolSource, QueryOpts, ValueCount,
+    ValueCountsOpts,
 };
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Executor, PgPool};
@@ -15,6 +16,7 @@ use pg_cleanup::PgCleanup;
 const SCHEMA_TYPES: &str = "ashb_test_join_types";
 const SCHEMA_SLOW: &str = "ashb_test_join_slow";
 const SCHEMA_SLOW_COUNT: &str = "ashb_test_count_slow";
+const SCHEMA_VALUE_COUNTS: &str = "ashb_test_value_counts";
 const SCHEMA_COLLATION: &str = "ashb_test_join_collation";
 const SCHEMA_SORT: &str = "ashb_test_join_sort";
 const SCHEMA_KEY_COLLATION: &str = "ashb_test_key_collation";
@@ -192,6 +194,61 @@ async fn slow_counts_are_a_query_timeout_and_release_the_connection() {
             .await
             .unwrap(),
         20000
+    );
+}
+
+#[tokio::test]
+async fn value_counts_group_by_type_and_time_out_like_any_query() {
+    let s = SCHEMA_VALUE_COUNTS;
+    let (pool, _cleanup) = setup(
+        s,
+        &format!(
+            "create table {s}.a as select g as id, g % 2 as k from generate_series(1, 20000) g; \
+             create table {s}.b as select g as id, g % 2 as k from generate_series(1, 20000) g; \
+             create view {s}.sleepy as select 1 as one from pg_sleep(3); \
+             create table {s}.n (x numeric, j json); \
+             insert into {s}.n values (1.00, '{{}}'), (1.0, '{{}}'), (2, null);"
+        ),
+    )
+    .await;
+    let source = PgPoolSource::new(pool.clone());
+    let opts = |column: &str, timeout_secs| ValueCountsOpts {
+        timeout_secs,
+        filter: None,
+        column: column.to_string(),
+    };
+    let started = std::time::Instant::now();
+    let table = source.value_counts(Some(s), "sleepy", opts("one", 1)).await;
+    assert!(
+        matches!(table, Err(DbError::QueryTimeout)),
+        "expected QueryTimeout, got {table:?}"
+    );
+    // 200M matching pairs to group.
+    let join = source
+        .value_counts_join(Some(s), &on("a", "k", "b", "k"), 1, opts("k", 1))
+        .await;
+    assert!(
+        matches!(join, Err(DbError::QueryTimeout)),
+        "expected QueryTimeout, got {join:?}"
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+
+    // Grouped by the numeric itself: 1.0 and 1.00 are one group, shown as its smallest rendering.
+    let counts = source
+        .value_counts(Some(s), "n", opts("x", 5))
+        .await
+        .unwrap();
+    let group = |value: &str, count| ValueCount {
+        value: Some(value.to_string()),
+        count,
+    };
+    assert_eq!(counts.values, vec![group("1.0", 2), group("2", 1)]);
+    assert_eq!((counts.group_count, counts.matching_rows), (2, 3));
+
+    let json = source.value_counts(Some(s), "n", opts("j", 5)).await;
+    assert!(
+        matches!(&json, Err(DbError::Ungroupable(c)) if c == "j"),
+        "expected Ungroupable, got {json:?}"
     );
 }
 

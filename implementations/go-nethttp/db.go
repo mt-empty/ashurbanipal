@@ -220,6 +220,43 @@ type DbSource interface {
 	// CountJoin is the exact number of rows QueryJoin returns across all
 	// pages for spec and filter (spec/protocol.md §5.12.2).
 	CountJoin(ctx context.Context, schema *string, spec JoinSpec, filter []Condition) (int64, error)
+	// ValueCounts groups the rows QueryTable returns across all pages for
+	// filter by column (spec/protocol.md §5.13.1).
+	ValueCounts(ctx context.Context, schema *string, table, column string, filter []Condition) (ValueCounts, error)
+	// ValueCountsJoin groups the rows QueryJoin returns across all pages for
+	// spec and filter by column of the table at columnJoin (spec/protocol.md
+	// §5.13.2).
+	ValueCountsJoin(ctx context.Context, schema *string, spec JoinSpec, columnJoin int, column string, filter []Condition) (ValueCounts, error)
+}
+
+// ValueCount is one group of a value-counts response; Value is nil for the
+// NULLs.
+type ValueCount struct {
+	Value *string `json:"value"`
+	Count int64   `json:"count"`
+}
+
+// ValueCounts is the most common values of one column (spec/protocol.md
+// §5.13.1).
+type ValueCounts struct {
+	Values       []ValueCount `json:"values"`
+	GroupCount   int64        `json:"group_count"`
+	MatchingRows int64        `json:"matching_rows"`
+}
+
+// scanValueCounts reads (value, count, group count, row total) rows, the
+// value as a page cell is read; no rows is no groups.
+func scanValueCounts(rows *sql.Rows) (ValueCounts, error) {
+	out := ValueCounts{Values: []ValueCount{}}
+	for rows.Next() {
+		var v cellValue
+		var n int64
+		if err := rows.Scan(&v, &n, &out.GroupCount, &out.MatchingRows); err != nil {
+			return ValueCounts{}, err
+		}
+		out.Values = append(out.Values, ValueCount{Value: v.asJSON(), Count: n})
+	}
+	return out, rows.Err()
 }
 
 // queryer is satisfied by both *sql.DB and *sql.Tx — every backend's

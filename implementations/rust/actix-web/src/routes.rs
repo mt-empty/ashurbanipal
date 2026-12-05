@@ -16,8 +16,9 @@ use actix_web::{Error, HttpRequest, HttpResponse, Scope};
 use ashurbanipal::page_encoding::{accepts_gzip, gzip_page};
 use ashurbanipal::protocol_wire::{
     CommonValuesParams, CommonValuesResponse, CountParams, CountsResponse, DataParams,
-    JoinCountParams, JoinParams, ReferencedByResponse, RowCountResponse, SchemaParams,
-    SchemasResponse, SourceParams, SourcesResponse, TableParams, TablesResponse,
+    JoinCountParams, JoinParams, JoinValueCountsParams, ReferencedByResponse, RowCountResponse,
+    SchemaParams, SchemasResponse, SourceParams, SourcesResponse, TableParams, TablesResponse,
+    ValueCountsParams,
 };
 use ashurbanipal::{
     resolve_source, Config, DbError, DbSource, HostAllowList, JoinData, ProblemDetails,
@@ -70,8 +71,8 @@ pub fn app_state<S: DbSource>(config: Config, sources: Vec<(String, S)>) -> Data
 
 const MOUNT: &str = "/__ashurbanipal";
 
-/// The twelve API routes, relative to the mount (`spec/protocol.md` §3).
-const VIEWER_API_PATHS: [&str; 12] = [
+/// The fourteen API routes, relative to the mount (`spec/protocol.md` §3).
+const VIEWER_API_PATHS: [&str; 14] = [
     "/api/sources",
     "/api/schemas",
     "/api/tables",
@@ -83,6 +84,8 @@ const VIEWER_API_PATHS: [&str; 12] = [
     "/api/tables/join",
     "/api/tables/count",
     "/api/tables/join/count",
+    "/api/tables/value-counts",
+    "/api/tables/join/value-counts",
     "/api/siblings",
 ];
 
@@ -140,6 +143,14 @@ pub fn service<S: DbSource>(state: Data<AppState<S>>) -> Scope {
                 .service(web::resource("/tables/count").route(web::get().to(table_count::<S>)))
                 .service(
                     web::resource("/tables/join/count").route(web::get().to(table_join_count::<S>)),
+                )
+                .service(
+                    web::resource("/tables/value-counts")
+                        .route(web::get().to(table_value_counts::<S>)),
+                )
+                .service(
+                    web::resource("/tables/join/value-counts")
+                        .route(web::get().to(table_join_value_counts::<S>)),
                 )
                 .service(web::resource("/siblings").route(web::get().to(siblings::<S>))),
         )
@@ -337,6 +348,30 @@ async fn table_join_count<S: DbSource>(
     Ok(HttpResponse::Ok().json(count))
 }
 
+async fn table_value_counts<S: DbSource>(
+    state: Data<AppState<S>>,
+    params: web::Query<ValueCountsParams>,
+) -> Result<HttpResponse, ApiError> {
+    let source = resolve_source(&state.sources, params.source.as_deref())?;
+    let opts = params.value_counts_opts(&state.config.limits)?;
+    let counts = source
+        .value_counts(params.schema.as_deref(), &params.table, opts)
+        .await?;
+    Ok(HttpResponse::Ok().json(counts))
+}
+
+async fn table_join_value_counts<S: DbSource>(
+    state: Data<AppState<S>>,
+    params: web::Query<JoinValueCountsParams>,
+) -> Result<HttpResponse, ApiError> {
+    let source = resolve_source(&state.sources, params.source.as_deref())?;
+    let (spec, column_join, opts) = params.value_counts_request(&state.config.limits)?;
+    let counts = source
+        .value_counts_join(params.schema.as_deref(), &spec, column_join, opts)
+        .await?;
+    Ok(HttpResponse::Ok().json(counts))
+}
+
 async fn common_values<S: DbSource>(
     state: Data<AppState<S>>,
     params: web::Query<CommonValuesParams>,
@@ -455,6 +490,23 @@ mod kill_switch_tests {
             _spec: &JoinSpec,
             _opts: ashurbanipal::CountOpts,
         ) -> Result<i64, DbError> {
+            unreachable!("kill switch must 404 before reaching the handler")
+        }
+        async fn value_counts(
+            &self,
+            _schema: Option<&str>,
+            _table: &str,
+            _opts: ashurbanipal::ValueCountsOpts,
+        ) -> Result<ashurbanipal::ValueCounts, DbError> {
+            unreachable!("kill switch must 404 before reaching the handler")
+        }
+        async fn value_counts_join(
+            &self,
+            _schema: Option<&str>,
+            _spec: &JoinSpec,
+            _column_join: usize,
+            _opts: ashurbanipal::ValueCountsOpts,
+        ) -> Result<ashurbanipal::ValueCounts, DbError> {
             unreachable!("kill switch must 404 before reaching the handler")
         }
     }

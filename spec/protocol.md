@@ -25,7 +25,7 @@ interpreted as described in RFC 2119.
   UI and API (see §3).
 - **Resolved source** — which registered `DbSource` one operation targets,
   for implementations that register more than one (§5.8). Every route
-  that takes a `source` parameter (§5.2–§5.5, §5.7, §5.9–§5.12) resolves it the same
+  that takes a `source` parameter (§5.2–§5.5, §5.7, §5.9–§5.13) resolves it the same
   way:
   - **Absent** — resolves to the first-registered source, which §5.8
     reports as `default`.
@@ -42,7 +42,7 @@ interpreted as described in RFC 2119.
 - **Resolved schema** — the namespace of tables one operation browses,
   within that operation's resolved source, for engines that have a
   schema concept above a single database. Every route that takes a
-  `schema` parameter (§5.2–§5.5, §5.9–§5.12) resolves it the same way:
+  `schema` parameter (§5.2–§5.5, §5.9–§5.13) resolves it the same way:
   - **Absent** — resolves to the connection's own default (on Postgres:
     `current_schema()`), which §5.7 reports as `default`. When the
     connection has no default (§5.7's `default` is `null`), the request
@@ -88,7 +88,8 @@ interpreted as described in RFC 2119.
     `unknown_table`, `unknown_column`, `invalid_filter`, `invalid_join`
     (anything wrong with §5.11's `join` value), `invalid_parameter` (e.g.
     `order` not `asc`/`desc`), `unsortable_column` (a `sort` on a column whose
-    type has no ordering, §5.4), or `not_readable`
+    type has no ordering, §5.4), `ungroupable_column` (a §5.13 `column`
+    whose type has no equality), or `not_readable`
     — a table that cleared §5.2's allow-list but the connected role cannot
     actually `SELECT`, or a view the database cannot currently read (its
     definition names something that no longer exists) (see
@@ -96,22 +97,22 @@ interpreted as described in RFC 2119.
   - **500** — server error: `database_error`, or `query_timeout` (§6).
     A `database_error` `title` MUST NOT carry the engine's error text or
     any SQL; implementations SHOULD log that detail server-side instead.
-- Every API response (§5.2–§5.12), success or error, MUST carry the
+- Every API response (§5.2–§5.13), success or error, MUST carry the
   protocol version header (§7).
-- Every API response (§5.2–§5.12), success or error, MUST carry
+- Every API response (§5.2–§5.13), success or error, MUST carry
   `X-Content-Type-Options: nosniff`, so a browser never renders request
   text echoed in a body (a rejected table name in `title`, say) as HTML.
 
 ## 3. Mount contract
 
-- The UI is served at `{mount}`; the twelve API routes live at
+- The UI is served at `{mount}`; the fourteen API routes live at
   `{mount}/api/...`.
 - `{mount}` is implementation-defined. `/__ashurbanipal` is the
   conventional default, not a requirement. It MUST NOT be the root path:
   a root mount would take `/` and `/api/...` from the host. An
   implementation MUST refuse a root mount when it builds the router.
 - The viewer's own requests are a `GET` or `HEAD` to `{mount}` or one of
-  the twelve API routes. Mounting the viewer MUST NOT change how the host
+  the fourteen API routes. Mounting the viewer MUST NOT change how the host
   answers any other request: a host route elsewhere under `{mount}`, one
   that only shares its prefix (`{mount}-admin`), or one on a viewer path
   with another method keeps its own response, and so does the host's own
@@ -1180,6 +1181,89 @@ The response is the same `{ "count": 1234 }`.
 - The count and any page run in separate transactions, so a count MAY
   differ from what paging later shows when rows change in between.
 
+### 5.13 Value counts
+
+How many of the rows a §5.4 or §5.11 request would return hold each
+value of one column, most common first. Like §5.12, it is a separate
+route that a client asks for explicitly.
+
+#### 5.13.1 `GET {mount}/api/tables/value-counts`
+
+| Param    | Required | Rules                                       |
+|----------|----------|---------------------------------------------|
+| `source` | no       | As §5.4.                                    |
+| `schema` | no       | As §5.4.                                    |
+| `table`  | yes      | As §5.4.                                    |
+| `column` | yes      | Validated against the table's real columns; unknown → 400 `unknown_column`. A column whose type has no equality → 400 `ungroupable_column`. |
+| `filter` | no       | As §5.4: the same JSON AST (§5.4.2), the same validation and the same errors. |
+
+Response:
+
+```json
+{
+  "values": [
+    { "value": "paid", "count": 2000000 },
+    { "value": "failed", "count": 1999950 },
+    { "value": null, "count": 50 }
+  ],
+  "group_count": 3,
+  "matching_rows": 4000000
+}
+```
+
+- The rows are those §5.4 returns across all pages for the same `table`
+  and `filter`, grouped by `column`: one `GROUP BY` on the column itself,
+  with the same `WHERE` clause §5.4 builds. The query MUST group by the
+  column's own type, never its text rendering, so values the filter
+  treats as equal (`numeric` `1.0` and `1.00`) form one group.
+- `value` is the §5.4.3 rendering, or `null` for the group of `NULL`s.
+  When equal values render differently (`1.0` and `1.00`, or `'Paid'` and
+  `'paid'` under a case-insensitive collation), `value` MUST be the
+  smallest rendering in the group, compared byte by byte, so it does not
+  depend on which row the engine reads first.
+- `values` holds at most **25** entries: largest `count` first, ties by
+  `value` compared byte by byte, `null` last.
+- `group_count` is the number of groups and `matching_rows` the sum of
+  every group's `count`, both over all groups, not only the 25 returned.
+  `matching_rows` therefore equals §5.12.1's `count` for the same request.
+  No matching rows gives `values: []` and two zeros.
+- `count`, `group_count` and `matching_rows` are JSON integers.
+- A `value`, used as an `=` filter (`IS NULL` for `null`) on §5.4 with the
+  rest of the same filter, SHOULD match exactly `count` rows. The
+  filter's accepted gaps (`docs/adapter-decisions.md`) are where it may
+  not.
+- A type with no equality operator (Postgres `json`, `xml` and the
+  geometric types) is a 400 `ungroupable_column`.
+- Other §5.4 parameters (`sort`, `order`, `limit`, `offset`) are not part
+  of this route. An implementation MAY ignore them.
+
+#### 5.13.2 `GET {mount}/api/tables/join/value-counts`
+
+| Param         | Required | Rules                                       |
+|---------------|----------|---------------------------------------------|
+| `source`      | no       | As §5.11.                                   |
+| `schema`      | no       | As §5.11.                                   |
+| `join`        | yes      | As §5.11.1: the same JSON object, the same validation and the same errors. `columns` is validated but does not change the counts. |
+| `column`      | yes      | A column of the table at position `column_join`, validated against that table's real columns; unknown → 400 `unknown_column`. No equality → 400 `ungroupable_column`. |
+| `column_join` | no       | The table position of `column`, as `sort_join` in §5.11.2. Default 0; not an integer, or not a position in the join → 400 `invalid_parameter`. |
+| `filter`      | no       | As §5.11.3, including each condition's `join` position. |
+
+The response has §5.13.1's shape and rules, over the rows §5.11 returns
+across all pages for the same `join` and `filter`. A `LEFT` join that
+matches several rows counts each of them, and a `LEFT` join's unmatched
+side is the `null` group. `matching_rows` equals §5.12.2's `count`.
+
+#### 5.13.3 Execution
+
+- §5.13.1 runs as §5.4 and §5.13.2 as §5.11.5: source and schema resolved
+  once, as the first statement of the operation's one transaction, and
+  every statement of the operation on that connection.
+- The groups, `group_count` and `matching_rows` come from one statement.
+- Bounded by §6's timeout like any other query. A timed-out request is a
+  500 with `code: "query_timeout"`.
+- See `docs/adapter-decisions.md` for per-engine tie-order and round-trip
+  gaps.
+
 ## 6. Server invariants
 
 These hold across all routes:
@@ -1206,8 +1290,8 @@ These hold across all routes:
 - **Single-table data queries.** A data response MUST retrieve rows from
   exactly one browsed table and MUST NOT combine user rows from multiple
   tables. The one exception is §5.11, which combines rows only from the
-  tables its request names, by the joins it describes, and §5.12.2, which
-  counts those same rows. FK navigation in the
+  tables its request names, by the joins it describes, and §5.12.2 and
+  §5.13.2, which count those same rows (§5.13.2 per value of one column). FK navigation in the
   UI is two sequential single-table queries.
   Catalog and metadata queries MAY join system catalogs when needed to
   satisfy this protocol.
@@ -1216,7 +1300,7 @@ These hold across all routes:
   reject a `source` value that isn't on §5.8's live list before it
   reaches dispatch — same allow-list-before-use discipline as this
   section's first bullet, applied to source names. A multi-query
-  operation (§5.4, §5.5, §5.11, §5.12) MUST stay on that one resolved source's
+  operation (§5.4, §5.5, §5.11–§5.13) MUST stay on that one resolved source's
   connection for every query it issues, the same requirement this
   section already places on schema. Implementations that register
   exactly one source satisfy this trivially.
@@ -1234,7 +1318,7 @@ These hold across all routes:
 
 ## 7. Protocol version
 
-- Every API response (§5.2–§5.12) MUST carry the header
+- Every API response (§5.2–§5.13) MUST carry the header
   `x-ashurbanipal-protocol: 1`.
 - **The one client**: the only client is the UI each port serves (§5.1),
   which ships with every server release. A page opened before a server
@@ -1260,7 +1344,8 @@ These hold across all routes:
   `schema` (§5.11.4), are the sixth: a request without them behaves exactly
   as before. The §3.1 `Host` allow-list is the seventh: it is off unless
   configured, and changes no response a listed host receives. §5.12's two
-  count routes are the eighth: wholly new routes.
+  count routes are the eighth: wholly new routes. §5.13's two value-count
+  routes are the ninth, for the same reason.
   The §2 change from plain-text error bodies to problem+json *is* a
   serialization change, and would bump the version under the rule above —
   but it landed before any external consumer existed, so this document

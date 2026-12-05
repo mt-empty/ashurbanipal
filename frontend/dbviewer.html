@@ -349,8 +349,6 @@ code.col-type { display: block; width: fit-content; max-width: 10rem; overflow: 
 .common-values-btn { background: none; border: none; cursor: pointer; font: inherit;
             color: inherit; margin-left: .3rem; padding: 0 .15rem; border-radius: 3px; }
 .common-values-btn:hover { background: var(--hover); }
-/* Dimmed once an answer came back empty; still clickable to ask again. */
-.common-values-btn.cv-none { opacity: .35; }
 /* A foreign key leads to another table: solid, like a link. A primary key
    opens what references this row: dotted. Half strength keeps a grid of
    them calm; hover brings it to full. */
@@ -745,8 +743,32 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
           width: 100%; box-sizing: border-box; background: none; border: none;
           font: inherit; color: inherit; text-align: left; padding: .3rem .5rem;
           cursor: pointer; border-radius: 4px; }
-#cv-pop button.cv-value:hover { background: var(--hover); }
-#cv-pop .cv-freq { opacity: .6; }
+#cv-pop button.cv-value:hover:not(:disabled) { background-color: var(--hover); }
+#cv-pop button.cv-value:disabled { cursor: default; opacity: .6; }
+#cv-pop .cv-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#cv-pop .cv-freq { flex-shrink: 0; opacity: .6; font-variant-numeric: tabular-nums; }
+/* An exact count: the bar is the value's share of the matching rows. */
+#cv-pop button.cv-counted { min-width: 13rem;
+          background-image: linear-gradient(to right, var(--active) var(--share), transparent var(--share)); }
+#cv-pop button.cv-count { display: block; margin: .3rem .2rem .1rem; padding: .2rem .55rem;
+          border: 1px solid var(--border-strong); border-radius: 6px; background: canvas;
+          font: inherit; font-size: .75rem; color: CanvasText; cursor: pointer; }
+/* The counts' footer stays in sight while a long list scrolls. */
+#cv-pop .cv-counted ~ .cv-note { position: sticky; bottom: -.3rem; padding-bottom: .3rem;
+          background: canvas; opacity: 1; color: var(--text-muted); }
+#cv-pop button.cv-count:hover { background: var(--hover); }
+#cv-pop .cv-value + .cv-count, #cv-pop .cv-note + .cv-count { margin-top: .4rem; }
+#cv-pop p.cv-empty:has(.count-spinner) { display: flex; align-items: center; gap: .35rem; }
+#cv-pop .cv-slow-row { display: flex; align-items: center; gap: .2rem; }
+#cv-pop .cv-slow { color: var(--warning); opacity: 1; text-decoration: underline dotted; text-underline-offset: 3px; }
+#cv-pop button.cv-again { min-width: 1.6rem; min-height: 1.6rem; padding: 0; border: none; border-radius: 6px;
+          background: none; font: inherit; color: var(--text-muted); cursor: pointer; }
+#cv-pop button.cv-again:hover { background: var(--hover); color: CanvasText; }
+/* Counted before a refresh: still readable, dotted as the row count's stale state, with ↻ in the footer. */
+#cv-pop button.cv-counted.stale .cv-freq { text-decoration: underline dotted; text-underline-offset: 3px; }
+#cv-pop .cv-note.stale { display: flex; align-items: center; justify-content: space-between; gap: .3rem;
+          text-decoration: underline dotted; text-underline-offset: 3px; }
+#cv-pop .cv-note.stale .cv-again { min-width: 1.4rem; min-height: 1.4rem; text-decoration: none; }
 /* A set width, so the note neither stretches a wide popover nor wraps word by word in a narrow one. */
 #cv-pop .cv-note { width: 13rem; min-width: 100%; box-sizing: border-box; margin: .2rem 0 0;
           padding: .3rem .5rem 0; border-top: 1px solid var(--border); opacity: .6; font-size: .85em; }
@@ -1265,12 +1287,12 @@ function dropExpired() {
 function prefetch(path, kind, ttlMs = Number.POSITIVE_INFINITY) {
   const now = dropExpired();
   const [route, params] = splitPath(path);
-  const key2 = keyOf(route, params);
-  if (prefetched.some((p) => p.key === key2)) return;
+  const key3 = keyOf(route, params);
+  if (prefetched.some((p) => p.key === key3)) return;
   const response = fetch(API + path);
   response.catch(() => {
   });
-  prefetched.push({ kind, route, params, key: key2, response, expires: now + ttlMs });
+  prefetched.push({ kind, route, params, key: key3, response, expires: now + ttlMs });
 }
 function clearPrefetched(kind) {
   prefetched = prefetched.filter((p) => p.kind !== kind);
@@ -1286,8 +1308,8 @@ function nameStartupDefault(param, value, among = {}) {
 }
 function takePrefetched(path) {
   dropExpired();
-  const key2 = keyOf(...splitPath(path));
-  const found = prefetched.find((p) => p.key === key2);
+  const key3 = keyOf(...splitPath(path));
+  const found = prefetched.find((p) => p.key === key3);
   if (!found) return void 0;
   prefetched = prefetched.filter((p) => p !== found);
   if (found.kind === "boot") return found.response;
@@ -1599,6 +1621,56 @@ function buildApiReference() {
       },
       {
         method: "GET",
+        path: `${base}/tables/value-counts`,
+        summary: "Exact counts of the rows GET /tables/data would return across all pages for the same table and filter, grouped by one column: at most 25 values, largest count first, ties by value byte by byte, null last. `group_count` is the number of distinct values and `matching_rows` the rows counted. Over the query timeout it is a 500 with `code: query_timeout`; a column whose type has no equality (json) is a 400 with `code: ungroupable_column`.",
+        params: [
+          { name: "source", required: false, notes: "same as GET /schemas" },
+          { name: "schema", required: false, notes: "same as GET /tables" },
+          { name: "table", required: true, notes: "same as GET /tables/data" },
+          { name: "column", required: true, notes: "the column to group by; unknown \u2192 400 unknown_column" },
+          { name: "filter", required: false, notes: "same as GET /tables/data" }
+        ],
+        example_response: {
+          values: [
+            { value: "completed", count: 112 },
+            { value: "refunded", count: 34 },
+            { value: "cancelled", count: 31 },
+            { value: "pending", count: 31 }
+          ],
+          group_count: 4,
+          matching_rows: 208
+        }
+      },
+      {
+        method: "GET",
+        path: `${base}/tables/join/value-counts`,
+        summary: "The same counts over the rows GET /tables/join would return for the same join and filter; a LEFT join that matches several rows counts each.",
+        params: [
+          { name: "source", required: false, notes: "same as GET /schemas" },
+          { name: "schema", required: false, notes: "same as GET /tables/join" },
+          { name: "join", required: true, notes: "same as GET /tables/join" },
+          { name: "column", required: true, notes: "a column of the table at column_join" },
+          {
+            name: "column_join",
+            required: false,
+            notes: "position of column's table in the join (0 = the base table); default 0; out of range \u2192 400"
+          },
+          { name: "filter", required: false, notes: "same as GET /tables/join" }
+        ],
+        example_response: {
+          values: [
+            { value: "completed", count: 112 },
+            { value: "refunded", count: 34 },
+            { value: "cancelled", count: 31 },
+            { value: "pending", count: 31 },
+            { value: null, count: 4 }
+          ],
+          group_count: 5,
+          matching_rows: 212
+        }
+      },
+      {
+        method: "GET",
         path: `${base}/siblings`,
         summary: "Other related services configured for this instance, with live health status.",
         params: [],
@@ -1662,11 +1734,11 @@ var FilterDslError = class extends Error {
     this.index = index;
   }
 };
-function badPathKey(key2) {
-  if (key2 === "") return "a key can't be empty";
-  if (/["\\]/.test(key2)) return `a key can't contain " or \\`;
-  for (const c of key2) if (c < " ") return "a key can't contain a control character";
-  if (utf8.encode(key2).length > PATH_MAX_KEY_BYTES) return `a key is at most ${PATH_MAX_KEY_BYTES} bytes`;
+function badPathKey(key3) {
+  if (key3 === "") return "a key can't be empty";
+  if (/["\\]/.test(key3)) return `a key can't contain " or \\`;
+  for (const c of key3) if (c < " ") return "a key can't contain a control character";
+  if (utf8.encode(key3).length > PATH_MAX_KEY_BYTES) return `a key is at most ${PATH_MAX_KEY_BYTES} bytes`;
   return null;
 }
 function arrowAt(text, i) {
@@ -1791,10 +1863,10 @@ function parseFilterDsl(input2, aliases) {
     const start = pos;
     const c = peek();
     if (c === "'") {
-      const key2 = parseQuotedValue();
-      const bad = badPathKey(key2);
+      const key3 = parseQuotedValue();
+      const bad = badPathKey(key3);
       if (bad) throw err(bad, start);
-      return key2;
+      return key3;
     }
     if (c !== null && c >= "0" && c <= "9") {
       while (/^[0-9]$/.test(peek() ?? "")) pos += 1;
@@ -2675,14 +2747,14 @@ function collectRowChanges(prev, next, opts) {
   const newRowKeys = /* @__PURE__ */ new Set();
   const changedCells = /* @__PURE__ */ new Map();
   for (const row2 of next.rows) {
-    const key2 = rowKey(pkNames, row2);
-    const before = prevRows.get(key2);
+    const key3 = rowKey(pkNames, row2);
+    const before = prevRows.get(key3);
     if (!before) {
-      newRowKeys.add(key2);
+      newRowKeys.add(key3);
       continue;
     }
     const changed = shared.filter((n) => before[n] !== row2[n]);
-    if (changed.length) changedCells.set(key2, new Set(changed));
+    if (changed.length) changedCells.set(key3, new Set(changed));
   }
   return { newRowKeys, changedCells, pkNames };
 }
@@ -2702,9 +2774,9 @@ function scopeKey(source, schema, ...rest) {
 function visitKey(source, schema, ...rest) {
   return JSON.stringify([source, schema, ...rest]);
 }
-function isScopeKey(key2, parts) {
+function isScopeKey(key3, parts) {
   try {
-    const v = JSON.parse(key2);
+    const v = JSON.parse(key3);
     return Array.isArray(v) && v.length === parts && v.every((s) => typeof s === "string");
   } catch {
     return false;
@@ -2744,17 +2816,17 @@ function tableParams(ref, extra = {}) {
 function mountStorageKey(name) {
   return storageKeyForMount(name, MOUNT);
 }
-function readStored(key2) {
+function readStored(key3) {
   try {
-    return localStorage.getItem(key2);
+    return localStorage.getItem(key3);
   } catch {
     return null;
   }
 }
-function writeStored(key2, value, failure) {
+function writeStored(key3, value, failure) {
   try {
-    if (value === null) localStorage.removeItem(key2);
-    else localStorage.setItem(key2, value);
+    if (value === null) localStorage.removeItem(key3);
+    else localStorage.setItem(key3, value);
     return true;
   } catch (e) {
     if (failure) console.warn(failure, e);
@@ -2763,7 +2835,7 @@ function writeStored(key2, value, failure) {
 }
 var RETIRED_KEYS = ["ashurbanipal_ui", "ashurbanipal_joins", "ashurbanipal_view", "ashurbanipal_saved_joins"];
 function dropRetiredKeys() {
-  for (const key2 of RETIRED_KEYS) writeStored(key2, null);
+  for (const key3 of RETIRED_KEYS) writeStored(key3, null);
 }
 
 // src/core/store.ts
@@ -2990,32 +3062,32 @@ function qualifiedTable(ref) {
   return schema && (manySchemas() || state.noDefaultSchema) ? `${schema}.${ref.table}` : ref.table;
 }
 function tableEntry(map, table) {
-  const key2 = knownScopeKey(table);
-  return key2 === null ? void 0 : map[key2];
+  const key3 = knownScopeKey(table);
+  return key3 === null ? void 0 : map[key3];
 }
 function setTableEntry(name, table, value) {
-  const key2 = knownScopeKey(table);
-  if (key2 === null) return;
+  const key3 = knownScopeKey(table);
+  if (key3 === null) return;
   const map = state[name];
-  if (value === void 0) delete map[key2];
-  else map[key2] = value;
-  unwritten[name].add(key2);
+  if (value === void 0) delete map[key3];
+  else map[key3] = value;
+  unwritten[name].add(key3);
 }
 function storedMaps(saved) {
   const maps = {};
   if (isPlainObject(saved.hiddenColumns)) {
     maps.hiddenColumns = {};
-    for (const [key2, cols] of Object.entries(saved.hiddenColumns)) {
-      if (!isScopeKey(key2, 3) || !Array.isArray(cols)) continue;
+    for (const [key3, cols] of Object.entries(saved.hiddenColumns)) {
+      if (!isScopeKey(key3, 3) || !Array.isArray(cols)) continue;
       const clean = cols.filter((c) => typeof c === "string");
-      if (clean.length) maps.hiddenColumns[key2] = clean;
+      if (clean.length) maps.hiddenColumns[key3] = clean;
     }
   }
   if (isPlainObject(saved.sortByTable)) {
     maps.sortByTable = {};
-    for (const [key2, v] of Object.entries(saved.sortByTable)) {
-      if (isScopeKey(key2, 3) && isPlainObject(v) && typeof v.col === "string") {
-        maps.sortByTable[key2] = { col: v.col, order: v.order === "desc" ? "desc" : "asc" };
+    for (const [key3, v] of Object.entries(saved.sortByTable)) {
+      if (isScopeKey(key3, 3) && isPlainObject(v) && typeof v.col === "string") {
+        maps.sortByTable[key3] = { col: v.col, order: v.order === "desc" ? "desc" : "asc" };
       }
     }
   }
@@ -3042,9 +3114,9 @@ var unwritten = {
 };
 function withOwn(base, own2, keys) {
   const out = { ...base ?? own2 };
-  for (const key2 of keys) {
-    if (Object.hasOwn(own2, key2)) out[key2] = own2[key2];
-    else delete out[key2];
+  for (const key3 of keys) {
+    if (Object.hasOwn(own2, key3)) out[key3] = own2[key3];
+    else delete out[key3];
   }
   return out;
 }
@@ -3431,12 +3503,12 @@ function buildFallbackNote(swaps, table, label2) {
     { text: " " },
     ...placeSegments(label2)
   ];
-  const shown3 = named.flatMap((s) => s.got === null ? [] : [[{ code: s.got }]]);
-  if (shown3.length === 0) {
+  const shown4 = named.flatMap((s) => s.got === null ? [] : [[{ code: s.got }]]);
+  if (shown4.length === 0) {
     out.push({ text: filterDropped ? ". Your filter was removed." : "." });
     return out;
   }
-  out.push({ text: ". Showing " }, ...joinWith(shown3, " / "), {
+  out.push({ text: ". Showing " }, ...joinWith(shown4, " / "), {
     text: filterDropped ? " instead, without your filter." : " instead."
   });
   return out;
@@ -3473,10 +3545,10 @@ function showViewNotice(text) {
 }
 var offeredFor = null;
 function offerViewNotice(text) {
-  const key2 = noticeKey(state.view, state.filter);
-  if (key2 === offeredFor) return;
-  offeredFor = key2;
-  if (text !== null && shownFor !== key2) showViewNotice(text);
+  const key3 = noticeKey(state.view, state.filter);
+  if (key3 === offeredFor) return;
+  offeredFor = key3;
+  if (text !== null && shownFor !== key3) showViewNotice(text);
 }
 function showBootFallbackNote() {
   shownSwaps = swapsFrom(takeUrlIntent(), {
@@ -3925,8 +3997,8 @@ function displayName(col) {
   return col.column ?? col.name;
 }
 var QUALIFIED = /^(?:([A-Za-z_][A-Za-z0-9_]*)|"((?:[^"]|"")+)")\.(.+)$/s;
-function splitColumnKey(key2, def) {
-  const m = QUALIFIED.exec(key2);
+function splitColumnKey(key3, def) {
+  const m = QUALIFIED.exec(key3);
   if (!def || !m) return null;
   const alias = m[1] ?? m[2].replaceAll('""', '"');
   const join = def.tables.findIndex((t) => effectiveName(t) === alias);
@@ -4429,8 +4501,8 @@ function fuzzyScore(query, text) {
   }
   return score * 100 - t.length;
 }
-function fuzzyFilter(query, items, key2) {
-  return items.map((item) => ({ item, score: fuzzyScore(query.trim(), key2(item)) })).filter((m) => m.score !== null).sort((a, b) => b.score - a.score).map((m) => m.item);
+function fuzzyFilter(query, items, key3) {
+  return items.map((item) => ({ item, score: fuzzyScore(query.trim(), key3(item)) })).filter((m) => m.score !== null).sort((a, b) => b.score - a.score).map((m) => m.item);
 }
 
 // src/features/dropdown.ts
@@ -4446,9 +4518,9 @@ function closeMenu2() {
 var search = () => $("dd-pop-search");
 function renderRows(opts, query) {
   const list = $("dd-pop-list");
-  const shown3 = query.trim() ? fuzzyFilter(query, opts.options, (o) => o.label) : opts.options;
+  const shown4 = query.trim() ? fuzzyFilter(query, opts.options, (o) => o.label) : opts.options;
   list.replaceChildren(
-    ...shown3.map((o) => {
+    ...shown4.map((o) => {
       const row2 = el("button");
       row2.type = "button";
       row2.className = "dd-row";
@@ -4474,7 +4546,7 @@ function renderRows(opts, query) {
       return row2;
     })
   );
-  if (shown3.length === 0) {
+  if (shown4.length === 0) {
     const none = el("p", "dd-none", `Nothing matches ${query.trim()}.`);
     list.appendChild(none);
   }
@@ -4573,20 +4645,20 @@ function createPromiseCache() {
   const done = /* @__PURE__ */ new Map();
   const inflight = /* @__PURE__ */ new Map();
   return {
-    get(key2, load) {
-      if (done.has(key2)) return Promise.resolve(done.get(key2));
-      const pending = inflight.get(key2);
+    get(key3, load) {
+      if (done.has(key3)) return Promise.resolve(done.get(key3));
+      const pending = inflight.get(key3);
       if (pending) return pending;
       const request = load().then((value) => {
-        if (inflight.get(key2) === request) done.set(key2, value);
+        if (inflight.get(key3) === request) done.set(key3, value);
         return value;
       }).finally(() => {
-        if (inflight.get(key2) === request) inflight.delete(key2);
+        if (inflight.get(key3) === request) inflight.delete(key3);
       });
-      inflight.set(key2, request);
+      inflight.set(key3, request);
       return request;
     },
-    peek: (key2) => done.get(key2),
+    peek: (key3) => done.get(key3),
     clear() {
       done.clear();
       inflight.clear();
@@ -4677,8 +4749,8 @@ var masthead = $("masthead");
 var panelHeight = -1;
 function fitPanel() {
   const mainBox = main.getBoundingClientRect();
-  const shown3 = Math.max(0, masthead.getBoundingClientRect().bottom - mainBox.top);
-  const height = Math.max(0, Math.floor(main.clientHeight - shown3));
+  const shown4 = Math.max(0, masthead.getBoundingClientRect().bottom - mainBox.top);
+  const height = Math.max(0, Math.floor(main.clientHeight - shown4));
   if (height === panelHeight) return;
   panelHeight = height;
   root.style.setProperty("--tables-panel-h", `${height}px`);
@@ -4739,10 +4811,10 @@ function updateTablesCap() {
   }
   for (const e of hidden) e.li.hidden = true;
   active?.li.classList.add("pulled");
-  const shown3 = entries.filter((e) => !hidden.has(e) && !kept(e));
+  const shown4 = entries.filter((e) => !hidden.has(e) && !kept(e));
   tablesMore.textContent = `+ ${hidden.size} more`;
-  while (tablesMoreItem.offsetTop > lastLineTop && shown3.length) {
-    const last = shown3.pop();
+  while (tablesMoreItem.offsetTop > lastLineTop && shown4.length) {
+    const last = shown4.pop();
     last.li.hidden = true;
     hidden.add(last);
     tablesMore.textContent = `+ ${hidden.size} more`;
@@ -5024,29 +5096,29 @@ function catalogVersion() {
   return version;
 }
 function seedColumns(table, columns) {
-  const key2 = refKey(table);
-  if (resolved.has(key2)) return;
-  resolved.set(key2, columns);
+  const key3 = refKey(table);
+  if (resolved.has(key3)) return;
+  resolved.set(key3, columns);
   version++;
-  cache2.set(key2, Promise.resolve(columns));
+  cache2.set(key3, Promise.resolve(columns));
 }
 function tableColumns(table) {
-  const key2 = refKey(table);
-  let columns = cache2.get(key2);
+  const key3 = refKey(table);
+  let columns = cache2.get(key3);
   if (!columns) {
     const params = tableParams(table, { limit: "1", offset: "0" });
     const started = generation;
     const asked2 = api(`/tables/data?${params}`).then((d) => {
       if (started === generation) {
-        resolved.set(key2, d.columns);
+        resolved.set(key3, d.columns);
         version++;
       }
       return d.columns;
     });
-    cache2.set(key2, asked2);
+    cache2.set(key3, asked2);
     asked2.catch((e) => {
       const lasting = e instanceof ApiError && (e.code === "unknown_table" || e.code === "not_readable");
-      if (!lasting && cache2.get(key2) === asked2) cache2.delete(key2);
+      if (!lasting && cache2.get(key3) === asked2) cache2.delete(key3);
     });
     columns = asked2;
   }
@@ -5061,24 +5133,24 @@ function knownCatalog() {
   );
 }
 function tablesIn(scope2) {
-  const key2 = scopeQuery(scope2);
-  let read2 = schemaTables.get(key2);
+  const key3 = scopeQuery(scope2);
+  let read2 = schemaTables.get(key3);
   if (!read2) {
     const started = generation;
-    read2 = Promise.all([api(`/tables${key2}`), readTableCounts(scope2)]).then(
+    read2 = Promise.all([api(`/tables${key3}`), readTableCounts(scope2)]).then(
       ([{ tables }, counts2]) => {
         if (started !== generation) return;
         schemaTablesRead.set(
-          key2,
+          key3,
           tables.map((t) => ({ name: t.name, count: listCount(t.kind, counts2?.get(t.name), counts2 !== null) }))
         );
         version++;
       }
     );
-    schemaTables.set(key2, read2);
+    schemaTables.set(key3, read2);
     read2.catch((e) => {
       if (started !== generation) return;
-      schemaTablesFailed.set(key2, e instanceof Error ? e.message : String(e));
+      schemaTablesFailed.set(key3, e instanceof Error ? e.message : String(e));
       console.warn("ashurbanipal: the join builder could not list a schema's tables", e);
       version++;
     });
@@ -5106,18 +5178,18 @@ function knownSchemas(own2) {
   return Object.fromEntries(state.schemas.map((s) => [s, catalogOf(s)]));
 }
 function indexedColumns(table) {
-  const key2 = refKey(table);
-  let found = indexes.get(key2);
+  const key3 = refKey(table);
+  let found = indexes.get(key3);
   if (!found) {
     const asked2 = generation;
     found = tableStructure(table).then(
       (s) => new Set(s.indexes.map((i) => i.columns[0])),
       () => /* @__PURE__ */ new Set()
     ).then((set) => {
-      if (asked2 === generation) indexesRead.set(key2, set);
+      if (asked2 === generation) indexesRead.set(key3, set);
       return set;
     });
-    indexes.set(key2, found);
+    indexes.set(key3, found);
   }
   return found;
 }
@@ -5514,7 +5586,7 @@ var MAX_SAVED_NAME = 60;
 var MAX_SAVED_TEXT = 32768;
 var isPlainObject2 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 var dict = (from) => Object.assign(/* @__PURE__ */ Object.create(null), from);
-var own = (o, key2) => o && Object.hasOwn(o, key2) ? o[key2] : void 0;
+var own = (o, key3) => o && Object.hasOwn(o, key3) ? o[key3] : void 0;
 function sanitizeEntries(raw) {
   if (!Array.isArray(raw)) return [];
   const seen = /* @__PURE__ */ new Set();
@@ -5581,7 +5653,7 @@ window.addEventListener("storage", (e) => {
 function read() {
   if (stored) return stored;
   try {
-    stored = sanitizeSaved(JSON.parse(readStored(SAVED_KEY) || "{}"), (key2) => isScopeKey(key2, 2));
+    stored = sanitizeSaved(JSON.parse(readStored(SAVED_KEY) || "{}"), (key3) => isScopeKey(key3, 2));
   } catch (e) {
     console.warn("ashurbanipal: discarding unreadable saved joins", e);
     stored = {};
@@ -5615,9 +5687,9 @@ var lastRendered = "";
 function renderSavedChips(actions) {
   const saved = savedJoins();
   const current2 = joinInView();
-  const key2 = JSON.stringify([scopeIdentity(), current2?.text, saved]);
-  if (key2 === lastRendered && hasJoinChips()) return;
-  lastRendered = key2;
+  const key3 = JSON.stringify([scopeIdentity(), current2?.text, saved]);
+  if (key3 === lastRendered && hasJoinChips()) return;
+  lastRendered = key3;
   const inSaved = saved.some((s) => s.text === current2?.text);
   const chips = saved.map((s) => {
     const active = s.text === current2?.text;
@@ -5666,10 +5738,10 @@ function renderSavedChips(actions) {
 }
 
 // src/features/column-parts.ts
-function keyIcon(key2) {
-  const icon = el("span", "key-icon", key2?.icon ?? "");
+function keyIcon(key3) {
+  const icon = el("span", "key-icon", key3?.icon ?? "");
   icon.setAttribute("aria-hidden", "true");
-  if (key2) icon.title = key2.label;
+  if (key3) icon.title = key3.label;
   return icon;
 }
 function typeChip(col) {
@@ -5887,8 +5959,8 @@ function mountJoinSql(onChange) {
     const error = result2 && "error" in result2 && result2.error.index < text.trimEnd().length ? result2.error : null;
     const tokens = tokenizeJoinText(text);
     const [from, to] = error ? errorSpan(text, tokens, error.index, error.code) : [-1, -1];
-    const shown3 = tokens.map((t) => t.kind === "punct" ? { ...t, kind: "op" } : t);
-    hlText.replaceChildren(...tokenSpans(text, shown3, (t) => t.kind !== "space" && t.start >= from && t.start < to));
+    const shown4 = tokens.map((t) => t.kind === "punct" ? { ...t, kind: "op" } : t);
+    hlText.replaceChildren(...tokenSpans(text, shown4, (t) => t.kind !== "space" && t.start >= from && t.start < to));
     hlText.append("\n");
   }
   attachOverlayHighlight(field, render8);
@@ -6416,11 +6488,11 @@ function scanJson(text) {
         for (; ; ) {
           ws();
           if (text[i] !== '"') throw new ScanError();
-          const key2 = string();
+          const key3 = string();
           ws();
           if (text[i] !== ":") throw new ScanError();
           i++;
-          entries.push({ key: key2.value, keyStart: key2.start, node: value(depth + 1) });
+          entries.push({ key: key3.value, keyStart: key3.start, node: value(depth + 1) });
           ws();
           if (text[i] === ",") i++;
           else if (text[i] === "}") {
@@ -6469,9 +6541,9 @@ function scanJson(text) {
     throw e;
   }
 }
-function entryOf(node, key2) {
+function entryOf(node, key3) {
   if (node?.kind !== "object") return void 0;
-  for (let i = node.entries.length - 1; i >= 0; i--) if (node.entries[i].key === key2) return node.entries[i];
+  for (let i = node.entries.length - 1; i >= 0; i--) if (node.entries[i].key === key3) return node.entries[i];
   return void 0;
 }
 function nodeAt(root2, path) {
@@ -6504,10 +6576,10 @@ function keysAt(docs, path) {
     if (node?.kind === "object") {
       keys.clear();
       for (let i = node.entries.length - 1; i >= 0; i--) {
-        const { key: key2, node: child } = node.entries[i];
-        if (!keys.has(key2)) {
-          keys.add(key2);
-          note(key2, child);
+        const { key: key3, node: child } = node.entries[i];
+        if (!keys.has(key3)) {
+          keys.add(key3);
+          note(key3, child);
         }
       }
     } else if (node?.kind === "array") for (const [i, child] of node.items.entries()) note(i, child);
@@ -6538,6 +6610,38 @@ function spanAt(doc, path) {
   }
   const entry = entryOf(parent, step);
   return entry ? { start: entry.keyStart, end: entry.node.end } : null;
+}
+
+// src/features/grid-anchor.ts
+var anchored = /* @__PURE__ */ new Map();
+function anchorPopover(pop2, name, el2, find) {
+  const prev = anchored.get(pop2);
+  if (prev) prev.el.style.anchorName = "";
+  el2.style.anchorName = name;
+  anchored.set(pop2, { name, el: el2, find });
+}
+function followGridAnchors() {
+  for (const [pop2, a] of anchored) {
+    if (!pop2.matches(":popover-open") || a.el.isConnected) continue;
+    const next = a.find();
+    if (next === null) {
+      pop2.hidePopover();
+      continue;
+    }
+    next.style.anchorName = a.name;
+    a.el = next;
+  }
+}
+function sameRowCell(row2, cell) {
+  const column = cell.closest("td")?.dataset.col;
+  return () => {
+    const data = getLastPayload();
+    if (column === void 0 || !data) return null;
+    const index = data.rows.findIndex((r) => data.columns.every((c) => r[c.name] === row2[c.name]));
+    if (index < 0) return null;
+    const td = document.getElementById("tbody")?.children[index]?.querySelector(`td[data-col="${CSS.escape(column)}"]`);
+    return td?.querySelector(".cell-text") ?? null;
+  };
 }
 
 // src/features/json-path.ts
@@ -6714,11 +6818,9 @@ function renderReferencedBy(container, row2, dismiss) {
     container.replaceChildren(msg2(e.message));
   });
 }
-var refbyAnchor = null;
 function openReferencedByPopover(e, row2) {
-  if (refbyAnchor) refbyAnchor.style.anchorName = "";
-  refbyAnchor = e.currentTarget;
-  refbyAnchor.style.anchorName = "--refby-anchor";
+  const cell = e.currentTarget;
+  anchorPopover($("refby-pop"), "--refby-anchor", cell, sameRowCell(row2, cell));
   $("refby-pop").showPopover();
   renderReferencedBy($("refby-pop-list"), row2, () => $("refby-pop").hidePopover());
 }
@@ -6755,26 +6857,86 @@ function expireTableMeta() {
   loads.clear();
 }
 function loadTableMeta(ref) {
-  const key2 = refKey(ref);
-  let load = loads.get(key2);
+  const key3 = refKey(ref);
+  let load = loads.get(key3);
   if (!load) {
-    load = fetchTableMeta(ref, key2, () => loads.get(key2) === load);
-    loads.set(key2, load);
+    load = fetchTableMeta(ref, key3, () => loads.get(key3) === load);
+    loads.set(key3, load);
   }
   return load;
 }
-async function fetchTableMeta(ref, key2, current2) {
+async function fetchTableMeta(ref, key3, current2) {
   const [structure, entries] = await Promise.allSettled([tableStructure(ref), fetchReferencedBy(ref)]);
   if (!current2()) return;
   const failed = [structure, entries].filter((r) => r.status === "rejected");
   for (const r of failed) console.warn("ashurbanipal: table metadata lookup failed", r.reason);
-  if (failed.length > 0 && metas.has(key2)) return;
+  if (failed.length > 0 && metas.has(key3)) return;
   const meta = buildMeta(
     structure.status === "fulfilled" ? structure.value : null,
     entries.status === "fulfilled" ? entries.value : null
   );
   const shape = JSON.stringify([meta.referrers, [...meta.compositeFkOf], [...meta.uniqueColumns]]);
-  if (metas.get(key2)?.shape !== shape) metas.set(key2, { meta, shape });
+  if (metas.get(key3)?.shape !== shape) metas.set(key3, { meta, shape });
+}
+
+// src/features/value-counts.ts
+var shown2 = null;
+var key = null;
+var seq = 0;
+var inFlight = null;
+var onStale = null;
+function countsKey(req) {
+  return JSON.stringify([req.scope, viewKey(req.view), req.filter ? req.ast : []]);
+}
+async function valueCountsPath(req, column, join) {
+  const params = scopeParams(req.scope);
+  if (req.filter) params.set("filter", JSON.stringify(req.ast));
+  params.set("column", column);
+  if (req.view.kind === "join") {
+    params.set("join", await joinWire(req.view.def));
+    params.set("column_join", String(join ?? 0));
+    return `/tables/join/value-counts?${params}`;
+  }
+  params.set("table", req.view.table);
+  return `/tables/value-counts?${params}`;
+}
+function dropValueCounts() {
+  seq++;
+  inFlight?.abort();
+  inFlight = null;
+}
+async function countValues(column, join) {
+  const req = shown2;
+  if (req === null) return null;
+  dropValueCounts();
+  const mine = seq;
+  const abort = new AbortController();
+  inFlight = abort;
+  try {
+    const counts2 = await api(await valueCountsPath(req, column, join), { signal: abort.signal });
+    if (mine !== seq) return null;
+    return { counts: counts2, stale: shown2?.refreshes !== req.refreshes };
+  } catch (e) {
+    if (mine !== seq) return null;
+    throw e;
+  } finally {
+    if (mine === seq) inFlight = null;
+  }
+}
+function onValueCountsStale(fn) {
+  onStale = fn;
+}
+function syncValueCounts(req) {
+  const refreshed = req !== null && shown2 !== null && req.refreshes !== shown2.refreshes;
+  shown2 = req;
+  const next = req === null ? null : countsKey(req);
+  if (next !== key) {
+    key = next;
+    dropValueCounts();
+    $("cv-pop").hidePopover();
+    return;
+  }
+  if (refreshed) onStale?.();
 }
 
 // src/features/filter-ui.ts
@@ -6889,30 +7051,23 @@ var suggest = createSuggestList({
   }
 });
 var commonValueCache = /* @__PURE__ */ new Map();
-var emptyCommonValues = /* @__PURE__ */ new Set();
 function clearCommonValueCache() {
   commonValueCache.clear();
-  emptyCommonValues.clear();
-}
-function markNoCommonValues(btn) {
-  btn.classList.add("cv-none");
-  btn.title = "no common values in the statistics";
 }
 function commonValueSource(col) {
   const table = columnTable(col);
   const column = col.join === void 0 ? col.name : col.column;
   return table === null || column === void 0 ? null : { table, column };
 }
-function commonValuesButton(table, column, filterName2, label2) {
+function commonValuesButton(table, column, filterName2, label2, join) {
   const btn = el("button");
   btn.type = "button";
   btn.className = "common-values-btn";
   btn.setAttribute("aria-label", `common values for ${label2}`);
   btn.textContent = "\u25BE";
-  if (emptyCommonValues.has(refKey(table, column))) markNoCommonValues(btn);
   btn.onclick = (e) => {
     e.stopPropagation();
-    showCommonValues(e, table, column, filterName2);
+    showCommonValues(e, { table, column, filterName: filterName2, label: label2, join });
   };
   return btn;
 }
@@ -6921,14 +7076,14 @@ async function fetchCommonValues(table, column) {
   return (await api(`/tables/common-values?${params}`)).values;
 }
 function commonValuesFor(table, column) {
-  const key2 = refKey(table, column);
-  let values = commonValueCache.get(key2);
+  const key3 = refKey(table, column);
+  let values = commonValueCache.get(key3);
   if (!values) {
     values = fetchCommonValues(table, column).then((rows) => rows.map((v) => v.value)).catch((e) => {
       console.warn("ashurbanipal: common values for suggestions failed", e);
       return [];
     });
-    commonValueCache.set(key2, values);
+    commonValueCache.set(key3, values);
   }
   return values;
 }
@@ -7028,60 +7183,153 @@ function updateFilterSuggestions() {
 }
 filterInput.oninput = updateFilterSuggestions;
 filterInput.onfocus = updateFilterSuggestions;
-var cvAnchor = null;
+var numberFormat = new Intl.NumberFormat("en");
+var plural = (n, one, many) => `${numberFormat.format(n)} ${n === 1 ? one : many}`;
 var cvRequestToken = 0;
-function renderCommonValues(values, table, filterName2) {
-  const list = $("cv-pop-list");
-  if (values.length === 0) {
-    const p = el("p", "cv-empty", "no common values available");
-    list.replaceChildren(p);
-    return;
+$("cv-pop").addEventListener("toggle", (e) => {
+  if (e.newState === "closed") dropValueCounts();
+});
+function valueButton(value, clause) {
+  const btn = el("button");
+  btn.type = "button";
+  btn.className = "cv-value";
+  const text = value === null ? el("span", "cv-text cell-null", "\u2205") : el("span", "cv-text", value);
+  btn.append(text);
+  if (clause === null) {
+    btn.disabled = true;
+    btn.title = "too long to filter on";
+  } else {
+    btn.onclick = () => {
+      $("cv-pop").hidePopover();
+      applyFilter(clause);
+    };
   }
+  return btn;
+}
+function renderCommonValues(values, cv) {
+  const list = $("cv-pop-list");
   list.replaceChildren(
     ...values.map((v) => {
-      const btn = el("button");
-      btn.type = "button";
-      btn.className = "cv-value";
-      const val = el("span");
-      val.textContent = v.value;
-      const freq = el("span", "cv-freq", `${Math.round(v.freq * 100)}%`);
-      btn.append(val, freq);
-      btn.onclick = () => {
-        $("cv-pop").hidePopover();
-        applyFilter(filterClause(filterName2, "=", v.value));
-      };
+      const btn = valueButton(v.value, filterClause(cv.filterName, "=", v.value));
+      btn.title = v.value;
+      btn.append(el("span", "cv-freq", `${Math.round(v.freq * 100)}%`));
       return btn;
     })
   );
-  if (joinInView())
-    list.append(el("p", "cv-note", `Shares of all rows in ${tableLabelOf(table)}, not indicative of this join`));
+  if (values.length > 0 && joinInView())
+    list.append(el("p", "cv-note", `Shares of all rows in ${tableLabelOf(cv.table)}, not indicative of this join`));
+  list.append(countButton(cv));
 }
-async function showCommonValues(e, table, column, filterName2) {
-  const btn = e.currentTarget;
-  if (cvAnchor) cvAnchor.style.anchorName = "";
-  cvAnchor = btn;
-  cvAnchor.style.anchorName = "--cv-anchor";
+function countButton(cv) {
+  const btn = el("button", "cv-count", "count values");
+  btn.type = "button";
+  btn.title = "count every value in the rows that match the filter";
+  btn.onclick = () => void showValueCounts(cv);
+  return btn;
+}
+function spinner() {
+  const s = el("span", "count-spinner");
+  s.setAttribute("aria-hidden", "true");
+  return s;
+}
+function againButton(label2, cv) {
+  const again2 = el("button", "cv-again", "\u21BB");
+  again2.type = "button";
+  again2.title = label2;
+  again2.setAttribute("aria-label", label2);
+  again2.onclick = () => void showValueCounts(cv);
+  return again2;
+}
+var countsShown = null;
+function renderValueCounts(counts2, cv, stale) {
   const list = $("cv-pop-list");
-  const loading2 = el("p", "cv-empty", "loading\u2026");
-  list.replaceChildren(loading2);
-  $("cv-pop").showPopover();
+  countsShown = { counts: counts2, cv };
+  if (counts2.values.length === 0) {
+    const empty = el("p", "cv-empty", stale ? "no rows matched before the refresh" : "no rows match");
+    if (stale) empty.append(againButton("count again", cv));
+    list.replaceChildren(empty);
+    return;
+  }
+  const rows = counts2.values.map((v) => {
+    const btn = valueButton(v.value, eqClause(cv.filterName, v.value));
+    btn.classList.add("cv-counted");
+    btn.classList.toggle("stale", stale);
+    const share = counts2.matching_rows > 0 ? v.count / counts2.matching_rows : 0;
+    btn.style.setProperty("--share", `${(share * 100).toFixed(1)}%`);
+    btn.append(el("span", "cv-freq", numberFormat.format(v.count)));
+    if (!btn.disabled) btn.title = `${v.value ?? "null"} \xB7 ${Math.round(share * 100)}%`;
+    return btn;
+  });
+  const foot = counts2.group_count > counts2.values.length ? `top ${counts2.values.length} of ${plural(counts2.group_count, "value", "values")}` : `${plural(counts2.group_count, "value", "values")} \xB7 ${plural(counts2.matching_rows, "row", "rows")}`;
+  const note = el("p", "cv-note", foot);
+  if (stale) {
+    note.classList.add("stale");
+    note.title = "counted before the last refresh; rows may have changed since";
+    note.append(againButton("count again", cv));
+  }
+  list.replaceChildren(...rows, note);
+}
+onValueCountsStale(() => {
+  if (countsShown === null || !$("cv-pop").matches(":popover-open")) return;
+  const focused = $("cv-pop").contains(document.activeElement);
+  renderValueCounts(countsShown.counts, countsShown.cv, true);
+  if (focused) $("cv-pop-list").querySelector(".cv-again")?.focus();
+});
+async function showValueCounts(cv) {
+  const list = $("cv-pop-list");
   const token = ++cvRequestToken;
-  const key2 = refKey(table, column);
-  let values;
+  countsShown = null;
+  const counting2 = el("p", "cv-empty");
+  counting2.append(spinner(), "counting\u2026");
+  list.replaceChildren(counting2);
+  let result2;
   try {
-    values = await fetchCommonValues(table, column);
+    result2 = await countValues(cv.column, cv.join);
   } catch (err) {
     if (token !== cvRequestToken) return;
-    const p = el("p", "cv-empty", err.message);
-    list.replaceChildren(p);
+    if (err instanceof ApiError && err.code === "query_timeout") {
+      const slow = el("p", "cv-empty cv-slow", "too slow to count");
+      slow.title = "the database stopped the count at its time limit";
+      const row2 = el("div", "cv-slow-row");
+      const again2 = againButton("try again", cv);
+      row2.append(slow, again2);
+      list.replaceChildren(row2);
+      again2.focus();
+      return;
+    }
+    const message = err instanceof ApiError && err.code === "ungroupable_column" ? "this column's type can't be grouped" : err.message;
+    list.replaceChildren(el("p", "cv-empty", message));
     return;
   }
   if (token !== cvRequestToken) return;
-  if (values.length === 0) {
-    emptyCommonValues.add(key2);
-    markNoCommonValues(btn);
+  if (result2 === null) {
+    list.replaceChildren(countButton(cv));
+    return;
   }
-  renderCommonValues(values, table, filterName2);
+  renderValueCounts(result2.counts, cv, result2.stale);
+  list.querySelector("button.cv-value:not(:disabled)")?.focus();
+}
+async function showCommonValues(e, cv) {
+  const sameColumn = () => [...document.querySelectorAll("#thead .common-values-btn")].find(
+    (b) => b.getAttribute("aria-label") === `common values for ${cv.label}`
+  ) ?? null;
+  anchorPopover($("cv-pop"), "--cv-anchor", e.currentTarget, sameColumn);
+  const list = $("cv-pop-list");
+  list.replaceChildren(el("p", "cv-empty", "loading\u2026"));
+  countsShown = null;
+  dropValueCounts();
+  $("cv-pop").showPopover();
+  const token = ++cvRequestToken;
+  let values;
+  try {
+    values = await fetchCommonValues(cv.table, cv.column);
+  } catch (err) {
+    if (token !== cvRequestToken) return;
+    list.replaceChildren(el("p", "cv-empty", err.message), countButton(cv));
+    return;
+  }
+  if (token !== cvRequestToken) return;
+  renderCommonValues(values, cv);
 }
 
 // src/core/app-name.ts
@@ -7110,8 +7358,8 @@ var keyOf2 = (name, label2) => JSON.stringify([name, label2 ?? null]);
 function firstEntries(siblings) {
   const first = /* @__PURE__ */ new Map();
   for (const s of siblings) {
-    const key2 = keyOf2(s.name, s.label);
-    if (!first.has(key2)) first.set(key2, s);
+    const key3 = keyOf2(s.name, s.label);
+    if (!first.has(key3)) first.set(key3, s);
   }
   return first;
 }
@@ -7144,9 +7392,9 @@ function listedSiblings(siblings) {
   const copies = /* @__PURE__ */ new Map();
   for (const s of siblings) copies.set(keyOf2(s.name, s.label), (copies.get(keyOf2(s.name, s.label)) ?? 0) + 1);
   return siblings.flatMap((s) => {
-    const key2 = keyOf2(s.name, s.label);
-    if (s.label !== void 0) return first.get(key2) === s ? [] : [{ sibling: s, note: `${s.label} \xB7 duplicate` }];
-    return [(copies.get(key2) ?? 0) > 1 ? { sibling: s, note: hostOf(s.base_url) } : { sibling: s }];
+    const key3 = keyOf2(s.name, s.label);
+    if (s.label !== void 0) return first.get(key3) === s ? [] : [{ sibling: s, note: `${s.label} \xB7 duplicate` }];
+    return [(copies.get(key3) ?? 0) > 1 ? { sibling: s, note: hostOf(s.base_url) } : { sibling: s }];
   });
 }
 function hostOf(baseUrl) {
@@ -7164,7 +7412,7 @@ function sameViewHref(baseUrl, search2) {
     return baseUrl;
   }
   url.pathname = url.pathname.replace(/\/+$/, "");
-  for (const [key2, value] of new URLSearchParams(search2)) url.searchParams.set(key2, value);
+  for (const [key3, value] of new URLSearchParams(search2)) url.searchParams.set(key3, value);
   return url.toString();
 }
 
@@ -7173,7 +7421,7 @@ var FRESH_MS = 15e3;
 var FETCH_TIMEOUT_MS = 1e4;
 var MAX_RETRY_MS = 6e4;
 var lastFetchStarted = Number.NEGATIVE_INFINITY;
-var inFlight = false;
+var inFlight2 = false;
 var openTimer;
 var retryTimer;
 var retryDelay = FRESH_MS;
@@ -7195,11 +7443,11 @@ function scheduleRetry() {
   retryDelay = Math.min(retryDelay * 2, MAX_RETRY_MS);
 }
 function refreshIfStale() {
-  if (document.hidden || inFlight || performance.now() - lastFetchStarted < FRESH_MS) return;
+  if (document.hidden || inFlight2 || performance.now() - lastFetchStarted < FRESH_MS) return;
   void loadSiblings();
 }
 async function loadSiblings() {
-  inFlight = true;
+  inFlight2 = true;
   lastFetchStarted = performance.now();
   let body;
   try {
@@ -7214,7 +7462,7 @@ async function loadSiblings() {
       siblingsWarned = true;
     }
   } finally {
-    inFlight = false;
+    inFlight2 = false;
   }
   if (!body) {
     scheduleRetry();
@@ -7503,7 +7751,7 @@ function foldDoc(doc, node = doc.root) {
   }
   if (node.kind === "object") {
     const last = new Map(node.entries.map((e) => [e.key, e.node]));
-    const entries = [...last].map(([key2, value]) => ({ key: key2, node: foldDoc(doc, value) }));
+    const entries = [...last].map(([key3, value]) => ({ key: key3, node: foldDoc(doc, value) }));
     return entries.length === 0 ? { kind: "empty", open: "{", close: "}" } : { kind: "container", open: "{", close: "}", entries };
   }
   if (node.kind === "string") return stringNode(node.value);
@@ -7579,10 +7827,10 @@ function renderNode(node, prefix, comma, path, opts) {
   treeNode.append(openLine, children, closeLine);
   return treeNode;
 }
-function keyPrefix(key2) {
+function keyPrefix(key3) {
   const span = document.createElement("span");
   span.className = "json-key";
-  span.textContent = JSON.stringify(key2);
+  span.textContent = JSON.stringify(key3);
   return [span, ": "];
 }
 function scalarSpan(node) {
@@ -7683,7 +7931,7 @@ function buildRecordEntries(columns, row2, ctx) {
       nodes.push(heading);
     }
     for (const col of group.columns) {
-      const key2 = keyDescriptionOf(col, meta);
+      const key3 = keyDescriptionOf(col, meta);
       const dt = el("dt");
       const name = el("span", "record-name", displayName(col));
       name.title = columnKey(col, def);
@@ -7692,7 +7940,7 @@ function buildRecordEntries(columns, row2, ctx) {
       const dd = raw == null ? nullValue() : fieldValue(col, raw, row2, ctx);
       const note = fieldNote(col, meta?.compositeFkOf.get(col.name));
       if (note) dd.appendChild(el("span", "record-note", note));
-      const field = [keyIcon(key2), dt, dd, fieldActions(col, raw, ctx)];
+      const field = [keyIcon(key3), dt, dd, fieldActions(col, raw, ctx)];
       for (const part of field) part.dataset.col = col.name;
       nodes.push(...field);
     }
@@ -7773,19 +8021,19 @@ var filterInput2 = $("filter");
 var button = $("count-btn");
 var result = $("count-result");
 var again = $("count-again");
-var numberFormat = new Intl.NumberFormat("en");
+var numberFormat2 = new Intl.NumberFormat("en");
 var phase = "idle";
-var shown2 = null;
-var key = null;
+var shown3 = null;
+var key2 = null;
 var count = 0;
 var countedAt = /* @__PURE__ */ new Date(0);
-var seq = 0;
-var inFlight2 = null;
+var seq2 = 0;
+var inFlight3 = null;
 var listener = null;
 function dropCount() {
-  seq++;
-  inFlight2?.abort();
-  inFlight2 = null;
+  seq2++;
+  inFlight3?.abort();
+  inFlight3 = null;
 }
 function countKey(req) {
   return JSON.stringify([req.scope, viewKey(req.view), req.filter ? req.ast : []]);
@@ -7801,7 +8049,7 @@ async function countPath(req) {
   return `/tables/count?${params}`;
 }
 function filterEdited() {
-  return shown2 !== null && filterInput2.value.trim() !== shown2.filter.trim();
+  return shown3 !== null && filterInput2.value.trim() !== shown3.filter.trim();
 }
 function dropIfEdited() {
   if (phase === "idle" || !filterEdited()) return false;
@@ -7809,7 +8057,7 @@ function dropIfEdited() {
   setPhase("idle");
   return true;
 }
-var filtered = () => Boolean(shown2?.filter);
+var filtered = () => Boolean(shown3?.filter);
 function setPhase(next) {
   phase = next;
   render7();
@@ -7826,12 +8074,12 @@ function render7() {
   if (phase === "counting") {
     button.disabled = false;
     button.removeAttribute("title");
-    button.replaceChildren(spinner(), "counting\u2026");
+    button.replaceChildren(spinner2(), "counting\u2026");
     return;
   }
   if (phase === "idle") {
     const edited = filterEdited();
-    button.disabled = key === null || edited;
+    button.disabled = key2 === null || edited;
     if (edited) button.title = "apply the filter first";
     else button.removeAttribute("title");
     button.textContent = filtered() ? "count matches" : "count rows";
@@ -7845,13 +8093,13 @@ function render7() {
     return;
   }
   const number = document.createElement("b");
-  number.textContent = numberFormat.format(count);
+  number.textContent = numberFormat2.format(count);
   result.replaceChildren(number, ` ${filtered() ? "match" : count === 1 ? "row" : "rows"}`);
   result.title = phase === "stale" ? `counted at ${formatClock(countedAt)}; rows may have changed since` : `counted at ${formatClock(countedAt)}`;
   again.title = "count again";
   again.setAttribute("aria-label", "count again");
 }
-function spinner() {
+function spinner2() {
   const el2 = document.createElement("span");
   el2.className = "count-spinner";
   el2.setAttribute("aria-hidden", "true");
@@ -7859,8 +8107,8 @@ function spinner() {
 }
 function announcement(n) {
   const one = n === 1;
-  if (filtered()) return `${numberFormat.format(n)} ${one ? "row matches" : "rows match"}`;
-  return `${numberFormat.format(n)} ${one ? "row" : "rows"}`;
+  if (filtered()) return `${numberFormat2.format(n)} ${one ? "row matches" : "rows match"}`;
+  return `${numberFormat2.format(n)} ${one ? "row" : "rows"}`;
 }
 function keepFocus(had) {
   if (!had) return;
@@ -7868,13 +8116,13 @@ function keepFocus(had) {
   target.focus({ preventScroll: true });
 }
 async function runCount() {
-  const req = shown2;
+  const req = shown3;
   if (phase === "counting" || req === null || !scopeSettled() || filterEdited()) return;
   const hadFocus = $("row-count").contains(document.activeElement);
   dropCount();
-  const mine = seq;
+  const mine = seq2;
   const abort = new AbortController();
-  inFlight2 = abort;
+  inFlight3 = abort;
   setPhase("counting");
   keepFocus(hadFocus);
   setStatus("counting rows\u2026");
@@ -7885,15 +8133,15 @@ async function runCount() {
   };
   try {
     const { count: n } = await api(await countPath(req), { signal: abort.signal });
-    if (mine !== seq) return;
-    inFlight2 = null;
+    if (mine !== seq2) return;
+    inFlight3 = null;
     count = n;
     countedAt = /* @__PURE__ */ new Date();
-    settled(shown2?.refreshes === req.refreshes ? "done" : "stale");
+    settled(shown3?.refreshes === req.refreshes ? "done" : "stale");
     setStatus(announcement(n));
   } catch (e) {
-    if (mine !== seq) return;
-    inFlight2 = null;
+    if (mine !== seq2) return;
+    inFlight3 = null;
     setStatus("");
     if (e instanceof ApiError && e.code === "query_timeout") {
       settled("slow");
@@ -7904,11 +8152,11 @@ async function runCount() {
   }
 }
 function syncRowCount(req) {
-  const refreshed = req !== null && shown2 !== null && req.refreshes !== shown2.refreshes;
-  shown2 = req;
+  const refreshed = req !== null && shown3 !== null && req.refreshes !== shown3.refreshes;
+  shown3 = req;
   const next = req === null ? null : countKey(req);
-  if (next !== key) {
-    key = next;
+  if (next !== key2) {
+    key2 = next;
     dropCount();
     setPhase("idle");
     return;
@@ -7961,10 +8209,10 @@ function renderHeader(columns) {
     const nameEl = el("button", "col-name sort-btn", displayName(col));
     nameEl.type = "button";
     nameEl.title = col.comment ? `${fullName} \u2014 ${col.comment}` : fullName;
-    const key2 = keyDescriptionOf(col, meta);
-    if (key2) {
-      head.append(keyIcon(key2), nameEl, " ");
-      th.setAttribute("aria-label", col.comment ? `${label2}, ${key2.label}, ${col.comment}` : `${label2}, ${key2.label}`);
+    const key3 = keyDescriptionOf(col, meta);
+    if (key3) {
+      head.append(keyIcon(key3), nameEl, " ");
+      th.setAttribute("aria-label", col.comment ? `${label2}, ${key3.label}, ${col.comment}` : `${label2}, ${key3.label}`);
     } else {
       head.append(nameEl, " ");
     }
@@ -7979,10 +8227,9 @@ function renderHeader(columns) {
     };
     const source = commonValueSource(col);
     if (source) {
-      const sourceMeta = tableMeta(source.table);
-      const pkAlone = col.join === void 0 ? singlePk : sourceMeta === void 0;
-      const unique = col.key === "pk" && pkAlone || sourceMeta?.uniqueColumns.has(source.column);
-      if (!unique) head.appendChild(commonValuesButton(source.table, source.column, filterColumn(col), fullName));
+      const unique = col.join === void 0 && (col.key === "pk" && singlePk || tableMeta(source.table)?.uniqueColumns.has(source.column));
+      if (!unique)
+        head.appendChild(commonValuesButton(source.table, source.column, filterColumn(col), fullName, col.join));
     }
     th.append(head, typeChip(col));
     tr.appendChild(th);
@@ -8011,8 +8258,7 @@ function renderEmptyState(columnCount) {
 }
 var cellTemplate = $("cell-template");
 var rowActionTemplate = $("row-action-template");
-var cellPopAnchor = null;
-function showCellPop(e, text, col) {
+function showCellPop(e, text, col, row2) {
   let isJson = rendersAsJson(col, text);
   if (isJson) {
     try {
@@ -8029,9 +8275,8 @@ function showCellPop(e, text, col) {
   $("cell-pre").hidden = isJson;
   $("cell-json").hidden = !isJson;
   if (!isJson) $("cell-pre").textContent = text;
-  if (cellPopAnchor) cellPopAnchor.style.anchorName = "";
-  cellPopAnchor = e.currentTarget;
-  cellPopAnchor.style.anchorName = "--cell-anchor";
+  const cell = e.currentTarget;
+  anchorPopover($("cell-pop"), "--cell-anchor", cell, sameRowCell(row2, cell));
   $("cell-pop").showPopover();
 }
 function washedJson(col, raw) {
@@ -8103,7 +8348,7 @@ function buildCell(col, row2, { hidden, meta }, changed = false) {
     const jsonAtRender = rendersAsJson(col, raw);
     cellText.onclick = (e) => {
       if (jsonAtRender || cellText.scrollWidth > cellText.clientWidth) {
-        showCellPop(e, raw, col);
+        showCellPop(e, raw, col, row2);
       }
     };
     if (jsonAtRender) td.classList.add("expandable");
@@ -8138,8 +8383,8 @@ function hideColumnNotes() {
   $("all-hidden").hidden = true;
 }
 function syncColumnChrome() {
-  const { hidden, shown: shown3, total } = counts;
-  $("columns-btn").textContent = shown3 < total ? `${shown3} of ${total} columns` : `${total} columns`;
+  const { hidden, shown: shown4, total } = counts;
+  $("columns-btn").textContent = shown4 < total ? `${shown4} of ${total} columns` : `${total} columns`;
   const sorted = sortedColumn();
   for (const item of $("columns-pop-list").querySelectorAll("label[data-name]")) {
     const name = item.dataset.name;
@@ -8159,10 +8404,10 @@ function syncColumnChrome() {
     $("sort-note-dir").textContent = sortArrow();
     $("sort-note-show").hidden = !hidden.has(sorted.name);
   }
-  $("all-hidden").hidden = total === 0 || shown3 > 0;
+  $("all-hidden").hidden = total === 0 || shown4 > 0;
   $("all-hidden-text").textContent = `All ${total} columns are hidden.`;
   const emptyCell = $("tbody").querySelector("tr.empty > td");
-  if (emptyCell) emptyCell.colSpan = shown3 + 1;
+  if (emptyCell) emptyCell.colSpan = shown4 + 1;
 }
 $("sort-note-clear").onclick = () => {
   setSort(null);
@@ -8187,20 +8432,20 @@ function groupButton(action, label2, names) {
   };
   return btn;
 }
-function buildMenuItem(col, key2) {
+function buildMenuItem(col, key3) {
   const label2 = el("label");
   label2.dataset.name = col.name;
   const input2 = el("input");
   input2.type = "checkbox";
   input2.onchange = () => setColumnHidden(col.name, !input2.checked);
   const fullName = columnKey(col);
-  if (fullName !== displayName(col) || key2)
-    input2.setAttribute("aria-label", key2 ? `${fullName}, ${key2.label}` : fullName);
+  if (fullName !== displayName(col) || key3)
+    input2.setAttribute("aria-label", key3 ? `${fullName}, ${key3.label}` : fullName);
   const text = el("span", "cols-name", displayName(col));
   text.title = fullName;
   const type = el("span", "cols-type", col.type);
   type.title = col.type;
-  label2.append(input2, keyIcon(key2), text, type, el("span", "cols-sorted"));
+  label2.append(input2, keyIcon(key3), text, type, el("span", "cols-sorted"));
   return label2;
 }
 function buildMenuGroup(group, keys) {
@@ -8241,9 +8486,9 @@ function buildRowActionCell(columns, rows, index) {
   return td;
 }
 function renderRows2(data, { newRowKeys, changedCells, pkNames } = { pkNames: [] }) {
-  const { hidden, shown: shown3 } = counts;
+  const { hidden, shown: shown4 } = counts;
   if (data.rows.length === 0) {
-    renderEmptyState(shown3 + 1);
+    renderEmptyState(shown4 + 1);
     return;
   }
   const ctx = { hidden, meta: tableMeta(tableInView()) };
@@ -8251,9 +8496,9 @@ function renderRows2(data, { newRowKeys, changedCells, pkNames } = { pkNames: []
   tbody.replaceChildren(
     ...data.rows.map((row2, index) => {
       const tr = el("tr");
-      const key2 = pkNames.length ? rowKey(pkNames, row2) : "";
-      if (newRowKeys?.has(key2)) tr.classList.add("row-new");
-      const changed = changedCells?.get(key2);
+      const key3 = pkNames.length ? rowKey(pkNames, row2) : "";
+      if (newRowKeys?.has(key3)) tr.classList.add("row-new");
+      const changed = changedCells?.get(key3);
       tr.appendChild(buildRowActionCell(data.columns, data.rows, index));
       for (const col of data.columns) {
         tr.appendChild(buildCell(col, row2, ctx, changed?.has(col.name)));
@@ -8270,20 +8515,20 @@ function renderRows2(data, { newRowKeys, changedCells, pkNames } = { pkNames: []
 var paged = null;
 function writePageLabel() {
   if (paged === null) return;
-  const { data, shown: shown3 } = paged;
-  const page = Math.floor(shown3.offset / shown3.limit) + 1;
+  const { data, shown: shown4 } = paged;
+  const page = Math.floor(shown4.offset / shown4.limit) + 1;
   const count2 = knownCount();
-  const pages = count2 === null ? 0 : Math.max(1, Math.ceil(count2 / shown3.limit));
+  const pages = count2 === null ? 0 : Math.max(1, Math.ceil(count2 / shown4.limit));
   if (count2 !== null && page <= pages) $("page").textContent = `page ${page} of ${pages}`;
-  else if (shown3.view.kind === "join")
+  else if (shown4.view.kind === "join")
     $("page").textContent = `page ${page} \xB7 ${data.has_more ? "more rows available" : "last page"}`;
   else $("page").textContent = `page ${page}`;
 }
 onCountChange(writePageLabel);
-function updatePager(data, shown3) {
-  paged = { data, shown: shown3 };
-  $("prev").disabled = shown3.offset === 0;
-  $("next").disabled = shown3.view.kind === "join" ? !data.has_more : data.rows.length < shown3.limit;
+function updatePager(data, shown4) {
+  paged = { data, shown: shown4 };
+  $("prev").disabled = shown4.offset === 0;
+  $("next").disabled = shown4.view.kind === "join" ? !data.has_more : data.rows.length < shown4.limit;
   writePageLabel();
 }
 
@@ -8424,6 +8669,7 @@ async function runLoad({
   syncGridLock();
   if (req === null) {
     syncRowCount(null);
+    syncValueCounts(null);
     updateViewChrome();
     hideColumnNotes();
     setStatus("");
@@ -8441,6 +8687,7 @@ async function runLoad({
   } catch (e) {
     if (superseded()) return;
     syncRowCount(shownRequest());
+    syncValueCounts(shownRequest());
     if (auto) {
       noteTickFailed(plainError(e, view));
       return;
@@ -8461,7 +8708,7 @@ async function runLoad({
   if (next) commitRequest(next);
   markStoredSortVerified();
   markFilterVerified();
-  const shown3 = markShown(req, reason === "refresh" || reason === "auto");
+  const shown4 = markShown(req, reason === "refresh" || reason === "auto");
   if (view.kind === "table") seedColumns(metaTables[0], data.columns);
   pruneHiddenColumns(data.columns.map((c) => c.name));
   updateViewChrome();
@@ -8484,6 +8731,7 @@ async function runLoad({
     rememberColumnWidths();
     renderColumnMenu();
     syncGridLock();
+    followGridAnchors();
     restoreTableFocus(focusCapture);
   };
   const releaseBusy = holdBusy();
@@ -8493,8 +8741,9 @@ async function runLoad({
     releaseBusy();
   }
   if (superseded()) return;
-  syncRowCount(shown3);
-  updatePager(data, shown3);
+  syncRowCount(shown4);
+  syncValueCounts(shown4);
+  updatePager(data, shown4);
   markTiming("rows-rendered", reason);
   (tableMetaLoad ?? Promise.all(metaTables.map((t) => loadTableMeta(t)))).then(() => {
     if (!superseded() && metaInView().some((m, i) => m !== drawnMeta[i])) renderTable();

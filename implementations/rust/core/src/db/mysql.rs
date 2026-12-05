@@ -9,7 +9,7 @@ use super::{
     row_to_json, ColumnInfo, ColumnPair, ColumnRef, ConstraintCheck, ConstraintFk, ConstraintPk,
     ConstraintUnique, Constraints, CountOpts, DbError, DbSource, Engine, Ident, IndexInfo,
     NotAllowedKind, QueryOpts, ReferencedBy, SchemaListing, Structure, TableData, TableInfo,
-    TableKind, CATALOG_TIMEOUT_SECS,
+    TableKind, ValueCounts, ValueCountsOpts, CATALOG_TIMEOUT_SECS,
 };
 use crate::filter::ValueForm;
 use crate::join::{
@@ -75,6 +75,20 @@ macro_rules! listed_table_type_sql {
     };
 }
 
+// The binary cast makes the minimum and the tie order byte order without
+// `utf8mb4_bin`'s trailing-space padding; the outer cast reads the bytes back
+// in the connection's character set, as the page's own cast does.
+fn value_counts(group: &str, from_where: &str) -> String {
+    format!(
+        "cast(g.v as char) as v, n, group_count, total from (\
+         select min(cast(cast({group} as char) as binary)) as v, count(*) as n, \
+         count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total \
+         {from_where} group by {group}) g \
+         order by n desc, g.v is null, g.v limit {}",
+        crate::join::VALUE_COUNTS_LIMIT
+    )
+}
+
 const DIALECT: Dialect = Dialect {
     quote: quote_ident_mysql,
     cast_text,
@@ -83,6 +97,7 @@ const DIALECT: Dialect = Dialect {
     ilike: IlikeStyle::LoweredLike,
     text_bare: true,
     json_path,
+    value_counts,
 };
 
 /// A column-level check MariaDB adds to every JSON column, matched exactly so a
@@ -501,6 +516,27 @@ async fn fetch_count(
         .map_err(|e| map_select_denied(e, table, filtered))
 }
 
+/// Runs a value-counts statement on `tx`, binding `values` in order.
+async fn fetch_value_counts(
+    tx: &mut Transaction<'_, MySql>,
+    sql: String,
+    values: Vec<String>,
+    table: &str,
+) -> Result<ValueCounts, DbError> {
+    let filtered = !values.is_empty();
+    // AssertSqlSafe: callers build sql from catalog-validated identifiers,
+    // generated aliases and hardcoded fragments; all values are bound.
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+    for value in values {
+        query = query.bind(value);
+    }
+    let rows = query
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| map_select_denied(e, table, filtered))?;
+    ValueCounts::from_rows(&rows)
+}
+
 fn map_select_denied(e: sqlx::Error, table: &str, filtered: bool) -> DbError {
     if let sqlx::Error::Database(db) = &e {
         if db
@@ -839,6 +875,59 @@ impl DbSource for MySqlSource {
         let count = fetch_count(&mut tx, sql, values, &spec.table).await?;
         tx.commit().await?;
         Ok(count)
+    }
+
+    async fn value_counts(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+        opts: ValueCountsOpts,
+    ) -> Result<ValueCounts, DbError> {
+        let variant = self.variant().await?;
+        let mut tx = self.pinned_tx().await?;
+        let timeout = opts.timeout_secs;
+        let schema = self
+            .resolve_schema_in_tx(&mut tx, variant, schema, timeout)
+            .await?;
+        let tables = self
+            .allowed_tables_in_tx(&mut tx, variant, schema.as_str(), timeout)
+            .await?;
+        let table = Ident::find_in(&tables, table, NotAllowedKind::Table)?;
+        let meta = self
+            .table_meta_in_tx(&mut tx, variant, &schema, table, timeout)
+            .await?;
+        let from = format!(
+            "{}.{}",
+            quote_ident_mysql(&schema),
+            quote_ident_mysql(table)
+        );
+        let filter = opts.filter.as_deref().unwrap_or_default();
+        let (body, values) =
+            join::build_table_value_counts(&meta, &from, &opts.column, filter, &DIALECT)?;
+        let sql = timed_select(variant, timeout, &body);
+        let counts = fetch_value_counts(&mut tx, sql, values, table.as_str()).await?;
+        tx.commit().await?;
+        Ok(counts)
+    }
+
+    async fn value_counts_join(
+        &self,
+        schema: Option<&str>,
+        spec: &JoinSpec,
+        column_join: usize,
+        opts: ValueCountsOpts,
+    ) -> Result<ValueCounts, DbError> {
+        let variant = self.variant().await?;
+        let mut tx = self.pinned_tx().await?;
+        let timeout = opts.timeout_secs;
+        let (plan, _) = self
+            .join_plan_in_tx(&mut tx, variant, schema, spec, &opts.join_opts())
+            .await?;
+        let (body, values) = join::build_value_counts(&plan, &DIALECT, column_join, &opts.column)?;
+        let sql = timed_select(variant, timeout, &body);
+        let counts = fetch_value_counts(&mut tx, sql, values, &spec.table).await?;
+        tx.commit().await?;
+        Ok(counts)
     }
 
     async fn common_values(

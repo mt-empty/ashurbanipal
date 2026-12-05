@@ -241,6 +241,36 @@ class AshurbanipalController(
         return apiOk(CountResponse(resolveSource(source).countJoin(schema, spec, conditions)))
     }
 
+    @GetMapping("/api/tables/value-counts")
+    fun tableValueCounts(
+        @RequestParam(required = false) schema: String?,
+        @RequestParam(required = false) source: String?,
+        @RequestParam table: String,
+        @RequestParam column: String,
+        @RequestParam(required = false) filter: String?,
+    ): ResponseEntity<ValueCounts> {
+        val conditions = parseFilterParam(filter, allowJoin = false)
+        return apiOk(resolveSource(source).valueCounts(schema, table, column, conditions))
+    }
+
+    @GetMapping("/api/tables/join/value-counts")
+    fun tableJoinValueCounts(
+        @RequestParam(required = false) schema: String?,
+        @RequestParam(required = false) source: String?,
+        @RequestParam join: String,
+        @RequestParam column: String,
+        @RequestParam(name = "column_join", required = false) columnJoin: String?,
+        @RequestParam(required = false) filter: String?,
+    ): ResponseEntity<ValueCounts> {
+        val spec = parseJoin(join)
+        val position = columnJoin?.let {
+            it.trim().toIntOrNull()?.takeIf { n -> n >= 0 }
+                ?: throw BadParameterException("invalid column_join \"$it\" (expected a table position)")
+        } ?: 0
+        val conditions = parseFilterParam(filter, allowJoin = true)
+        return apiOk(resolveSource(source).valueCountsJoin(schema, spec, position, column, conditions))
+    }
+
     @GetMapping("/api/tables/common-values")
     fun commonValues(
         @RequestParam(required = false) schema: String?,
@@ -315,6 +345,7 @@ class AshurbanipalController(
         NotAllowedException::class,
         BadJoinException::class,
         UnsortableException::class,
+        UngroupableException::class,
     )
     fun handleRequestError(e: RuntimeException): ResponseEntity<ProblemDetails> =
         problemResponse(HttpStatus.BAD_REQUEST, requestProblemCode(e), e.message ?: "bad request")
@@ -402,5 +433,6 @@ internal fun requestProblemCode(e: RuntimeException): String = when (e) {
     is NotAllowedException -> e.kind.code
     is BadJoinException -> "invalid_join"
     is UnsortableException -> "unsortable_column"
+    is UngroupableException -> "ungroupable_column"
     else -> throw e
 }

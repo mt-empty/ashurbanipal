@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import abc
 import functools
-from collections.abc import Callable, Container
+from collections.abc import Callable, Container, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal, Protocol
@@ -206,6 +206,42 @@ class CountOpts:
     filter: list[Condition] | None = None
 
 
+@dataclass
+class ValueCountsOpts:
+    """Options of `GET /api/tables/value-counts` and its join form (`spec/protocol.md` §5.13)."""
+
+    timeout_secs: int
+    column: str
+    filter: list[Condition] | None = None
+
+
+@dataclass
+class ValueCount:
+    """One group of a value-counts response; `value` is None for the NULLs."""
+
+    value: str | None
+    count: int
+
+
+@dataclass
+class ValueCounts:
+    """The most common values of one column (`spec/protocol.md` §5.13.1)."""
+
+    values: list[ValueCount]
+    group_count: int
+    matching_rows: int
+
+    @classmethod
+    def from_rows(cls, rows: Sequence[Sequence[Any]], decode: Callable[[Any], str | None]) -> ValueCounts:
+        """From `(value, count, group count, row total)` rows, the value read as
+        a page cell is read; no rows is no groups."""
+        return cls(
+            values=[ValueCount(value=decode(r[0]), count=int(r[1])) for r in rows],
+            group_count=int(rows[0][2]) if rows else 0,
+            matching_rows=int(rows[0][3]) if rows else 0,
+        )
+
+
 class DbError(Exception):
     """Base class every DbSource raises; routes.py maps subclasses to HTTP status."""
 
@@ -278,6 +314,11 @@ class BadParam(DbError):
 
 class Unsortable(DbError):
     """A sort on a column whose type has no ordering. Maps to 400 unsortable_column."""
+
+
+class Ungroupable(DbError):
+    """A value-counts column whose type has no equality (spec/protocol.md §5.13).
+    Maps to 400 ungroupable_column."""
 
 
 class DatabaseError(DbError):
@@ -376,6 +417,21 @@ class DbSource(abc.ABC):
     def count_join(self, schema: str | None, spec: JoinSpec, opts: CountOpts) -> int:
         """The exact number of rows `query_join` returns across all pages for the
         same join and filter (spec/protocol.md §5.12.2)."""
+        ...
+
+    @abc.abstractmethod
+    def value_counts(self, schema: str | None, table: str, opts: ValueCountsOpts) -> ValueCounts:
+        """The rows `query_table` returns across all pages for the same filter,
+        grouped by one column (spec/protocol.md §5.13.1)."""
+        ...
+
+    @abc.abstractmethod
+    def value_counts_join(
+        self, schema: str | None, spec: JoinSpec, column_join: int, opts: ValueCountsOpts
+    ) -> ValueCounts:
+        """The rows `query_join` returns across all pages for the same join and
+        filter, grouped by one column of the table at `column_join`
+        (spec/protocol.md §5.13.2)."""
         ...
 
 

@@ -546,6 +546,12 @@ export interface JoinDialect {
   textBare: boolean;
   /** The text at a validated path inside a JSON column; `bind` records each value and returns its placeholder. */
   jsonPath(expr: string, path: PathStep[], bind: (value: string) => string): string;
+  /**
+   * The value-counts statement without its leading `select`, given the group
+   * expression and the `from … [where …]` it groups (spec/protocol.md §5.13).
+   * Columns: `v` the smallest rendering, `n` its count, `group_count`, `total`.
+   */
+  valueCounts(group: string, fromWhere: string): string;
 }
 
 /**
@@ -725,6 +731,41 @@ export function buildJoinCount(plan: JoinPlan, d: JoinDialect): { body: string; 
 /** The planning input of a join count: the filter, with no paging or sort. */
 export function countJoinOpts(filter: Condition[]): JoinOpts {
   return { limit: 0, offset: 0, descending: false, filter };
+}
+
+/** The most groups a value-counts response holds (spec/protocol.md §5.13.1). */
+export const VALUE_COUNTS_LIMIT = 25;
+
+/**
+ * Renders the value-counts statement over one table's rows (no leading
+ * `select`, as {@link buildJoinCount}); `from` is the table's quoted name, and
+ * `column` is checked against `table` like a filter column.
+ */
+export function buildTableValueCounts(
+  table: TableMeta,
+  from: string,
+  column: string,
+  conditions: Condition[],
+  d: JoinDialect,
+): { body: string; values: string[] } {
+  const group = d.quote(table.columns[columnIndex(table, column)].name);
+  const { where, values } = tableWhereClause(conditions, table, d, COUNT_FIRST_PARAM);
+  return { body: d.valueCounts(group, `from ${from}${where}`), values };
+}
+
+/** Renders the value-counts statement over a join's rows, grouped by `column` of the table at `pos` (spec/protocol.md §5.13.2). */
+export function buildJoinValueCounts(
+  plan: JoinPlan,
+  d: JoinDialect,
+  pos: number,
+  column: string,
+): { body: string; values: string[] } {
+  if (!Number.isInteger(pos) || pos < 0 || pos >= plan.tables.length) {
+    throw new BadParamError(`column_join: position ${pos} is not in the join`);
+  }
+  const group = joinAlias(plan, d, pos, columnIndex(plan.tables[pos], column));
+  const { sql, values } = joinFromWhere(plan, d, COUNT_FIRST_PARAM);
+  return { body: d.valueCounts(group, sql), values };
 }
 
 function joinAlias(plan: JoinPlan, d: JoinDialect, pos: number, col: number): string {

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::Limits;
 use crate::db::{
     default_source, CountOpts, DbError, DbSource, Engine, QueryOpts, ReferencedBy, SchemaListing,
-    TableInfo,
+    TableInfo, ValueCountsOpts,
 };
 use crate::filter;
 use crate::join::{JoinOpts, JoinSpec};
@@ -232,6 +232,63 @@ impl JoinCountParams {
             filter: parse_filter(self.filter.as_deref(), filter::parse_for_join)?,
         };
         Ok((spec, opts))
+    }
+}
+
+/// `GET /api/tables/value-counts` (§5.13.1).
+#[derive(Debug, Deserialize)]
+pub struct ValueCountsParams {
+    pub schema: Option<String>,
+    pub source: Option<String>,
+    pub table: String,
+    pub column: String,
+    pub filter: Option<String>,
+}
+
+impl ValueCountsParams {
+    /// Validates the filter as `GET /api/tables/data` does (§5.4.2).
+    pub fn value_counts_opts(&self, limits: &Limits) -> Result<ValueCountsOpts, DbError> {
+        Ok(ValueCountsOpts {
+            timeout_secs: limits.effective_query_timeout_secs(),
+            filter: parse_filter(self.filter.as_deref(), filter::parse)?,
+            column: self.column.clone(),
+        })
+    }
+}
+
+/// `GET /api/tables/join/value-counts` (§5.13.2).
+#[derive(Debug, Deserialize)]
+pub struct JoinValueCountsParams {
+    pub schema: Option<String>,
+    pub source: Option<String>,
+    pub join: String,
+    pub column: String,
+    pub column_join: Option<String>,
+    pub filter: Option<String>,
+}
+
+impl JoinValueCountsParams {
+    /// Parses the `join` value and filter as `GET /api/tables/join` does
+    /// (§5.11.1, §5.11.3), and `column_join` as its `sort_join`.
+    pub fn value_counts_request(
+        &self,
+        limits: &Limits,
+    ) -> Result<(JoinSpec, usize, ValueCountsOpts), DbError> {
+        let spec = JoinSpec::parse(&self.join).map_err(|e| DbError::BadJoin(e.0))?;
+        let column_join = match self.column_join.as_deref() {
+            None => 0,
+            Some(raw) => raw.parse::<usize>().map_err(|_| {
+                DbError::BadParameter(format!(
+                    "invalid column_join {raw:?} (expected a table position)"
+                ))
+            })?,
+        };
+        let opts = ValueCountsOpts {
+            timeout_secs: limits.effective_query_timeout_secs(),
+            filter: parse_filter(self.filter.as_deref(), filter::parse_for_join)?,
+            column: self.column.clone(),
+        };
+        Ok((spec, column_join, opts))
     }
 }
 

@@ -24,19 +24,13 @@ test("a column unique on its own offers no common-values button", async ({ page 
   await expect(page.locator('.common-values-btn[aria-label="common values for age"]')).toHaveCount(1);
 });
 
-test("an empty common-values answer dims that column's button", async ({ page }) => {
+test("an empty common-values answer leaves just the count button", async ({ page }) => {
   await page.route("**/tables/common-values?*", (route) => route.fulfill({ json: { values: [] } }));
   await gotoApp(page);
   await selectTable(page, "orders");
-  const btn = page.locator('.common-values-btn[aria-label="common values for status"]');
-  await btn.click();
-  await expect(page.locator("#cv-pop-list .cv-empty")).toHaveText("no common values available");
-  await expect(page.locator("#cv-pop-list button.cv-value")).toHaveCount(0);
-  await expect(btn).toHaveClass(/cv-none/);
-  // Still dimmed after a sort redraws the header.
-  await page.keyboard.press("Escape");
-  await page.locator('th[data-col="total_cents"] .sort-btn').click();
-  await expect(btn).toHaveClass(/cv-none/);
+  await page.locator('.common-values-btn[aria-label="common values for status"]').click();
+  await expect(page.locator("#cv-pop-list > *")).toHaveCount(1);
+  await expect(page.locator("#cv-pop-list .cv-count")).toHaveText("count values");
 });
 
 test("clicking a common value applies it as a filter", async ({ page }) => {
@@ -118,31 +112,19 @@ test("a quoted alias filters and suggests under its quoted name", async ({ page 
   await expect(page.locator("#error")).toBeEmpty();
 });
 
-test("in a join, uniqueness is decided per source table", async ({ page }) => {
+test("a join repeats key values, so every column offers the button", async ({ page }) => {
   await gotoJoin(page, ORDERS_USERS);
-  for (const name of ["o.id", "u.id", "u.email"]) await expect(cvButton(page, name)).toHaveCount(0);
-  for (const name of ["o.status", "o.user_id", "u.age"]) await expect(cvButton(page, name)).toHaveCount(1);
-
-  // Each table's single-column pk is hidden; every member of a composite one is not.
-  await gotoJoin(page, COUNTS_LOCATIONS);
-  await expect(cvButton(page, "c.id")).toHaveCount(0);
-  await expect(cvButton(page, "l.warehouse_code")).toHaveCount(1);
-  await expect(cvButton(page, "l.bin_code")).toHaveCount(1);
-
-  // A select list keeping one member of a composite pk does not make it unique.
-  await gotoJoin(page, `SELECT l.warehouse_code ${COUNTS_LOCATIONS}`);
-  await expect(cvButton(page, "l.warehouse_code")).toHaveCount(1);
+  for (const name of ["o.id", "u.id", "u.email", "o.status", "o.user_id", "u.age"])
+    await expect(cvButton(page, name)).toHaveCount(1);
 });
 
-test("a join's pk shows no button until its table's facts say it may", async ({ page }) => {
+test("a join's pk has its button before its table's facts arrive", async ({ page }) => {
   const release = await holdRequests(page, apiCall("/tables/structure"));
   await gotoJoin(page, COUNTS_LOCATIONS);
   await expect(cvButton(page, "c.quantity")).toHaveCount(1);
-  await expect(cvButton(page, "c.id")).toHaveCount(0);
-  await expect(cvButton(page, "l.warehouse_code")).toHaveCount(0);
-  release();
+  await expect(cvButton(page, "c.id")).toHaveCount(1);
   await expect(cvButton(page, "l.warehouse_code")).toHaveCount(1);
-  await expect(cvButton(page, "c.id")).toHaveCount(0);
+  release();
 });
 
 test("a join asks about its tables only once its rows are back", async ({ page }) => {

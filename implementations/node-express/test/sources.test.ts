@@ -10,6 +10,7 @@ import type {
   Structure,
   TableData,
   TableInfo,
+  ValueCounts,
 } from "../src/db/types.js";
 import type { JoinData } from "../src/join.js";
 import { createRouter, type NamedSource } from "../src/routes.js";
@@ -70,6 +71,14 @@ class FakeDbSource implements DbSource {
   async countJoin(): Promise<number> {
     return 1;
   }
+
+  async valueCounts(): Promise<ValueCounts> {
+    return { values: [], group_count: 0, matching_rows: 0 };
+  }
+
+  async valueCountsJoin(): Promise<ValueCounts> {
+    return { values: [], group_count: 0, matching_rows: 0 };
+  }
 }
 
 const alpha: NamedSource = { name: "alpha", source: new FakeDbSource("alpha") };
@@ -110,6 +119,8 @@ describe("multi-source support", () => {
       "/__ashurbanipal/api/tables/join?source=nonexistent&join=%7B%7D",
       "/__ashurbanipal/api/tables/count?source=nonexistent&table=t",
       "/__ashurbanipal/api/tables/join/count?source=nonexistent&join=%7B%7D",
+      "/__ashurbanipal/api/tables/value-counts?source=nonexistent&table=t&column=c",
+      "/__ashurbanipal/api/tables/join/value-counts?source=nonexistent&join=%7B%7D&column=c",
     ]) {
       const { status } = await getJson(path);
       expect(status, path).toBe(400);

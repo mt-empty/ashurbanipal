@@ -5,6 +5,8 @@ import {
   BadJoinError,
   buildJoinCount,
   buildJoinSelect,
+  buildJoinValueCounts,
+  buildTableValueCounts,
   COUNT_FIRST_PARAM,
   type ColMeta,
   type ColumnClass,
@@ -29,6 +31,7 @@ import {
   tableWhereClause,
   tieBreakKeys,
   type UniqueKey,
+  VALUE_COUNTS_LIMIT,
 } from "../join.js";
 import {
   applyKeys,
@@ -55,6 +58,9 @@ import {
   schemaListing,
   type TableData,
   type TableInfo,
+  type ValueCountRow,
+  type ValueCounts,
+  valueCountsFromRows,
 } from "./types.js";
 
 /** SQLite's only schema for a single database file. */
@@ -221,6 +227,13 @@ export const JOIN_DIALECT: JoinDialect = {
   numbered: false,
   ilike: "like",
   textBare: false,
+  // A cast keeps the column's own collation (NOCASE, say), so collate binary
+  // makes the minimum and the tie order byte order.
+  valueCounts: (group, fromWhere) =>
+    `v, n, group_count, total from (` +
+    `select min(cast(${group} as text) collate binary) as v, count(*) as n, ` +
+    `count(*) over () as group_count, sum(count(*)) over () as total ` +
+    `${fromWhere} group by ${group}) g order by n desc, g.v is null, g.v collate binary limit ${VALUE_COUNTS_LIMIT}`,
   // SQLite does not enforce a declared JSON type and json_extract raises on a
   // cell that is not JSON, hence json_valid. json_extract returns 1/0 for
   // booleans and an INTEGER for a number, hence the json_type branch and the CAST.
@@ -381,6 +394,40 @@ export class SqliteSource implements DbSource {
       const { body, values } = buildJoinCount(plan, JOIN_DIALECT);
       const rows = await dbAll<{ n: number }>(this.db, `select ${body}`, values);
       return rows[0].n;
+    });
+  }
+
+  async valueCounts(
+    schema: string | undefined,
+    table: string,
+    column: string,
+    filter: Condition[],
+    timeoutMs: number,
+  ): Promise<ValueCounts> {
+    checkSchema(schema);
+    return bounded(this.db, timeoutMs, async () => {
+      const realTable = requireExact(await allowedTablesUnbounded(this.db), table, "table");
+      const meta = await tableMeta(this.db, realTable);
+      // Identifiers are catalog-validated as in queryTable; every value is a bound ? parameter.
+      const { body, values } = buildTableValueCounts(meta, quoteIdent(realTable), column, filter, JOIN_DIALECT);
+      return valueCountsFromRows(await dbAll<ValueCountRow>(this.db, `select ${body}`, values));
+    });
+  }
+
+  async valueCountsJoin(
+    schema: string | undefined,
+    spec: JoinSpec,
+    columnJoin: number,
+    column: string,
+    filter: Condition[],
+    timeoutMs: number,
+  ): Promise<ValueCounts> {
+    checkSchema(schema);
+    return bounded(this.db, timeoutMs, async () => {
+      const plan = await this.planJoinUnbounded(spec, countJoinOpts(filter));
+      // Built from catalog names and generated aliases only.
+      const { body, values } = buildJoinValueCounts(plan, JOIN_DIALECT, columnJoin, column);
+      return valueCountsFromRows(await dbAll<ValueCountRow>(this.db, `select ${body}`, values));
     });
   }
 

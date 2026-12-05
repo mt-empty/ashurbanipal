@@ -10,6 +10,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -33,7 +34,9 @@ from .db import (
     ReferencedBy,
     Structure,
     TableInfo,
+    Ungroupable,
     Unsortable,
+    ValueCountsOpts,
 )
 from .embed import DBVIEWER_HTML, DBVIEWER_HTML_GZIP
 from .filter import Condition
@@ -49,7 +52,7 @@ _SIBLING_HEALTH_TIMEOUT_SECS = 3
 _log = logging.getLogger(__name__)
 
 
-# The twelve API routes (spec/protocol.md §3), relative to the mount.
+# The fourteen API routes (spec/protocol.md §3), relative to the mount.
 VIEWER_API_PATHS = (
     "/api/sources",
     "/api/schemas",
@@ -62,6 +65,8 @@ VIEWER_API_PATHS = (
     "/api/tables/join",
     "/api/tables/count",
     "/api/tables/join/count",
+    "/api/tables/value-counts",
+    "/api/tables/join/value-counts",
     "/api/siblings",
 )
 
@@ -336,6 +341,42 @@ def router(config: Config, sources: Sequence[tuple[str, DbSource]], mount: str =
         )
         return jsonify({"count": source.count_join(request.args.get("schema"), spec, opts)})
 
+    @bp.get("/api/tables/value-counts")
+    def table_value_counts() -> Response:
+        source = resolve_source(request.args.get("source"))
+        table = request.args.get("table")
+        column = request.args.get("column")
+        if table is None or column is None:
+            return _problem_response(400, "invalid_parameter", 'missing required "table" or "column" parameter')
+        opts = ValueCountsOpts(
+            timeout_secs=config.limits.query_timeout_secs,
+            column=column,
+            filter=parsed_filter_param(filter_module.parse),
+        )
+        return jsonify(asdict(source.value_counts(request.args.get("schema"), table, opts)))
+
+    @bp.get("/api/tables/join/value-counts")
+    def table_join_value_counts() -> Response:
+        source = resolve_source(request.args.get("source"))
+        raw_join = request.args.get("join")
+        column = request.args.get("column")
+        if raw_join is None or column is None:
+            return _problem_response(400, "invalid_parameter", 'missing required "join" or "column" parameter')
+        spec = parse_join(raw_join)
+        column_join = 0
+        raw_column_join = request.args.get("column_join")
+        if raw_column_join is not None:
+            if not raw_column_join.strip().isascii() or not raw_column_join.strip().isdigit():
+                msg = f"invalid column_join {raw_column_join!r} (expected a table position)"
+                return _problem_response(400, "invalid_parameter", msg)
+            column_join = int(raw_column_join)
+        opts = ValueCountsOpts(
+            timeout_secs=config.limits.query_timeout_secs,
+            column=column,
+            filter=parsed_filter_param(filter_module.parse_for_join),
+        )
+        return jsonify(asdict(source.value_counts_join(request.args.get("schema"), spec, column_join, opts)))
+
     @bp.get("/api/tables/common-values")
     def common_values() -> Response:
         source = resolve_source(request.args.get("source"))
@@ -391,6 +432,8 @@ def problem_for(err: DbError) -> tuple[int, str, str]:
         return 400, "invalid_parameter", f"invalid parameter: {err}"
     if isinstance(err, Unsortable):
         return 400, "unsortable_column", f"cannot sort by {err}: its type has no ordering"
+    if isinstance(err, Ungroupable):
+        return 400, "ungroupable_column", f"cannot group by {err}: its type has no equality"
     if isinstance(err, QueryTimeout):
         return 500, "query_timeout", "query timed out"
     _log.error("ashurbanipal database error", exc_info=err)
