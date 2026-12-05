@@ -58,7 +58,7 @@ It is off by default, so enable it per environment. It runs only `SELECT` querie
 | Postgres | 15 and later |
 | MySQL    | 8.4 and later |
 | MariaDB  | 10.11 and later |
-| SQLite   | 3.16 and later |
+| SQLite   | 3.25 and later |
 
 
 ## Quick usage
