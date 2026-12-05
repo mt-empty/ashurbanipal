@@ -39,7 +39,7 @@ Each row links its rationale doc. Status lives in that doc's
 |---|---|---|---|---|
 | [23](23-inline-column-type-nullable-default-enum.md) | Inline column type, nullability, default, and enum values | P3 | spec, ports, conformance, frontend | raw type shipped; `nullable`, `default` and `enum_values` open |
 | [49](49-composite-foreign-keys-in-the-grid.md) | Composite foreign keys in the grid | P3 | frontend | grid and record view shipped (PR #231, #232); 3 gaps open |
-| [68](68-frontend-static-checks.md) | Frontend static checks: wire types, indexed access and import cycles | P3 | frontend | §3 shipped (Biome `noImportCycles`); §1 and §2 open |
+| [68](68-frontend-static-checks.md) | Frontend static checks: wire types, indexed access and import cycles | P3 | frontend | §3 shipped in PR #388 (Biome `noImportCycles`); §1 and §2 open |
 
 ## Done
 

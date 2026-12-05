@@ -1,6 +1,6 @@
 # Frontend static checks: wire types, indexed access and import cycles
 
-> **Status:** PARTIAL · **Priority:** P3 · **Area:** frontend · **Ref:** §3 shipped (Biome `noImportCycles`); §1 and §2 open
+> **Status:** PARTIAL · **Priority:** P3 · **Area:** frontend · **Ref:** §3 shipped in PR #388 (Biome `noImportCycles`); §1 and §2 open
 
 Make the frontend's build catch more mistakes before they run: check its
 wire types against `spec/openapi.yaml`, turn on `noUncheckedIndexedAccess`,
