@@ -73,14 +73,10 @@ dir = "frontend"
 depends = ["frontend:install"]
 
 ["frontend:lint"]
-description = "biome check over frontend/src/ (format + recommended lint; see frontend/biome.json)"
+description = "biome check over frontend/src/ (format + recommended lint, plus no value-import cycle and no app import of src/demo/; see frontend/biome.json)"
 run = "pnpm run lint"
 dir = "frontend"
 depends = ["frontend:install"]
-
-["frontend:check-cycles"]
-description = "fail if frontend/src/ has any value-import cycle (docs/frontend-style-guide.md §1)"
-run = "sh tools/check-frontend-cycles.sh"
 
 ["frontend:check-api-reference"]
 description = "fail if the filter operator list / limits drift between spec/openapi.yaml and frontend/src/"

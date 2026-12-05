@@ -21,7 +21,6 @@ on:
       - "implementations/node-express/**"
       - "implementations/flask-python/**"
       - "tools/sync-ports-frontend.sh"
-      - "tools/check-frontend-cycles.sh"
       - "tools/check-frontend-api-reference.sh"
       - "tools/e2e-tests/**"
       - "tools/bombadil/**"
@@ -46,7 +45,6 @@ on:
       - "implementations/node-express/**"
       - "implementations/flask-python/**"
       - "tools/sync-ports-frontend.sh"
-      - "tools/check-frontend-cycles.sh"
       - "tools/check-frontend-api-reference.sh"
       - "tools/e2e-tests/**"
       - "tools/bombadil/**"
@@ -62,7 +60,7 @@ permissions:
 
 jobs:
   check:
-    name: lint, e2e lint + typecheck, cycle-check, api-reference-check, unit tests, and verify frontend/dbviewer.html + vendored copies match frontend/src/
+    name: lint, e2e lint + typecheck, api-reference-check, unit tests, and verify frontend/dbviewer.html + vendored copies match frontend/src/
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -76,7 +74,6 @@ jobs:
           install: false
 
       - run: mise run frontend:lint
-      - run: mise run frontend:check-cycles
       - run: mise run frontend:check-api-reference
       - run: mise run frontend:typecheck
       - run: mise run frontend:e2e-lint
