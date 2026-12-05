@@ -734,8 +734,11 @@ components:
             The database engine behind the source. Servers send one of the
             listed values; a MariaDB source reports `mysql`. Clients MUST
             accept any other value and treat that source as having no known
-            engine, and use it only for copied SQL text, labels and whether
-            a table count can exist (`spec/protocol.md` §5.8).
+            engine, for a page left open across an upgrade. Clients MAY use
+            it for what the user reads or copies and whether a row estimate
+            can exist. Clients MUST NOT use it, or a column's `type`
+            spelling, to decide what a request accepts or returns
+            (`spec/protocol.md` §5.8).
 
     SourcesResponse:
       type: object
@@ -794,7 +797,8 @@ components:
             A base table (including a Postgres partitioned table), a view,
             or a materialized view. Servers send one
             of the listed values; clients MUST treat any other value as
-            `table` (`spec/protocol.md` §5.2).
+            `table`, for a page left open across an upgrade
+            (`spec/protocol.md` §5.2).
         comment:
           type: string
           description: COMMENT ON TABLE text; omitted (never null) when absent.

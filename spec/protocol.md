@@ -224,8 +224,9 @@ Response:
 
 - `name` — the table name.
 - `kind` — `table` (a base table, including a Postgres partitioned table),
-  `view`, or `materialized_view`. Clients MUST treat an unknown value as
-  `table`. A partitioned table and each of its partitions are separate
+  `view`, or `materialized_view`. A client MUST treat an unknown value as
+  `table`, so a page left open across a server upgrade keeps working (§7).
+  A partitioned table and each of its partitions are separate
   entries.
 - `comment` — the table's `COMMENT ON TABLE` text; MUST be omitted when
   the table has none.
@@ -758,14 +759,16 @@ Response:
 - `name` — the source's opaque, implementation-defined identifier.
 - `engine` — the database engine behind the source. Implementations MUST
   send one of `postgres`, `mysql`, or `sqlite`. A MariaDB source reports
-  `mysql`, so this route never has to query the database. Clients MUST
+  `mysql`, so this route never has to query the database. A client MUST
   accept any other value and treat that source as one with no known
-  engine.
-  - A client MAY use `engine` only for SQL text the user copies, for
-    labels, and to tell whether a table count can ever exist (§5.3).
-  - A client MUST NOT use it to work out a column's class, a join class,
-    sortability, or any other behaviour a route already reports. Such a
-    need gets its own reported field.
+  engine, so a page left open across a server upgrade keeps working (§7).
+  - A client MAY use `engine` for what the user reads or copies: labels,
+    help text, and the dialect of SQL text the user copies. It MAY also
+    use it to tell whether a §5.3 row estimate can ever exist.
+  - A client MUST NOT use `engine`, or a column's `type` spelling, to
+    decide what a request accepts or returns, such as a column's class, a
+    join class, sortability, or how a filter matches. The route that owns
+    such a fact reports it. If none does yet, that route gets a new field.
 - `default` — the source an absent `source` parameter resolves to (§1).
   MUST be an entry of `sources`. Clients use it, not list order, to pick
   the initial source.
@@ -1233,6 +1236,12 @@ These hold across all routes:
 
 - Every API response (§5.2–§5.12) MUST carry the header
   `x-ashurbanipal-protocol: 1`.
+- **The one client**: the only client is the UI each port serves (§5.1),
+  which ships with every server release. A page opened before a server
+  upgrade can still be open after it, so it may receive values added
+  since. The rules for unknown values in §5.2 and §5.8 exist for that
+  case. An AI agent given the UI's API reference checks this header
+  itself and asks the user for a fresh copy when it differs.
 - **Versioning policy**: adding an optional response field, an optional
   request parameter, or a wholly new route is still the same version —
   none of these change what an existing caller that ignores them

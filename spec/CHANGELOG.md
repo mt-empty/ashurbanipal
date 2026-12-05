@@ -197,3 +197,13 @@ partitioned table: §5.4.1 `references` no longer names one of its
 partitions, and §5.9 now includes a partitioned referrer. Listing more
 relations changes what an existing route returns, so this lands under §7's
 alpha exception, with every port changed together.
+
+§7 states that the only client is the UI each port serves, which ships
+with every server release; an AI agent given the UI's API reference
+checks the version header itself. The rules for unknown values in §5.2 (`kind`)
+and §5.8 (`engine`) now name their reason: a page left open across a
+server upgrade. §5.8 also rewords what a client may do with `engine`:
+labels, help text and the dialect of SQL text the user copies, plus
+whether a §5.3 row estimate can exist, as before. A client must not use
+`engine` or a column's `type` spelling to decide what a request accepts
+or returns. No server sends anything different, so v1 stands.
