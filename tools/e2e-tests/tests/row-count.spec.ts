@@ -84,18 +84,44 @@ test("text not yet applied disables the button until it matches the applied filt
   await expect(button(page)).toBeEnabled();
 });
 
-test("a filter whose rows fail to load still clears the count of the old one", async ({ page }) => {
-  await gotoApp(page);
-  await selectTable(page, "orders");
+test("a filter whose rows fail to load leaves the pager and count on the rows in view", async ({ page }) => {
+  const all = await serverCount(page, "/tables/count", { table: "orders" });
+  const pages = Math.ceil(all / 50);
+  await gotoApp(page, "?table=orders&limit=50&offset=100");
   await count(page);
+  await expect(page.locator("#page")).toHaveText(`page 3 of ${pages}`);
+
   await page.route(tableData, (route) => route.fulfill(problem(500, "the database went away", "internal")));
   await page.locator("#filter").fill("status = paid");
   await page.locator("#filter").press("Enter");
   await expect(page.locator("#error")).toContainText("the database went away");
+  // The field no longer names the filter on screen, so it has no count.
   await expect(result(page)).toBeHidden();
-  await expect(button(page)).toHaveText("count matches");
-  await expect(button(page)).toBeEnabled();
+  await expect(button(page)).toBeDisabled();
+  await expect(button(page)).toHaveText("count rows");
+  await expect(page.locator("#page")).toHaveText("page 3");
+
+  await page.unroute(tableData);
+  await page.locator("#filter").fill("");
+  const counted = page.waitForResponse(tableCount);
+  await count(page);
+  expect(new URL((await counted).url()).searchParams.has("filter")).toBe(false);
+  await expect(result(page)).toHaveText(`${formatted(all)} rows`);
 });
+
+for (const name of ["prev", "next"] as const) {
+  test(`a failed ${name} leaves the pager on the page in view`, async ({ page }) => {
+    await gotoApp(page, "?table=orders&limit=50&offset=50");
+    await count(page);
+    await page.route(tableData, (route) => route.fulfill(problem(500, "the database went away", "internal")));
+    await page.locator(`#${name}`).click();
+    await expect(page.locator("#error")).toContainText("the database went away");
+    await expect(result(page)).toBeVisible();
+    // Typing drops the count, which relabels the pager from the rows on screen.
+    await page.locator("#filter").fill("status = ");
+    await expect(page.locator("#page")).toHaveText("page 2");
+  });
+}
 
 test("keyboard focus stays on the count while it runs and after", async ({ page }) => {
   await gotoApp(page);
@@ -147,6 +173,24 @@ test("a refresh marks the count stale, and the ↻ counts again", async ({ page 
   await counted;
   await expect(result(page)).not.toHaveClass(/stale/);
   await expect(again(page)).toBeHidden();
+});
+
+test("a refresh that renders while a count runs marks its answer stale", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "orders");
+  const release = await holdRequests(page, tableCount);
+  await button(page).click();
+  await expect(button(page)).toHaveText("counting…");
+
+  // Not waitForIdle: the count's spinner keeps an animation running.
+  const refreshed = page.waitForResponse(tableData);
+  await page.locator("#refresh").click();
+  await refreshed;
+  await expect(page.locator("#data-table")).not.toHaveAttribute("aria-busy", "true");
+  release();
+  await expect(result(page)).toBeVisible();
+  await expect(result(page)).toHaveClass(/stale/);
+  await expect(again(page)).toHaveAccessibleName("count again");
 });
 
 test("a timed-out count says so without a number, and ↻ tries again", async ({ page }) => {

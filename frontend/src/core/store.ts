@@ -324,14 +324,35 @@ export function commitRequest(r: ViewRequest): void {
   persist();
 }
 
-// The view the grid last rendered. A view set straight from a link or history
-// that the server refused has never been shown.
-let shownKey: string | null = null;
-export function markViewShown(): void {
-  shownKey = viewKey(state.view);
+declare const shownRequestBrand: unique symbol;
+
+// The request whose rows the grid shows, with the scope and page size they came
+// in. state runs ahead of it while a filter or page loads and stays ahead when
+// that load fails, so whatever describes the rows on screen reads this instead.
+export type ShownRequest = ViewRequest & {
+  readonly scope: SchemaRef;
+  readonly limit: number;
+  // Advances with each refresh that renders, so a count can tell one overtook it.
+  readonly refreshes: number;
+  readonly [shownRequestBrand]: true;
+};
+
+let shown: ShownRequest | null = null;
+
+/** Called once a load's rows are in: the only way to build a ShownRequest. */
+export function markShown(req: ViewRequest, refreshed: boolean): ShownRequest {
+  const refreshes = (shown?.refreshes ?? 0) + (refreshed ? 1 : 0);
+  shown = { ...req, scope: scopeRef(), limit: state.limit, refreshes } as ShownRequest;
+  return shown;
 }
+
+export function shownRequest(): ShownRequest | null {
+  return shown;
+}
+
+// A view set straight from a link or history that the server refused has never been shown.
 export function viewIsShown(): boolean {
-  return shownKey === viewKey(state.view);
+  return shown !== null && viewKey(shown.view) === viewKey(state.view);
 }
 
 export function markFilterVerified(): void {

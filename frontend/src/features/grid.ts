@@ -5,6 +5,7 @@ import {
   getAppliedFilterAst,
   hiddenColumns,
   joinInView,
+  type ShownRequest,
   setHiddenColumns,
   setSort,
   state,
@@ -483,25 +484,26 @@ export function renderRows(data: ViewData, { newRowKeys, changedCells, pkNames }
 }
 
 // The page label reads the exact count once one is known (features/row-count.ts).
-let pagedData: ViewData | null = null;
+let paged: { data: ViewData; shown: ShownRequest } | null = null;
 
 function writePageLabel(): void {
-  if (pagedData === null) return;
-  const page = Math.floor(state.offset / state.limit) + 1;
+  if (paged === null) return;
+  const { data, shown } = paged;
+  const page = Math.floor(shown.offset / shown.limit) + 1;
   const count = knownCount();
-  const pages = count === null ? 0 : Math.max(1, Math.ceil(count / state.limit));
+  const pages = count === null ? 0 : Math.max(1, Math.ceil(count / shown.limit));
   if (count !== null && page <= pages) $("page").textContent = `page ${page} of ${pages}`;
   // A join has no total (spec/protocol.md §5.11.4): the page says whether more follows.
-  else if (joinInView())
-    $("page").textContent = `page ${page} · ${pagedData.has_more ? "more rows available" : "last page"}`;
+  else if (shown.view.kind === "join")
+    $("page").textContent = `page ${page} · ${data.has_more ? "more rows available" : "last page"}`;
   else $("page").textContent = `page ${page}`;
 }
 
 onCountChange(writePageLabel);
 
-export function updatePager(data: ViewData): void {
-  pagedData = data;
-  $<HTMLButtonElement>("prev").disabled = state.offset === 0;
-  $<HTMLButtonElement>("next").disabled = joinInView() ? !data.has_more : data.rows.length < state.limit;
+export function updatePager(data: ViewData, shown: ShownRequest): void {
+  paged = { data, shown };
+  $<HTMLButtonElement>("prev").disabled = shown.offset === 0;
+  $<HTMLButtonElement>("next").disabled = shown.view.kind === "join" ? !data.has_more : data.rows.length < shown.limit;
   writePageLabel();
 }
