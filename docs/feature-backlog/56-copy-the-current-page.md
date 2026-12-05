@@ -1,6 +1,6 @@
 # Copy the current page as TSV
 
-> **Status:** OPEN · **Area:** frontend, e2e
+> **Status:** DONE · **Area:** frontend, e2e · **Ref:** PR #384
 
 Let the user copy the rows on screen to the clipboard as TSV, so they can
 paste them into a spreadsheet. The user saves the file themselves.
@@ -67,7 +67,8 @@ button and the same menu.
 Excel quotes only cells holding a tab, CR or LF when it copies to the
 clipboard (reported by users, not documented by Microsoft). A field that
 starts with `"` is quoted as well, so the paste does not read it as an
-opening quote.
+opening quote. A manual paste into Excel and Google Sheets confirmed both
+rules (2026-12-05).
 
 ### Disabled
 
@@ -111,7 +112,7 @@ opening quote.
   a join view.
 - A manual paste into Excel and Google Sheets of a page holding a tab, a
   line break, a leading `"` and a mid-value `"`, with each value landing
-  in one cell. Change the format rule if either app disagrees.
+  in one cell. Done 2026-12-05: both apps agree with the format rule.
 - The full three-browser e2e suite passes.
 
 ## 6. Out of scope
