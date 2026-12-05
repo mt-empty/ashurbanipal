@@ -3,8 +3,8 @@
 > **Status:** OPEN · **Area:** spec, ports, conformance, frontend, docs, e2e
 
 A column action that shows how many rows hold each value, over the rows
-that match the current filter, most common value first. It runs only
-when the user asks.
+that match the current filter, most common value first, in a table view
+and in a join view. It runs only when the user asks.
 
 ## 1. The ask
 
@@ -15,8 +15,9 @@ Today there is no way to answer them:
 - `GET /tables/common-values` (§5.5) gives planner statistics, not
   counts. It ignores the filter, it can be stale, and MySQL/MariaDB and
   SQLite always return an empty list (`docs/adapter-decisions.md` §5.5).
-- Story 40 left `GROUP BY` out of joins on purpose, and §6 allows only
-  single-table data queries.
+- Story 40 left `GROUP BY` out of the join builder on purpose, and §6
+  allows only single-table data queries, apart from §5.11's join and
+  §5.12.2's count of it.
 
 DBeaver's Grouping panel answers this with a real `GROUP BY` query, run
 when the user opens the panel. This story does the same for one column.
@@ -132,21 +133,49 @@ on an explicit request.
   `implementations/rust/core/src/db/postgres.rs`). That mapping applies
   only when the request has a `sort`, so this route needs its own.
   MySQL/MariaDB and SQLite group every type.
-- Not yet probed: MySQL may compare only the first `max_sort_length`
-  bytes (default 1024) of a `TEXT`/`BLOB` value when grouping, so long
-  values that differ later would share a group. Probe on MySQL and
-  MariaDB before writing the adapter-decisions entry.
+- **Long values on MySQL/MariaDB** (probed 2026-12-05 on MySQL 8.4.11
+  and MariaDB 11.8.8, values equal for their first 1,100 bytes):
+  `GROUP BY` keeps every value its own group for `TEXT`, `LONGTEXT`,
+  `VARCHAR`, `BLOB` and `VARBINARY`, even with `max_sort_length` set to 8.
+  `MIN` and `MAX` compare whole values. `ORDER BY` does not: on `TEXT`
+  and `BLOB`, and on `CAST(… AS BINARY)` of either, it compares only the
+  first `max_sort_length` bytes (default 1024). So the tie order "by
+  `value`, byte by byte" is not exact for groups with equal counts whose
+  values share their first 1,024 bytes, and at the 50-entry cut either
+  one may be kept. Accepted gap, for `docs/adapter-decisions.md`.
 - A timeout is a 500 with `code: "query_timeout"`.
+
+`GET {mount}/api/tables/join/value-counts`
+
+| Param         | Required | Rules |
+|---------------|----------|-------|
+| `source`      | no       | As §5.11. |
+| `schema`      | no       | As §5.11. |
+| `join`        | yes      | As §5.11: the same JSON object, the same validation and the same errors. `columns` is validated but does not change the counts. |
+| `column`      | yes      | A column of the table at `column_join`, validated against that table's real columns. |
+| `column_join` | no       | The table position of `column`, default 0, as `sort_join` in §5.11. |
+| `filter`      | no       | As §5.11, including each condition's `join` position. |
+
+The response has the same shape. The counts are over the rows §5.11
+would return across all pages for the same `join` and `filter`, so a
+`LEFT` join that repeats a row counts each repeat, and a `LEFT` join
+miss is a `null` value. The same execution rules as §5.11.5 apply. This
+follows story 61's split into `/tables/count` and `/tables/join/count`.
 
 ## 4. Behaviour
 
-- Opened from a column, in a table view. Where it opens is a design
-  question (§8). Board AT, a larger header popover, was parked in design
-  canvas Round 14. A smaller one ships already: each header's `▾` opens
-  the common-values popover (`commonValuesButton` and
-  `renderCommonValues` in `frontend/src/features/filter-ui.ts`). It lists
-  values and shares, the same shape as this story's list.
-- Hidden on a column that alone is the primary key or a unique key (§2).
+- Opened from each column header's existing `▾` common-values popover
+  (`commonValuesButton` and `renderCommonValues` in
+  `frontend/src/features/filter-ui.ts`), in a table view and in a join
+  view. That popover already lists values and shares, the same shape as
+  this story's list. On MySQL/MariaDB and SQLite it is always empty
+  today, so exact counts fill it there. How the counts sit beside the
+  statistics is the design round's question (§6).
+- A table view calls `/tables/value-counts`, a join view
+  `/tables/join/value-counts`.
+- Hidden in a table view on a column that alone is the primary key or a
+  unique key (§2). A join can repeat such a value, so a join view shows
+  it on every column.
 - A popover lists each value, its count and its share, with a bar. The
   footer says `top 50 of 100,000 values` when `group_count` is over 50
   (R8: the filter is the way to narrow the list).
@@ -157,10 +186,10 @@ on an explicit request.
   controls. Today the common-values popover replaces the whole filter
   (`applyFilter` in `filter-ui.ts`).
 - Loading, empty and error states show in the popover (R9). On
-  `query_timeout`: `too slow to count here`. On `ungroupable_column`:
+  `query_timeout`: `too slow to count`, as story 61's count. On `ungroupable_column`:
   `this column's type can't be grouped`.
 - The popover closes, and a late response is dropped, on any view
-  switch (R14).
+  switch (R14). In a join view that includes editing the join.
 
 ## 5. Rules this must keep
 
@@ -169,27 +198,33 @@ on an explicit request.
 - **R8:** "top 50 of N" is a capped list, and the filter is its escape
   hatch.
 - **R9, R14:** as §4.
-- **§6 single-table rule:** one table, one aggregate. This story does not
-  open the door to general `GROUP BY` or joins with aggregates.
+- **§6 single-table rule:** one column, one aggregate. The join route
+  becomes a third named exception beside §5.11 and §5.12.2: it groups
+  the same rows §5.11 returns, by one column, and nothing else. This
+  story does not open the door to general `GROUP BY`, other aggregates,
+  or grouping by more than one column.
 
 ## 6. Touchpoints
 
-- `spec/protocol.md`: a new section after story 61's routes. Story 61
-  claims §5.12 and should land first; if this story lands first, it takes
-  §5.12 instead. `spec/openapi.yaml`, including `ungroupable_column` in
-  the error `code` list.
+- `spec/protocol.md`: a new §5.13 for both routes (story 61 took §5.12),
+  and §6's single-table rule names §5.13.2 as an exception.
+  `spec/openapi.yaml`, including `ungroupable_column` in the error `code`
+  list.
 - `docs/adapter-decisions.md`: the grouping and round-trip gaps from §3.
-- Every port: a `value_counts` method on its database seam and a route.
-  Rust: `implementations/rust/core/src/db/` (all three engines, plus
-  `Source`), with route wiring in `axum/` and `actix-web/`.
+- Every port: `value_counts` and `value_counts_join` methods on its
+  database seam and two routes, reusing story 61's pieces: each filter
+  builder's first placeholder number, and each join builder's shared
+  FROM/JOIN/WHERE part. Rust: `implementations/rust/core/src/db/` (all
+  three engines, plus `Source`) and `core/src/join.rs`, with route wiring
+  in `axum/` and `actix-web/`.
 - `conformance/runner/`: a new `value_counts.rs`, plus `COVERAGE.md`.
-- `frontend/src/`: a feature module for the popover, `core/api.ts`,
-  `features/api-reference.ts`, `features/filter-ui.ts` (adding the
-  clicked value to the filter).
+- `frontend/src/`: `features/filter-ui.ts` (the `▾` popover, and adding
+  the clicked value to the filter), `features/join-catalog.ts`
+  (`joinWire` builds the `join` param), `features/api-reference.ts`.
 - The demo backends, as story 61.
-- Design canvas: a new round for where the action lives and how the
-  popover looks (list, long values, null, many groups, timeout,
-  ungroupable).
+- Design canvas: a new round for how the counts sit in the `▾` popover
+  beside the statistics (list, long values, null, many groups, a join
+  view, timeout, ungroupable).
 
 ## 7. What "done" means
 
@@ -199,33 +234,31 @@ on an explicit request.
   `group_count`; a filter that matches nothing gives an empty list and
   two zeros; every returned `value`, used as an `=` filter on §5.4,
   returns exactly `count` rows, on seed columns outside the gaps listed
-  in §3; `matching_rows` equals story 61's count for the same filter,
-  once both routes exist; a Postgres `json` column is a 400
-  `ungroupable_column`; an unknown column is a 400.
-- An e2e spec: open the popover, click a value and see it added to the
-  filter, see the "top 50 of N" footer, and see the timeout message
-  (mocked response).
+  in §3; `matching_rows` equals `/tables/count` for the same filter; a
+  Postgres `json` column is a 400 `ungroupable_column`; an unknown column
+  is a 400.
+- The same for the join route: counts over a `LEFT` join that repeats
+  rows, a column at a later position, a filter on a joined table, and
+  `matching_rows` equal to `/tables/join/count`; a bad `join` or
+  `column_join` gets the same 400 as §5.11.
+- An e2e spec, in a table view and a join view: open the popover, click
+  a value and see it added to the filter, see the "top 50 of N" footer,
+  and see the timeout message (mocked response).
 - The full three-browser e2e suite passes.
 
 ## 8. Open questions
 
-- **Where the action lives.** Inside the existing `▾` common-values
-  popover, a column-header menu (parked as AT), the columns menu, or the
-  record view next to each value's `=` button? The `▾` popover is the
-  closest fit: on MySQL/MariaDB and SQLite it is always empty today
-  ("no common values in the statistics"), and exact counts would fill
-  it. This needs a design-canvas round before any build.
-- **Join views.** Story 61 counts in join views. The `▾` popover already
-  works in a join view, with a note that its shares cover the whole
-  table. If the counts go in that popover, a table-only build leaves a
-  visible gap there: either hide the action in join views or build the
-  join version in this story.
 - **SQLite floor.** Require 3.25 for this route, or read the totals with
   a second query (§3).
 - **Replacing §5.5.** Not proposed. Common values stay cheap and
   automatic for filter suggestions. This route stays explicit.
 
 ## 9. Decided
+
+- **Where the action lives** (2026-12-05). In each header's existing `▾`
+  common-values popover. The design round decides only how it looks.
+- **Join views** (2026-12-05). Built in this story, with its own route,
+  as story 61 did for counts.
 
 - **Long values.** Each value is returned in full and shortened only on
   screen, so a click still filters on the whole value. A §5.4 page
