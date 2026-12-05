@@ -110,12 +110,10 @@ on an explicit request.
 - No matching rows gives `values: []`, `group_count: 0` and
   `matching_rows: 0`. The windows return no row in that case, so the port
   fills in the zeros.
-- Window functions need MySQL 8.0 (the ports already require 8.0.17),
-  MariaDB 10.2 and SQLite 3.25. The supported SQLite floor is 3.16
-  (`docs/adapter-decisions.md`), and Flask links the system library.
-  Either this route needs SQLite 3.25, as a JSON path filter needs 3.38,
-  or a port without windows reads both totals with a second query in the
-  same transaction. Decide before the spec text.
+- Window functions need MySQL 8.0, MariaDB 10.2 and SQLite 3.25. The
+  supported floors already meet them: MySQL 8.4, MariaDB 10.11, and
+  SQLite 3.25, raised from 3.16 for this story (`readme.md`,
+  `docs/adapter-decisions.md`).
 - `value` uses the §5.4.3 rendering, so a click turns it into an `=`
   filter that matches the same rows. `null` is its own group, and a
   click on it gives `IS NULL`.
@@ -170,7 +168,7 @@ follows story 61's split into `/tables/count` and `/tables/join/count`.
   view. That popover already lists values and shares, the same shape as
   this story's list. On MySQL/MariaDB and SQLite it is always empty
   today, so exact counts fill it there. How the counts sit beside the
-  statistics is the design round's question (§6).
+  statistics follows the popover's existing look (§9).
 - A table view calls `/tables/value-counts`, a join view
   `/tables/join/value-counts`.
 - Hidden in a table view on a column that alone is the primary key or a
@@ -222,9 +220,6 @@ follows story 61's split into `/tables/count` and `/tables/join/count`.
   the clicked value to the filter), `features/join-catalog.ts`
   (`joinWire` builds the `join` param), `features/api-reference.ts`.
 - The demo backends, as story 61.
-- Design canvas: a new round for how the counts sit in the `▾` popover
-  beside the statistics (list, long values, null, many groups, a join
-  view, timeout, ungroupable).
 
 ## 7. What "done" means
 
@@ -248,18 +243,21 @@ follows story 61's split into `/tables/count` and `/tables/join/count`.
 
 ## 8. Open questions
 
-- **SQLite floor.** Require 3.25 for this route, or read the totals with
-  a second query (§3).
-- **Replacing §5.5.** Not proposed. Common values stay cheap and
-  automatic for filter suggestions. This route stays explicit.
+None.
 
 ## 9. Decided
 
 - **Where the action lives** (2026-12-05). In each header's existing `▾`
-  common-values popover. The design round decides only how it looks.
+  common-values popover.
+- **SQLite floor** (2026-12-05). Raised to 3.25 for every route, so
+  the window functions run on every engine; no second query.
+- **No design round** (2026-12-05). The `▾` popover already has the list
+  shape; the counts follow its look, and the PR shows screenshots.
 - **Join views** (2026-12-05). Built in this story, with its own route,
   as story 61 did for counts.
 
+- **Replacing §5.5.** Not proposed. Common values stay cheap and
+  automatic for filter suggestions. This route stays explicit.
 - **Long values.** Each value is returned in full and shortened only on
   screen, so a click still filters on the whole value. A §5.4 page
   already returns up to `max_page_size` full rows of every column
@@ -267,6 +265,9 @@ follows story 61's split into `/tables/count` and `/tables/join/count`.
 
 ## 10. Out of scope
 
+- Filter suggestions from these counts. Suggestions run on every
+  keystroke and a count reads every matching row, so they keep using
+  §5.5's statistics.
 - Other aggregates (sum, average, min, max). Story 28 §B keeps
   client-side aggregates on a selection as a separate item.
 - Grouping by more than one column.
