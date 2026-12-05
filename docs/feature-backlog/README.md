@@ -25,7 +25,7 @@ Each row links its rationale doc. Status lives in that doc's
 | [43](43-request-length-budget.md) | Request length budget | spec, ports, conformance, frontend, docs |
 | [50](50-referenced-by-view-improvements.md) | Referenced-by view improvements and a row-presence flag | frontend, spec, ports, conformance, docs |
 | [51](51-bounded-long-values-in-the-record-view.md) | Bounded long values in the record view, and stable previous/next | frontend, e2e |
-| [56](56-copy-and-download-the-current-page.md) | Copy or download the current page as CSV, TSV, or Markdown | frontend, docs, e2e |
+| [56](56-copy-the-current-page.md) | Copy the current page as TSV | frontend, e2e |
 | [57](57-testing-environment-gaps.md) | Testing-environment gaps: seeds, demos, conformance, e2e and CI | conformance, ports, frontend, infra, docs, e2e, performance |
 | [61](61-count-matching-rows.md) | Count the rows that match the filter | spec, ports, conformance, frontend, docs, e2e |
 | [62](62-count-rows-per-value.md) | Count rows per value in one column | spec, ports, conformance, frontend, docs, e2e |
