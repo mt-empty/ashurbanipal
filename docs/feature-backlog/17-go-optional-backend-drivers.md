@@ -1,6 +1,6 @@
 # Make Go's Postgres/SQLite/MySQL drivers optional, like the other four ports
 
-> **Status:** DONE · **Area:** ports · **Ref:** Postgres errors matched by `SQLState()`; MySQL keeps its build tag
+> **Status:** DONE · **Area:** ports · **Ref:** PR #386; Postgres errors matched by `SQLState()`, MySQL keeps its build tag
 
 **Ask:** the Go port should compile in no database driver the host did not
 choose. The other four ports already work that way:

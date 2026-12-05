@@ -50,7 +50,7 @@ Each row links its rationale doc. Status lives in that doc's
 | [14](14-incoming-fk-references.md) | Incoming FK references ("referenced by") | spec, ports, frontend, docs | PR #119, released in 0.6.0 |
 | [15](15-core-lib-plus-per-framework-adapter-per-port.md) | Split each port into a framework-agnostic core + thin framework adapter | rust, ports | Rust core + axum + actix-web split shipped; other ports split only when they add a second framework (`PORTING.md` Governance) |
 | [16](16-wasm-sqlite-github-pages-demo.md) | WASM SQLite backend for the GitHub Pages demo | frontend | superseded by PGlite (Postgres in WASM), 2026-10-30: `docs/demo/live/` |
-| [17](17-go-optional-backend-drivers.md) | Make Go's Postgres/SQLite/MySQL drivers optional, like the other four ports | ports | Postgres errors matched by `SQLState()`; MySQL keeps its build tag |
+| [17](17-go-optional-backend-drivers.md) | Make Go's Postgres/SQLite/MySQL drivers optional, like the other four ports | ports | PR #386; Postgres errors matched by `SQLState()`, MySQL keeps its build tag |
 | [18](18-anysource-cross-backend-mixing.md) | Mix database backends in one Rust router (Postgres + SQLite in one process) | rust, docs | shipped as `Source` in `implementations/rust/core/src/db/source.rs` |
 | [19](19-two-source-conformance-round-trip.md) | True two-source round-trip in CI conformance | conformance | resolved 2026-08-25 |
 | [20](20-persisted-and-shareable-filter-state.md) | Persisted and shareable filter state | frontend, docs | shipped 2026-09-05 |
