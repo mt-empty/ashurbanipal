@@ -1382,12 +1382,14 @@ async function copyText(text, btn) {
 }
 
 // src/features/api-reference.ts
+var PROTOCOL_VERSION2 = "1";
 function buildApiReference() {
   const base = new URL(API, location.href).toString().replace(/\/$/, "");
   const exampleFilter = encodeURIComponent(JSON.stringify([{ column: "status", op: "=", value: "active" }]));
   return {
-    description: "Read-only REST API for browsing this service's database tables. Every endpoint is GET and returns JSON. Every cell value is a JSON string or null, regardless of the column's real type \u2014 never a JSON number or boolean. Source/schema/table names are data-dependent \u2014 call GET /sources, then GET /schemas, then GET /tables to discover real names before calling anything else.",
+    description: "Read-only REST API for browsing this service's database tables. Every endpoint is GET and returns JSON. Every cell value is a JSON string or null, regardless of the column's real type \u2014 never a JSON number or boolean. Source/schema/table names are data-dependent \u2014 call GET /sources, then GET /schemas, then GET /tables to discover real names before calling anything else. This reference is for `protocol_version`. Every response carries an `x-ashurbanipal-protocol` header; if its value differs, stop and ask the user to copy a fresh API reference from the UI.",
     base_url: base,
+    protocol_version: PROTOCOL_VERSION2,
     endpoints: [
       {
         method: "GET",

@@ -5,13 +5,17 @@ import { $, copyText } from "../core/dom.js";
 // for copy-pasting to an AI agent. Not its own endpoint — the doc never
 // changes per-request, so a route would just be one more thing to keep
 // in sync for no benefit. ----
+// Must match the `x-ashurbanipal-protocol` header every port sends (spec/protocol.md §7).
+const PROTOCOL_VERSION = "1";
+
 function buildApiReference() {
   const base = new URL(API, location.href).toString().replace(/\/$/, "");
   const exampleFilter = encodeURIComponent(JSON.stringify([{ column: "status", op: "=", value: "active" }]));
   return {
     description:
-      "Read-only REST API for browsing this service's database tables. Every endpoint is GET and returns JSON. Every cell value is a JSON string or null, regardless of the column's real type — never a JSON number or boolean. Source/schema/table names are data-dependent — call GET /sources, then GET /schemas, then GET /tables to discover real names before calling anything else.",
+      "Read-only REST API for browsing this service's database tables. Every endpoint is GET and returns JSON. Every cell value is a JSON string or null, regardless of the column's real type — never a JSON number or boolean. Source/schema/table names are data-dependent — call GET /sources, then GET /schemas, then GET /tables to discover real names before calling anything else. This reference is for `protocol_version`. Every response carries an `x-ashurbanipal-protocol` header; if its value differs, stop and ask the user to copy a fresh API reference from the UI.",
     base_url: base,
+    protocol_version: PROTOCOL_VERSION,
     endpoints: [
       {
         method: "GET",

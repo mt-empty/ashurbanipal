@@ -1,5 +1,5 @@
 import { expect, test } from "./support/fixtures";
-import { gotoApp } from "./support/helpers";
+import { APP_PATH, gotoApp } from "./support/helpers";
 
 test("API reference dialog opens with non-empty JSON and closes", async ({ page }) => {
   await gotoApp(page);
@@ -12,6 +12,14 @@ test("API reference dialog opens with non-empty JSON and closes", async ({ page 
 
   await page.locator('#api-help-dialog button[aria-label="close"]').click();
   await expect(page.locator("#api-help-dialog")).toBeHidden();
+});
+
+test("the API reference names the protocol version the server sends", async ({ page }) => {
+  await gotoApp(page);
+  const res = await page.request.get(`${APP_PATH}/api/sources`);
+  await page.locator("#api-help-btn").click();
+  const parsed = JSON.parse((await page.locator("#api-help-pre").textContent())!);
+  expect(parsed.protocol_version).toBe(res.headers()["x-ashurbanipal-protocol"]);
 });
 
 test("the API reference heading names Ashurbanipal and keeps focus on copy", async ({ page }) => {
