@@ -533,6 +533,16 @@ Every port takes the "document the requirement" option in `PORTING.md`, "CSP
 and inline scripts": it sets no CSP header and injects no nonce. A host with a
 strict CSP extends it for the mount path.
 
+## §5.1 — page compression
+
+Every port gzips the page once, at start-up, and picks the stored copy from
+`Accept-Encoding` per request. No port uses its framework's compression:
+axum's `CompressionLayer` and actix-web's `Compress` compress again on every
+request, Express's `compression` and Flask-Compress add runtime
+dependencies, and Spring's `server.compression` applies to the whole host.
+API responses are sent uncompressed. A host's own compression layer leaves
+the page alone, since it already carries `Content-Encoding`.
+
 ## §6 — read-only transactions
 
 Protocol property: on an engine that has one, every operation runs in a
@@ -576,13 +586,21 @@ failures. The detection per engine:
 
 ## Rust — `rustls` provider
 
-`sqlx` and `reqwest` both enable `aws-lc-rs`, so a host can call
-`rustls::ClientConfig::builder()` without installing a provider
-(`mise run rust:tls-check`).
+`sqlx`, and `reqwest` when the `siblings` feature is on, both enable
+`aws-lc-rs`, so a host can call `rustls::ClientConfig::builder()` without
+installing a provider (`mise run rust:tls-check`).
 
 **Accepted gap:** a host that enables `ring` itself, for example through
 `sqlx`'s `tls-rustls` feature, has two providers and must call
 `CryptoProvider::install_default()`.
+
+## Rust — `siblings` feature
+
+Sibling health checks need `reqwest`, which the default `siblings` feature
+brings in. A build without it makes no checks: every sibling except this
+instance reports `healthy: null` (§5.6), and the router logs one warning at
+start-up when a configured sibling has a health path. `mise run
+rust:no-siblings` lints and unit-tests that build.
 
 ## Rust — bundled SQLite
 

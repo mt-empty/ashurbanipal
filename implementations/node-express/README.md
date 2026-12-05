@@ -96,7 +96,7 @@ Pass these to `createRouter`:
 | `limits.queryTimeoutSecs` | `5` | How long one query may run, in seconds. |
 | `allowedHosts` | empty (no check) | Host names the viewer answers to, as `name` or `name:port`. Requests for other hosts skip the viewer. |
 | `instance` | none | This service's `name` and `label`. |
-| `siblings` | none | Other services to show. Each has `name`, `baseUrl`, `healthPath` and an optional `label`. |
+| `siblings` | none | Other services to show. Each has `name` and `baseUrl`, and optionally `healthPath` and `label`. Without `healthPath` it is listed but not checked. |
 
 ```ts
 createRouter(

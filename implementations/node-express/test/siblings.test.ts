@@ -64,6 +64,22 @@ it("omits instance and label when neither is configured", async () => {
   });
 });
 
+it("reports a sibling without a health path as unchecked", async () => {
+  const config: Config = {
+    enabled: true,
+    siblings: [
+      { name: "billing", baseUrl },
+      { name: "empty", baseUrl, healthPath: "" },
+    ],
+  };
+  expect(await getSiblings(config)).toStrictEqual({
+    siblings: [
+      { name: "billing", base_url: baseUrl, healthy: null },
+      { name: "empty", base_url: baseUrl, healthy: null },
+    ],
+  });
+});
+
 it.each([
   [
     "an instance without a label",

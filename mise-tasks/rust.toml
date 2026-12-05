@@ -82,6 +82,14 @@ description = "cargo clippy --features sqlite,mysql, denying warnings: covers th
 run = "cargo clippy --features sqlite,mysql -- -D warnings"
 dir = "implementations/rust"
 
+["rust:no-siblings"]
+description = "clippy (denying warnings) + cargo test --lib on all three crates without the default `siblings` feature"
+run = [
+    "cargo clippy -p ashurbanipal -p ashurbanipal-axum -p ashurbanipal-actix-web --no-default-features --features postgres -- -D warnings",
+    "cargo test --lib -p ashurbanipal -p ashurbanipal-axum -p ashurbanipal-actix-web --no-default-features --features postgres",
+]
+dir = "implementations/rust"
+
 ["rust:fmt"]
 description = "cargo fmt"
 run = "cargo fmt"

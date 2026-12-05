@@ -55,11 +55,16 @@ pub fn app_state<S: DbSource>(config: Config, sources: Vec<(String, S)>) -> Data
         !config.is_enabled() || !sources.is_empty(),
         "app_state() requires at least one source"
     );
-    let siblings = SiblingChecker::new(&config);
-    let hosts = if config.is_enabled() {
-        HostAllowList::from_config(&config)
+    let (siblings, hosts) = if config.is_enabled() {
+        (
+            SiblingChecker::new(&config),
+            HostAllowList::from_config(&config),
+        )
     } else {
-        HostAllowList::default()
+        (
+            SiblingChecker::new(&Config::default()),
+            HostAllowList::default(),
+        )
     };
     Data::new(AppState {
         config,
@@ -783,6 +788,7 @@ mod kill_switch_tests {
         health_path = "/health"
     "#;
 
+    #[cfg(feature = "siblings")]
     #[actix_web::test]
     async fn siblings_report_this_instance_in_place_without_a_check() {
         let config = Config::from_toml(LABELLED).unwrap();

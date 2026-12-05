@@ -75,13 +75,21 @@ App::new().service(service(state.clone()).wrap(from_fn(require_admin)))
 Turn on the matching feature and use `MySqlSource` or `SqliteSource` instead of `PgPoolSource`:
 
 ```sh
-cargo add ashurbanipal-actix-web --no-default-features --features sqlite   # or mysql
-cargo add sqlx@0.9 --features sqlite,runtime-tokio                         # or mysql
+cargo add ashurbanipal-actix-web --no-default-features --features sqlite,siblings   # or mysql,siblings
+cargo add sqlx@0.9 --features sqlite,runtime-tokio                                  # or mysql
 ```
 
 ```rust
 let pool = sqlx::SqlitePool::connect("sqlite://app.db").await?;
 let state = app_state(config, vec![("primary".to_string(), SqliteSource::new(pool))]);
+```
+
+## Without sibling health checks
+
+Leave out the default `siblings` feature. Every sibling except this instance then shows as not checked.
+
+```sh
+cargo add ashurbanipal-actix-web --no-default-features --features postgres
 ```
 
 ## More than one database
@@ -124,7 +132,7 @@ let config = Config::from_toml(&std::fs::read_to_string("ashurbanipal.toml")?)?;
 | `limits.query_timeout_secs` | `5` | How long one query may run, in seconds. |
 | `allowed_hosts` | empty (no check) | Host names the viewer answers to, as `name` or `name:port`. Other hosts get a 404. |
 | `instance` | none | This service's `name` and `label`. |
-| `siblings` | none | Other services to show. Each has `name`, `base_url`, `health_path` and an optional `label`. |
+| `siblings` | none | Other services to show. Each has `name` and `base_url`, and optionally `health_path` and `label`. Without `health_path` it is listed but not checked. |
 
 ```toml
 enabled = true

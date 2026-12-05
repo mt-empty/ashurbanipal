@@ -48,7 +48,8 @@ type Instance struct {
 	Label string `json:"label"`
 }
 
-// Sibling's Label is optional; empty means unset.
+// Sibling's Label and HealthPath are optional; empty means unset. A sibling
+// with no HealthPath is listed but never health-checked.
 type Sibling struct {
 	Name       string
 	Label      string

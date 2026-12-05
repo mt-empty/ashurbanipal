@@ -55,7 +55,8 @@ data class SiblingStatus(
     val name: String,
     @JsonInclude(JsonInclude.Include.NON_NULL) val label: String?,
     @JsonProperty("base_url") val baseUrl: String,
-    val healthy: Boolean,
+    // ALWAYS: null means no check was made, so a host's NON_NULL mapper must not drop it.
+    @JsonInclude(JsonInclude.Include.ALWAYS) val healthy: Boolean?,
 )
 data class SiblingsResponse(
     @JsonInclude(JsonInclude.Include.NON_NULL) val instance: Instance?,
@@ -311,6 +312,9 @@ class AshurbanipalController(
     private fun checkHealth(sibling: Sibling): CompletableFuture<SiblingStatus> {
         if (properties.siblingsView.isInstance(sibling)) {
             return CompletableFuture.completedFuture(SiblingStatus(sibling.name, sibling.label, sibling.baseUrl, true))
+        }
+        if (sibling.healthPath.isEmpty()) {
+            return CompletableFuture.completedFuture(SiblingStatus(sibling.name, sibling.label, sibling.baseUrl, null))
         }
         val healthUrl = healthUrl(sibling.baseUrl, sibling.healthPath)
             ?: return CompletableFuture.completedFuture(SiblingStatus(sibling.name, sibling.label, sibling.baseUrl, false))

@@ -11,12 +11,13 @@ Each adapter re-exports everything from this crate that you need. Depend on this
 
 ## Features
 
-| Feature    | Default | Backend           |
-|------------|---------|-------------------|
-| `postgres` | on      | Postgres          |
-| `mysql`    | off     | MySQL and MariaDB |
-| `sqlite`   | off     | SQLite            |
+| Feature    | Default | Adds                     |
+|------------|---------|--------------------------|
+| `postgres` | on      | Postgres                 |
+| `mysql`    | off     | MySQL and MariaDB        |
+| `sqlite`   | off     | SQLite                   |
+| `siblings` | on      | Sibling health checks    |
 
 ```sh
-cargo add ashurbanipal --no-default-features --features sqlite
+cargo add ashurbanipal --no-default-features --features sqlite,siblings
 ```

@@ -126,7 +126,7 @@ Fill in the `Config` struct:
 | `Limits.QueryTimeoutSecs` | `5` | How long one query may run, in seconds. |
 | `AllowedHosts` | empty (no check) | Host names the viewer answers to, as `name` or `name:port`. Other hosts get a 404. |
 | `Instance` | none | This service's `Name` and `Label`. |
-| `Siblings` | none | Other services to show. Each has `Name`, `BaseURL`, `HealthPath` and an optional `Label`. |
+| `Siblings` | none | Other services to show. Each has `Name` and `BaseURL`, and optionally `HealthPath` and `Label`. Without `HealthPath` it is listed but not checked. |
 
 ```go
 cfg := ashurbanipal.Config{

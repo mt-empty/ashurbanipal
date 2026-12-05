@@ -46,6 +46,34 @@ def test_omits_instance_and_label_when_unconfigured() -> None:
     assert body == {"siblings": [{"name": "billing", "base_url": UNREACHABLE, "healthy": False}]}
 
 
+def test_a_sibling_without_a_health_path_is_not_checked() -> None:
+    config = Config(
+        enabled=True,
+        siblings=[
+            Sibling(name="billing", base_url=UNREACHABLE),
+            Sibling(name="empty", base_url=UNREACHABLE, health_path=""),
+        ],
+    )
+    body = _client(config).get("/__ashurbanipal/api/siblings").get_json()
+    assert body == {
+        "siblings": [
+            {"name": "billing", "base_url": UNREACHABLE, "healthy": None},
+            {"name": "empty", "base_url": UNREACHABLE, "healthy": None},
+        ]
+    }
+
+
+def test_from_toml_accepts_a_sibling_without_a_health_path() -> None:
+    config = Config.from_toml(
+        """
+        [[siblings]]
+        name = "billing"
+        base_url = "https://billing.internal.vpn/__ashurbanipal"
+        """
+    )
+    assert config.siblings[0].health_path is None
+
+
 def test_parses_instance_and_labels_from_toml() -> None:
     config = Config.from_toml(
         """

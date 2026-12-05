@@ -32,7 +32,8 @@ class Instance:
 class Sibling:
     name: str
     base_url: str
-    health_path: str
+    # None or empty: listed but never health-checked.
+    health_path: str | None = None
     label: str | None = None
 
 

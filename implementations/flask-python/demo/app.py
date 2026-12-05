@@ -105,7 +105,7 @@ def main() -> None:
         config.siblings = [
             Sibling(name=n, label=label, base_url=unreachable, health_path="/health")
             for n, label in [("conformance", "a"), ("conformance", "b"), ("other", "a"), ("other", "a")]
-        ]
+        ] + [Sibling(name="other", label="b", base_url=unreachable)]
 
     if os.environ.get("CONFORMANCE_ALLOWED_HOSTS"):
         # For conformance/runner/host_allow_list.rs.

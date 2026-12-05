@@ -117,6 +117,7 @@ async function main(): Promise<void> {
       { name: "conformance", label: "b", baseUrl, healthPath: "/health" },
       { name: "other", label: "a", baseUrl, healthPath: "/health" },
       { name: "other", label: "a", baseUrl, healthPath: "/health" },
+      { name: "other", label: "b", baseUrl },
     ];
   }
 

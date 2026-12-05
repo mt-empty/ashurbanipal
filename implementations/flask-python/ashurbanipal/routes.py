@@ -543,19 +543,30 @@ def _health_url(base_url: str, health_path: str) -> str | None:
 
 
 def _check_one_sibling(sibling: Sibling, is_instance: bool) -> dict[str, Any]:
-    url = _health_url(sibling.base_url, sibling.health_path)
-    healthy = is_instance
-    if url is not None and not is_instance:
-        try:
-            with urllib.request.urlopen(url, timeout=_SIBLING_HEALTH_TIMEOUT_SECS) as resp:
-                healthy = 200 <= resp.status < 300
-        except (urllib.error.URLError, OSError, ValueError):
-            healthy = False
+    """`healthy` is None, sent as null, when no check is made."""
+    healthy: bool | None
+    if is_instance:
+        healthy = True
+    elif not sibling.health_path:
+        healthy = None
+    else:
+        healthy = _probe(_health_url(sibling.base_url, sibling.health_path))
     status: dict[str, Any] = {"name": sibling.name}
     if sibling.label is not None:
         status["label"] = sibling.label
     status.update(base_url=sibling.base_url, healthy=healthy)
     return status
+
+
+def _probe(url: str | None) -> bool:
+    if url is None:
+        return False
+    try:
+        with urllib.request.urlopen(url, timeout=_SIBLING_HEALTH_TIMEOUT_SECS) as resp:
+            status: int = resp.status
+            return 200 <= status < 300
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
 
 
 def _check_siblings(view: SiblingsView) -> list[dict[str, Any]]:

@@ -101,7 +101,7 @@ subtasks, and top-level `check` runs them all:
 
 ```sh
 mise run check                       # everything CI would run: every umbrella task below
-mise run rust                        # rust:fmt-check + rust:lint + rust:test + rust:integration-test + rust:tls-check
+mise run rust                        # rust:fmt-check + rust:lint + rust:test + rust:integration-test + rust:no-siblings + rust:tls-check
 mise run spring                      # spring gradle build + test
 mise run go                          # go build/vet/fmt-check + test (go-nethttp)
 mise run node                        # node lint + typecheck + build + test (node-express)
@@ -118,6 +118,7 @@ mise run rust:test config::tests::name   # run a single test (extra args pass th
 mise run rust:integration-test           # axum's Postgres-backed tests/*.rs — needs DATABASE_URL
 mise run rust:integration-test-actix     # actix-web's Postgres-backed tests/multi_source.rs — needs DATABASE_URL
 mise run rust:lint                       # cargo clippy -- -D warnings
+mise run rust:no-siblings                # clippy + unit tests with the default `siblings` feature off (no reqwest)
 mise run rust:fmt-check
 mise run rust:backends                   # sqlite/mysql feature lint + unit + integration tests; not in `rust` or `check` — needs MYSQL_TEST_URL, MARIADB_TEST_URL
 mise run rust:min-versions               # build with every direct dependency at its declared minimum; not in `rust` or `check` (rewrites Cargo.lock while it runs)

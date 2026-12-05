@@ -117,13 +117,16 @@ function render(body: SiblingsResponse): void {
   const others = siblings.filter((s) => !isOwnEntry(body.instance, s));
   const warnings = body.warnings ?? [];
   $("siblings").hidden = others.length === 0 && warnings.length === 0;
-  const down = others.filter((s) => !s.healthy).length;
+  const down = others.filter((s) => s.healthy === false).length;
+  const unchecked = others.filter((s) => s.healthy === null).length;
+  const up = others.length - down - unchecked;
   $("siblings-summary").textContent = [
     "Other services",
-    down > 0 ? `${down} down` : `${others.length} up`,
+    ...(down > 0 ? [`${down} down`] : up > 0 || unchecked === 0 ? [`${up} up`] : []),
+    ...(unchecked > 0 ? [`${unchecked} not checked`] : []),
     ...(warnings.length > 0 ? [`${warnings.length} ${warnings.length === 1 ? "warning" : "warnings"}`] : []),
   ].join(" · ");
-  $("siblings-dot").className = dotClass(down === 0);
+  $("siblings-dot").className = dotClass(down > 0 ? false : unchecked > 0 ? null : true);
   renderWarnings(warnings);
 
   const matrix = buildSiblingMatrix(body);
@@ -158,17 +161,20 @@ function renderList(list: ListedSibling[], newTab: boolean): void {
   });
 }
 
-// Health is always in the text too, so the dot's colour is never the only signal.
-function health(healthy: boolean): string {
-  return healthy ? "up" : "down";
+// null: the server made no check. Health is always in the text too, so the
+// dot's colour is never the only signal.
+type Health = boolean | null;
+
+function health(healthy: Health): string {
+  return healthy === null ? "not checked" : healthy ? "up" : "down";
 }
 
-function dotClass(healthy: boolean): string {
-  return `dot ${health(healthy)}`;
+function dotClass(healthy: Health): string {
+  return `dot ${healthy === null ? "unchecked" : healthy ? "up" : "down"}`;
 }
 
 // Without `ariaLabel` the dot is decoration beside text that already says the health.
-function healthDot(healthy: boolean, ariaLabel?: string): HTMLElement {
+function healthDot(healthy: Health, ariaLabel?: string): HTMLElement {
   const dot = el("span", dotClass(healthy));
   if (ariaLabel === undefined) dot.setAttribute("aria-hidden", "true");
   else {
@@ -200,7 +206,7 @@ function paintRow(ref: RowRef, { sibling: s, note }: ListedSibling, newTab: bool
   ref.note.textContent = note ?? "";
   ref.note.hidden = note === undefined;
   ref.dot.className = dotClass(s.healthy);
-  ref.dot.setAttribute("aria-label", s.healthy ? "healthy" : "unhealthy");
+  ref.dot.setAttribute("aria-label", s.healthy === null ? "not checked" : s.healthy ? "healthy" : "unhealthy");
   ref.state.textContent = `${health(s.healthy)}${newTab ? " ↗" : ""}`;
 }
 

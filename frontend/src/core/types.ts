@@ -177,7 +177,8 @@ export interface Sibling {
   name: string;
   label?: string;
   base_url: string;
-  healthy: boolean;
+  /** null: the server made no check (no health path, or checks are off). */
+  healthy: boolean | null;
 }
 
 // Labels are opaque host strings (spec/protocol.md §5.6): compared for

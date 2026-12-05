@@ -31,8 +31,8 @@ description = "everything CI would run, across every implementation: rust, sprin
 depends = ["rust", "spring", "go", "node", "flask", "frontend", "conformance", "docs", "changelog", "ci"]
 
 [tasks.rust]
-description = "rust implementation checks (default features): fmt-check, lint, test, integration-test, tls-check"
-depends = ["rust:fmt-check", "rust:lint", "rust:test", "rust:integration-test", "rust:integration-test-actix", "rust:tls-check"]
+description = "rust implementation checks (default features, plus a build without `siblings`): fmt-check, lint, test, integration-test, no-siblings, tls-check"
+depends = ["rust:fmt-check", "rust:lint", "rust:test", "rust:integration-test", "rust:integration-test-actix", "rust:no-siblings", "rust:tls-check"]
 
 [tasks."rust:backends"]
 description = "non-default backend checks: sqlite/mysql feature lint + unit + integration tests (needs MYSQL_TEST_URL, MARIADB_TEST_URL). Not in `rust` or `check` — run it explicitly; CI runs it in rust-axum-conformance.yml's non-default-backend-tests job."
