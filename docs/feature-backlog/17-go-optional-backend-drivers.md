@@ -1,6 +1,6 @@
 # Make Go's Postgres/SQLite/MySQL drivers optional, like the other four ports
 
-> **Status:** OPEN · **Priority:** P2 · **Area:** ports
+> **Status:** DONE · **Area:** ports · **Ref:** PR #386; Postgres errors matched by `SQLState()`, MySQL keeps its build tag
 
 **Ask:** the Go port should compile in no database driver the host did not
 choose. The other four ports already work that way:
@@ -34,18 +34,20 @@ untagged `go build`. A `//go:build postgres` tag would need a default
 that breaks either untagged builds or symmetry; the interface needs
 neither. One catch: `mapSelectDenied` puts `pgErr.Message` in a filter
 error's detail. Through the interface only `Error()` is left, which adds
-the severity and `(SQLSTATE …)`; trim it or accept the longer text.
+the severity and `(SQLSTATE …)`. `pgErrorMessage` trims both, so the
+detail stays the primary message alone.
 
 **MySQL keeps its tag.** `*mysql.MySQLError` has only `Error()` and
 `Is()`, no accessor for `Number` or `SQLState`, so there is no interface
 to match on.
 
-**Open questions:**
-- `go.mod` still requires all three drivers, because tests and `cmd/demo`
-  live in the same module. Check with a scratch host module what
-  `go mod tidy` actually adds to the host's `go.mod`/`go.sum` before doing
-  any module surgery: module graph pruning may already leave test-only
-  and demo-only modules out. Moving `cmd/demo` into its own module is the
-  next step only if it does not.
-- `mise run go:demo` (`go run ./cmd/demo`) must keep working with no extra
-  flags.
+**Module check (2026-12-05):** a scratch host module that imports only
+the library, after `go mod tidy`, lists `go-sql-driver/mysql`,
+`edwards25519` and `x/sync` as indirect in its `go.mod`, and its binary
+links only the library and `x/sync`. `go mod tidy` reads the tagged
+`mysql.go` too, so MySQL stays listed but is not linked. Module graph
+pruning already leaves out test-only and demo-only modules:
+`modernc.org/sqlite` was absent even before the change. So `cmd/demo`
+stays in the module, and `mise run go:demo` is unchanged.
+`TestLibraryCompilesInNoPostgresDriver` keeps pgx out of the library's
+own imports.
