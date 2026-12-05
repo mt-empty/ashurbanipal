@@ -11,7 +11,13 @@
     "anthropic-skills:pptx": "off",
     "anthropic-skills:xlsx": "off",
     "anthropic-skills:computer-use": "off",
-    "anthropic-skills:import-memory": "off"
+    "anthropic-skills:import-memory": "off",
+    "anthropic-skills:docs": "off",
+    "bugbot": "name-only",
+    "documentation-writer": "off",
+    "gh-stack": "name-only",
+    "port-ashurbanipal": "name-only",
+    "postgresql-code-review": "name-only"
   },
   "enabledPlugins": {
     "design@synced": false,
