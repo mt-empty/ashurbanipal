@@ -144,10 +144,8 @@ export function updateJoinChrome(): void {
   $<HTMLButtonElement>("join-btn").hidden = join;
   $<HTMLButtonElement>("join-btn").disabled = false;
   $<HTMLButtonElement>("join-edit-btn").hidden = !join;
-  $<HTMLButtonElement>("join-link-btn").hidden = !join;
-  // Both describe one table; the board's join view keeps edit, link, refresh and columns.
+  // Structure describes one table.
   $("structure-btn").hidden = join;
-  $("payload").hidden = join;
 }
 
 // The grid's empty state for an INNER join that matched nothing (board T4).

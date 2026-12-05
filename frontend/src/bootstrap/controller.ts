@@ -300,7 +300,6 @@ async function runLoad({
   // Row keys come from primary keys, which a join of several tables does not have.
   const changes = diffRows(data, highlightNew && view.kind === "table");
 
-  $<HTMLButtonElement>("payload").disabled = false;
   $<HTMLButtonElement>("refresh").disabled = false;
   $<HTMLButtonElement>("refresh-menu-btn").disabled = false;
   updateJoinChrome();

@@ -37,6 +37,13 @@ export async function gotoApp(page: Page, query = "", baseUrl = "") {
   await waitForFirstLoad(page);
 }
 
+/** Opens the raw JSON response dialog from the copy menu. */
+export async function openRawJson(page: Page) {
+  await page.locator("#copy-menu-btn").click();
+  await page.locator("#copy-pop-json").click();
+  await expect(page.locator("#payload-dialog")).toBeVisible();
+}
+
 /** Shows the table list as chips above the filter instead of the side panel,
  * for this and later loads; a choice the page stores itself wins. */
 export async function hideTablesPanel(page: Page) {

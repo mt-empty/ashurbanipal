@@ -104,6 +104,9 @@ test("a schema switch whose first load fails leaves the old grid locked until a 
   await gotoApp(page);
   await selectTable(page, "products");
   await failRequests(page, dataWith("schema", "warehouse"));
+  // An open copy menu would otherwise copy the new view's link beside the old view's grid.
+  await page.locator("#copy-menu-btn").click();
+  await expect(page.locator("#copy-pop")).toBeVisible();
   await page.locator("#schema-select").selectOption("warehouse");
 
   await expect(page.locator("#error")).toHaveText("Couldn't open carriers: database unavailable");
@@ -112,6 +115,9 @@ test("a schema switch whose first load fails leaves the old grid locked until a 
   expect(await cursorOverCell(page)).toBe("not-allowed");
   await expect(page.locator("#columns-btn")).toBeDisabled();
   await expect(page.locator("#structure-btn")).toBeDisabled();
+  await expect(page.locator("#copy-rows")).toBeDisabled();
+  await expect(page.locator("#copy-menu-btn")).toBeDisabled();
+  await expect(page.locator("#copy-pop")).toBeHidden();
   await expect(page.locator("#next")).toBeDisabled();
 
   // The grid's view is not the one in the state, so a failed chip names its table too.
@@ -127,6 +133,8 @@ test("a schema switch whose first load fails leaves the old grid locked until a 
   expect(await cursorOverCell(page)).not.toBe("not-allowed");
   await expect(page.locator("#columns-btn")).toBeEnabled();
   await expect(page.locator("#structure-btn")).toBeEnabled();
+  await expect(page.locator("#copy-rows")).toBeEnabled();
+  await expect(page.locator("#copy-menu-btn")).toBeEnabled();
 });
 
 test("Back locks the old grid while the earlier table loads, and unlocks once it renders", async ({ page }) => {

@@ -5,6 +5,7 @@ import {
   goForward,
   gotoApp,
   holdRequests,
+  openRawJson,
   problem,
   selectTable,
   tableData,
@@ -25,13 +26,21 @@ test("a join view labels columns by table and pages without a total", async ({ p
   await expect(page.locator("#count-btn")).toHaveText("count rows");
   await expect(page.locator("#structure-btn")).toBeHidden();
   await expect(page.locator("#join-edit-btn")).toBeVisible();
-  await expect(page.locator("#join-link-btn")).toBeVisible();
+  await expect(page.locator("#copy-menu-btn")).toBeVisible();
 
   const response = nextJoinResponse(page);
   await page.locator("#next").click();
   expect(new URL((await response).url()).searchParams.get("offset")).toBe("5");
   await waitForIdle(page);
   await expect(page.locator("#page")).toContainText("page 2");
+});
+
+test("the raw JSON dialog shows a join view's response", async ({ page }) => {
+  await gotoJoin(page, ORDERS_USERS);
+  await openRawJson(page);
+  const parsed = JSON.parse((await page.locator("#payload-pre").textContent())!);
+  expect(parsed.columns.map((c: { join: number }) => c.join)).toContain(1);
+  expect(parsed.rows.length).toBeGreaterThan(0);
 });
 
 test("a band's pill spans all its columns, and a long alias widens them only up to the cap", async ({ page }) => {
