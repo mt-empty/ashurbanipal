@@ -90,13 +90,21 @@ export async function copyText(text: string, btn: HTMLElement): Promise<void> {
       await navigator.clipboard.writeText(text);
     } else {
       // Clipboard API needs a secure context (https/localhost); fall back
-      // for plain-http.
+      // for plain-http. A modal dialog makes the body inert, and an inert
+      // textarea can't be selected, so it goes inside the open dialog.
       const ta = document.createElement("textarea");
       ta.value = text;
-      document.body.appendChild(ta);
+      (btn.closest("dialog") ?? document.body).appendChild(ta);
+      // select() moves focus into the textarea, and removing it drops focus to the body.
+      const focused = document.activeElement;
       ta.select();
-      document.execCommand("copy");
+      const copied = document.execCommand("copy");
       ta.remove();
+      if (focused instanceof HTMLElement) focused.focus();
+      if (!copied) {
+        console.warn("ashurbanipal: copy to clipboard failed (execCommand)");
+        glyph = "✗";
+      }
     }
   } catch (e) {
     // writeText() rejects when the document isn't focused or the permission

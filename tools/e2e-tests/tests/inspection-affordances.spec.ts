@@ -1,13 +1,12 @@
 import { expect, test } from "./support/fixtures";
-import { applyFilter, dataWith, gotoApp, recordField, selectTable } from "./support/helpers";
+import { applyFilter, dataWith, gotoApp, openRawJson, recordField, selectTable } from "./support/helpers";
 
 test.use({ permissions: ["clipboard-read", "clipboard-write"] });
 
-test("payload dialog shows the raw JSON response and closes via its close button", async ({ page }) => {
+test("raw JSON dialog shows the response and closes via its close button", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "products");
-  await page.locator("#payload").click();
-  await expect(page.locator("#payload-dialog")).toBeVisible();
+  await openRawJson(page);
   const payloadText = await page.locator("#payload-pre").textContent();
   const parsed = JSON.parse(payloadText!);
   expect(Array.isArray(parsed.columns)).toBe(true);
@@ -17,11 +16,40 @@ test("payload dialog shows the raw JSON response and closes via its close button
   await expect(page.locator("#payload-dialog")).toBeHidden();
 });
 
-test("payload dialog also closes on Escape", async ({ page }) => {
+test("raw JSON dialog's copy button copies the JSON shown in it", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "products");
-  await page.locator("#payload").click();
-  await expect(page.locator("#payload-dialog")).toBeVisible();
+  await openRawJson(page);
+  const shown = await page.locator("#payload-pre").textContent();
+  await page.locator("#payload-copy").click();
+  const clipboard = await page.evaluate(() => navigator.clipboard.readText());
+  expect(clipboard).toBe(shown);
+  expect(JSON.parse(clipboard).rows.length).toBeGreaterThan(0);
+});
+
+// Without the Clipboard API (plain-http hosts), copy falls back to a selected
+// textarea, which must sit inside the open modal dialog to be selectable.
+test("raw JSON copy still works without the Clipboard API", async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as unknown as { realClipboard: Clipboard }).realClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+  });
+  await gotoApp(page);
+  await selectTable(page, "products");
+  await openRawJson(page);
+  const shown = await page.locator("#payload-pre").textContent();
+  await page.locator("#payload-copy").click();
+  await expect(page.locator("#payload-copy .copy-icon")).toHaveText("✓");
+  const clipboard = await page.evaluate(() =>
+    (window as unknown as { realClipboard: Clipboard }).realClipboard.readText(),
+  );
+  expect(clipboard).toBe(shown);
+});
+
+test("raw JSON dialog also closes on Escape", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "products");
+  await openRawJson(page);
   await page.keyboard.press("Escape");
   await expect(page.locator("#payload-dialog")).toBeHidden();
 });

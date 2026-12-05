@@ -18,9 +18,10 @@ import { formatCellValue, rendersAsJson, warnBadJsonCell } from "../lib/format.j
 import { type RowChanges, rowKey } from "../lib/row-diff.js";
 import { eqButton, fkLink, keyIcon, typeChip } from "./column-parts.js";
 import { columnMinWidth } from "./column-widths.js";
+import { noteDrawnPage, syncCopyButtons } from "./copy-menu.js";
 import { applyFilter, commonValueSource, commonValuesButton } from "./filter-ui.js";
 import { anchorPopover, sameRowCell } from "./grid-anchor.js";
-import { markGridDrawn } from "./grid-lock.js";
+import { gridIsStale, markGridDrawn } from "./grid-lock.js";
 import { switchToLeftJoin } from "./join-dialog.js";
 import {
   buildBands,
@@ -293,6 +294,7 @@ function setHidden(next: readonly string[]): void {
   countColumns();
   refreshBands();
   syncColumnChrome();
+  syncCopyButtons(gridIsStale());
 }
 
 function setColumnHidden(name: string, hide: boolean): void {
@@ -450,6 +452,7 @@ function buildRowActionCell(columns: Column[], rows: Row[], index: number): HTML
 // from the previous same-scope fetch via .row-new and cells whose value
 // changed via .cell-changed.
 export function renderRows(data: ViewData, { newRowKeys, changedCells, pkNames }: RowChanges = { pkNames: [] }): void {
+  noteDrawnPage(data);
   const { hidden, shown } = counts;
   if (data.rows.length === 0) {
     // colSpan must match the *visible* column count, not the fetched one —

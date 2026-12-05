@@ -96,11 +96,10 @@
         <span id="actions">
           <button id="join-btn" type="button" disabled title="join this table with others; read-only"><span aria-hidden="true">⋈</span> join</button>
           <button id="join-edit-btn" type="button" hidden title="change the tables, columns or join type of this view"><span aria-hidden="true">⋈</span> edit join</button>
-          <button id="join-link-btn" type="button" hidden title="copy a link that opens this join"><span class="copy-icon" aria-hidden="true">⧉</span> copy link</button>
           <span id="refresh-split"><button id="refresh" type="button" disabled title="re-fetch this view; briefly highlight rows added and cells changed since the last look" aria-label="refresh"><span id="refresh-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8a6 6 0 0 1 6-6 6.5 6.5 0 0 1 4.49 1.83L14 5.33"/><path d="M14 2v3.33h-3.33"/><path d="M14 8a6 6 0 0 1-6 6 6.5 6.5 0 0 1-4.49-1.83L2 10.67"/><path d="M5.33 10.67H2V14"/></svg></span> refresh<span id="refresh-interval" hidden></span></button><button id="refresh-menu-btn" type="button" popovertarget="refresh-pop" disabled aria-label="auto-refresh interval" title="auto-refresh interval">▾</button></span>
           <button id="columns-btn" type="button" popovertarget="columns-pop" disabled title="show/hide columns">columns</button>
           <button id="structure-btn" type="button" disabled title="indexes and constraints for this table">structure</button>
-          <button id="payload" disabled title="raw JSON response for the current view">payload</button>
+          <span id="copy-split"><button id="copy-rows" type="button" disabled title="copy this page's visible columns as TSV, to paste into a spreadsheet"><span class="copy-icon" aria-hidden="true">⧉</span> copy rows</button><button id="copy-menu-btn" type="button" popovertarget="copy-pop" disabled aria-label="more to copy" title="more to copy">▾</button></span>
         </span>
       </div>
     </div>
@@ -121,7 +120,7 @@
 
 <dialog id="payload-dialog" closedby="any">
   <div class="dialog-head">
-    <strong>response payload</strong>
+    <span class="dialog-head-title"><strong>raw JSON response</strong><button id="payload-copy" class="copy" aria-label="copy the raw JSON response" title="copy the raw JSON response"><span class="copy-icon">⧉</span> JSON</button></span>
     <form method="dialog"><button type="submit" aria-label="close">✕</button></form>
   </div>
   <pre id="payload-pre"></pre>
@@ -210,6 +209,11 @@ FROM table [alias]
   <div id="refresh-pop-head">auto-refresh</div>
   <div id="refresh-pop-list" role="radiogroup" aria-label="auto-refresh interval"></div>
   <p id="refresh-pop-foot">Pauses while this tab is hidden. Turns off after 30 minutes idle.</p>
+</div>
+<div id="copy-pop" popover>
+  <button id="copy-pop-rows" type="button">rows as TSV<span id="copy-pop-rows-note"></span></button>
+  <button id="copy-pop-link" type="button">link to this view</button>
+  <button id="copy-pop-json" type="button">raw JSON…</button>
 </div>
 <div id="columns-pop" popover tabindex="-1"><div id="columns-pop-list"></div></div>
 

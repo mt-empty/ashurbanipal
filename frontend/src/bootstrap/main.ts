@@ -1,7 +1,8 @@
 import { clearPrefetched, onProtocolSkew } from "../core/api.js";
 import "../features/api-reference.js";
+import "../features/copy-menu.js";
 import { $, reportError } from "../core/dom.js";
-import { applyStoredSort, getLastPayload, initState, state, tableNameInView } from "../core/state.js";
+import { applyStoredSort, initState, state, tableNameInView } from "../core/state.js";
 import { startAutoRefresh } from "../features/auto-refresh.js";
 import { resetColumnWidths } from "../features/column-widths.js";
 import "../features/filter-highlight.js";
@@ -48,12 +49,6 @@ onProtocolSkew((message) => {
     $("protocol-warning").hidden = true;
   };
 });
-
-// ---- raw payload viewer ----
-$("payload").onclick = () => {
-  $("payload-pre").textContent = JSON.stringify(getLastPayload(), null, 2);
-  $<HTMLDialogElement>("payload-dialog").showModal();
-};
 
 $("structure-btn").onclick = openStructure;
 

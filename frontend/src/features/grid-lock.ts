@@ -1,6 +1,7 @@
 import { tableEl } from "../bootstrap/table-focus.js";
 import { $ } from "../core/dom.js";
 import { scopeSettled, viewIdentity } from "../core/state.js";
+import { syncCopyButtons } from "./copy-menu.js";
 
 // The scope and view the grid was drawn for; null before the first render.
 let gridKey: string | null = null;
@@ -31,9 +32,10 @@ export function syncGridLock(): void {
   for (const id of ["columns-btn", "structure-btn", "sort-note-show", "sort-note-clear", "all-hidden-show"]) {
     $<HTMLButtonElement>(id).disabled = locked;
   }
+  syncCopyButtons(locked);
   if (!locked) return;
   // updatePager sets them again once the new grid renders.
   $<HTMLButtonElement>("prev").disabled = true;
   $<HTMLButtonElement>("next").disabled = true;
-  for (const id of ["columns-pop", "cell-pop", "refby-pop", "cv-pop"]) $(id).hidePopover();
+  for (const id of ["columns-pop", "cell-pop", "refby-pop", "cv-pop", "copy-pop"]) $(id).hidePopover();
 }

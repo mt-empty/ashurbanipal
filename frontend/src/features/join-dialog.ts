@@ -1,5 +1,5 @@
 import { loadData } from "../bootstrap/reload.js";
-import { $, copyText, el } from "../core/dom.js";
+import { $, el } from "../core/dom.js";
 import {
   clearJoin,
   joinInView,
@@ -186,7 +186,6 @@ $("join-delete").onclick = () => {
   dialog.close();
   refreshSavedChips();
 };
-$("join-link-btn").onclick = () => copyText(location.href, $("join-link-btn"));
 formTab.onclick = () => {
   if (mode === "form" || formTab.disabled) return;
   if (handoff && untouched()) form.setDraft(handoff.draft);

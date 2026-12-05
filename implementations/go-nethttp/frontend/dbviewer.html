@@ -265,16 +265,24 @@ ul#tables { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: .375rem 
   #refresh.spinning #refresh-icon { animation: none; }
 }
 
-/* Split button: #refresh plus the interval menu. The popover aligns to its right edge. */
-#refresh-split { display: inline-flex; border-radius: 6px; anchor-name: --refresh-anchor; }
+/* Split buttons: a main action plus a ▾ menu. Each popover aligns to its button's right edge. */
+#refresh-split, #copy-split { display: inline-flex; border-radius: 6px; }
+#refresh-split { anchor-name: --refresh-anchor; }
+#copy-split { anchor-name: --copy-anchor; }
 #refresh-split.on { background: var(--surface); }
 #refresh-split.on #refresh { color: CanvasText; }
-#actions #refresh-menu-btn { padding: .25rem .4rem; }
-#refresh-pop { position: fixed; position-anchor: --refresh-anchor;
-          position-try-fallbacks: flip-block, flip-inline;
+#actions #refresh-menu-btn, #actions #copy-menu-btn { padding: .25rem .4rem; }
+#refresh-pop, #copy-pop { position: fixed; position-try-fallbacks: flip-block, flip-inline;
           inset: auto; top: calc(anchor(bottom) + .3rem); right: anchor(right);
           margin: 0; border: 1px solid var(--border-strong); border-radius: 8px;
           padding: .3rem; width: 14rem; box-shadow: 0 4px 16px #0004; }
+#refresh-pop { position-anchor: --refresh-anchor; }
+#copy-pop { position-anchor: --copy-anchor; }
+#copy-pop button { display: block; width: 100%; text-align: left; background: none; border: none;
+          font: inherit; color: inherit; padding: .3rem .5rem; border-radius: 4px; cursor: pointer; }
+#copy-pop button:hover:not(:disabled) { background: var(--hover); }
+#copy-pop button:disabled { opacity: .4; cursor: default; }
+#copy-pop-rows-note { display: block; font-size: .75rem; color: var(--text-muted); }
 #refresh-pop-head { font-size: .6875rem; letter-spacing: .04em; text-transform: uppercase;
           color: var(--text-muted); padding: .25rem .5rem .35rem; }
 #refresh-pop label { display: flex; align-items: center; gap: .5rem;
@@ -1097,11 +1105,10 @@ thead tr.bands + tr th { top: var(--band-h); }
         <span id="actions">
           <button id="join-btn" type="button" disabled title="join this table with others; read-only"><span aria-hidden="true">⋈</span> join</button>
           <button id="join-edit-btn" type="button" hidden title="change the tables, columns or join type of this view"><span aria-hidden="true">⋈</span> edit join</button>
-          <button id="join-link-btn" type="button" hidden title="copy a link that opens this join"><span class="copy-icon" aria-hidden="true">⧉</span> copy link</button>
           <span id="refresh-split"><button id="refresh" type="button" disabled title="re-fetch this view; briefly highlight rows added and cells changed since the last look" aria-label="refresh"><span id="refresh-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8a6 6 0 0 1 6-6 6.5 6.5 0 0 1 4.49 1.83L14 5.33"/><path d="M14 2v3.33h-3.33"/><path d="M14 8a6 6 0 0 1-6 6 6.5 6.5 0 0 1-4.49-1.83L2 10.67"/><path d="M5.33 10.67H2V14"/></svg></span> refresh<span id="refresh-interval" hidden></span></button><button id="refresh-menu-btn" type="button" popovertarget="refresh-pop" disabled aria-label="auto-refresh interval" title="auto-refresh interval">▾</button></span>
           <button id="columns-btn" type="button" popovertarget="columns-pop" disabled title="show/hide columns">columns</button>
           <button id="structure-btn" type="button" disabled title="indexes and constraints for this table">structure</button>
-          <button id="payload" disabled title="raw JSON response for the current view">payload</button>
+          <span id="copy-split"><button id="copy-rows" type="button" disabled title="copy this page's visible columns as TSV, to paste into a spreadsheet"><span class="copy-icon" aria-hidden="true">⧉</span> copy rows</button><button id="copy-menu-btn" type="button" popovertarget="copy-pop" disabled aria-label="more to copy" title="more to copy">▾</button></span>
         </span>
       </div>
     </div>
@@ -1122,7 +1129,7 @@ thead tr.bands + tr th { top: var(--band-h); }
 
 <dialog id="payload-dialog" closedby="any">
   <div class="dialog-head">
-    <strong>response payload</strong>
+    <span class="dialog-head-title"><strong>raw JSON response</strong><button id="payload-copy" class="copy" aria-label="copy the raw JSON response" title="copy the raw JSON response"><span class="copy-icon">⧉</span> JSON</button></span>
     <form method="dialog"><button type="submit" aria-label="close">✕</button></form>
   </div>
   <pre id="payload-pre"></pre>
@@ -1211,6 +1218,11 @@ FROM table [alias]
   <div id="refresh-pop-head">auto-refresh</div>
   <div id="refresh-pop-list" role="radiogroup" aria-label="auto-refresh interval"></div>
   <p id="refresh-pop-foot">Pauses while this tab is hidden. Turns off after 30 minutes idle.</p>
+</div>
+<div id="copy-pop" popover>
+  <button id="copy-pop-rows" type="button">rows as TSV<span id="copy-pop-rows-note"></span></button>
+  <button id="copy-pop-link" type="button">link to this view</button>
+  <button id="copy-pop-json" type="button">raw JSON…</button>
 </div>
 <div id="columns-pop" popover tabindex="-1"><div id="columns-pop-list"></div></div>
 
@@ -1391,10 +1403,16 @@ async function copyText(text, btn) {
     } else {
       const ta = document.createElement("textarea");
       ta.value = text;
-      document.body.appendChild(ta);
+      (btn.closest("dialog") ?? document.body).appendChild(ta);
+      const focused = document.activeElement;
       ta.select();
-      document.execCommand("copy");
+      const copied = document.execCommand("copy");
       ta.remove();
+      if (focused instanceof HTMLElement) focused.focus();
+      if (!copied) {
+        console.warn("ashurbanipal: copy to clipboard failed (execCommand)");
+        glyph = "\u2717";
+      }
     }
   } catch (e) {
     console.warn("ashurbanipal: copy to clipboard failed", e);
@@ -3423,6 +3441,196 @@ function initState() {
   applyUrlOverlay(params);
 }
 
+// src/lib/tsv.ts
+function tsvField(value) {
+  if (value === null) return "";
+  return /[\t\r\n]/.test(value) || value.startsWith('"') ? `"${value.replaceAll('"', '""')}"` : value;
+}
+function toTsv(header, rows) {
+  return [header, ...rows].map((fields) => fields.map(tsvField).join("	")).join("\n");
+}
+
+// src/features/join-view.ts
+var filterQualifier = (name) => /^(AND|OR|NOT)$/i.test(name) ? `"${name}"` : quoteJoinName(name);
+function columnKey(col, def = joinInView()?.def) {
+  if (!def || col.join === void 0 || col.column === void 0) return col.name;
+  return `${filterQualifier(effectiveName(def.tables[col.join]))}.${col.column}`;
+}
+function filterColumn(col, def = joinInView()?.def) {
+  if (!def || col.join === void 0 || col.column === void 0) return columnText(col.name);
+  return `${filterQualifier(effectiveName(def.tables[col.join]))}.${columnText(col.column)}`;
+}
+function columnNamed(name) {
+  if (name === null) return void 0;
+  const [c] = tryParseFilterDsl(`${name} IS NULL`, joinInView()?.def.tables.map(effectiveName)) ?? [];
+  return c === void 0 ? void 0 : conditionColumn(c);
+}
+function conditionNames(c, col) {
+  return c.join === void 0 ? col.join === void 0 && col.name === c.column : col.join === c.join && col.column === c.column;
+}
+function conditionColumn(c, columns = columnsInView()) {
+  return columns?.find((col) => conditionNames(c, col));
+}
+function tableGroups(columns, def) {
+  const schemas = labelSchemas(def, state.scope.schema);
+  return def.tables.map((t, index) => ({
+    label: tableLabel(t, schemas[index]),
+    index,
+    columns: columns.filter((c) => c.join === index)
+  })).filter((g) => g.columns.length > 0);
+}
+function displayName(col) {
+  return col.column ?? col.name;
+}
+var QUALIFIED = /^(?:([A-Za-z_][A-Za-z0-9_]*)|"((?:[^"]|"")+)")\.(.+)$/s;
+function splitColumnKey(key3, def) {
+  const m = QUALIFIED.exec(key3);
+  if (!def || !m) return null;
+  const alias = m[1] ?? m[2].replaceAll('""', '"');
+  const join = def.tables.findIndex((t) => effectiveName(t) === alias);
+  return join < 0 ? null : { join, column: m[3] };
+}
+function buildBands(columns, heads) {
+  const def = joinInView()?.def;
+  if (!def) return null;
+  const schemas = labelSchemas(def, state.scope.schema);
+  const tr = el("tr", "bands");
+  tr.appendChild(el("th", "row-actions"));
+  let band = null;
+  columns.forEach((col, i) => {
+    if (col.join === void 0) return;
+    if (band?.dataset.band !== String(col.join)) {
+      const t = def.tables[col.join];
+      band = el("th", "band");
+      band.dataset.band = String(col.join);
+      band.dataset.run = String(tr.cells.length);
+      const schema = schemas[col.join];
+      const label2 = tableLabel(t, schema);
+      const pill = el("span", "band-pill");
+      pill.title = label2;
+      const text = el("span", "band-pill-text");
+      if (schema !== void 0) text.append(el("span", "band-pill-schema", `${schema}.`));
+      text.append(label2.slice(schema === void 0 ? 0 : schema.length + 1));
+      pill.appendChild(text);
+      band.appendChild(pill);
+      tr.appendChild(band);
+    }
+    heads[i].dataset.run = band.dataset.run;
+  });
+  return tr;
+}
+function refreshBands() {
+  const thead2 = $("thead");
+  for (const band of thead2.querySelectorAll("th.band")) {
+    const visible = thead2.querySelectorAll(`th[data-join][data-run="${band.dataset.run}"]:not(.col-hidden)`).length;
+    band.colSpan = Math.max(visible, 1);
+    band.classList.toggle("col-hidden", visible === 0);
+  }
+}
+function showJoinNotice(text, actions) {
+  $("join-notice-text").textContent = text;
+  $("join-notice-actions").replaceChildren(
+    ...actions.map((a) => {
+      const b = el("button");
+      b.type = "button";
+      b.className = "btn";
+      b.textContent = a.label;
+      b.onclick = a.run;
+      return b;
+    })
+  );
+  $("join-notice").hidden = false;
+}
+function clearJoinNotice() {
+  $("join-notice").hidden = true;
+}
+function updateJoinChrome() {
+  const join = joinInView() !== null;
+  $("join-btn").hidden = join;
+  $("join-btn").disabled = false;
+  $("join-edit-btn").hidden = !join;
+  $("structure-btn").hidden = join;
+}
+function buildEmptyJoin(onLeft) {
+  const box = el("div", "empty-join");
+  const title = el("p");
+  title.textContent = "No rows match this join.";
+  const why = el("p", "muted-note", "An inner join drops rows without a match. A left join keeps them.");
+  const btn = el("button");
+  btn.type = "button";
+  btn.className = "btn";
+  btn.textContent = "Switch to left join";
+  btn.onclick = onLeft;
+  box.append(title, why, btn);
+  return box;
+}
+
+// src/features/copy-menu.ts
+var drawn = null;
+var pop = $("copy-pop");
+var menuBtn = $("copy-menu-btn");
+function visibleColumns() {
+  const hidden = new Set(hiddenColumns());
+  return (drawn?.columns ?? []).filter((c) => !hidden.has(c.name));
+}
+function canCopyRows() {
+  return (drawn?.rows.length ?? 0) > 0 && visibleColumns().length > 0;
+}
+function syncRowsItem() {
+  const total = drawn?.columns.length ?? 0;
+  const shown4 = visibleColumns().length;
+  const rows = drawn?.rows.length ?? 0;
+  const columns = shown4 === total ? `${total} ${total === 1 ? "column" : "columns"}` : `${shown4} of ${total} columns`;
+  $("copy-pop-rows-note").textContent = `${rows} ${rows === 1 ? "row" : "rows"} \xB7 ${columns}`;
+  $("copy-pop-rows").disabled = !canCopyRows();
+}
+function syncCopyButtons(locked) {
+  $("copy-menu-btn").disabled = locked || drawn === null;
+  $("copy-rows").disabled = locked || !canCopyRows();
+  if (pop.matches(":popover-open")) syncRowsItem();
+}
+function noteDrawnPage(data) {
+  drawn = data;
+  if (pop.matches(":popover-open")) syncRowsItem();
+}
+function copyRows(feedback) {
+  if (!canCopyRows()) {
+    flashIcon(feedback.querySelector(".copy-icon") ?? feedback, "\u2717");
+    return;
+  }
+  const columns = visibleColumns();
+  const text = toTsv(
+    columns.map((c) => columnKey(c)),
+    (drawn?.rows ?? []).map((row2) => columns.map((c) => row2[c.name] ?? null))
+  );
+  copyText(text, feedback);
+}
+function openRawJson() {
+  $("payload-pre").textContent = JSON.stringify(drawn, null, 2);
+  $("payload-dialog").showModal();
+}
+function closeMenu() {
+  if (pop.matches(":popover-open")) pop.hidePopover();
+  menuBtn.focus();
+}
+pop.addEventListener("beforetoggle", (e) => {
+  if (e.newState === "open") syncRowsItem();
+});
+$("copy-rows").onclick = () => copyRows($("copy-rows"));
+$("copy-pop-rows").onclick = () => {
+  closeMenu();
+  copyRows(menuBtn);
+};
+$("copy-pop-link").onclick = () => {
+  closeMenu();
+  copyText(location.href, menuBtn);
+};
+$("copy-pop-json").onclick = () => {
+  closeMenu();
+  openRawJson();
+};
+$("payload-copy").onclick = () => copyText($("payload-pre").textContent ?? "", $("payload-copy"));
+
 // src/bootstrap/reload.ts
 var impl = null;
 function registerLoadData(fn) {
@@ -3635,9 +3843,9 @@ function render3() {
     radio.checked = Number(radio.value) === intervalMs;
   }
 }
-function closeMenu() {
-  const pop2 = $("refresh-pop");
-  if (pop2.matches(":popover-open")) pop2.hidePopover();
+function closeMenu2() {
+  const pop3 = $("refresh-pop");
+  if (pop3.matches(":popover-open")) pop3.hidePopover();
   $("refresh-menu-btn").focus();
 }
 function noteInput() {
@@ -3713,7 +3921,7 @@ function startAutoRefresh() {
       const row2 = el("label");
       row2.append(radio, label2);
       row2.onclick = (e) => {
-        if (e.detail > 0) closeMenu();
+        if (e.detail > 0) closeMenu2();
       };
       return row2;
     })
@@ -3721,7 +3929,7 @@ function startAutoRefresh() {
   list.onkeydown = (e) => {
     if (e.key !== "Enter") return;
     e.preventDefault();
-    closeMenu();
+    closeMenu2();
   };
   render3();
   document.addEventListener("visibilitychange", () => {
@@ -3962,123 +4170,6 @@ function endsInUnfinishedWord(text) {
   if (partial === "") return false;
   const word = partial.toLowerCase();
   return optionsFor(expect).some((o) => o.toLowerCase().startsWith(word));
-}
-
-// src/features/join-view.ts
-var filterQualifier = (name) => /^(AND|OR|NOT)$/i.test(name) ? `"${name}"` : quoteJoinName(name);
-function columnKey(col, def = joinInView()?.def) {
-  if (!def || col.join === void 0 || col.column === void 0) return col.name;
-  return `${filterQualifier(effectiveName(def.tables[col.join]))}.${col.column}`;
-}
-function filterColumn(col, def = joinInView()?.def) {
-  if (!def || col.join === void 0 || col.column === void 0) return columnText(col.name);
-  return `${filterQualifier(effectiveName(def.tables[col.join]))}.${columnText(col.column)}`;
-}
-function columnNamed(name) {
-  if (name === null) return void 0;
-  const [c] = tryParseFilterDsl(`${name} IS NULL`, joinInView()?.def.tables.map(effectiveName)) ?? [];
-  return c === void 0 ? void 0 : conditionColumn(c);
-}
-function conditionNames(c, col) {
-  return c.join === void 0 ? col.join === void 0 && col.name === c.column : col.join === c.join && col.column === c.column;
-}
-function conditionColumn(c, columns = columnsInView()) {
-  return columns?.find((col) => conditionNames(c, col));
-}
-function tableGroups(columns, def) {
-  const schemas = labelSchemas(def, state.scope.schema);
-  return def.tables.map((t, index) => ({
-    label: tableLabel(t, schemas[index]),
-    index,
-    columns: columns.filter((c) => c.join === index)
-  })).filter((g) => g.columns.length > 0);
-}
-function displayName(col) {
-  return col.column ?? col.name;
-}
-var QUALIFIED = /^(?:([A-Za-z_][A-Za-z0-9_]*)|"((?:[^"]|"")+)")\.(.+)$/s;
-function splitColumnKey(key3, def) {
-  const m = QUALIFIED.exec(key3);
-  if (!def || !m) return null;
-  const alias = m[1] ?? m[2].replaceAll('""', '"');
-  const join = def.tables.findIndex((t) => effectiveName(t) === alias);
-  return join < 0 ? null : { join, column: m[3] };
-}
-function buildBands(columns, heads) {
-  const def = joinInView()?.def;
-  if (!def) return null;
-  const schemas = labelSchemas(def, state.scope.schema);
-  const tr = el("tr", "bands");
-  tr.appendChild(el("th", "row-actions"));
-  let band = null;
-  columns.forEach((col, i) => {
-    if (col.join === void 0) return;
-    if (band?.dataset.band !== String(col.join)) {
-      const t = def.tables[col.join];
-      band = el("th", "band");
-      band.dataset.band = String(col.join);
-      band.dataset.run = String(tr.cells.length);
-      const schema = schemas[col.join];
-      const label2 = tableLabel(t, schema);
-      const pill = el("span", "band-pill");
-      pill.title = label2;
-      const text = el("span", "band-pill-text");
-      if (schema !== void 0) text.append(el("span", "band-pill-schema", `${schema}.`));
-      text.append(label2.slice(schema === void 0 ? 0 : schema.length + 1));
-      pill.appendChild(text);
-      band.appendChild(pill);
-      tr.appendChild(band);
-    }
-    heads[i].dataset.run = band.dataset.run;
-  });
-  return tr;
-}
-function refreshBands() {
-  const thead2 = $("thead");
-  for (const band of thead2.querySelectorAll("th.band")) {
-    const visible = thead2.querySelectorAll(`th[data-join][data-run="${band.dataset.run}"]:not(.col-hidden)`).length;
-    band.colSpan = Math.max(visible, 1);
-    band.classList.toggle("col-hidden", visible === 0);
-  }
-}
-function showJoinNotice(text, actions) {
-  $("join-notice-text").textContent = text;
-  $("join-notice-actions").replaceChildren(
-    ...actions.map((a) => {
-      const b = el("button");
-      b.type = "button";
-      b.className = "btn";
-      b.textContent = a.label;
-      b.onclick = a.run;
-      return b;
-    })
-  );
-  $("join-notice").hidden = false;
-}
-function clearJoinNotice() {
-  $("join-notice").hidden = true;
-}
-function updateJoinChrome() {
-  const join = joinInView() !== null;
-  $("join-btn").hidden = join;
-  $("join-btn").disabled = false;
-  $("join-edit-btn").hidden = !join;
-  $("join-link-btn").hidden = !join;
-  $("structure-btn").hidden = join;
-  $("payload").hidden = join;
-}
-function buildEmptyJoin(onLeft) {
-  const box = el("div", "empty-join");
-  const title = el("p");
-  title.textContent = "No rows match this join.";
-  const why = el("p", "muted-note", "An inner join drops rows without a match. A left join keeps them.");
-  const btn = el("button");
-  btn.type = "button";
-  btn.className = "btn";
-  btn.textContent = "Switch to left join";
-  btn.onclick = onLeft;
-  box.append(title, why, btn);
-  return box;
 }
 
 // src/features/overlay-highlight.ts
@@ -4506,14 +4597,14 @@ function fuzzyFilter(query, items, key3) {
 }
 
 // src/features/dropdown.ts
-var pop = () => $("dd-pop");
+var pop2 = () => $("dd-pop");
 var anchor = null;
 var current = null;
 function lastDropdownLabel() {
   return current?.ariaLabel ?? "";
 }
-function closeMenu2() {
-  if (pop().matches(":popover-open")) pop().hidePopover();
+function closeMenu3() {
+  if (pop2().matches(":popover-open")) pop2().hidePopover();
 }
 var search = () => $("dd-pop-search");
 function renderRows(opts, query) {
@@ -4540,7 +4631,7 @@ function renderRows(opts, query) {
       }
       row2.onclick = () => {
         if (o.blocked) return;
-        closeMenu2();
+        closeMenu3();
         opts.onPick(o.value);
       };
       return row2;
@@ -4551,7 +4642,7 @@ function renderRows(opts, query) {
     list.appendChild(none);
   }
 }
-var pickable = () => [...pop().querySelectorAll(".dd-row:not(.blocked)")];
+var pickable = () => [...pop2().querySelectorAll(".dd-row:not(.blocked)")];
 function open(button2, opts) {
   if (anchor) anchor.style.anchorName = "";
   anchor = button2;
@@ -4564,7 +4655,7 @@ function open(button2, opts) {
   box.value = "";
   box.setAttribute("aria-label", `search: ${opts.ariaLabel}`);
   renderRows(opts, "");
-  pop().showPopover();
+  pop2().showPopover();
   const start = list.querySelector('[aria-selected="true"]') ?? pickable()[0];
   start?.scrollIntoView({ block: "nearest" });
   if (opts.searchable) box.focus();
@@ -4591,7 +4682,7 @@ search().addEventListener("keydown", (e) => {
   e.preventDefault();
   pickable()[0]?.click();
 });
-pop().addEventListener("keydown", (e) => {
+pop2().addEventListener("keydown", (e) => {
   const box = search();
   if (!box.hidden && e.target !== box && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
     box.focus();
@@ -4609,7 +4700,7 @@ pop().addEventListener("keydown", (e) => {
   const next = e.key === "ArrowDown" ? (at + 1) % rows.length : (at <= 0 ? rows.length : at) - 1;
   rows[next].focus();
 });
-pop().addEventListener("toggle", (e) => {
+pop2().addEventListener("toggle", (e) => {
   if (e.newState === "closed" && anchor) {
     anchor.style.anchorName = "";
     anchor.focus({ preventScroll: true });
@@ -4718,10 +4809,11 @@ function syncGridLock() {
   for (const id of ["columns-btn", "structure-btn", "sort-note-show", "sort-note-clear", "all-hidden-show"]) {
     $(id).disabled = locked;
   }
+  syncCopyButtons(locked);
   if (!locked) return;
   $("prev").disabled = true;
   $("next").disabled = true;
-  for (const id of ["columns-pop", "cell-pop", "refby-pop", "cv-pop"]) $(id).hidePopover();
+  for (const id of ["columns-pop", "cell-pop", "refby-pop", "cv-pop", "copy-pop"]) $(id).hidePopover();
 }
 
 // src/features/tables-panel.ts
@@ -6420,7 +6512,6 @@ $("join-delete").onclick = () => {
   dialog.close();
   refreshSavedChips();
 };
-$("join-link-btn").onclick = () => copyText(location.href, $("join-link-btn"));
 formTab.onclick = () => {
   if (mode === "form" || formTab.disabled) return;
   if (handoff && untouched()) form.setDraft(handoff.draft);
@@ -6614,18 +6705,18 @@ function spanAt(doc, path) {
 
 // src/features/grid-anchor.ts
 var anchored = /* @__PURE__ */ new Map();
-function anchorPopover(pop2, name, el2, find) {
-  const prev = anchored.get(pop2);
+function anchorPopover(pop3, name, el2, find) {
+  const prev = anchored.get(pop3);
   if (prev) prev.el.style.anchorName = "";
   el2.style.anchorName = name;
-  anchored.set(pop2, { name, el: el2, find });
+  anchored.set(pop3, { name, el: el2, find });
 }
 function followGridAnchors() {
-  for (const [pop2, a] of anchored) {
-    if (!pop2.matches(":popover-open") || a.el.isConnected) continue;
+  for (const [pop3, a] of anchored) {
+    if (!pop3.matches(":popover-open") || a.el.isConnected) continue;
     const next = a.find();
     if (next === null) {
-      pop2.hidePopover();
+      pop3.hidePopover();
       continue;
     }
     next.style.anchorName = a.name;
@@ -8369,6 +8460,7 @@ function setHidden(next) {
   countColumns();
   refreshBands();
   syncColumnChrome();
+  syncCopyButtons(gridIsStale());
 }
 function setColumnHidden(name, hide) {
   const current2 = hiddenColumns();
@@ -8486,6 +8578,7 @@ function buildRowActionCell(columns, rows, index) {
   return td;
 }
 function renderRows2(data, { newRowKeys, changedCells, pkNames } = { pkNames: [] }) {
+  noteDrawnPage(data);
   const { hidden, shown: shown4 } = counts;
   if (data.rows.length === 0) {
     renderEmptyState(shown4 + 1);
@@ -8713,7 +8806,6 @@ async function runLoad({
   pruneHiddenColumns(data.columns.map((c) => c.name));
   updateViewChrome();
   const changes = diffRows(data, highlightNew && view.kind === "table");
-  $("payload").disabled = false;
   $("refresh").disabled = false;
   $("refresh-menu-btn").disabled = false;
   updateJoinChrome();
@@ -8797,10 +8889,6 @@ onProtocolSkew((message) => {
     $("protocol-warning").hidden = true;
   };
 });
-$("payload").onclick = () => {
-  $("payload-pre").textContent = JSON.stringify(getLastPayload(), null, 2);
-  $("payload-dialog").showModal();
-};
 $("structure-btn").onclick = openStructure;
 $("prev").onclick = () => {
   state.offset = Math.max(0, state.offset - state.limit);
