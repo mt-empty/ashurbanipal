@@ -1,13 +1,14 @@
 import { ApiError, api } from "../core/api.js";
 import { $, reportError, setStatus } from "../core/dom.js";
-import { currentRequest, scopeRef, scopeSettled, state, type ViewRequest, viewKey } from "../core/state.js";
+import { type ShownRequest, scopeSettled, viewKey } from "../core/state.js";
 import { formatClock } from "../lib/format.js";
 import { scopeParams } from "../lib/table-ref.js";
 import { joinWire } from "./join-catalog.js";
 
 // The exact count behind the button at the end of the filter field
-// (spec/protocol.md §5.12). It belongs to one scope, view and applied filter;
-// a load that changes any of them clears it.
+// (spec/protocol.md §5.12). It counts the request whose rows are on screen, so
+// a load that renders another scope, view or filter clears it, and a failed one
+// leaves it alone.
 
 type Phase = "idle" | "counting" | "done" | "stale" | "slow";
 
@@ -19,6 +20,7 @@ const again = $<HTMLButtonElement>("count-again");
 const numberFormat = new Intl.NumberFormat("en");
 
 let phase: Phase = "idle";
+let shown: ShownRequest | null = null;
 let key: string | null = null;
 let count = 0;
 let countedAt = new Date(0);
@@ -34,12 +36,12 @@ function dropCount(): void {
   inFlight = null;
 }
 
-function countKey(req: ViewRequest): string {
-  return JSON.stringify([scopeRef(), viewKey(req.view), req.filter ? req.ast : []]);
+function countKey(req: ShownRequest): string {
+  return JSON.stringify([req.scope, viewKey(req.view), req.filter ? req.ast : []]);
 }
 
-async function countPath(req: ViewRequest): Promise<string> {
-  const params = scopeParams(scopeRef());
+async function countPath(req: ShownRequest): Promise<string> {
+  const params = scopeParams(req.scope);
   if (req.filter) params.set("filter", JSON.stringify(req.ast));
   if (req.view.kind === "join") {
     params.set("join", await joinWire(req.view.def));
@@ -49,10 +51,20 @@ async function countPath(req: ViewRequest): Promise<string> {
   return `/tables/count?${params}`;
 }
 
-// The count is of the applied filter, so text not yet applied has none.
+// The count is of the filter on screen, so other text in the field has none:
+// typed and not yet applied, or applied and failed to load.
 function filterEdited(): boolean {
-  return filterInput.value.trim() !== state.filter.trim();
+  return shown !== null && filterInput.value.trim() !== shown.filter.trim();
 }
+
+function dropIfEdited(): boolean {
+  if (phase === "idle" || !filterEdited()) return false;
+  dropCount();
+  setPhase("idle");
+  return true;
+}
+
+const filtered = () => Boolean(shown?.filter);
 
 function setPhase(next: Phase): void {
   phase = next;
@@ -80,7 +92,7 @@ function render(): void {
     button.disabled = key === null || edited;
     if (edited) button.title = "apply the filter first";
     else button.removeAttribute("title");
-    button.textContent = state.filter ? "count matches" : "count rows";
+    button.textContent = filtered() ? "count matches" : "count rows";
     return;
   }
   if (phase === "slow") {
@@ -92,7 +104,7 @@ function render(): void {
   }
   const number = document.createElement("b");
   number.textContent = numberFormat.format(count);
-  result.replaceChildren(number, ` ${state.filter ? "match" : count === 1 ? "row" : "rows"}`);
+  result.replaceChildren(number, ` ${filtered() ? "match" : count === 1 ? "row" : "rows"}`);
   result.title =
     phase === "stale"
       ? `counted at ${formatClock(countedAt)}; rows may have changed since`
@@ -110,7 +122,7 @@ function spinner(): HTMLElement {
 
 function announcement(n: number): string {
   const one = n === 1;
-  if (state.filter) return `${numberFormat.format(n)} ${one ? "row matches" : "rows match"}`;
+  if (filtered()) return `${numberFormat.format(n)} ${one ? "row matches" : "rows match"}`;
   return `${numberFormat.format(n)} ${one ? "row" : "rows"}`;
 }
 
@@ -122,9 +134,8 @@ function keepFocus(had: boolean): void {
 }
 
 async function runCount(): Promise<void> {
-  // Only the view, scope and filter in sight: a load still on its way has not replaced them yet.
-  const req = currentRequest();
-  if (phase === "counting" || req === null || !scopeSettled() || countKey(req) !== key || filterEdited()) return;
+  const req = shown;
+  if (phase === "counting" || req === null || !scopeSettled() || filterEdited()) return;
   const hadFocus = $("row-count").contains(document.activeElement);
   dropCount();
   const mine = seq;
@@ -144,7 +155,8 @@ async function runCount(): Promise<void> {
     inFlight = null;
     count = n;
     countedAt = new Date();
-    settled("done");
+    // A refresh that rendered while the count ran may have changed the rows it counted.
+    settled(shown?.refreshes === req.refreshes ? "done" : "stale");
     setStatus(announcement(n));
   } catch (e) {
     if (mine !== seq) return;
@@ -159,18 +171,20 @@ async function runCount(): Promise<void> {
   }
 }
 
-/** After each rendered load: a new scope, view or filter clears the count; a refresh marks it stale. */
-export function syncRowCount(req: ViewRequest | null, refreshed: boolean): void {
-  const next = req === null || !scopeSettled() ? null : countKey(req);
+/** After each load: a new scope, view or filter clears the count; a refresh marks it stale. */
+export function syncRowCount(req: ShownRequest | null): void {
+  const refreshed = req !== null && shown !== null && req.refreshes !== shown.refreshes;
+  shown = req;
+  const next = req === null ? null : countKey(req);
   if (next !== key) {
     key = next;
     dropCount();
     setPhase("idle");
-  } else if (refreshed && phase === "done") {
-    setPhase("stale");
-  } else {
-    render();
+    return;
   }
+  if (dropIfEdited()) return;
+  if (refreshed && phase === "done") setPhase("stale");
+  else render();
 }
 
 /** The exact row count of the view in sight, or null when none is known. */
@@ -185,11 +199,5 @@ export function onCountChange(fn: () => void): void {
 button.addEventListener("click", () => void runCount());
 again.addEventListener("click", () => void runCount());
 filterInput.addEventListener("input", () => {
-  if (phase === "idle") {
-    render();
-    return;
-  }
-  if (!filterEdited()) return;
-  dropCount();
-  setPhase("idle");
+  if (!dropIfEdited() && phase === "idle") render();
 });

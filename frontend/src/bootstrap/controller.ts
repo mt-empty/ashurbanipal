@@ -11,14 +11,15 @@ import {
   dropStaleSort,
   hiddenColumns,
   markFilterVerified,
+  markShown,
   markStoredSortVerified,
-  markViewShown,
   pruneHiddenColumns,
   refFor,
   refInScope,
   scopeRef,
   scopeSettled,
   setSort,
+  shownRequest,
   startRef,
   startTable,
   state,
@@ -237,7 +238,7 @@ async function runLoad({
   syncViewNotice(req);
   syncGridLock();
   if (req === null) {
-    syncRowCount(null, false);
+    syncRowCount(null);
     updateViewChrome();
     hideColumnNotes();
     setStatus("");
@@ -257,8 +258,8 @@ async function runLoad({
     data = await fetchViewData(req, auto);
   } catch (e) {
     if (superseded()) return;
-    // A submitted filter is state before its rows arrive, so a failed load still clears a count of the old one.
-    syncRowCount(currentRequest(), false);
+    // The rows on screen are unchanged, but a filter submitted for this load may now differ from theirs.
+    syncRowCount(shownRequest());
     if (auto) {
       noteTickFailed(plainError(e, view));
       return;
@@ -287,7 +288,7 @@ async function runLoad({
   if (next) commitRequest(next);
   markStoredSortVerified();
   markFilterVerified();
-  markViewShown();
+  const shown = markShown(req, reason === "refresh" || reason === "auto");
   if (view.kind === "table") seedColumns(metaTables[0], data.columns);
   pruneHiddenColumns(data.columns.map((c) => c.name));
   updateViewChrome();
@@ -333,8 +334,8 @@ async function runLoad({
   // The await above yields; a table switch during the transition supersedes
   // this load, and its pager/#status must not overwrite the newer one's.
   if (superseded()) return;
-  syncRowCount(req, reason === "refresh" || reason === "auto");
-  updatePager(data);
+  syncRowCount(shown);
+  updatePager(data, shown);
   markTiming("rows-rendered", reason);
   // Incoming references and composite FKs change what the grid links; unique columns, which ▾ it offers.
   (tableMetaLoad ?? Promise.all(metaTables.map((t) => loadTableMeta(t)))).then(() => {
