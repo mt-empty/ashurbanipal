@@ -1,6 +1,6 @@
 # Find a column across all tables
 
-> **Status:** OPEN · **Area:** spec, ports, conformance, frontend, docs, e2e
+> **Status:** OPEN · **Priority:** P1 · **Area:** spec, ports, conformance, frontend, docs, e2e
 
 Search the current schema's column names, for example "which tables
 have a `tenant_id`?", and jump to a table from the results.

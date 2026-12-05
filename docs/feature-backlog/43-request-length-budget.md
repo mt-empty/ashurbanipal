@@ -1,6 +1,6 @@
 # Request length budget
 
-> **Status:** OPEN · **Area:** spec, ports, conformance, frontend, docs
+> **Status:** OPEN · **Priority:** P2 · **Area:** spec, ports, conformance, frontend, docs
 
 ## 1. The ask
 

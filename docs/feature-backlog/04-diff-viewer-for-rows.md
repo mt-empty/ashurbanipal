@@ -1,6 +1,6 @@
 # Diff viewer for comparing two rows
 
-> **Status:** OPEN · **Area:** frontend
+> **Status:** OPEN · **Priority:** P3 · **Area:** frontend
 
 ## 1. The ask
 
@@ -85,5 +85,5 @@ through esbuild, with the governance call above.
   objects can differ only in order. Sort keys before diffing? Sorting
   needs a parse, which `reindentJson()` avoids on purpose; the
   source-preserving parser in
-  [[31-frontend-architecture-refactor-followups]] item 10 would allow it.
+  [[69-large-integers-in-the-json-tree]] would allow it.
 - The size cap's value.

@@ -1,6 +1,6 @@
 # ER / relationship diagram for the current schema
 
-> **Status:** OPEN · **Area:** spec, ports, frontend
+> **Status:** OPEN · **Priority:** P3 · **Area:** spec, ports, frontend
 
 ## 1. The ask
 

@@ -1,6 +1,6 @@
 # Referenced-by view improvements and a row-presence flag
 
-> **Status:** OPEN · **Area:** frontend, spec, ports, conformance, docs
+> **Status:** OPEN · **Priority:** P2 · **Area:** frontend, spec, ports, conformance, docs
 
 **Ask:** make "what references this row" easier to find, read and use. No
 design is chosen yet, so this story starts with a design round and lists

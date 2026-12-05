@@ -13,14 +13,18 @@ set -eu
 #
 # One blockquote line, directly under the `# Title`, fields joined by " · ":
 #
-#   > **Status:** OPEN · **Area:** frontend
+#   > **Status:** OPEN · **Priority:** P2 · **Area:** frontend
 #   > **Status:** DONE · **Area:** frontend, docs · **Ref:** shipped 2026-09-05
-#   > **Status:** PARTIAL · **Area:** rust, ports · **Ref:** <what remains>
+#   > **Status:** PARTIAL · **Priority:** P3 · **Area:** rust, ports · **Ref:** <what remains>
 #   > **Status:** REFERENCE · **Area:** docs · **Ref:** <why it's not a task>
+#   > **Status:** SUPERSEDED · **Area:** docs · **Ref:** by <the stories that replace it>
 #
-# - Status is one of: OPEN PARTIAL DONE REFERENCE DECLINED.
+# - Status is one of: OPEN PARTIAL DONE SUPERSEDED REFERENCE DECLINED.
+# - Priority is one of: P1 (next) P2 (soon) P3 (later). Required for OPEN and
+#   PARTIAL, refused for the rest.
+# - Ref is required for SUPERSEDED.
 # - Area is one or more of: frontend rust ports conformance spec infra docs.
-# - Ref is free text. It is rendered for PARTIAL/DONE/REFERENCE/DECLINED and
+# - Ref is free text. It is rendered for every status but OPEN and
 #   IGNORED for OPEN — put an OPEN item's scheduling nuance in the doc body.
 # - Do not use the literal " · " sequence inside a field value.
 
@@ -41,11 +45,14 @@ const fs = require("fs");
 const path = require("path");
 const dir = process.argv[2];
 
-const ORDER = ["OPEN", "PARTIAL", "DONE", "REFERENCE", "DECLINED"];
+const ORDER = ["OPEN", "PARTIAL", "DONE", "SUPERSEDED", "REFERENCE", "DECLINED"];
+const PRIORITIES = ["P1", "P2", "P3"];
+const PRIORITISED = ["OPEN", "PARTIAL"];
 const HEADING = {
   OPEN: "Open",
   PARTIAL: "Partial",
   DONE: "Done",
+  SUPERSEDED: "Superseded",
   REFERENCE: "Reference",
   DECLINED: "Declined",
 };
@@ -83,10 +90,27 @@ for (const file of files) {
     );
     return m ? m[1].trim() : "";
   };
-  const fields = { status: field("Status"), area: field("Area"), ref: field("Ref") };
+  const fields = {
+    status: field("Status"),
+    priority: field("Priority").toUpperCase(),
+    area: field("Area"),
+    ref: field("Ref"),
+  };
   const status = fields.status.toUpperCase();
   if (!ORDER.includes(status)) {
     errors.push(`${file}: Status must be one of ${ORDER.join(" ")} (got '${fields.status || ""}')`);
+    continue;
+  }
+  if (PRIORITISED.includes(status) && !PRIORITIES.includes(fields.priority)) {
+    errors.push(`${file}: ${status} needs Priority, one of ${PRIORITIES.join(" ")} (got '${fields.priority}')`);
+    continue;
+  }
+  if (!PRIORITISED.includes(status) && fields.priority) {
+    errors.push(`${file}: ${status} takes no Priority (got '${fields.priority}')`);
+    continue;
+  }
+  if (status === "SUPERSEDED" && !fields.ref) {
+    errors.push(`${file}: SUPERSEDED needs Ref naming the stories that replace it`);
     continue;
   }
   rows.push({
@@ -94,6 +118,7 @@ for (const file of files) {
     file,
     title: esc(title),
     status,
+    priority: fields.priority,
     area: esc(fields.area || "—"),
     ref: esc(fields.ref || ""),
   });
@@ -123,16 +148,22 @@ out.push("");
 for (const status of ORDER) {
   const group = rows.filter((r) => r.status === status);
   if (!group.length) continue;
-  const refCol = { DONE: "Shipped", PARTIAL: "Remaining", REFERENCE: "Note", DECLINED: "Reason" }[status];
+  const refCol = { DONE: "Shipped", SUPERSEDED: "Replaced", PARTIAL: "Remaining", REFERENCE: "Note", DECLINED: "Reason" }[status];
   out.push(`## ${HEADING[status]}`);
   out.push("");
-  // OPEN is a plain 3-column list; its Ref field (if any) is not surfaced —
-  // scheduling nuance belongs in the linked doc's body.
+  // OPEN's Ref field is not surfaced; its scheduling nuance belongs in the doc body.
   const withRef = status !== "OPEN";
-  out.push(withRef ? `| # | Title | Area | ${refCol} |` : "| # | Title | Area |");
-  out.push(withRef ? "|---|---|---|---|" : "|---|---|---|");
+  const withPriority = PRIORITISED.includes(status);
+  const head = ["#", "Title"];
+  if (withPriority) head.push("Priority");
+  head.push("Area");
+  if (withRef) head.push(refCol);
+  out.push(`| ${head.join(" | ")} |`);
+  out.push(`|${head.map(() => "---").join("|")}|`);
   for (const r of group) {
-    const cells = [`[${r.num}](${r.file})`, r.title, r.area];
+    const cells = [`[${r.num}](${r.file})`, r.title];
+    if (withPriority) cells.push(r.priority);
+    cells.push(r.area);
     if (withRef) cells.push(r.ref || "—");
     out.push(`| ${cells.join(" | ")} |`);
   }
@@ -145,13 +176,14 @@ out.push("Create `NN-slug.md` with a `# Title` and, directly under it, one");
 out.push("blockquote line (fields joined by ` · `):");
 out.push("");
 out.push("```");
-out.push("> **Status:** OPEN · **Area:** frontend");
+out.push("> **Status:** OPEN · **Priority:** P2 · **Area:** frontend");
 out.push("```");
 out.push("");
-out.push("`Status` ∈ OPEN · PARTIAL · DONE · REFERENCE · DECLINED. `Area` is one or");
-out.push("more of frontend, rust, ports, conformance, spec, infra, docs. `**Ref:**`");
-out.push("(free text) is optional — shown for PARTIAL/DONE/REFERENCE/DECLINED, not");
-out.push("for OPEN. `mise run docs` fails if the header is missing or malformed;");
+out.push("`Status` ∈ OPEN · PARTIAL · DONE · SUPERSEDED · REFERENCE · DECLINED.");
+out.push("`Priority` ∈ P1 (next) · P2 (soon) · P3 (later), required for OPEN and");
+out.push("PARTIAL. `Area` is one or more of frontend, rust, ports, conformance, spec,");
+out.push("infra, docs. `**Ref:**` (free text) is optional — shown for every status");
+out.push("but OPEN. `mise run docs` fails if the header is missing or malformed;");
 out.push("rerun `mise run docs:backlog-index` to refresh this file.");
 
 process.stdout.write(out.join("\n").replace(/\n+$/, "\n"));
