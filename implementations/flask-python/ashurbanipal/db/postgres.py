@@ -19,6 +19,7 @@ from ..join import (
     OTHER,
     TEXT,
     UUID,
+    VALUE_COUNTS_LIMIT,
     ColMeta,
     ColumnClass,
     Dialect,
@@ -31,6 +32,8 @@ from ..join import (
     UniqueKey,
     build_count,
     build_select,
+    build_table_value_counts,
+    build_value_counts,
     enum_class,
     group_unique_keys,
     plan_join,
@@ -65,7 +68,10 @@ from . import (
     TableData,
     TableInfo,
     TableKind,
+    Ungroupable,
     Unsortable,
+    ValueCounts,
+    ValueCountsOpts,
     column_key,
     concat_columns,
     group_referenced_by,
@@ -96,6 +102,16 @@ def _json_path(expr: str, path: tuple[PathStep, ...], ph: str) -> tuple[str, lis
         for i, s in enumerate(path)
     ]
     return f"({expr}{''.join(parts)})", [str(s) for s in path]
+
+
+@contextlib.contextmanager
+def _group_errors(column: str) -> Iterator[None]:
+    """An undefined function in a value-counts statement is the column's type
+    having no equality operator (json, xml, geometric types)."""
+    try:
+        yield
+    except psycopg.errors.UndefinedFunction as exc:
+        raise Ungroupable(column) from exc
 
 
 @contextlib.contextmanager
@@ -134,6 +150,12 @@ _JOIN_DIALECT = Dialect(
     placeholder="%s",
     ilike="native",
     json_path=_json_path,
+    # collate "C" makes the minimum and the tie order byte order, whatever the column's collation.
+    value_counts=lambda group, from_where: (
+        f'v, n, group_count, total from (select min({group}::text collate "C") as v, '
+        f"count(*) as n, count(*) over () as group_count, (sum(count(*)) over ())::int8 as total "
+        f'{from_where} group by {group}) g order by n desc, g.v collate "C" nulls last limit {VALUE_COUNTS_LIMIT}'
+    ),
 )
 
 # The relations GET /api/tables lists, and so the allow-list every route checks
@@ -563,6 +585,34 @@ class PgSource(DbSource):
             with _select_errors(spec.table, None, bool(values)):
                 cur.execute(f"select {body}", values)
             return int(one_row(cur)[0])
+
+    @wrap_driver_errors(psycopg.Error)
+    def value_counts(self, schema: str | None, table: str, opts: ValueCountsOpts) -> ValueCounts:
+        with self._cursor(opts.timeout_secs, lenient_text=True) as cur:
+            resolved_schema = self._resolve_schema(cur, schema)
+            oid = self._readable_table_oid(cur, resolved_schema, table)
+            meta = self._table_meta(cur, resolved_schema, table, oid)
+            # Identifiers are catalog-validated as in query_table; every value is a bound parameter.
+            from_ = f"{_quote_ident(resolved_schema)}.{_quote_ident(table)}"
+            body, values = build_table_value_counts(meta, from_, opts.column, opts.filter or [], _JOIN_DIALECT)
+            with _group_errors(opts.column), _select_errors(table, None, bool(values)):
+                cur.execute(f"select {body}", values)
+            return ValueCounts.from_rows(cur.fetchall(), lambda v: v)
+
+    @wrap_driver_errors(psycopg.Error)
+    def value_counts_join(
+        self, schema: str | None, spec: JoinSpec, column_join: int, opts: ValueCountsOpts
+    ) -> ValueCounts:
+        with self._cursor(opts.timeout_secs, lenient_text=True) as cur:
+            listed = self._list_schemas(cur)
+            resolved_schema = self._resolve_schema_among(cur, listed, schema)
+            join_opts = JoinOpts.for_count(opts.timeout_secs, opts.filter)
+            plan = self._plan_join(cur, listed, resolved_schema, spec, join_opts)
+            # Built from catalog names and generated aliases only.
+            body, values = build_value_counts(plan, _JOIN_DIALECT, column_join, opts.column)
+            with _group_errors(opts.column), _select_errors(spec.table, None, bool(values)):
+                cur.execute(f"select {body}", values)
+            return ValueCounts.from_rows(cur.fetchall(), lambda v: v)
 
     @wrap_driver_errors(psycopg.Error)
     def query_join(self, schema: str | None, spec: JoinSpec, opts: JoinOpts) -> JoinData:

@@ -62,6 +62,12 @@ class _FailingSource(DbSource):
     def count_join(self, schema, spec, opts):
         raise self._exc
 
+    def value_counts(self, schema, table, opts):
+        raise self._exc
+
+    def value_counts_join(self, schema, spec, column_join, opts):
+        raise self._exc
+
 
 def _client(exc: Exception):
     app = Flask(__name__)

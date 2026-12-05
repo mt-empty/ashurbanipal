@@ -25,6 +25,8 @@ const ALL_MOUNT_PATHS = [
   "/__ashurbanipal/api/tables/join",
   "/__ashurbanipal/api/tables/count",
   "/__ashurbanipal/api/tables/join/count",
+  "/__ashurbanipal/api/tables/value-counts",
+  "/__ashurbanipal/api/tables/join/value-counts",
   "/__ashurbanipal/api/siblings",
 ];
 

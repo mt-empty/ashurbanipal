@@ -597,6 +597,11 @@ class Dialect:
     # The text at a checked path inside a JSON column expression, given the
     # placeholder, and the values it binds in placeholder order.
     json_path: Callable[[str, tuple[PathStep, ...], str], tuple[str, list[str]]]
+    # The value-counts statement without its leading select, given the group
+    # expression and the "from … [where …]" it groups (spec/protocol.md
+    # §5.13). Columns: the smallest rendering, its count, the group count and
+    # the row total.
+    value_counts: Callable[[str, str], str]
     # A utf8mb4 text-class column compares as stored, so its own collation
     # decides case; any other charset keeps the cast, since a value it cannot
     # store would be a database error (spec/protocol.md §5.4.2).
@@ -749,6 +754,31 @@ def build_count(plan: JoinPlan, d: Dialect) -> tuple[str, list[str]]:
     order (`spec/protocol.md` §5.12.2)."""
     from_where, values = _join_from_where(plan, d)
     return f"count(*) {from_where}", values
+
+
+# The most groups a value-counts response holds (spec/protocol.md §5.13.1).
+VALUE_COUNTS_LIMIT = 25
+
+
+def build_table_value_counts(
+    table: TableMeta, from_: str, column: str, conditions: list[Condition], d: Dialect
+) -> tuple[str, list[str]]:
+    """Renders the value-counts statement over one table's rows (no leading
+    `select`, as `build_count`); `from_` is the table's quoted name, and
+    `column` is checked against `table` like a filter column."""
+    group = d.quote(table.columns[table.index(column)].name)
+    where_clause, values = table_where_clause(conditions, table, d)
+    return d.value_counts(group, f"from {from_}{where_clause}"), values
+
+
+def build_value_counts(plan: JoinPlan, d: Dialect, pos: int, column: str) -> tuple[str, list[str]]:
+    """Renders the value-counts statement over a join's rows, grouped by
+    `column` of the table at `pos` (`spec/protocol.md` §5.13.2)."""
+    if pos < 0 or pos >= len(plan.tables):
+        raise BadParam(f"column_join: position {pos} is not in the join")
+    group = _join_alias(plan, d, pos, plan.tables[pos].index(column))
+    from_where, values = _join_from_where(plan, d)
+    return d.value_counts(group, from_where), values
 
 
 def _join_alias(plan: JoinPlan, d: Dialect, pos: int, col: int) -> str:

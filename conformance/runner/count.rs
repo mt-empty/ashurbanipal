@@ -14,7 +14,11 @@ use serde_json::{json, Value};
 
 const PAGE: usize = 100;
 
-async fn get(srv: &TestServer, path: &str, query: &[(&str, String)]) -> reqwest::Response {
+pub(crate) async fn get(
+    srv: &TestServer,
+    path: &str,
+    query: &[(&str, String)],
+) -> reqwest::Response {
     srv.client()
         .get(srv.url(path))
         .query(query)
@@ -37,7 +41,7 @@ async fn count(srv: &TestServer, path: &str, query: &[(&str, String)]) -> u64 {
         .unwrap_or_else(|| panic!("`count` must be a JSON integer: {body}"))
 }
 
-async fn table_count(srv: &TestServer, table: &str, filter: Option<&Value>) -> u64 {
+pub(crate) async fn table_count(srv: &TestServer, table: &str, filter: Option<&Value>) -> u64 {
     let mut query = vec![("table", table.to_string())];
     if let Some(f) = filter {
         query.push(("filter", f.to_string()));
@@ -45,7 +49,7 @@ async fn table_count(srv: &TestServer, table: &str, filter: Option<&Value>) -> u
     count(srv, "/api/tables/count", &query).await
 }
 
-async fn join_count(srv: &TestServer, join: &Value, extra: &[(&str, String)]) -> u64 {
+pub(crate) async fn join_count(srv: &TestServer, join: &Value, extra: &[(&str, String)]) -> u64 {
     let mut query = vec![("join", join.to_string())];
     query.extend(extra.iter().cloned());
     count(srv, "/api/tables/join/count", &query).await
@@ -91,7 +95,7 @@ async fn paged_join_rows(srv: &TestServer, join: &Value, extra: &[(&str, String)
 }
 
 /// Each user once per order, so a user with several orders is several rows.
-fn users_orders() -> Value {
+pub(crate) fn users_orders() -> Value {
     json!({
         "table": "users",
         "joins": [{
@@ -103,7 +107,7 @@ fn users_orders() -> Value {
 
 /// The page route answers `query` with a 400; the count route must answer
 /// with the same `code`.
-async fn assert_same_400(
+pub(crate) async fn assert_same_400(
     srv: &TestServer,
     page_path: &str,
     count_path: &str,
@@ -119,7 +123,7 @@ async fn assert_same_400(
 
 /// A status value the seed's first order holds, so the filter matches some
 /// rows but, the seed having several statuses, not all.
-async fn first_order_status(srv: &TestServer) -> String {
+pub(crate) async fn first_order_status(srv: &TestServer) -> String {
     let resp = get(
         srv,
         "/api/tables/data",

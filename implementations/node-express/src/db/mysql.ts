@@ -5,6 +5,8 @@ import {
   BadJoinError,
   buildJoinCount,
   buildJoinSelect,
+  buildJoinValueCounts,
+  buildTableValueCounts,
   COUNT_FIRST_PARAM,
   type ColMeta,
   type ColumnClass,
@@ -30,6 +32,7 @@ import {
   tieBreakKeys,
   typedClass,
   type UniqueKey,
+  VALUE_COUNTS_LIMIT,
 } from "../join.js";
 import {
   applyKeys,
@@ -55,6 +58,9 @@ import {
   schemaListing,
   type TableData,
   type TableInfo,
+  type ValueCountRow,
+  type ValueCounts,
+  valueCountsFromRows,
 } from "./types.js";
 
 /** Selects fork-specific query timeout syntax (`spec/protocol.md` §6). */
@@ -81,6 +87,14 @@ export const JOIN_DIALECT: JoinDialect = {
   numbered: false,
   ilike: "lowered-like",
   textBare: true,
+  // The binary cast makes the minimum and the tie order byte order without
+  // utf8mb4_bin's trailing-space padding; the outer cast reads the bytes back
+  // in the connection's character set, as the page's own cast does.
+  valueCounts: (group, fromWhere) =>
+    `cast(g.v as char) as v, n, group_count, total from (` +
+    `select min(cast(cast(${group} as char) as binary)) as v, count(*) as n, ` +
+    `count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total ` +
+    `${fromWhere} group by ${group}) g order by n desc, g.v is null, g.v limit ${VALUE_COUNTS_LIMIT}`,
   // Only JSON_EXTRACT takes a bound path; the CASE maps a JSON null to SQL
   // NULL, with CONVERT for MariaDB's collation check. Left uncast so the
   // utf8mb4_bin text compares case-sensitively.
@@ -554,6 +568,47 @@ export class MySqlSource implements DbSource {
         throw mapSelectDeniedMysql(err, spec.table, values.length > 0);
       });
       return Number(rows[0].n);
+    });
+  }
+
+  async valueCounts(
+    schema: string | undefined,
+    table: string,
+    column: string,
+    filter: Condition[],
+    timeoutMs: number,
+  ): Promise<ValueCounts> {
+    return this.withTx(timeoutMs, async (conn, variant) => {
+      const realSchema = await this.resolveSchemaInTx(conn, variant, schema, timeoutMs);
+      const tables = await this.allowedTablesInTx(conn, variant, realSchema, timeoutMs);
+      const realTable = requireExact(tables, table, "table");
+      const meta = await this.tableMeta(conn, variant, realSchema, realTable, timeoutMs);
+      // Identifiers are catalog-validated as in queryTable; every value is a bound ? parameter.
+      const from = `${quoteIdentMysql(realSchema)}.${quoteIdentMysql(realTable)}`;
+      const { body, values } = buildTableValueCounts(meta, from, column, filter, JOIN_DIALECT);
+      const rows = await queryRows(conn, timedSelect(variant, timeoutMs, body), values).catch((err: unknown) => {
+        throw mapSelectDeniedMysql(err, realTable, values.length > 0);
+      });
+      return valueCountsFromRows(rows as ValueCountRow[]);
+    });
+  }
+
+  async valueCountsJoin(
+    schema: string | undefined,
+    spec: JoinSpec,
+    columnJoin: number,
+    column: string,
+    filter: Condition[],
+    timeoutMs: number,
+  ): Promise<ValueCounts> {
+    return this.withTx(timeoutMs, async (conn, variant) => {
+      const { plan } = await this.planJoinOn(conn, variant, schema, spec, countJoinOpts(filter), timeoutMs);
+      // Built from catalog names and generated aliases only.
+      const { body, values } = buildJoinValueCounts(plan, JOIN_DIALECT, columnJoin, column);
+      const rows = await queryRows(conn, timedSelect(variant, timeoutMs, body), values).catch((err: unknown) => {
+        throw mapSelectDeniedMysql(err, spec.table, values.length > 0);
+      });
+      return valueCountsFromRows(rows as ValueCountRow[]);
     });
   }
 

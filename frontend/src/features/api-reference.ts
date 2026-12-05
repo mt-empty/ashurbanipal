@@ -238,6 +238,58 @@ function buildApiReference() {
       },
       {
         method: "GET",
+        path: `${base}/tables/value-counts`,
+        summary:
+          "Exact counts of the rows GET /tables/data would return across all pages for the same table and filter, grouped by one column: at most 25 values, largest count first, ties by value byte by byte, null last. `group_count` is the number of distinct values and `matching_rows` the rows counted. Over the query timeout it is a 500 with `code: query_timeout`; a column whose type has no equality (json) is a 400 with `code: ungroupable_column`.",
+        params: [
+          { name: "source", required: false, notes: "same as GET /schemas" },
+          { name: "schema", required: false, notes: "same as GET /tables" },
+          { name: "table", required: true, notes: "same as GET /tables/data" },
+          { name: "column", required: true, notes: "the column to group by; unknown → 400 unknown_column" },
+          { name: "filter", required: false, notes: "same as GET /tables/data" },
+        ],
+        example_response: {
+          values: [
+            { value: "completed", count: 112 },
+            { value: "refunded", count: 34 },
+            { value: "cancelled", count: 31 },
+            { value: "pending", count: 31 },
+          ],
+          group_count: 4,
+          matching_rows: 208,
+        },
+      },
+      {
+        method: "GET",
+        path: `${base}/tables/join/value-counts`,
+        summary:
+          "The same counts over the rows GET /tables/join would return for the same join and filter; a LEFT join that matches several rows counts each.",
+        params: [
+          { name: "source", required: false, notes: "same as GET /schemas" },
+          { name: "schema", required: false, notes: "same as GET /tables/join" },
+          { name: "join", required: true, notes: "same as GET /tables/join" },
+          { name: "column", required: true, notes: "a column of the table at column_join" },
+          {
+            name: "column_join",
+            required: false,
+            notes: "position of column's table in the join (0 = the base table); default 0; out of range → 400",
+          },
+          { name: "filter", required: false, notes: "same as GET /tables/join" },
+        ],
+        example_response: {
+          values: [
+            { value: "completed", count: 112 },
+            { value: "refunded", count: 34 },
+            { value: "cancelled", count: 31 },
+            { value: "pending", count: 31 },
+            { value: null, count: 4 },
+          ],
+          group_count: 5,
+          matching_rows: 212,
+        },
+      },
+      {
+        method: "GET",
         path: `${base}/siblings`,
         summary: "Other related services configured for this instance, with live health status.",
         params: [],

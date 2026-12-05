@@ -13,6 +13,8 @@
     "/api/tables/join",
     "/api/tables/count",
     "/api/tables/join/count",
+    "/api/tables/value-counts",
+    "/api/tables/join/value-counts",
     "/api/siblings"
   ],
   "host_routes": [

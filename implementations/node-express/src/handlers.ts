@@ -1,6 +1,13 @@
 import type { ResolvedLimits } from "./config.js";
 import type { DbSource } from "./db/types.js";
-import { FilterError, isQueryTimeout, NOT_ALLOWED_CODE, NotAllowedError, UnsortableError } from "./errors.js";
+import {
+  FilterError,
+  isQueryTimeout,
+  NOT_ALLOWED_CODE,
+  NotAllowedError,
+  UngroupableError,
+  UnsortableError,
+} from "./errors.js";
 import { type Condition, parseFilter, parseFilterForJoin } from "./filter.js";
 import { BadJoinError, BadParamError, parseJoin } from "./join.js";
 
@@ -44,6 +51,8 @@ export const API_PATHS = [
   "/tables/join",
   "/tables/count",
   "/tables/join/count",
+  "/tables/value-counts",
+  "/tables/join/value-counts",
   "/siblings",
 ] as const;
 type ApiPath = (typeof API_PATHS)[number];
@@ -140,6 +149,24 @@ async function route(
       const src = source();
       const spec = parseJoin(required(query, "join"));
       return json({ count: await src.countJoin(schema, spec, filterParam(query, parseFilterForJoin), timeoutMs) });
+    }
+    case "/tables/value-counts": {
+      const src = source();
+      const table = required(query, "table");
+      const column = required(query, "column");
+      return json(await src.valueCounts(schema, table, column, filterParam(query, parseFilter), timeoutMs));
+    }
+    case "/tables/join/value-counts": {
+      const src = source();
+      const spec = parseJoin(required(query, "join"));
+      const column = required(query, "column");
+      const raw = query("column_join");
+      if (raw !== undefined && !/^\d+$/.test(raw.trim())) {
+        throw new BadParamError(`invalid column_join "${raw}" (expected a table position)`);
+      }
+      const columnJoin = raw === undefined ? 0 : Number(raw.trim());
+      const filter = filterParam(query, parseFilterForJoin);
+      return json(await src.valueCountsJoin(schema, spec, columnJoin, column, filter, timeoutMs));
     }
     case "/tables/common-values": {
       const src = source();
@@ -249,7 +276,8 @@ function problem(status: number, code: string, title: string): ApiResult {
 // Maps a DbSource/filter error to the wire's error taxonomy
 // (spec/protocol.md §2): NotAllowedError's kind picks the exact
 // unknown_*/not_readable code; FilterError is always invalid_filter;
-// BadJoinError is invalid_join; a bad parameter is invalid_parameter; UnsortableError is unsortable_column; a statement stopped by the query
+// BadJoinError is invalid_join; a bad parameter is invalid_parameter; UnsortableError is unsortable_column; UngroupableError is
+// ungroupable_column; a statement stopped by the query
 // timeout is query_timeout; anything else is a database failure (500). Status code + code are the
 // contract — `title` wording is implementation-defined.
 export function errorResult(err: unknown): ApiResult {
@@ -258,6 +286,7 @@ export function errorResult(err: unknown): ApiResult {
   if (err instanceof BadJoinError) return problem(400, "invalid_join", err.message);
   if (err instanceof BadParamError) return problem(400, "invalid_parameter", err.message);
   if (err instanceof UnsortableError) return problem(400, "unsortable_column", err.message);
+  if (err instanceof UngroupableError) return problem(400, "ungroupable_column", err.message);
   if (isQueryTimeout(err)) return problem(500, "query_timeout", "query timed out");
   console.error("ashurbanipal: database error", err);
   return problem(500, "database_error", "database error");

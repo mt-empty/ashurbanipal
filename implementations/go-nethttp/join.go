@@ -47,6 +47,16 @@ func (e *UnsortableError) Error() string {
 	return fmt.Sprintf("cannot sort by %s: its type has no ordering", e.Column)
 }
 
+// UngroupableError is a value-counts column whose type has no equality
+// (spec/protocol.md §5.13). Maps to ungroupable_column.
+type UngroupableError struct {
+	Column string
+}
+
+func (e *UngroupableError) Error() string {
+	return fmt.Sprintf("cannot group by %s: its type has no equality", e.Column)
+}
+
 // unknownJoinTable reports a table named in the join value as a bad join;
 // not_readable stays as it is.
 func unknownJoinTable(err error) error {
@@ -788,6 +798,11 @@ type joinDialect struct {
 	// jsonPath renders the text at a validated path inside a JSON column;
 	// bind records each value and returns its placeholder.
 	jsonPath func(expr string, path []PathStep, bind func(string) string) string
+	// valueCounts renders the value-counts statement without its leading
+	// select, given the group expression and the "from … [where …]" it groups
+	// (spec/protocol.md §5.13). Columns: the smallest rendering, its count,
+	// the group count and the row total.
+	valueCounts func(group, fromWhere string) string
 }
 
 // jsonPathString is $."key"[0]… for MySQL and SQLite, bound as one
@@ -999,6 +1014,39 @@ func buildJoinSelect(p *joinPlan, d joinDialect) (string, []string) {
 func buildJoinCount(p *joinPlan, d joinDialect) (string, []string) {
 	fromWhere, values := joinFromWhere(p, d, countFirstParam)
 	return "count(*) " + fromWhere, values
+}
+
+// valueCountsLimit is the most groups a value-counts response holds
+// (spec/protocol.md §5.13.1).
+const valueCountsLimit = 25
+
+// buildTableValueCounts renders the value-counts statement over one table's
+// rows (no leading select, as buildJoinCount); from is the table's quoted
+// name, and column is checked against table like a filter column.
+func buildTableValueCounts(table tableMeta, from, column string, conditions []Condition, d joinDialect) (string, []string, error) {
+	idx, err := table.index(column)
+	if err != nil {
+		return "", nil, err
+	}
+	whereClause, values, err := tableWhereClause(conditions, table, d, countFirstParam)
+	if err != nil {
+		return "", nil, err
+	}
+	return d.valueCounts(d.quote(table.columns[idx].name), "from "+from+whereClause), values, nil
+}
+
+// buildJoinValueCounts renders the value-counts statement over a join's
+// rows, grouped by column of the table at pos (spec/protocol.md §5.13.2).
+func buildJoinValueCounts(p *joinPlan, d joinDialect, pos int, column string) (string, []string, error) {
+	if pos < 0 || pos >= len(p.tables) {
+		return "", nil, &BadParamError{Reason: fmt.Sprintf("column_join: position %d is not in the join", pos)}
+	}
+	idx, err := p.tables[pos].index(column)
+	if err != nil {
+		return "", nil, err
+	}
+	fromWhere, values := joinFromWhere(p, d, countFirstParam)
+	return d.valueCounts(joinAlias(p, d, pos, idx), fromWhere), values, nil
 }
 
 func joinAlias(p *joinPlan, d joinDialect, pos, col int) string {

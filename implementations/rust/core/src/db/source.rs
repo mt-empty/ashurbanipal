@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::{
     CountOpts, DbError, DbSource, Engine, QueryOpts, ReferencedBy, SchemaListing, Structure,
-    TableData, TableInfo,
+    TableData, TableInfo, ValueCounts, ValueCountsOpts,
 };
 use crate::join::{JoinData, JoinOpts, JoinSpec};
 
@@ -51,6 +51,19 @@ trait ErasedSource: Send + Sync + 'static {
         spec: &'a JoinSpec,
         opts: CountOpts,
     ) -> BoxFut<'a, i64>;
+    fn value_counts<'a>(
+        &'a self,
+        schema: Option<&'a str>,
+        table: &'a str,
+        opts: ValueCountsOpts,
+    ) -> BoxFut<'a, ValueCounts>;
+    fn value_counts_join<'a>(
+        &'a self,
+        schema: Option<&'a str>,
+        spec: &'a JoinSpec,
+        column_join: usize,
+        opts: ValueCountsOpts,
+    ) -> BoxFut<'a, ValueCounts>;
     fn structure<'a>(&'a self, schema: Option<&'a str>, table: &'a str) -> BoxFut<'a, Structure>;
 }
 
@@ -113,6 +126,29 @@ impl<T: DbSource> ErasedSource for T {
         opts: CountOpts,
     ) -> BoxFut<'a, i64> {
         Box::pin(DbSource::count_join(self, schema, spec, opts))
+    }
+    fn value_counts<'a>(
+        &'a self,
+        schema: Option<&'a str>,
+        table: &'a str,
+        opts: ValueCountsOpts,
+    ) -> BoxFut<'a, ValueCounts> {
+        Box::pin(DbSource::value_counts(self, schema, table, opts))
+    }
+    fn value_counts_join<'a>(
+        &'a self,
+        schema: Option<&'a str>,
+        spec: &'a JoinSpec,
+        column_join: usize,
+        opts: ValueCountsOpts,
+    ) -> BoxFut<'a, ValueCounts> {
+        Box::pin(DbSource::value_counts_join(
+            self,
+            schema,
+            spec,
+            column_join,
+            opts,
+        ))
     }
     fn structure<'a>(&'a self, schema: Option<&'a str>, table: &'a str) -> BoxFut<'a, Structure> {
         Box::pin(DbSource::structure(self, schema, table))
@@ -189,6 +225,25 @@ impl DbSource for Source {
         opts: CountOpts,
     ) -> Result<i64, DbError> {
         self.0.count_join(schema, spec, opts).await
+    }
+    async fn value_counts(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+        opts: ValueCountsOpts,
+    ) -> Result<ValueCounts, DbError> {
+        self.0.value_counts(schema, table, opts).await
+    }
+    async fn value_counts_join(
+        &self,
+        schema: Option<&str>,
+        spec: &JoinSpec,
+        column_join: usize,
+        opts: ValueCountsOpts,
+    ) -> Result<ValueCounts, DbError> {
+        self.0
+            .value_counts_join(schema, spec, column_join, opts)
+            .await
     }
     async fn structure(&self, schema: Option<&str>, table: &str) -> Result<Structure, DbError> {
         self.0.structure(schema, table).await

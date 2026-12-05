@@ -19,6 +19,7 @@ import { type RowChanges, rowKey } from "../lib/row-diff.js";
 import { eqButton, fkLink, keyIcon, typeChip } from "./column-parts.js";
 import { columnMinWidth } from "./column-widths.js";
 import { applyFilter, commonValueSource, commonValuesButton } from "./filter-ui.js";
+import { anchorPopover, sameRowCell } from "./grid-anchor.js";
 import { markGridDrawn } from "./grid-lock.js";
 import { switchToLeftJoin } from "./join-dialog.js";
 import {
@@ -107,12 +108,12 @@ export function renderHeader(columns: Column[]): void {
     };
     const source = commonValueSource(col);
     if (source) {
-      // A column unique on its own has no common values to show. A join's pk count
-      // spans its tables, so there a pk counts as alone until its table's facts arrive.
-      const sourceMeta = tableMeta(source.table);
-      const pkAlone = col.join === undefined ? singlePk : sourceMeta === undefined;
-      const unique = (col.key === "pk" && pkAlone) || sourceMeta?.uniqueColumns.has(source.column);
-      if (!unique) head.appendChild(commonValuesButton(source.table, source.column, filterColumn(col), fullName));
+      // A column unique on its own has one row per value in a table view; a join can repeat its values.
+      const unique =
+        col.join === undefined &&
+        ((col.key === "pk" && singlePk) || tableMeta(source.table)?.uniqueColumns.has(source.column));
+      if (!unique)
+        head.appendChild(commonValuesButton(source.table, source.column, filterColumn(col), fullName, col.join));
     }
     th.append(head, typeChip(col));
     tr.appendChild(th);
@@ -145,8 +146,7 @@ const cellTemplate = $<HTMLTemplateElement>("cell-template");
 const rowActionTemplate = $<HTMLTemplateElement>("row-action-template");
 
 // ---- cell preview ----
-let cellPopAnchor: HTMLElement | null = null;
-function showCellPop(e: MouseEvent, text: string, col: Column): void {
+function showCellPop(e: MouseEvent, text: string, col: Column, row: Row): void {
   // The same rule as the record view (rendersAsJson): a tree when it parses,
   // else the plain <pre>. Parse and render share one catch, so a malformed
   // tree build degrades to plain text instead of throwing out of a click handler.
@@ -166,9 +166,8 @@ function showCellPop(e: MouseEvent, text: string, col: Column): void {
   $("cell-pre").hidden = isJson;
   $("cell-json").hidden = !isJson;
   if (!isJson) $("cell-pre").textContent = text;
-  if (cellPopAnchor) cellPopAnchor.style.anchorName = "";
-  cellPopAnchor = e.currentTarget as HTMLElement;
-  cellPopAnchor.style.anchorName = "--cell-anchor";
+  const cell = e.currentTarget as HTMLElement;
+  anchorPopover($("cell-pop"), "--cell-anchor", cell, sameRowCell(row, cell));
   $("cell-pop").showPopover();
 }
 
@@ -267,7 +266,7 @@ function buildCell(col: Column, row: Row, { hidden, meta }: CellContext, changed
     // per click rather than per render.
     cellText.onclick = (e) => {
       if (jsonAtRender || cellText.scrollWidth > cellText.clientWidth) {
-        showCellPop(e, raw, col);
+        showCellPop(e, raw, col, row);
       }
     };
     if (jsonAtRender) td.classList.add("expandable");

@@ -320,8 +320,6 @@ code.col-type { display: block; width: fit-content; max-width: 10rem; overflow: 
 .common-values-btn { background: none; border: none; cursor: pointer; font: inherit;
             color: inherit; margin-left: .3rem; padding: 0 .15rem; border-radius: 3px; }
 .common-values-btn:hover { background: var(--hover); }
-/* Dimmed once an answer came back empty; still clickable to ask again. */
-.common-values-btn.cv-none { opacity: .35; }
 /* A foreign key leads to another table: solid, like a link. A primary key
    opens what references this row: dotted. Half strength keeps a grid of
    them calm; hover brings it to full. */
@@ -716,8 +714,32 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
           width: 100%; box-sizing: border-box; background: none; border: none;
           font: inherit; color: inherit; text-align: left; padding: .3rem .5rem;
           cursor: pointer; border-radius: 4px; }
-#cv-pop button.cv-value:hover { background: var(--hover); }
-#cv-pop .cv-freq { opacity: .6; }
+#cv-pop button.cv-value:hover:not(:disabled) { background-color: var(--hover); }
+#cv-pop button.cv-value:disabled { cursor: default; opacity: .6; }
+#cv-pop .cv-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#cv-pop .cv-freq { flex-shrink: 0; opacity: .6; font-variant-numeric: tabular-nums; }
+/* An exact count: the bar is the value's share of the matching rows. */
+#cv-pop button.cv-counted { min-width: 13rem;
+          background-image: linear-gradient(to right, var(--active) var(--share), transparent var(--share)); }
+#cv-pop button.cv-count { display: block; margin: .3rem .2rem .1rem; padding: .2rem .55rem;
+          border: 1px solid var(--border-strong); border-radius: 6px; background: canvas;
+          font: inherit; font-size: .75rem; color: CanvasText; cursor: pointer; }
+/* The counts' footer stays in sight while a long list scrolls. */
+#cv-pop .cv-counted ~ .cv-note { position: sticky; bottom: -.3rem; padding-bottom: .3rem;
+          background: canvas; opacity: 1; color: var(--text-muted); }
+#cv-pop button.cv-count:hover { background: var(--hover); }
+#cv-pop .cv-value + .cv-count, #cv-pop .cv-note + .cv-count { margin-top: .4rem; }
+#cv-pop p.cv-empty:has(.count-spinner) { display: flex; align-items: center; gap: .35rem; }
+#cv-pop .cv-slow-row { display: flex; align-items: center; gap: .2rem; }
+#cv-pop .cv-slow { color: var(--warning); opacity: 1; text-decoration: underline dotted; text-underline-offset: 3px; }
+#cv-pop button.cv-again { min-width: 1.6rem; min-height: 1.6rem; padding: 0; border: none; border-radius: 6px;
+          background: none; font: inherit; color: var(--text-muted); cursor: pointer; }
+#cv-pop button.cv-again:hover { background: var(--hover); color: CanvasText; }
+/* Counted before a refresh: still readable, dotted as the row count's stale state, with ↻ in the footer. */
+#cv-pop button.cv-counted.stale .cv-freq { text-decoration: underline dotted; text-underline-offset: 3px; }
+#cv-pop .cv-note.stale { display: flex; align-items: center; justify-content: space-between; gap: .3rem;
+          text-decoration: underline dotted; text-underline-offset: 3px; }
+#cv-pop .cv-note.stale .cv-again { min-width: 1.4rem; min-height: 1.4rem; text-decoration: none; }
 /* A set width, so the note neither stretches a wide popover nor wraps word by word in a narrow one. */
 #cv-pop .cv-note { width: 13rem; min-width: 100%; box-sizing: border-box; margin: .2rem 0 0;
           padding: .3rem .5rem 0; border-top: 1px solid var(--border); opacity: .6; font-size: .85em; }

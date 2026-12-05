@@ -27,7 +27,7 @@ version reaches end of life, the range below drops it.
 | Postgres | 15 and later | 14 reached end of life in November 2026. Below 14 the adapter is wrong, not just untested: a never-analyzed table has `reltuples = 0`, not `-1`, so §5.3 reports 0 rows for a table that has rows. |
 | MySQL | 8.4 and later | 8.0 reached end of life in April 2026. |
 | MariaDB | 10.11 and later | 10.6, the long-term release before it, reached end of life in July 2026. |
-| SQLite | 3.25 and later | Each port uses the library its driver bundles; Flask uses the Python build's own. The adapter calls pragmas as table-valued functions, which arrived in 3.16, and window functions, wanted for per-value counts (story 62), arrived in 3.25. CI does not check the floor. A filter with a JSON `path` also needs the JSON functions, built in from 3.38 (§5.4.2, JSON path conditions). |
+| SQLite | 3.25 and later | Each port uses the library its driver bundles; Flask uses the Python build's own. The adapter calls pragmas as table-valued functions, which arrived in 3.16, and window functions, which §5.13's value counts use, arrived in 3.25. CI does not check the floor. A filter with a JSON `path` also needs the JSON functions, built in from 3.38 (§5.4.2, JSON path conditions). |
 
 CI runs Postgres 18, MySQL 8.4 and MariaDB 11.8 on every pull request. On
 each push to `main` it also runs Postgres 15, MariaDB 10.11, MySQL 9 and
@@ -476,6 +476,20 @@ operation's transaction, then each table is spliced as `schema.table`.
 | Postgres | `"schema"."table"` in `FROM`/`JOIN`; each table gated by `readable_table_oid_in_tx` in its own schema | Same `has_table_privilege` gate as a single-schema join. |
 | MySQL/MariaDB | `` `db`.`table` ``: a schema is a database, so a join reads across databases on one server | The table allow-list for each named database comes from `information_schema.tables`, with the same un-gated listing as §5.2/§5.3; a table the role cannot read is the same 1142 → `not_readable` mapping. |
 | SQLite   | `main` only | Any other `schema` is `invalid_join`, like an unknown name. `ATTACH` stays out of scope. |
+
+## §5.13 — value counts (`/api/tables/value-counts`)
+
+Protocol property: one `GROUP BY` on the column itself, each group's
+`value` the smallest §5.4.3 rendering compared byte by byte, at most 25
+groups by count then value, `null` last, and `group_count` and
+`matching_rows` from windows over the same statement
+(`spec/protocol.md` §5.13).
+
+| Backend  | Mechanism | Notes |
+|----------|-----------|-------|
+| Postgres | `min(col::text collate "C")`; `count(*) over ()` and `sum(count(*)) over ()` cast to `int8`; ordered by `count desc, value collate "C" nulls last`. A `42883` ("could not identify an equality operator") is `ungroupable_column`, mapped only on these routes | `json`, `xml`, `point` and the other geometric types have no equality; `jsonb` groups. An array of such a type (`json[]`) plans, since arrays have `=`, and fails only once there are rows to compare: with rows it is `ungroupable_column`, with none an empty answer (accepted gap). A `42883` from a join's `ON` pair is reported as `ungroupable_column` too (accepted gap, as `unsortable_column` above). `citext` groups ignore case while the filter's text compare does not, so `value` may filter back to fewer rows than `count` (accepted gap). |
+| MySQL/MariaDB | `min(cast(cast(col as char) as binary))`, returned through `cast(… as char)`, so the bytes match the page's own cast in the connection's character set; ordered by `count desc, value is null, value` | Byte order, and no trailing-space padding as `utf8mb4_bin` would add. `GROUP BY` and `MIN` compare whole values, but `ORDER BY` on the binary value compares only the first `max_sort_length` bytes (default 1024): ties between groups whose values share that prefix come back in either order, and at the 25-entry cut either may be kept (probed on MySQL 8.4 and MariaDB 11.8; accepted gap). A text column that is not `utf8mb4` compares its cast, which ignores case even on `_bin` (§5.4.2), so its `value` may filter back to more rows than `count` (accepted gap). The zero date has the §5.4.2 gaps. Every type groups. |
+| SQLite   | `min(cast(col as text) collate binary)`, since a cast keeps the column's own collation (a `NOCASE` column would otherwise compare without case); ordered by `count desc, value is null, value collate binary` | Every storage class groups. In a column with no affinity, integer `1` and text `'1'` are two groups that both render as `1` (accepted gap). A `REAL` that needs 16 or 17 digits does not filter back to its rows (§5.4.2). |
 
 ## §3 — the viewer's paths, and host routes beside them
 

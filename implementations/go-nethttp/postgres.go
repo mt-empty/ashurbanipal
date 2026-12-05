@@ -39,6 +39,13 @@ var pgJoinDialect = joinDialect{
 	numbered:  true,
 	ilike:     ilikeNative,
 	jsonPath:  pgJSONPath,
+	// collate "C" makes the minimum and the tie order byte order, whatever the column's collation.
+	valueCounts: func(group, fromWhere string) string {
+		return fmt.Sprintf(`v, n, group_count, total from (select min(%[1]s::text collate "C") as v, `+
+			`count(*) as n, count(*) over () as group_count, (sum(count(*)) over ())::int8 as total `+
+			`%[2]s group by %[1]s) g order by n desc, g.v collate "C" nulls last limit %[3]d`,
+			group, fromWhere, valueCountsLimit)
+	},
 }
 
 // pgJSONPath is (col -> $3::text -> $4::int ->> $5::text): one bind per
@@ -565,6 +572,87 @@ func (c *PostgresSource) CountJoin(ctx context.Context, schema *string, spec Joi
 	// Built from catalog names and generated aliases only.
 	body, values := buildJoinCount(plan, pgJoinDialect)
 	return c.scanCount(ctx, tx, "select "+body, values, spec.Table)
+}
+
+// ValueCounts serves GET /api/tables/value-counts (spec/protocol.md §5.13.1).
+func (c *PostgresSource) ValueCounts(ctx context.Context, schema *string, table, column string, filter []Condition) (ValueCounts, error) {
+	tx, err := c.beginRead(ctx)
+	if err != nil {
+		return ValueCounts{}, err
+	}
+	defer tx.Rollback()
+	realSchema, err := c.resolveSchema(ctx, tx, schema)
+	if err != nil {
+		return ValueCounts{}, err
+	}
+	oid, err := c.readableTableOID(ctx, tx, realSchema, table)
+	if err != nil {
+		return ValueCounts{}, err
+	}
+	meta, err := c.tableMeta(ctx, tx, realSchema, table, oid)
+	if err != nil {
+		return ValueCounts{}, err
+	}
+	// Identifiers are catalog-validated as in QueryTable; every value is a
+	// bound $N parameter.
+	from := quoteIdent(realSchema) + "." + quoteIdent(table)
+	body, values, err := buildTableValueCounts(meta, from, column, filter, pgJoinDialect)
+	if err != nil {
+		return ValueCounts{}, err
+	}
+	return c.scanValueCounts(ctx, tx, "select "+body, values, table, column)
+}
+
+// ValueCountsJoin serves GET /api/tables/join/value-counts (spec/protocol.md §5.13.2).
+func (c *PostgresSource) ValueCountsJoin(ctx context.Context, schema *string, spec JoinSpec, columnJoin int, column string, filter []Condition) (ValueCounts, error) {
+	tx, err := c.beginRead(ctx)
+	if err != nil {
+		return ValueCounts{}, err
+	}
+	defer tx.Rollback()
+	plan, _, err := c.planJoinInTx(ctx, tx, schema, spec, JoinOpts{Filter: filter})
+	if err != nil {
+		return ValueCounts{}, err
+	}
+	// Built from catalog names and generated aliases only.
+	body, values, err := buildJoinValueCounts(plan, pgJoinDialect, columnJoin, column)
+	if err != nil {
+		return ValueCounts{}, err
+	}
+	return c.scanValueCounts(ctx, tx, "select "+body, values, spec.Table, column)
+}
+
+// scanValueCounts runs a value-counts statement. An "undefined function"
+// error (SQLSTATE 42883) is column's type having no equality operator (json,
+// xml, geometric types).
+func (c *PostgresSource) scanValueCounts(ctx context.Context, tx *sql.Tx, query string, values []string, table, column string) (ValueCounts, error) {
+	args := make([]interface{}, len(values))
+	for i, v := range values {
+		args[i] = v
+	}
+	queryCtx, cancel := c.bounded(ctx)
+	defer cancel()
+	mapErr := func(err error) error {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "42883" {
+			return &UngroupableError{Column: column}
+		}
+		return mapSelectDenied(err, table, nil, len(values) > 0)
+	}
+	rows, err := tx.QueryContext(queryCtx, query, args...)
+	if err != nil {
+		return ValueCounts{}, mapErr(err)
+	}
+	defer rows.Close()
+	out, err := scanValueCounts(rows)
+	if err != nil {
+		return ValueCounts{}, mapErr(err)
+	}
+	rows.Close()
+	if err := tx.Commit(); err != nil {
+		return ValueCounts{}, err
+	}
+	return out, nil
 }
 
 func (c *PostgresSource) scanCount(ctx context.Context, tx *sql.Tx, query string, values []string, table string) (int64, error) {

@@ -8,7 +8,7 @@ use super::{
     quote_ident, row_to_json, ColumnInfo, ColumnPair, ColumnRef, ConstraintCheck, ConstraintFk,
     ConstraintPk, ConstraintUnique, Constraints, CountOpts, DbError, DbSource, Engine, Ident,
     IndexInfo, NotAllowedKind, QueryOpts, ReferencedBy, SchemaListing, Structure, TableData,
-    TableInfo, TableKind, CATALOG_TIMEOUT_SECS,
+    TableInfo, TableKind, ValueCounts, ValueCountsOpts, CATALOG_TIMEOUT_SECS,
 };
 use crate::filter::ValueForm;
 use crate::join::{
@@ -50,6 +50,17 @@ fn json_path(
     out
 }
 
+// `collate "C"` makes the minimum and the tie order byte order, whatever the column's collation.
+fn value_counts(group: &str, from_where: &str) -> String {
+    format!(
+        "v, n, group_count, total from (select min({group}::text collate \"C\") as v, \
+         count(*) as n, count(*) over () as group_count, (sum(count(*)) over ())::int8 as total \
+         {from_where} group by {group}) g \
+         order by n desc, g.v collate \"C\" nulls last limit {}",
+        join::VALUE_COUNTS_LIMIT
+    )
+}
+
 const DIALECT: Dialect = Dialect {
     quote: quote_ident,
     cast_text,
@@ -58,6 +69,7 @@ const DIALECT: Dialect = Dialect {
     ilike: IlikeStyle::Native,
     text_bare: false,
     json_path,
+    value_counts,
 };
 
 /// `pg_class c`'s row estimate, summed over an inheritance parent's
@@ -656,6 +668,32 @@ async fn fetch_count(
         .map_err(|e| map_select_denied(e, table, None, filtered))
 }
 
+/// Runs a value-counts statement on `tx`, binding `values` in order. An
+/// "undefined function" error (SQLSTATE 42883) is `column`'s type having no
+/// equality operator (`json`, `xml`, geometric types).
+async fn fetch_value_counts(
+    tx: &mut Transaction<'_, Postgres>,
+    sql: String,
+    values: Vec<String>,
+    table: &str,
+    column: &str,
+) -> Result<ValueCounts, DbError> {
+    let filtered = !values.is_empty();
+    // AssertSqlSafe: callers build sql from catalog-validated identifiers,
+    // generated aliases and hardcoded fragments; all values are bound.
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+    for value in values {
+        query = query.bind(value);
+    }
+    let rows = query.fetch_all(&mut **tx).await.map_err(|e| match &e {
+        sqlx::Error::Database(db) if db.code().as_deref() == Some("42883") => {
+            DbError::Ungroupable(column.to_string())
+        }
+        _ => map_select_denied(e, table, None, filtered),
+    })?;
+    ValueCounts::from_rows(&rows)
+}
+
 fn map_select_denied(e: sqlx::Error, table: &str, sort: Option<&str>, filtered: bool) -> DbError {
     if let sqlx::Error::Database(db) = &e {
         match db.code().as_deref() {
@@ -939,6 +977,47 @@ impl DbSource for PgPoolSource {
         let count = fetch_count(&mut tx, format!("select {body}"), values, &spec.table).await?;
         tx.commit().await?;
         Ok(count)
+    }
+
+    async fn value_counts(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+        opts: ValueCountsOpts,
+    ) -> Result<ValueCounts, DbError> {
+        let mut tx = self.bounded_tx(opts.timeout_secs).await?;
+        let schema = self.resolve_schema_in_tx(&mut tx, schema).await?;
+        let found = self
+            .readable_table_oid_in_tx(&mut tx, schema.as_str(), table)
+            .await?;
+        let meta = self.table_meta_in_tx(&mut tx, &schema, &found).await?;
+        let from = format!("{}.{}", quote_ident(&schema), quote_ident(&found.name));
+        let filter = opts.filter.as_deref().unwrap_or_default();
+        let (body, values) =
+            join::build_table_value_counts(&meta, &from, &opts.column, filter, &DIALECT)?;
+        let sql = format!("select {body}");
+        let counts =
+            fetch_value_counts(&mut tx, sql, values, found.name.as_str(), &opts.column).await?;
+        tx.commit().await?;
+        Ok(counts)
+    }
+
+    async fn value_counts_join(
+        &self,
+        schema: Option<&str>,
+        spec: &JoinSpec,
+        column_join: usize,
+        opts: ValueCountsOpts,
+    ) -> Result<ValueCounts, DbError> {
+        let mut tx = self.bounded_tx(opts.timeout_secs).await?;
+        let (plan, _) = self
+            .join_plan_in_tx(&mut tx, schema, spec, &opts.join_opts())
+            .await?;
+        let (body, values) = join::build_value_counts(&plan, &DIALECT, column_join, &opts.column)?;
+        let sql = format!("select {body}");
+        let counts = fetch_value_counts(&mut tx, sql, values, &spec.table, &opts.column).await?;
+        tx.commit().await?;
+        Ok(counts)
     }
 
     async fn common_values(

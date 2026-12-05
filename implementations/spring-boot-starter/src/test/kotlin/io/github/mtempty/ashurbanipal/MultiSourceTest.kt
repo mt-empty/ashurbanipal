@@ -52,6 +52,8 @@ class MultiSourceTest : AshurbanipalHttpTestBase() {
             "/api/tables/join?source=nonexistent&join=%7B%7D",
             "/api/tables/count?source=nonexistent&table=t",
             "/api/tables/join/count?source=nonexistent&join=%7B%7D",
+            "/api/tables/value-counts?source=nonexistent&table=t&column=c",
+            "/api/tables/join/value-counts?source=nonexistent&join=%7B%7D&column=c",
         )) {
             val ex = assertThrows(HttpClientErrorException::class.java) {
                 http.getForObject(url(path), String::class.java)

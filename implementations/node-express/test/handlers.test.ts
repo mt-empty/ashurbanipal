@@ -10,6 +10,7 @@ import type {
   Structure,
   TableData,
   TableInfo,
+  ValueCounts,
 } from "../src/db/types.js";
 import { UnsortableError } from "../src/errors.js";
 import type { Condition } from "../src/filter.js";
@@ -60,6 +61,25 @@ class RecordingSource implements DbSource {
   async countJoin(_schema: string | undefined, _spec: unknown, filter: Condition[]): Promise<number> {
     this.record("countJoin", [filter]);
     return 3;
+  }
+  async valueCounts(
+    schema: string | undefined,
+    table: string,
+    column: string,
+    filter: Condition[],
+  ): Promise<ValueCounts> {
+    this.record("valueCounts", [schema, table, column, filter]);
+    return { values: [{ value: null, count: 2 }], group_count: 1, matching_rows: 2 };
+  }
+  async valueCountsJoin(
+    _schema: string | undefined,
+    _spec: unknown,
+    columnJoin: number,
+    column: string,
+    filter: Condition[],
+  ): Promise<ValueCounts> {
+    this.record("valueCountsJoin", [columnJoin, column, filter]);
+    return { values: [], group_count: 0, matching_rows: 0 };
   }
 }
 
@@ -132,6 +152,27 @@ describe("handleApi", () => {
     ]);
     expect(JSON.parse((await call(sources, "/tables/count")).body).code).toBe("invalid_parameter");
     expect(JSON.parse((await call(sources, "/tables/join/count")).body).code).toBe("invalid_parameter");
+  });
+
+  it("serves the value counts with the column, its position and the filter", async () => {
+    const { sources, source } = setup();
+    const filter = JSON.stringify([{ column: "c", op: "IS NULL" }]);
+    const table = await call(sources, "/tables/value-counts", { table: "t", column: "c", filter });
+    expect([table.status, JSON.parse(table.body)]).toEqual([
+      200,
+      { values: [{ value: null, count: 2 }], group_count: 1, matching_rows: 2 },
+    ]);
+    const join = await call(sources, "/tables/join/value-counts", { join: JOIN, column: "id", column_join: "1" });
+    expect(join.status).toBe(200);
+    expect(source.calls).toMatchObject([
+      { method: "valueCounts", args: [undefined, "t", "c", [{ column: "c", op: "IS NULL" }]] },
+      { method: "valueCountsJoin", args: [1, "id", []] },
+    ]);
+    expect(JSON.parse((await call(sources, "/tables/value-counts", { table: "t" })).body).code).toBe(
+      "invalid_parameter",
+    );
+    const bad = await call(sources, "/tables/join/value-counts", { join: JOIN, column: "id", column_join: "x" });
+    expect(JSON.parse(bad.body).code).toBe("invalid_parameter");
   });
 
   it("rejects an unknown source before a missing table", async () => {

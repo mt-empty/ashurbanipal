@@ -74,6 +74,16 @@ var mysqlJoinDialect = joinDialect{
 	ilike:     ilikeLoweredLike,
 	textBare:  true,
 	jsonPath:  mysqlJSONPath,
+	// The binary cast makes the minimum and the tie order byte order without
+	// utf8mb4_bin's trailing-space padding; the outer cast reads the bytes back
+	// in the connection's character set, as the page's own cast does.
+	valueCounts: func(group, fromWhere string) string {
+		return fmt.Sprintf(`cast(g.v as char) as v, n, group_count, total from (`+
+			`select min(cast(cast(%[1]s as char) as binary)) as v, count(*) as n, `+
+			`count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total `+
+			`%[2]s group by %[1]s) g order by n desc, g.v is null, g.v limit %[3]d`,
+			group, fromWhere, valueCountsLimit)
+	},
 }
 
 // mysqlJSONPath: only JSON_EXTRACT takes a bound path; the CASE maps a JSON
@@ -506,6 +516,89 @@ func (c *MySQLSource) CountJoin(ctx context.Context, schema *string, spec JoinSp
 	// Built from catalog names and generated aliases only.
 	body, values := buildJoinCount(plan, mysqlJoinDialect)
 	return c.scanCount(ctx, tx, timedSelect(variant, c.timeoutSec, body), values, spec.Table)
+}
+
+// ValueCounts serves GET /api/tables/value-counts (spec/protocol.md §5.13.1).
+func (c *MySQLSource) ValueCounts(ctx context.Context, schema *string, table, column string, filter []Condition) (ValueCounts, error) {
+	variant, err := c.variantOf(ctx)
+	if err != nil {
+		return ValueCounts{}, err
+	}
+	tx, err := c.pinnedTx(ctx)
+	if err != nil {
+		return ValueCounts{}, err
+	}
+	defer tx.Rollback()
+	realSchema, err := c.resolveSchemaInTx(ctx, tx, variant, schema)
+	if err != nil {
+		return ValueCounts{}, err
+	}
+	tables, err := c.allowedTablesInTx(ctx, tx, variant, realSchema)
+	if err != nil {
+		return ValueCounts{}, err
+	}
+	realTable, err := requireExact(tables, table, NotAllowedTable)
+	if err != nil {
+		return ValueCounts{}, err
+	}
+	meta, err := c.tableMeta(ctx, tx, variant, realSchema, realTable)
+	if err != nil {
+		return ValueCounts{}, err
+	}
+	// Identifiers are catalog-validated as in QueryTable; every value is a
+	// bound ? parameter.
+	from := quoteIdentMySQL(realSchema) + "." + quoteIdentMySQL(realTable)
+	body, values, err := buildTableValueCounts(meta, from, column, filter, mysqlJoinDialect)
+	if err != nil {
+		return ValueCounts{}, err
+	}
+	return c.scanValueCounts(ctx, tx, timedSelect(variant, c.timeoutSec, body), values, realTable)
+}
+
+// ValueCountsJoin serves GET /api/tables/join/value-counts (spec/protocol.md §5.13.2).
+func (c *MySQLSource) ValueCountsJoin(ctx context.Context, schema *string, spec JoinSpec, columnJoin int, column string, filter []Condition) (ValueCounts, error) {
+	variant, err := c.variantOf(ctx)
+	if err != nil {
+		return ValueCounts{}, err
+	}
+	tx, err := c.pinnedTx(ctx)
+	if err != nil {
+		return ValueCounts{}, err
+	}
+	defer tx.Rollback()
+	plan, _, err := c.planJoinInTx(ctx, tx, variant, schema, spec, JoinOpts{Filter: filter})
+	if err != nil {
+		return ValueCounts{}, err
+	}
+	// Built from catalog names and generated aliases only.
+	body, values, err := buildJoinValueCounts(plan, mysqlJoinDialect, columnJoin, column)
+	if err != nil {
+		return ValueCounts{}, err
+	}
+	return c.scanValueCounts(ctx, tx, timedSelect(variant, c.timeoutSec, body), values, spec.Table)
+}
+
+func (c *MySQLSource) scanValueCounts(ctx context.Context, tx *sql.Tx, query string, values []string, table string) (ValueCounts, error) {
+	args := make([]interface{}, len(values))
+	for i, v := range values {
+		args[i] = v
+	}
+	queryCtx, cancel := c.bounded(ctx)
+	defer cancel()
+	rows, err := tx.QueryContext(queryCtx, query, args...)
+	if err != nil {
+		return ValueCounts{}, mapSelectDeniedMySQL(err, table, len(values) > 0)
+	}
+	defer rows.Close()
+	out, err := scanValueCounts(rows)
+	if err != nil {
+		return ValueCounts{}, mapSelectDeniedMySQL(err, table, len(values) > 0)
+	}
+	rows.Close()
+	if err := tx.Commit(); err != nil {
+		return ValueCounts{}, err
+	}
+	return out, nil
 }
 
 func (c *MySQLSource) scanCount(ctx context.Context, tx *sql.Tx, query string, values []string, table string) (int64, error) {

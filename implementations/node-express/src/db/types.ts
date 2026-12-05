@@ -156,6 +156,48 @@ export interface DbSource {
   countTable(schema: string | undefined, table: string, filter: Condition[], timeoutMs: number): Promise<number>;
   /** The exact number of rows `queryJoin` returns across all pages for `spec` and `filter` (`spec/protocol.md` §5.12.2). */
   countJoin(schema: string | undefined, spec: JoinSpec, filter: Condition[], timeoutMs: number): Promise<number>;
+  /** The rows `queryTable` returns across all pages for `filter`, grouped by `column` (`spec/protocol.md` §5.13.1). */
+  valueCounts(
+    schema: string | undefined,
+    table: string,
+    column: string,
+    filter: Condition[],
+    timeoutMs: number,
+  ): Promise<ValueCounts>;
+  /** The rows `queryJoin` returns across all pages for `spec` and `filter`, grouped by `column` of the table at `columnJoin` (`spec/protocol.md` §5.13.2). */
+  valueCountsJoin(
+    schema: string | undefined,
+    spec: JoinSpec,
+    columnJoin: number,
+    column: string,
+    filter: Condition[],
+    timeoutMs: number,
+  ): Promise<ValueCounts>;
+}
+
+/** One group of a value-counts response; `value` is null for the NULLs. */
+export interface ValueCount {
+  value: string | null;
+  count: number;
+}
+
+/** The most common values of one column (`spec/protocol.md` §5.13.1). */
+export interface ValueCounts {
+  values: ValueCount[];
+  group_count: number;
+  matching_rows: number;
+}
+
+/** A value-counts statement's rows; drivers may return the counts as strings. */
+export type ValueCountRow = { v: unknown; n: unknown; group_count: unknown; total: unknown };
+
+/** The value read as a page cell is read; no rows is no groups. */
+export function valueCountsFromRows(rows: ValueCountRow[]): ValueCounts {
+  return {
+    values: rows.map((r) => ({ value: cellToJson(r.v), count: Number(r.n) })),
+    group_count: rows.length === 0 ? 0 : Number(rows[0].group_count),
+    matching_rows: rows.length === 0 ? 0 : Number(rows[0].total),
+  };
 }
 
 /** Double-quotes a name by doubling embedded `"`; callers pass only names already matched against the live catalog (spec/protocol.md §6). */

@@ -99,13 +99,13 @@ on an explicit request.
   `'paid'` under a case-insensitive collation, `citext`). The group's
   `value` is the smallest §5.4.3 rendering among its rows, compared byte
   by byte, so it does not depend on which row the engine reads first.
-- At most **50** entries, largest `count` first. Ties are ordered by
+- At most **25** entries, largest `count` first. Ties are ordered by
   `value`, compared byte by byte, with `null` last. MySQL has no
   `NULLS LAST`, so the null rule needs an explicit `IS NULL` sort key.
 - `group_count` is the number of distinct values, and `matching_rows`
   the sum of all counts. Both come from the same aggregate (a window over
   the grouped rows). That is cheap with a modest number of groups, but
-  not with millions of them (§2). Together they let the UI say "top 50 of
+  not with millions of them (§2). Together they let the UI say "top 25 of
   100,000 values" and show each share as a percentage.
 - No matching rows gives `values: []`, `group_count: 0` and
   `matching_rows: 0`. The windows return no row in that case, so the port
@@ -139,7 +139,7 @@ on an explicit request.
   and `BLOB`, and on `CAST(… AS BINARY)` of either, it compares only the
   first `max_sort_length` bytes (default 1024). So the tie order "by
   `value`, byte by byte" is not exact for groups with equal counts whose
-  values share their first 1,024 bytes, and at the 50-entry cut either
+  values share their first 1,024 bytes, and at the 25-entry cut either
   one may be kept. Accepted gap, for `docs/adapter-decisions.md`.
 - A timeout is a 500 with `code: "query_timeout"`.
 
@@ -174,15 +174,16 @@ follows story 61's split into `/tables/count` and `/tables/join/count`.
 - Hidden in a table view on a column that alone is the primary key or a
   unique key (§2). A join can repeat such a value, so a join view shows
   it on every column.
-- A popover lists each value, its count and its share, with a bar. The
-  footer says `top 50 of 100,000 values` when `group_count` is over 50
+- The popover opens as today, with the statistics. A `count values`
+  button at its foot runs the query and replaces the list with the
+  counts. On MySQL/MariaDB and SQLite, where the statistics are empty,
+  the popover holds just the button, and `▾` is no longer dimmed.
+- The counts list each value, its count and its share, with a bar. The
+  footer says `top 25 of 100,000 values` when `group_count` is over 25
   (R8: the filter is the way to narrow the list).
-- Clicking a value adds `column = value` (or `column IS NULL`) to the
-  current filter with `AND`. The counts were taken over the current
-  filter, so replacing it would drop the rows the user was looking at.
-  This holds whatever story 01 decides for other click-to-filter
-  controls. Today the common-values popover replaces the whole filter
-  (`applyFilter` in `filter-ui.ts`).
+- Clicking a value replaces the filter with `column = value` (or
+  `column IS NULL`), as a statistics value does today (`applyFilter` in
+  `filter-ui.ts`). Adding to the current filter instead is story 01's.
 - Loading, empty and error states show in the popover (R9). On
   `query_timeout`: `too slow to count`, as story 61's count. On `ungroupable_column`:
   `this column's type can't be grouped`.
@@ -192,8 +193,8 @@ follows story 61's split into `/tables/count` and `/tables/join/count`.
 ## 5. Rules this must keep
 
 - **R1:** reading only. No wording that suggests a report job.
-- **R7:** at most 50 rows of output, all from the server.
-- **R8:** "top 50 of N" is a capped list, and the filter is its escape
+- **R7:** at most 25 rows of output, all from the server.
+- **R8:** "top 25 of N" is a capped list, and the filter is its escape
   hatch.
 - **R9, R14:** as §4.
 - **§6 single-table rule:** one column, one aggregate. The join route
@@ -216,8 +217,8 @@ follows story 61's split into `/tables/count` and `/tables/join/count`.
   three engines, plus `Source`) and `core/src/join.rs`, with route wiring
   in `axum/` and `actix-web/`.
 - `conformance/runner/`: a new `value_counts.rs`, plus `COVERAGE.md`.
-- `frontend/src/`: `features/filter-ui.ts` (the `▾` popover, and adding
-  the clicked value to the filter), `features/join-catalog.ts`
+- `frontend/src/`: `features/filter-ui.ts` (the `▾` popover), a new
+  `features/value-counts.ts`, `features/join-catalog.ts`
   (`joinWire` builds the `join` param), `features/api-reference.ts`.
 - The demo backends, as story 61.
 
@@ -225,7 +226,7 @@ follows story 61's split into `/tables/count` and `/tables/join/count`.
 
 - Conformance on every port and engine: counts per value match the seed
   for a column with known values, with and without a filter; `null` is
-  its own group; more than 50 values gives 50 entries and the right
+  its own group; more than 25 values gives 25 entries and the right
   `group_count`; a filter that matches nothing gives an empty list and
   two zeros; every returned `value`, used as an `=` filter on §5.4,
   returns exactly `count` rows, on seed columns outside the gaps listed
@@ -236,8 +237,8 @@ follows story 61's split into `/tables/count` and `/tables/join/count`.
   rows, a column at a later position, a filter on a joined table, and
   `matching_rows` equal to `/tables/join/count`; a bad `join` or
   `column_join` gets the same 400 as §5.11.
-- An e2e spec, in a table view and a join view: open the popover, click
-  a value and see it added to the filter, see the "top 50 of N" footer,
+- An e2e spec, in a table view and a join view: open the popover, count,
+  click a value and see it become the filter, see the "top 25 of N" footer,
   and see the timeout message (mocked response).
 - The full three-browser e2e suite passes.
 
@@ -255,13 +256,22 @@ None.
   shape; the counts follow its look, and the PR shows screenshots.
 - **Join views** (2026-12-05). Built in this story, with its own route,
   as story 61 did for counts.
+- **A click replaces the filter** (2026-12-05). The same as every other
+  click-to-filter control today. Composing with the current filter,
+  including with Ctrl or Shift, is story 01's, which already covers the
+  `▾` popover.
+- **Counting is a button in the popover** (2026-12-05). Opening `▾` keeps
+  showing the cheap statistics, so a full scan runs only on that click.
+- **Cap of 25** (2026-12-05). Lowered from 50 so the list fits the
+  popover. The cap does not change the query's cost (§2), and the
+  filter narrows a longer list (R8).
 
 - **Replacing §5.5.** Not proposed. Common values stay cheap and
   automatic for filter suggestions. This route stays explicit.
 - **Long values.** Each value is returned in full and shortened only on
   screen, so a click still filters on the whole value. A §5.4 page
   already returns up to `max_page_size` full rows of every column
-  (reference default 100), so 50 values of one column are smaller.
+  (reference default 100), so 25 values of one column are smaller.
 
 ## 10. Out of scope
 

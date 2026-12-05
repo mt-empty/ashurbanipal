@@ -33,6 +33,7 @@ import type { JoinDef, View, ViewData } from "../core/types.js";
 import { noteLoadOk, noteTickFailed, setFetching, setRowChangeChips } from "../features/auto-refresh.js";
 import { rememberColumnWidths, useWidthScope, widthScopeOf } from "../features/column-widths.js";
 import { hideColumnNotes, renderColumnMenu, renderHeader, renderRows, updatePager } from "../features/grid.js";
+import { followGridAnchors } from "../features/grid-anchor.js";
 import { gridIsStale, syncGridLock } from "../features/grid-lock.js";
 import { joinWire, seedColumns } from "../features/join-catalog.js";
 import { openJoinDialog, refreshSavedChips } from "../features/join-dialog.js";
@@ -42,6 +43,7 @@ import { setLoadingBar } from "../features/load-bar.js";
 import { syncRowCount } from "../features/row-count.js";
 import { setActiveTable, setTableChipLoading } from "../features/table-chips.js";
 import { loadTableMeta, type TableMeta, tableMeta } from "../features/table-meta.js";
+import { syncValueCounts } from "../features/value-counts.js";
 import { syncUrl } from "../features/view-history.js";
 import { offerViewNotice, syncViewNotice } from "../features/view-notice.js";
 import { joinLabel } from "../lib/join-def.js";
@@ -239,6 +241,7 @@ async function runLoad({
   syncGridLock();
   if (req === null) {
     syncRowCount(null);
+    syncValueCounts(null);
     updateViewChrome();
     hideColumnNotes();
     setStatus("");
@@ -260,6 +263,7 @@ async function runLoad({
     if (superseded()) return;
     // The rows on screen are unchanged, but a filter submitted for this load may now differ from theirs.
     syncRowCount(shownRequest());
+    syncValueCounts(shownRequest());
     if (auto) {
       noteTickFailed(plainError(e, view));
       return;
@@ -316,6 +320,7 @@ async function runLoad({
     rememberColumnWidths();
     renderColumnMenu();
     syncGridLock();
+    followGridAnchors();
     restoreTableFocus(focusCapture);
   };
   // startViewTransition's callback isn't guaranteed to run synchronously —
@@ -335,6 +340,7 @@ async function runLoad({
   // this load, and its pager/#status must not overwrite the newer one's.
   if (superseded()) return;
   syncRowCount(shown);
+  syncValueCounts(shown);
   updatePager(data, shown);
   markTiming("rows-rendered", reason);
   // Incoming references and composite FKs change what the grid links; unique columns, which ▾ it offers.

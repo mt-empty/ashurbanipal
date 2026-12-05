@@ -65,6 +65,14 @@ export class UnsortableError extends Error {
   }
 }
 
+/** A value-counts column whose type has no equality (spec/protocol.md §5.13). Maps to ungroupable_column. */
+export class UngroupableError extends Error {
+  constructor(column: string) {
+    super(`cannot group by ${column}: its type has no equality`);
+    this.name = "UngroupableError";
+  }
+}
+
 /**
  * The allow-list already rejects tables the role can't SELECT, so a
  * `permission denied` (SQLSTATE 42501) reaching the row fetch is a

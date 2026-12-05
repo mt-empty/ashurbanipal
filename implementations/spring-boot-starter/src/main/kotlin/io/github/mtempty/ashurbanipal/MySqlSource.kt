@@ -67,6 +67,15 @@ internal val MYSQL_DIALECT = JoinDialect(
     castParam = { ph, target -> "CAST($ph AS $target)" },
     ilike = "lowered-like",
     textBare = true,
+    // The binary cast makes the minimum and the tie order byte order without
+    // utf8mb4_bin's trailing-space padding; the outer cast reads the bytes back
+    // in the connection's character set, as the page's own cast does.
+    valueCounts = { group, fromWhere ->
+        "cast(g.v as char) as v, n, group_count, total from (" +
+            "select min(cast(cast($group as char) as binary)) as v, count(*) as n, " +
+            "count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total " +
+            "$fromWhere group by $group) g order by n desc, g.v is null, g.v limit $VALUE_COUNTS_LIMIT"
+    },
     // Only JSON_EXTRACT takes a bound path; the CASE maps a JSON null to SQL
     // NULL, with CONVERT for MariaDB's collation check. Left uncast so the
     // utf8mb4_bin text compares case-sensitively.
@@ -423,6 +432,38 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
 
     private fun scanCount(sql: String, values: List<String>, table: String): Long = try {
         query(dataSource, sql, values) { rs -> rs.getLong(1) }.single()
+    } catch (e: SQLException) {
+        throw mapSelectError(e, table, values.isNotEmpty())
+    }
+
+    override fun valueCounts(schema: String?, table: String, column: String, filter: List<Condition>?): ValueCounts =
+        inReadOnlyTransaction {
+            val variant = variant()
+            val realSchema = resolveSchema(variant, schema)
+            val realTable = requireTable(variant, realSchema, table)
+            val meta = tableMeta(variant, realSchema, realTable)
+            // Identifiers are catalog-validated as in queryTable; every value is a bound parameter.
+            val from = "${quoteIdentMysql(realSchema)}.${quoteIdentMysql(realTable)}"
+            val (body, values) = buildTableValueCounts(meta, from, column, filter, MYSQL_DIALECT)
+            scanValueCounts(timedSelect(variant, queryTimeoutSecs, body), values, realTable)
+        }
+
+    override fun valueCountsJoin(
+        schema: String?,
+        spec: JoinSpec,
+        columnJoin: Int,
+        column: String,
+        filter: List<Condition>?,
+    ): ValueCounts = inReadOnlyTransaction {
+        val variant = variant()
+        val (plan, _) = planJoinInTransaction(variant, schema, spec, JoinOpts.forCount(filter))
+        // Built from catalog names and generated aliases only.
+        val (body, values) = buildJoinValueCounts(plan, MYSQL_DIALECT, columnJoin, column)
+        scanValueCounts(timedSelect(variant, queryTimeoutSecs, body), values, spec.table)
+    }
+
+    private fun scanValueCounts(sql: String, values: List<String>, table: String): ValueCounts = try {
+        valueCountsOf(query(dataSource, sql, values) { rs -> valueCountRow(rs) })
     } catch (e: SQLException) {
         throw mapSelectError(e, table, values.isNotEmpty())
     }

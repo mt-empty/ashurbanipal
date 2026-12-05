@@ -1,9 +1,11 @@
 import type { Pool, PoolClient } from "pg";
-import { assertSafeTimeoutMs, mapSelectDenied, NotAllowedError } from "../errors.js";
+import { assertSafeTimeoutMs, mapSelectDenied, NotAllowedError, UngroupableError } from "../errors.js";
 import type { Condition } from "../filter.js";
 import {
   buildJoinCount,
   buildJoinSelect,
+  buildJoinValueCounts,
+  buildTableValueCounts,
   COUNT_FIRST_PARAM,
   type ColMeta,
   type ColumnClass,
@@ -29,6 +31,7 @@ import {
   typedClass,
   type UniqueKey,
   unknownJoinTable,
+  VALUE_COUNTS_LIMIT,
 } from "../join.js";
 import {
   applyKeys,
@@ -55,6 +58,9 @@ import {
   type TableData,
   type TableInfo,
   type TableKind,
+  type ValueCountRow,
+  type ValueCounts,
+  valueCountsFromRows,
 } from "./types.js";
 
 export const JOIN_DIALECT: JoinDialect = {
@@ -64,6 +70,11 @@ export const JOIN_DIALECT: JoinDialect = {
   numbered: true,
   ilike: "native",
   textBare: false,
+  // collate "C" makes the minimum and the tie order byte order, whatever the column's collation.
+  valueCounts: (group, fromWhere) =>
+    `v, n, group_count, total from (select min(${group}::text collate "C") as v, ` +
+    `count(*) as n, count(*) over () as group_count, (sum(count(*)) over ())::int8 as total ` +
+    `${fromWhere} group by ${group}) g order by n desc, g.v collate "C" nulls last limit ${VALUE_COUNTS_LIMIT}`,
   // (col -> $3::text -> $4::int ->> $5::text): one bind per step; the cast
   // picks the key or index form of the operator, on json and jsonb alike.
   jsonPath: (expr, path, bind) =>
@@ -504,6 +515,40 @@ export class PostgresSource implements DbSource {
     });
   }
 
+  async valueCounts(
+    schema: string | undefined,
+    table: string,
+    column: string,
+    filter: Condition[],
+    timeoutMs: number,
+  ): Promise<ValueCounts> {
+    return this.withTimeout(timeoutMs, async (client) => {
+      const realSchema = await this.resolveSchema(client, schema);
+      const oid = await this.readableTableOid(client, realSchema, table);
+      const meta = await this.tableMeta(client, realSchema, table, oid);
+      // Identifiers are catalog-validated as in queryTable; every value is a bound $N parameter.
+      const from = `${quoteIdent(realSchema)}.${quoteIdent(table)}`;
+      const { body, values } = buildTableValueCounts(meta, from, column, filter, JOIN_DIALECT);
+      return runValueCounts(client, body, values, table, column);
+    });
+  }
+
+  async valueCountsJoin(
+    schema: string | undefined,
+    spec: JoinSpec,
+    columnJoin: number,
+    column: string,
+    filter: Condition[],
+    timeoutMs: number,
+  ): Promise<ValueCounts> {
+    return this.withTimeout(timeoutMs, async (client) => {
+      const { plan } = await this.planJoinOn(client, schema, spec, countJoinOpts(filter));
+      // Built from catalog names and generated aliases only.
+      const { body, values } = buildJoinValueCounts(plan, JOIN_DIALECT, columnJoin, column);
+      return runValueCounts(client, body, values, spec.table, column);
+    });
+  }
+
   async queryJoin(schema: string | undefined, spec: JoinSpec, opts: JoinOpts, timeoutMs: number): Promise<JoinData> {
     return this.withTimeout(timeoutMs, async (client) => {
       const { plan, realSchema } = await this.planJoinOn(client, schema, spec, opts);
@@ -785,4 +830,24 @@ function fkAction(code: string): string {
     default:
       return "NO ACTION";
   }
+}
+
+/**
+ * Runs a value-counts statement. An "undefined function" error (SQLSTATE
+ * 42883) is `column`'s type having no equality operator (json, xml,
+ * geometric types).
+ */
+async function runValueCounts(
+  client: PoolClient,
+  body: string,
+  values: string[],
+  table: string,
+  column: string,
+): Promise<ValueCounts> {
+  const { rows } = await client.query<ValueCountRow>(`select ${body}`, values).catch((err: unknown) => {
+    const code =
+      typeof err === "object" && err !== null && "code" in err ? (err as { code?: unknown }).code : undefined;
+    throw code === "42883" ? new UngroupableError(column) : mapSelectDenied(err, table, undefined, values.length > 0);
+  });
+  return valueCountsFromRows(rows);
 }

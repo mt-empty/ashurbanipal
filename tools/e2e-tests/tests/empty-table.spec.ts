@@ -13,11 +13,13 @@ test("an empty table renders the empty-state row and a real ~0 estimate, not -1"
   await expect(page.locator("#next")).toBeDisabled();
 });
 
-test("common-values on an empty table returns empty, not an error", async ({ page }) => {
+test("common values and value counts on an empty table are empty, not an error", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "saved_reports");
   await page.locator('.common-values-btn[aria-label="common values for is_public"]').click();
   await expect(page.locator("#cv-pop")).toBeVisible();
-  await expect(page.locator("#cv-pop-list .cv-empty")).toHaveText("no common values available");
+  await expect(page.locator("#cv-pop-list button.cv-value")).toHaveCount(0);
+  await page.locator("#cv-pop-list .cv-count").click();
+  await expect(page.locator("#cv-pop-list .cv-empty")).toHaveText("no rows match");
   await expect(page.locator("#error")).toBeEmpty();
 });

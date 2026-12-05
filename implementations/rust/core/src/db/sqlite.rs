@@ -7,7 +7,7 @@ use super::{
     column_key, group_referenced_by, merge_runs, quote_ident, row_to_json, ColumnInfo, ColumnPair,
     ColumnRef, ConstraintFk, ConstraintPk, ConstraintUnique, Constraints, CountOpts, DbError,
     DbSource, Engine, Ident, IndexInfo, NotAllowedKind, QueryOpts, ReferencedBy, SchemaListing,
-    Structure, TableData, TableInfo, TableKind, CATALOG_TIMEOUT_SECS,
+    Structure, TableData, TableInfo, TableKind, ValueCounts, ValueCountsOpts, CATALOG_TIMEOUT_SECS,
 };
 use crate::join::{
     self, group_unique_keys, table_order_clause, tie_break_keys, ColMeta, ColumnClass, Dialect,
@@ -302,6 +302,18 @@ fn json_path(
     )
 }
 
+// A cast keeps the column's own collation (`NOCASE`, say), so `collate binary` makes the minimum and the tie order byte order.
+fn value_counts(group: &str, from_where: &str) -> String {
+    format!(
+        "v, n, group_count, total from (\
+         select min(cast({group} as text) collate binary) as v, count(*) as n, \
+         count(*) over () as group_count, sum(count(*)) over () as total \
+         {from_where} group by {group}) g \
+         order by n desc, g.v is null, g.v collate binary limit {}",
+        crate::join::VALUE_COUNTS_LIMIT
+    )
+}
+
 const DIALECT: Dialect = Dialect {
     quote: quote_ident,
     cast_text,
@@ -310,6 +322,7 @@ const DIALECT: Dialect = Dialect {
     ilike: IlikeStyle::Like,
     text_bare: false,
     json_path,
+    value_counts,
 };
 
 async fn table_meta(
@@ -369,6 +382,21 @@ async fn fetch_count(
         query = query.bind(value);
     }
     Ok(query.fetch_one(conn).await?)
+}
+
+/// Runs a value-counts statement on `conn`, binding `values` in order.
+async fn fetch_value_counts(
+    conn: &mut sqlx::SqliteConnection,
+    sql: String,
+    values: Vec<String>,
+) -> Result<ValueCounts, DbError> {
+    // AssertSqlSafe: callers build sql from catalog-validated identifiers,
+    // generated aliases and hardcoded fragments; all values are bound.
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+    for value in values {
+        query = query.bind(value);
+    }
+    ValueCounts::from_rows(&query.fetch_all(conn).await?)
 }
 
 async fn join_plan_on(
@@ -571,6 +599,48 @@ impl DbSource for SqliteSource {
             let plan = join_plan_on(conn, spec, &join_opts).await?;
             let (body, values) = join::build_count(&plan, &DIALECT);
             fetch_count(conn, format!("select {body}"), values).await
+        })
+        .await
+    }
+
+    async fn value_counts(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+        opts: ValueCountsOpts,
+    ) -> Result<ValueCounts, DbError> {
+        check_schema(schema)?;
+        self.bounded(opts.timeout_secs, async move |conn| {
+            let tables = allowed_tables_on(conn).await?;
+            let table = Ident::find_in(&tables, table, NotAllowedKind::Table)?;
+            let meta = table_meta(conn, table).await?;
+            let filter = opts.filter.as_deref().unwrap_or_default();
+            let (body, values) = join::build_table_value_counts(
+                &meta,
+                &quote_ident(table),
+                &opts.column,
+                filter,
+                &DIALECT,
+            )?;
+            fetch_value_counts(conn, format!("select {body}"), values).await
+        })
+        .await
+    }
+
+    async fn value_counts_join(
+        &self,
+        schema: Option<&str>,
+        spec: &JoinSpec,
+        column_join: usize,
+        opts: ValueCountsOpts,
+    ) -> Result<ValueCounts, DbError> {
+        check_schema(schema)?;
+        let join_opts = opts.join_opts();
+        self.bounded(opts.timeout_secs, async |conn| {
+            let plan = join_plan_on(conn, spec, &join_opts).await?;
+            let (body, values) =
+                join::build_value_counts(&plan, &DIALECT, column_join, &opts.column)?;
+            fetch_value_counts(conn, format!("select {body}"), values).await
         })
         .await
     }

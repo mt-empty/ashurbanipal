@@ -20,7 +20,11 @@ from ashurbanipal.db import (
     NotAllowed,
     QueryOpts,
     QueryTimeout,
+    Ungroupable,
     Unsortable,
+    ValueCount,
+    ValueCounts,
+    ValueCountsOpts,
 )
 from ashurbanipal.db.postgres import PgSource
 from ashurbanipal.filter import Comparison
@@ -520,7 +524,9 @@ def join_schemas():
         conn.execute(
             f"create table {slow}.a as select g as id, g % 2 as k from generate_series(1, 20000) g; "
             f"create table {slow}.b as select g as id, g % 2 as k from generate_series(1, 20000) g; "
-            f"create view {slow}.sleepy as select 1 as one from pg_sleep(3);"
+            f"create view {slow}.sleepy as select 1 as one from pg_sleep(3); "
+            f"create table {slow}.n (x numeric, j json); "
+            f"insert into {slow}.n values (1.00, '{{}}'), (1.0, '{{}}'), (2, null);"
         )
     yield types, slow, collation, sorting
     with psycopg.connect(DATABASE_URL, autocommit=True) as conn:
@@ -570,6 +576,25 @@ def test_slow_counts_are_a_query_timeout_and_release_the_connection(source, join
     assert time.monotonic() - started < 5
     assert source.count_table(slow, "a", CountOpts(timeout_secs=5)) == 20000
     assert source.count_join(slow, _pair("a", "id", "b", "id"), CountOpts(timeout_secs=5)) == 20000
+
+
+def test_value_counts_group_by_type_and_time_out_like_any_query(source, join_schemas) -> None:
+    import time
+
+    _, slow, _, _ = join_schemas
+    started = time.monotonic()
+    with pytest.raises(QueryTimeout):
+        source.value_counts(slow, "sleepy", ValueCountsOpts(timeout_secs=1, column="one"))
+    # 200M matching pairs to group.
+    with pytest.raises(QueryTimeout):
+        source.value_counts_join(slow, _pair("a", "k", "b", "k"), 1, ValueCountsOpts(timeout_secs=1, column="k"))
+    assert time.monotonic() - started < 5
+    # Grouped by the numeric itself: 1.0 and 1.00 are one group, shown as its smallest rendering.
+    assert source.value_counts(slow, "n", ValueCountsOpts(timeout_secs=5, column="x")) == ValueCounts(
+        values=[ValueCount("1.0", 2), ValueCount("2", 1)], group_count=2, matching_rows=3
+    )
+    with pytest.raises(Ungroupable):
+        source.value_counts(slow, "n", ValueCountsOpts(timeout_secs=5, column="j"))
 
 
 def test_text_columns_with_clashing_collations_do_not_join(source, join_schemas) -> None:

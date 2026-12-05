@@ -327,4 +327,14 @@ impl Backend {
             Backend::Mysql | Backend::Sqlite => "1",
         }
     }
+
+    /// A seeded `(table, column)` whose type has no equality, so value counts
+    /// on it are a 400 `ungroupable_column` (`spec/protocol.md` §5.13.1).
+    /// MySQL/MariaDB and SQLite group every type.
+    pub fn ungroupable_column(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Backend::Postgres => Some(("json_docs", "doc_json")),
+            Backend::Mysql | Backend::Sqlite => None,
+        }
+    }
 }

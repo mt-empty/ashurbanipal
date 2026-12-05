@@ -816,6 +816,11 @@ pub struct Dialect {
     /// store would be a database error (`spec/protocol.md` §5.4.2).
     pub text_bare: bool,
     pub json_path: JsonPathFn,
+    /// The value-counts statement without its leading `select`, given the
+    /// group expression and the `from … [where …]` it groups
+    /// (`spec/protocol.md` §5.13). Columns: the smallest rendering, its
+    /// count, the group count and the row total.
+    pub value_counts: fn(&str, &str) -> String,
 }
 
 /// Renders the text at a validated `path` inside a JSON column expression;
@@ -1044,6 +1049,43 @@ pub fn build_count(plan: &Plan, d: &Dialect) -> (String, Vec<String>) {
     (format!("count(*) {from_where}"), values)
 }
 
+/// The most groups a value-counts response holds (`spec/protocol.md` §5.13.1).
+pub const VALUE_COUNTS_LIMIT: usize = 25;
+
+/// Builds the value-counts statement over one table's rows (no leading
+/// `select`, as [`build_count`]): `from` is the table's quoted name, and
+/// `column` is checked against `table` like a filter column.
+pub(crate) fn build_table_value_counts(
+    table: &TableMeta,
+    from: &str,
+    column: &str,
+    conditions: &[Condition],
+    d: &Dialect,
+) -> Result<(String, Vec<String>), DbError> {
+    let group = (d.quote)(&table.columns[column_index(table, column)?].name);
+    let (where_clause, values) = table_where_clause(conditions, table, d, COUNT_FIRST_PARAM)?;
+    Ok((
+        (d.value_counts)(&group, &format!("from {from}{where_clause}")),
+        values,
+    ))
+}
+
+/// Builds the value-counts statement over a join's rows, grouped by
+/// `column` of the table at `pos` (`spec/protocol.md` §5.13.2).
+pub fn build_value_counts(
+    plan: &Plan,
+    d: &Dialect,
+    pos: usize,
+    column: &str,
+) -> Result<(String, Vec<String>), DbError> {
+    let table = plan.tables.get(pos).ok_or_else(|| {
+        DbError::BadParameter(format!("column_join: position {pos} is not in the join"))
+    })?;
+    let group = join_alias(plan, d, pos, column_index(table, column)?);
+    let (from_where, values) = from_where(plan, d, COUNT_FIRST_PARAM);
+    Ok(((d.value_counts)(&group, &from_where), values))
+}
+
 fn join_alias(plan: &Plan, d: &Dialect, pos: usize, col: usize) -> String {
     format!("t{pos}.{}", (d.quote)(&plan.tables[pos].columns[col].name))
 }
@@ -1226,6 +1268,7 @@ mod tests {
             ilike: IlikeStyle::Native,
             text_bare: false,
             json_path: |_, _, _| unreachable!(),
+            value_counts: |_, _| unreachable!(),
         };
         let table = TableMeta {
             schema: None,

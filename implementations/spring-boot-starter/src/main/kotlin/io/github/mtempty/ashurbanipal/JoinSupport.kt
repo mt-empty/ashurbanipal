@@ -23,6 +23,9 @@ class BadJoinException(message: String) : RuntimeException("invalid join: $messa
 /** A sort on a column whose type has no ordering (`spec/protocol.md` §5.4); 400 `unsortable_column`. */
 class UnsortableException(column: String) : RuntimeException("cannot sort by $column: its type has no ordering")
 
+/** A value-counts column whose type has no equality (`spec/protocol.md` §5.13). Maps to `ungroupable_column`. */
+class UngroupableException(column: String) : RuntimeException("cannot group by $column: its type has no equality")
+
 /** A table named in the join value is part of the join, so a miss is a bad join; `not_readable` stays as it is. */
 internal inline fun <T> joinTable(name: String, block: () -> T): T =
     try {
@@ -467,6 +470,12 @@ internal class JoinDialect(
     val ilike: String,
     /** The text at a validated path inside a JSON column expression, and the values it binds, in order. */
     val jsonPath: (String, List<Any>) -> Pair<String, List<String>>,
+    /**
+     * The value-counts statement without its leading `select`, given the group
+     * expression and the `from … [where …]` it groups (`spec/protocol.md` §5.13).
+     * Columns: the smallest rendering, its count, the group count and the row total.
+     */
+    val valueCounts: (String, String) -> String,
     /** A `utf8mb4` text-class column compares as stored, so its own collation decides case; any other charset keeps the cast, since a value it cannot store would be a database error (spec/protocol.md §5.4.2). */
     val textBare: Boolean = false,
 )
@@ -600,6 +609,34 @@ internal fun buildJoinSelect(plan: JoinPlan, d: JoinDialect): Pair<String, List<
 internal fun buildJoinCount(plan: JoinPlan, d: JoinDialect): Pair<String, List<String>> {
     val (fromWhere, values) = joinFromWhere(plan, d)
     return "count(*) $fromWhere" to values
+}
+
+/** The most groups a value-counts response holds (`spec/protocol.md` §5.13.1). */
+internal const val VALUE_COUNTS_LIMIT = 25
+
+/**
+ * Renders the value-counts statement over one table's rows (no leading
+ * `select`, as [buildJoinCount]); [from] is the table's quoted name, and
+ * [column] is checked against [table] like a filter column.
+ */
+internal fun buildTableValueCounts(
+    table: TableMeta,
+    from: String,
+    column: String,
+    conditions: List<Condition>?,
+    d: JoinDialect,
+): Pair<String, List<String>> {
+    val group = d.quote(table.columns[table.index(column)].name)
+    val where = conditions?.let { tableWhereClause(it, table, d) } ?: WhereClause("", emptyList())
+    return d.valueCounts(group, "from $from${where.sql}") to where.values
+}
+
+/** Renders the value-counts statement over a join's rows, grouped by [column] of the table at [pos] (`spec/protocol.md` §5.13.2). */
+internal fun buildJoinValueCounts(plan: JoinPlan, d: JoinDialect, pos: Int, column: String): Pair<String, List<String>> {
+    if (pos < 0 || pos >= plan.tables.size) throw BadParameterException("column_join: position $pos is not in the join")
+    val group = joinAlias(plan, d, pos, plan.tables[pos].index(column))
+    val (fromWhere, values) = joinFromWhere(plan, d)
+    return d.valueCounts(group, fromWhere) to values
 }
 
 private fun joinAlias(plan: JoinPlan, d: JoinDialect, pos: Int, col: Int) =

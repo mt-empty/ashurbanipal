@@ -29,7 +29,7 @@ type NamedSource struct {
 	Source DbSource
 }
 
-// viewerAPIPaths are the twelve API routes, relative to the mount
+// viewerAPIPaths are the fourteen API routes, relative to the mount
 // (spec/protocol.md §3).
 var viewerAPIPaths = []string{
 	"/api/sources",
@@ -43,6 +43,8 @@ var viewerAPIPaths = []string{
 	"/api/tables/join",
 	"/api/tables/count",
 	"/api/tables/join/count",
+	"/api/tables/value-counts",
+	"/api/tables/join/value-counts",
 	"/api/siblings",
 }
 
@@ -103,6 +105,8 @@ func Router(cfg Config, sources []NamedSource) http.Handler {
 	mux.Handle("GET "+base+"/api/tables/join", withAPIHeaders(tableJoinHandler(sources, limits)))
 	mux.Handle("GET "+base+"/api/tables/count", withAPIHeaders(tableCountHandler(sources)))
 	mux.Handle("GET "+base+"/api/tables/join/count", withAPIHeaders(tableJoinCountHandler(sources)))
+	mux.Handle("GET "+base+"/api/tables/value-counts", withAPIHeaders(valueCountsHandler(sources)))
+	mux.Handle("GET "+base+"/api/tables/join/value-counts", withAPIHeaders(joinValueCountsHandler(sources)))
 	mux.Handle("GET "+base+"/api/siblings", withAPIHeaders(siblingsHandler(client, cfg.siblingsView())))
 	return withHostCheck(newHostAllowList(cfg.AllowedHosts), mux)
 }
@@ -267,6 +271,11 @@ func writeError(w http.ResponseWriter, err error) {
 	var unsortable *UnsortableError
 	if errors.As(err, &unsortable) {
 		httpProblemError(w, http.StatusBadRequest, "unsortable_column", err.Error())
+		return
+	}
+	var ungroupable *UngroupableError
+	if errors.As(err, &ungroupable) {
+		httpProblemError(w, http.StatusBadRequest, "ungroupable_column", err.Error())
 		return
 	}
 	if isQueryTimeout(err) {
@@ -465,6 +474,72 @@ func tableCountHandler(sources []NamedSource) http.HandlerFunc {
 			return
 		}
 		writeJSON(w, countResponse{Count: n})
+	}
+}
+
+func valueCountsHandler(sources []NamedSource) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		c, err := resolveSource(sources, querySource(q))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		if !q.Has("table") || !q.Has("column") {
+			httpProblemError(w, http.StatusBadRequest, "invalid_parameter", "table and column parameters are required")
+			return
+		}
+		conditions, err := filterParam(q, ParseFilter)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		counts, err := c.ValueCounts(r.Context(), querySchema(q), q.Get("table"), q.Get("column"), conditions)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, counts)
+	}
+}
+
+func joinValueCountsHandler(sources []NamedSource) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		c, err := resolveSource(sources, querySource(q))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		if !q.Has("join") || !q.Has("column") {
+			httpProblemError(w, http.StatusBadRequest, "invalid_parameter", "join and column parameters are required")
+			return
+		}
+		spec, err := ParseJoin(q.Get("join"))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		columnJoin := 0
+		if q.Has("column_join") {
+			columnJoin, err = strconv.Atoi(q.Get("column_join"))
+			if err != nil {
+				httpProblemError(w, http.StatusBadRequest, "invalid_parameter",
+					fmt.Sprintf("invalid column_join %q (expected a table position)", q.Get("column_join")))
+				return
+			}
+		}
+		conditions, err := filterParam(q, ParseFilterForJoin)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		counts, err := c.ValueCountsJoin(r.Context(), querySchema(q), spec, columnJoin, q.Get("column"), conditions)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, counts)
 	}
 }
 

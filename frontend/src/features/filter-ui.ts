@@ -1,5 +1,5 @@
 import { loadData } from "../bootstrap/reload.js";
-import { api } from "../core/api.js";
+import { ApiError, api } from "../core/api.js";
 import { $, el, reportError } from "../core/dom.js";
 import {
   columnTable,
@@ -13,15 +13,24 @@ import {
   tableLabelOf,
 } from "../core/state.js";
 import type { Column, CommonValue, FilterCondition, TableRef } from "../core/types.js";
-import { filterClause, parseFilterDsl, pathStepText, quoteFilterValue, quoteListItem } from "../lib/filter-dsl.js";
+import {
+  eqClause,
+  filterClause,
+  parseFilterDsl,
+  pathStepText,
+  quoteFilterValue,
+  quoteListItem,
+} from "../lib/filter-dsl.js";
 import { type Completion, completionAt, expectsValue, nameOf, optionsFor, stepOf } from "../lib/filter-tokens.js";
 import { truncateType } from "../lib/join-types.js";
 import { type Doc, keysAt, valuesAt } from "../lib/json-doc.js";
 import { refKey, tableParams } from "../lib/table-ref.js";
+import { anchorPopover } from "./grid-anchor.js";
 import { columnKey, columnNamed, filterColumn } from "./join-view.js";
 import { docsOf, numberFilterable, pathColumnProblem } from "./json-path.js";
 import { createSuggestList, type Suggestion } from "./suggest-list.js";
 import { keyDescriptionOf, tableMeta } from "./table-meta.js";
+import { countValues, dropValueCounts, onValueCountsStale, type ValueCounts } from "./value-counts.js";
 
 export function submitFilter(text: string): void {
   let ast: FilterCondition[] = [];
@@ -171,18 +180,8 @@ const suggest = createSuggestList({
 // serves every keystroke, a failed or empty answer included. Refresh clears it.
 const commonValueCache = new Map<string, Promise<string[]>>();
 
-// Columns whose header ▾ came back empty, keyed like commonValueCache; the
-// header draws their ▾ dimmed. Refresh clears it.
-const emptyCommonValues = new Set<string>();
-
 export function clearCommonValueCache(): void {
   commonValueCache.clear();
-  emptyCommonValues.clear();
-}
-
-function markNoCommonValues(btn: HTMLElement): void {
-  btn.classList.add("cv-none");
-  btn.title = "no common values in the statistics";
 }
 
 // The table and column whose statistics describe a column: the viewed table's
@@ -194,24 +193,24 @@ export function commonValueSource(col: Column): { table: TableRef; column: strin
 }
 
 // A focusable control nested in the sortable th — stopPropagation so
-// opening it doesn't also toggle sort. `filterName` is what a picked value
-// filters on: the column's `alias.column` in a join view.
-// `filterName` is the column as the filter box writes it; `label` is how the header names it.
+// opening it doesn't also toggle sort. `filterName` is the column as the
+// filter box writes it (`alias.column` in a join view); `label` is how the
+// header names it; `join` is the column's table position in a join view.
 export function commonValuesButton(
   table: TableRef,
   column: string,
   filterName: string,
   label: string,
+  join: number | undefined,
 ): HTMLButtonElement {
   const btn = el("button");
   btn.type = "button";
   btn.className = "common-values-btn";
   btn.setAttribute("aria-label", `common values for ${label}`);
   btn.textContent = "▾";
-  if (emptyCommonValues.has(refKey(table, column))) markNoCommonValues(btn);
   btn.onclick = (e) => {
     e.stopPropagation();
-    showCommonValues(e, table, column, filterName);
+    showCommonValues(e, { table, column, filterName, label, join });
   };
   return btn;
 }
@@ -359,67 +358,191 @@ function updateFilterSuggestions(): void {
 filterInput.oninput = updateFilterSuggestions;
 filterInput.onfocus = updateFilterSuggestions;
 
-// ---- common-values header dropdown: a shortlist from Postgres planner
-// statistics, never a full distinct-value scan — copy says "common
-// values", not "all values", so it doesn't imply completeness it doesn't
-// have. ----
-let cvAnchor: HTMLElement | null = null;
+// ---- common-values header dropdown: a shortlist from the planner's
+// statistics, so its copy says "common values", not "all values". Its
+// `count values` button swaps in exact counts over the rows on screen. ----
+interface CvColumn {
+  table: TableRef;
+  column: string;
+  filterName: string;
+  label: string;
+  join: number | undefined;
+}
+
+const numberFormat = new Intl.NumberFormat("en");
+const plural = (n: number, one: string, many: string) => `${numberFormat.format(n)} ${n === 1 ? one : many}`;
+
 let cvRequestToken = 0;
-// In a join the shares are of the source table's rows, which a note under them says.
-function renderCommonValues(values: CommonValue[], table: TableRef, filterName: string): void {
-  const list = $("cv-pop-list");
-  if (values.length === 0) {
-    const p = el("p", "cv-empty", "no common values available");
-    list.replaceChildren(p);
-    return;
+
+$("cv-pop").addEventListener("toggle", (e) => {
+  if ((e as ToggleEvent).newState === "closed") dropValueCounts();
+});
+
+// A click on a value replaces the filter with that value; story 01 owns combining.
+function valueButton(value: string | null, clause: string | null): HTMLButtonElement {
+  const btn = el("button");
+  btn.type = "button";
+  btn.className = "cv-value";
+  const text = value === null ? el("span", "cv-text cell-null", "∅") : el("span", "cv-text", value);
+  btn.append(text);
+  if (clause === null) {
+    btn.disabled = true;
+    btn.title = "too long to filter on";
+  } else {
+    btn.onclick = () => {
+      $("cv-pop").hidePopover();
+      applyFilter(clause);
+    };
   }
+  return btn;
+}
+
+// In a join the shares are of the source table's rows, which a note under them says.
+function renderCommonValues(values: CommonValue[], cv: CvColumn): void {
+  const list = $("cv-pop-list");
   list.replaceChildren(
     ...values.map((v) => {
-      const btn = el("button");
-      btn.type = "button";
-      btn.className = "cv-value";
-      const val = el("span");
-      val.textContent = v.value;
-      const freq = el("span", "cv-freq", `${Math.round(v.freq * 100)}%`);
-      btn.append(val, freq);
-      btn.onclick = () => {
-        $("cv-pop").hidePopover();
-        applyFilter(filterClause(filterName, "=", v.value));
-      };
+      const btn = valueButton(v.value, filterClause(cv.filterName, "=", v.value));
+      btn.title = v.value;
+      btn.append(el("span", "cv-freq", `${Math.round(v.freq * 100)}%`));
       return btn;
     }),
   );
-  if (joinInView())
-    list.append(el("p", "cv-note", `Shares of all rows in ${tableLabelOf(table)}, not indicative of this join`));
+  if (values.length > 0 && joinInView())
+    list.append(el("p", "cv-note", `Shares of all rows in ${tableLabelOf(cv.table)}, not indicative of this join`));
+  list.append(countButton(cv));
 }
 
-async function showCommonValues(e: MouseEvent, table: TableRef, column: string, filterName: string): Promise<void> {
-  const btn = e.currentTarget as HTMLElement;
-  if (cvAnchor) cvAnchor.style.anchorName = "";
-  cvAnchor = btn;
-  cvAnchor.style.anchorName = "--cv-anchor";
+function countButton(cv: CvColumn): HTMLButtonElement {
+  const btn = el("button", "cv-count", "count values");
+  btn.type = "button";
+  btn.title = "count every value in the rows that match the filter";
+  btn.onclick = () => void showValueCounts(cv);
+  return btn;
+}
+
+function spinner(): HTMLElement {
+  const s = el("span", "count-spinner");
+  s.setAttribute("aria-hidden", "true");
+  return s;
+}
+
+function againButton(label: string, cv: CvColumn): HTMLButtonElement {
+  const again = el("button", "cv-again", "↻");
+  again.type = "button";
+  again.title = label;
+  again.setAttribute("aria-label", label);
+  again.onclick = () => void showValueCounts(cv);
+  return again;
+}
+
+// The counts on show, so a refresh can mark them stale; null while anything else shows.
+let countsShown: { counts: ValueCounts; cv: CvColumn } | null = null;
+
+// Stale counts stay readable but muted, as the row count does, with ↻ beside the footer.
+function renderValueCounts(counts: ValueCounts, cv: CvColumn, stale: boolean): void {
   const list = $("cv-pop-list");
-  const loading = el("p", "cv-empty", "loading…");
-  list.replaceChildren(loading);
+  countsShown = { counts, cv };
+  if (counts.values.length === 0) {
+    const empty = el("p", "cv-empty", stale ? "no rows matched before the refresh" : "no rows match");
+    if (stale) empty.append(againButton("count again", cv));
+    list.replaceChildren(empty);
+    return;
+  }
+  const rows = counts.values.map((v) => {
+    const btn = valueButton(v.value, eqClause(cv.filterName, v.value));
+    btn.classList.add("cv-counted");
+    btn.classList.toggle("stale", stale);
+    const share = counts.matching_rows > 0 ? v.count / counts.matching_rows : 0;
+    btn.style.setProperty("--share", `${(share * 100).toFixed(1)}%`);
+    btn.append(el("span", "cv-freq", numberFormat.format(v.count)));
+    if (!btn.disabled) btn.title = `${v.value ?? "null"} · ${Math.round(share * 100)}%`;
+    return btn;
+  });
+  const foot =
+    counts.group_count > counts.values.length
+      ? `top ${counts.values.length} of ${plural(counts.group_count, "value", "values")}`
+      : `${plural(counts.group_count, "value", "values")} · ${plural(counts.matching_rows, "row", "rows")}`;
+  const note = el("p", "cv-note", foot);
+  if (stale) {
+    note.classList.add("stale");
+    note.title = "counted before the last refresh; rows may have changed since";
+    note.append(againButton("count again", cv));
+  }
+  list.replaceChildren(...rows, note);
+}
+
+// A refresh under open counts marks them stale; focus inside the popover moves to ↻.
+onValueCountsStale(() => {
+  if (countsShown === null || !$("cv-pop").matches(":popover-open")) return;
+  const focused = $("cv-pop").contains(document.activeElement);
+  renderValueCounts(countsShown.counts, countsShown.cv, true);
+  if (focused) $("cv-pop-list").querySelector<HTMLButtonElement>(".cv-again")?.focus();
+});
+
+async function showValueCounts(cv: CvColumn): Promise<void> {
+  const list = $("cv-pop-list");
+  const token = ++cvRequestToken;
+  countsShown = null;
+  const counting = el("p", "cv-empty");
+  counting.append(spinner(), "counting…");
+  list.replaceChildren(counting);
+  let result: Awaited<ReturnType<typeof countValues>>;
+  try {
+    result = await countValues(cv.column, cv.join);
+  } catch (err) {
+    if (token !== cvRequestToken) return;
+    if (err instanceof ApiError && err.code === "query_timeout") {
+      const slow = el("p", "cv-empty cv-slow", "too slow to count");
+      slow.title = "the database stopped the count at its time limit";
+      const row = el("div", "cv-slow-row");
+      const again = againButton("try again", cv);
+      row.append(slow, again);
+      list.replaceChildren(row);
+      again.focus();
+      return;
+    }
+    const message =
+      err instanceof ApiError && err.code === "ungroupable_column"
+        ? "this column's type can't be grouped"
+        : (err as Error).message;
+    list.replaceChildren(el("p", "cv-empty", message));
+    return;
+  }
+  if (token !== cvRequestToken) return;
+  // Dropped with the popover still on this column (no rows shown yet, say): offer the button again.
+  if (result === null) {
+    list.replaceChildren(countButton(cv));
+    return;
+  }
+  renderValueCounts(result.counts, cv, result.stale);
+  list.querySelector<HTMLButtonElement>("button.cv-value:not(:disabled)")?.focus();
+}
+
+async function showCommonValues(e: MouseEvent, cv: CvColumn): Promise<void> {
+  // After a redraw, the same column's ▾.
+  const sameColumn = () =>
+    [...document.querySelectorAll<HTMLElement>("#thead .common-values-btn")].find(
+      (b) => b.getAttribute("aria-label") === `common values for ${cv.label}`,
+    ) ?? null;
+  anchorPopover($("cv-pop"), "--cv-anchor", e.currentTarget as HTMLElement, sameColumn);
+  const list = $("cv-pop-list");
+  list.replaceChildren(el("p", "cv-empty", "loading…"));
+  countsShown = null;
+  dropValueCounts();
   $("cv-pop").showPopover();
   // A second header's ▾ can be clicked before the first request resolves;
   // the token discards a stale response instead of clobbering the column
   // actually showing.
   const token = ++cvRequestToken;
-  const key = refKey(table, column);
   let values: CommonValue[];
   try {
-    values = await fetchCommonValues(table, column);
+    values = await fetchCommonValues(cv.table, cv.column);
   } catch (err) {
     if (token !== cvRequestToken) return;
-    const p = el("p", "cv-empty", (err as Error).message);
-    list.replaceChildren(p);
+    list.replaceChildren(el("p", "cv-empty", (err as Error).message), countButton(cv));
     return;
   }
   if (token !== cvRequestToken) return;
-  if (values.length === 0) {
-    emptyCommonValues.add(key);
-    markNoCommonValues(btn);
-  }
-  renderCommonValues(values, table, filterName);
+  renderCommonValues(values, cv);
 }
