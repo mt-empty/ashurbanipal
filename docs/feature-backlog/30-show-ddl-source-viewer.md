@@ -1,6 +1,6 @@
 # "Show DDL" source viewer for a table or view
 
-> **Status:** OPEN · **Area:** spec, ports, conformance, frontend
+> **Status:** OPEN · **Priority:** P2 · **Area:** spec, ports, conformance, frontend
 
 Read-only: reads system catalogs and prints text; never runs DDL.
 

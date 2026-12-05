@@ -1,6 +1,6 @@
 # Cursor paging for tables with a tie-break key
 
-> **Status:** OPEN · **Area:** spec, ports, conformance, frontend
+> **Status:** OPEN · **Priority:** P2 · **Area:** spec, ports, conformance, frontend
 
 Page a table by "the rows after this row" instead of "skip n rows", for
 every table that has a tie-break key. Tables without one keep offset

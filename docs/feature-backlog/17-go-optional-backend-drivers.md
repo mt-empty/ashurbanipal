@@ -1,6 +1,6 @@
 # Make Go's Postgres/SQLite/MySQL drivers optional, like the other four ports
 
-> **Status:** OPEN · **Area:** ports
+> **Status:** OPEN · **Priority:** P2 · **Area:** ports
 
 **Ask:** the Go port should compile in no database driver the host did not
 choose. The other four ports already work that way:

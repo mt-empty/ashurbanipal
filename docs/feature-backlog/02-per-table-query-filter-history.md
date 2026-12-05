@@ -1,6 +1,6 @@
 # Per-table query/filter history
 
-> **Status:** OPEN · **Area:** frontend
+> **Status:** OPEN · **Priority:** P3 · **Area:** frontend
 
 **Ask:** remember a table's previous filters, so the user can pick one
 again.

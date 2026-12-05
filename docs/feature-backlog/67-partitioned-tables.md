@@ -71,7 +71,7 @@ Neither tool documents a deliberate exclusion of partitioned tables.
 - **Tests**: the port-local partition tests already exist (Rust
   `referenced_by_partitioning.rs`, `structure_partitioning.rs`; Go
   `referenced_by_partitioning_test.go`), see
-  `docs/feature-backlog/57-testing-environment-gaps.md`. Extend them to
+  [[76-conformance-and-port-tests-on-every-engine]] P3. Extend them to
   cover a browsable parent.
 
 ## 5. Decisions (2026-12-02)

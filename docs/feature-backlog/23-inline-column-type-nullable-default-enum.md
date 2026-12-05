@@ -1,6 +1,6 @@
 # Inline column type, nullability, default, and enum values
 
-> **Status:** PARTIAL · **Area:** spec, ports, conformance, frontend · **Ref:** raw type shipped; `nullable`, `default` and `enum_values` open
+> **Status:** PARTIAL · **Priority:** P3 · **Area:** spec, ports, conformance, frontend · **Ref:** raw type shipped; `nullable`, `default` and `enum_values` open
 
 Read-only — catalog metadata only.
 

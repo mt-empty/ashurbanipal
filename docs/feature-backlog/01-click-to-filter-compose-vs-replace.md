@@ -1,6 +1,6 @@
 # Click-to-filter: compose into existing filter vs. replace it
 
-> **Status:** OPEN · **Area:** frontend
+> **Status:** OPEN · **Priority:** P1 · **Area:** frontend
 
 ## 1. The ask
 

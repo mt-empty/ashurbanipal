@@ -1,6 +1,6 @@
 # Bounded long values in the record view, and stable previous/next
 
-> **Status:** OPEN · **Area:** frontend, e2e
+> **Status:** OPEN · **Priority:** P2 · **Area:** frontend, e2e
 
 **Ask:** a long JSON, `jsonb` or text value should not take over the record
 dialog, and the previous/next buttons should stay where they are while the
@@ -75,5 +75,5 @@ buttons move. Parked, with the other column-UX items, until picked up.
 ## 6. Out of scope
 
 - A copy button in the cell popover.
-- The record-view tree rounding large integers on screen (story 31).
+- The record-view tree rounding large integers on screen (story 69).
 - Composite foreign keys and the referenced-by view (stories 49 and 50).

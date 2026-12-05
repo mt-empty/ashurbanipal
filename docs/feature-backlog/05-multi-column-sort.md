@@ -1,6 +1,6 @@
 # Multi-column sort
 
-> **Status:** OPEN · **Area:** frontend, spec, ports, conformance
+> **Status:** OPEN · **Priority:** P3 · **Area:** frontend, spec, ports, conformance
 
 **Where logged:** `docs/design.md` §2 (non-goal), §9 (deferred).
 

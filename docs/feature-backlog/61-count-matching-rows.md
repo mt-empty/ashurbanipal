@@ -1,6 +1,6 @@
 # Count the rows that match the filter
 
-> **Status:** OPEN · **Area:** spec, ports, conformance, frontend, docs, e2e
+> **Status:** DONE · **Area:** spec, ports, conformance, frontend, docs, e2e · **Ref:** PR #377 (routes), #378 (count button), #381 (fixes)
 
 A button that counts, exactly, how many rows match the current filter,
 in a table view and in a join view. It runs only when the user clicks

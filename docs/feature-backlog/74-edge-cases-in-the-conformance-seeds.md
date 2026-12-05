@@ -1,0 +1,150 @@
+# Edge cases in the conformance seeds
+
+> **Status:** OPEN · **Priority:** P2 · **Area:** conformance, e2e
+
+Add the column classes, identifiers, key shapes, values and roles that
+real schemas have and the shared seeds lack, so conformance and e2e can
+test them. Every other test layer can only test what a seed holds.
+
+From story 57 (S2–S8). Story 35 owns FK parity between the three
+conformance seeds; these gaps are about what all three lack.
+
+Adding a table to the conformance seed is costly. `SEEDED_TABLES`
+(`conformance/runner/tables.rs:5`) and
+`tools/e2e-tests/tests/table-listing.spec.ts:5` both assert the exact table
+list, and `conformance/seed/VERSION` must change. A new schema is cheaper:
+the schemas test only checks that the expected schemas are present.
+
+Suggested order: S7 and S6 on Postgres, in a new schema (they test paging,
+the grid and filter text on `/tables/data`, and unblock story 51); then
+S4; S2; S5; S8 and S3.
+
+## 1. Fixture coverage by seed
+
+"thin" means the fixture exists but is too small to exercise the feature
+that needs it. "n/a" means the engine has no such thing. `shop.sql` and
+`tracker.sql` are the demo seeds ([[73-richer-demo-seeds-and-smoke-tests]]).
+
+| Fixture | `shop.sql` | `tracker.sql` | `seed.sql` (Postgres) | `seed.mysql.sql` | `seed.sqlite.sql` |
+|---|---|---|---|---|---|
+| json / jsonb | jsonb | jsonb | jsonb | json (2 columns) | text only |
+| Arrays | — | — | `text[]` only (`orders.tags`) | n/a | n/a |
+| Enum | — | — (text + check) | 4 enum types (`seed.sql:54`) | — (varchar; no native `ENUM`) | n/a |
+| uuid | yes | yes | yes | — | — |
+| bytea / blob | — | — | thin: `inventory_counts.photo`, 10 bytes max | — | — |
+| Exact numeric with precision | — | `numeric(6,2)` | `numeric(5,2)`, `numeric(10,2)` | `decimal`, `decimal(65,30)` (`typed_samples`) | `REAL`; `NUMERIC` in `typed_samples` |
+| Timestamp with zone | yes | yes | yes | `timestamp(6)` (`typed_samples`) | text |
+| Timestamp without zone | — | — | `typed_samples` | `datetime` | text |
+| time | — | — | `time`, `timetz` (`typed_samples`) | `time(6)` (`typed_samples`) | `TIME` (`typed_samples`) |
+| interval, xml, geometric, money, range, bit | — | — | — | — | — |
+| Generated (computed) column | — | — | — | — | — |
+| Domain (over enum or json) | — | — | — | n/a | n/a |
+| Explicit column collation | — | — | — | — | — |
+| Untyped column (SQLite) | n/a | n/a | n/a | n/a | — |
+| Empty table | — | — | `saved_reports` | yes | yes |
+| PK-less table | — | — | thin: `_conformance_meta`, 1 row | thin, 1 row | thin, 1 row |
+| Composite PK and FK | — | — | `inventory_locations` / `inventory_counts` | yes | yes |
+| Column that is both PK and FK | `user_profiles` | — | `order_extra` | yes | yes |
+| Self-referencing FK | — | — | — | — | — |
+| Cyclic FKs | — | — | — | — | — |
+| More than one schema | `public`, `reporting` | `public` | `public`, `other_schema`, `warehouse` | three databases | one (by nature) |
+| FK into another schema | — (`reporting` has no FK) | n/a | `warehouse` → `public` | yes | n/a |
+| Same table name in two schemas | — | n/a | `users` | `users` | n/a |
+| View, materialized view | `open_orders` view | — | `active_users` view, `order_totals_by_status` materialized view | `active_users` view | `active_users` view |
+| Partitioned table | — | — | `readonly_probe.parted` (`readonly-role.sql`) | n/a | n/a |
+| Wide table | 7 columns max | 7 max | 9 max | 9 max | 9 max |
+| Long text | — | — | thin: 1,321 chars max | 51 chars max | 51 chars max |
+| Large JSON value | — | — | thin: 136 chars max | 18 chars max | 18 chars max |
+| Non-ASCII text | — | — | thin: em dashes only (`seed.sql:53068`) | em dash | em dash |
+| Mixed-case, quoted or spaced identifier | — | — | — | — | — |
+| Reserved-word name | — | — | thin: `feature_flags.key` (reserved in MySQL only) | same | same |
+| Table and column comments | yes | yes | yes | yes | n/a |
+| Table the role can't read | — | — | — | — | n/a |
+| Large row count | 240 max | 20,000 | 30,000 (`audit_log`) | 120 max | 120 max |
+| Table with no planner statistics | `order_items` | — | `feature_flags` | n/a (never sampled) | n/a (never sampled) |
+| Check constraint | — | yes | `reviews_rating_check` | yes | yes (not reported) |
+| Partial / expression index | — | partial | partial + expression | — / — | partial / — |
+
+Measured on the devcontainer database and on a scratch SQLite file seeded
+from `seed.sqlite.sql`. The MySQL figures come from reading the file, which
+was not loaded into a server.
+
+## 2. Gaps
+
+### S2. Several column classes are never asserted
+
+`table_data::columns_report_their_column_class`
+(`conformance/runner/table_data.rs:752`) checks `number`, `uuid`, `enum`,
+`text`, `json`, `float`, `array` and `other`.
+`filter_dsl::a_typed_cells_own_text_filters_back_to_its_row` asserts
+`temporal` and `time` on `typed_samples`. No runner file names `boolean`,
+`binary` (columns missing or too thin) or `untyped` (no SQLite column
+without a declared type). No seed has a domain, so the case where `type`
+and `enum_type` differ (spec §5.4.1) is untested. No seed has an explicit
+collation or a type without ordering, so `P5.11-COLLATION` and
+`P5.4-UNSORTABLE` are left to port tests
+(`conformance/runner/COVERAGE.md:264-265`). *Why it matters:* `class`
+drives the join check and the UI's type-aware rendering. *Size:* M.
+
+### S3. MySQL and SQLite seeds miss engine-specific types
+
+`seed.mysql.sql` has no native `ENUM` or `SET`, no `YEAR`, `BLOB`,
+`BINARY`, `BIT` or generated column (`typed_samples` covers `TIMESTAMP`,
+`TIME` and `unsigned`), no MariaDB `uuid`, and no 4-byte UTF-8 text (the
+case `utf8mb4` exists for). `seed.sqlite.sql` declares only `INTEGER`,
+`REAL` and `TEXT`, plus `typed_samples`' `NUMERIC`, `DATE`, `DATETIME` and
+`TIME`: no `BLOB`, no untyped column, no `WITHOUT ROWID` or `STRICT`
+table. The conformance runner also lacks MySQL expression indexes on
+purpose (`conformance/runner/backend.rs:103-104`), though MySQL 8.0.13+
+has them (`docs/adapter-decisions.md:404`). Do it alongside story 35.
+*Size:* M.
+
+### S4. Edge-case identifiers are never tested end to end
+
+No seed has a table or column with mixed case, a space, a quote,
+non-ASCII letters, or an SQL reserved word on Postgres. Quoting is
+unit-tested (Rust `core/src/db/mod.rs:605`, Node `test/db/types.test.ts:5`,
+Spring `IdentifierQuotingTest.kt`). The filter box takes a double-quoted
+column name (`quoted_name`, `spec/filter-dsl.md:56`), and
+`quoted-columns.spec.ts` tests it by renaming `products.name` to `product
+name` in a mocked response. No real column like that reaches the catalog
+lookup, the SQL, URL encoding, FK navigation or the common-values menu.
+*Why it matters:* real schemas have such names. *Size:* M (new fixture, in
+a new schema, plus a few e2e checks).
+
+### S5. No self-referencing or cyclic FK
+
+`references` metadata, FK navigation and "referenced by" all have a case
+where a table points to itself (a `parent_id` tree) or two tables point at
+each other. None of the seeds has one. *Size:* S.
+
+### S6. Long and non-ASCII values are thin
+
+The longest Postgres text is 1,321 characters and the largest JSON is 136
+characters (§1). Story 51 needs a JSON array of 2,000 elements and long
+text in the record view. The only non-ASCII data is an em dash. No emoji,
+CJK, right-to-left text or combining marks reach the grid, the filter or
+`LIKE`. *Size:* S on Postgres; M on all three.
+
+### S7. The only PK-less table has one row
+
+`_conformance_meta` (`seed.sql:260`) has no primary key but a single row.
+That can't show paging order with no key, record previous/next, or the
+refresh highlight's row keying (story 55 lists "PK-less table" in its
+tests). It also can't show the unstable paging that `spec/protocol.md`
+§5.4 allows for a table with no tie-break key. *Size:* S.
+
+### S8. The role always reads everything
+
+Conformance, e2e and the demo connect as a role that can read every table.
+The privilege cases (`P5.2-SELECT-PRIVILEGE`, `COVERAGE.md:79`) and
+MySQL's "listed, then 400 on click"
+([[70-report-unreadable-cells-and-tables]] §2) exist only in port tests.
+The UI has never been tested against a table it lists but can't read.
+*Size:* M (a second, limited role in the seed and one e2e spec on MySQL).
+
+## What "done" means
+
+- Each gap's fixture is in the seeds named above, and a conformance or
+  e2e check reads it.
+- The table in §1 has no "—" or "thin" left for the rows these gaps name.

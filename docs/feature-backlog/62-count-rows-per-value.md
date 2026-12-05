@@ -1,6 +1,6 @@
 # Count rows per value in one column
 
-> **Status:** OPEN · **Area:** spec, ports, conformance, frontend, docs, e2e
+> **Status:** DONE · **Area:** spec, ports, conformance, frontend, docs, e2e · **Ref:** PR #382
 
 A column action that shows how many rows hold each value, over the rows
 that match the current filter, most common value first, in a table view

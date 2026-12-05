@@ -1,6 +1,6 @@
 # Composite foreign keys in the grid
 
-> **Status:** PARTIAL · **Area:** frontend · **Ref:** grid and record view shipped (PR #231, #232); 3 gaps open
+> **Status:** PARTIAL · **Priority:** P3 · **Area:** frontend · **Ref:** grid and record view shipped (PR #231, #232); 3 gaps open
 
 **Ask:** let the user see and follow a composite foreign key (two or more
 columns that together reference one row elsewhere) wherever a single-column

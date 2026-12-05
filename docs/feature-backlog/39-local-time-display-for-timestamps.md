@@ -1,6 +1,6 @@
 # Local-time display for timestamps
 
-> **Status:** OPEN · **Area:** frontend, docs, e2e
+> **Status:** OPEN · **Priority:** P2 · **Area:** frontend, docs, e2e
 
 ## 1. The ask
 

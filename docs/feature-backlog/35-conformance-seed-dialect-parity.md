@@ -1,6 +1,6 @@
 # Conformance seed: dialect parity for MySQL/SQLite
 
-> **Status:** OPEN · **Area:** conformance, infra
+> **Status:** OPEN · **Priority:** P1 · **Area:** conformance, infra
 
 **Problem:** the conformance seed exists in three files, and only one is
 checked. `tools/seed-gen` generates `conformance/seed/seed.sql`, and
@@ -42,7 +42,7 @@ FK graph inherits this limit, for example the row-presence flag in
 - Adding the four FKs changes no table, so `conformance/seed/VERSION`,
   `SEEDED_TABLES` (`conformance/runner/tables.rs`) and
   `tools/e2e-tests/tests/table-listing.spec.ts` stay as they are. Adding a
-  table touches all three (story 57 §3 S).
+  table touches all three (story 74).
 - The seeds differ on purpose in other ways. `seed.sqlite.sql` has no
   `other_schema` or `warehouse`, and row counts differ. Parity here means
   the FK graph within the schemas each seed defines, not identical files.
