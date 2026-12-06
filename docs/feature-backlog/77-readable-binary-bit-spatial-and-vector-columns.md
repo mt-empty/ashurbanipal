@@ -1,6 +1,6 @@
 # Readable binary, bit, spatial and vector columns on MySQL, MariaDB and SQLite
 
-> **Status:** OPEN · **Priority:** P1 · **Area:** spec, ports, conformance, docs
+> **Status:** PARTIAL · **Priority:** P1 · **Area:** spec, ports, conformance, docs · **Ref:** step 1 (geometry and vector) shipped in PR #392; steps 2–5 open
 
 Common column types on MySQL, MariaDB and SQLite reach the browser as
 `null`, garbage or an error. Storing a uuid as `BINARY(16)` on MySQL or as
@@ -229,8 +229,8 @@ literal rows appended to seed-gen so the RNG draw order doesn't shift. An
 FTS5 fixture added before step 4 would make every port list its shadow
 tables.
 
-1. §3 geometry and vector: today one column fails the whole table. Adds
-   `mysql_types` and a per-column render kind in every port.
+1. **Done (PR #392).** §3 geometry and vector: one column failed the whole
+   table. Adds `mysql_types` and a per-column render kind in every port.
 2. §2 binary, with the typed byte comparison.
 3. §4 bit.
 4. §5 SQLite floor and catalog.
