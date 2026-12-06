@@ -283,12 +283,46 @@ impl TypedCompare {
     }
 }
 
+/// How a column is read as text (`spec/protocol.md` §5.4.3); each dialect
+/// spells every variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Render {
+    /// The dialect's plain cast to text.
+    #[default]
+    Cast,
+    /// MySQL/MariaDB geometry: WKT, prefixed `SRID=n;` when the SRID isn't 0.
+    Wkt,
+    /// MariaDB `vector`, which `CAST` refuses.
+    MariadbVector,
+    /// MySQL 9 `vector`.
+    MysqlVector,
+}
+
+impl Render {
+    /// MySQL 9 restricts what a `vector` compares with, so sort and value
+    /// counts use its text instead of the raw column.
+    pub fn orders_by_text(self) -> bool {
+        matches!(self, Render::MariadbVector | Render::MysqlVector)
+    }
+}
+
+/// The expression a column sorts and groups by: the raw column, or its text
+/// where [`Render::orders_by_text`].
+fn order_expr(d: &Dialect, expr: String, render: Render) -> String {
+    if render.orders_by_text() {
+        (d.render)(&expr, render)
+    } else {
+        expr
+    }
+}
+
 /// One column as the live catalog reports it.
 #[derive(Debug, Clone)]
 pub struct ColMeta {
     pub name: Ident,
     pub type_name: String,
     pub class: ColumnClass,
+    pub render: Render,
     /// `None`: filters compare the column's text cast.
     pub compare: Option<TypedCompare>,
     /// Set where two text collations can clash (`spec/protocol.md` §5.4.1).
@@ -405,14 +439,18 @@ pub fn table_order_clause(
     meta: &TableMeta,
     sort: Option<&Ident>,
     descending: bool,
-    quote: impl Fn(&Ident) -> String,
+    d: &Dialect,
 ) -> String {
     let sort_index = sort.and_then(|s| meta.columns.iter().position(|c| &c.name == s));
     order_by_clause(
         sort_index,
         meta.order_keys.iter().copied(),
         descending,
-        |i| format!("{}.{}", quote(&meta.name), quote(&meta.columns[i].name)),
+        |i| {
+            let col = &meta.columns[i];
+            let expr = format!("{}.{}", (d.quote)(&meta.name), (d.quote)(&col.name));
+            order_expr(d, expr, col.render)
+        },
     )
 }
 
@@ -804,8 +842,8 @@ fn join_order_keys(
 /// How a backend spells the pieces that differ between engines.
 pub struct Dialect {
     pub quote: fn(&Ident) -> String,
-    /// The expression rendering a column as text.
-    pub cast_text: fn(&str) -> String,
+    /// The expression reading a column as text.
+    pub render: fn(&str, Render) -> String,
     /// Converts a bound placeholder to a [`TypedCompare::cast`] target.
     pub cast_param: fn(&str, &str) -> String,
     /// `$n` placeholders (Postgres) instead of `?`.
@@ -817,10 +855,10 @@ pub struct Dialect {
     pub text_bare: bool,
     pub json_path: JsonPathFn,
     /// The value-counts statement without its leading `select`, given the
-    /// group expression and the `from … [where …]` it groups
+    /// group column, its text rendering and the `from … [where …]` it groups
     /// (`spec/protocol.md` §5.13). Columns: the smallest rendering, its
     /// count, the group count and the row total.
-    pub value_counts: fn(&str, &str) -> String,
+    pub value_counts: fn(&str, &str, &str) -> String,
 }
 
 /// Renders the text at a validated `path` inside a JSON column expression;
@@ -919,7 +957,7 @@ fn filter_sql(terms: &[FilterTerm], d: &Dialect, first_param: usize) -> (String,
             (Some(path), _) => (d.json_path)(&t.expr, path, &mut bind),
             (None, Some(_)) => t.expr.clone(),
             (None, None) if d.text_bare && t.col.is_utf8mb4_text() => t.expr.clone(),
-            (None, None) => (d.cast_text)(&t.expr),
+            (None, None) => (d.render)(&t.expr, t.col.render),
         };
         let mut placeholder = |value: &str| {
             let p = bind(value.to_string());
@@ -1022,7 +1060,10 @@ pub fn build_select(plan: &Plan, d: &Dialect) -> (String, Vec<String>) {
         .selection
         .iter()
         .enumerate()
-        .map(|(i, &(p, c))| format!("{} as c{i}", (d.cast_text)(&alias(p, c))))
+        .map(|(i, &(p, c))| {
+            let render = plan.tables[p].columns[c].render;
+            format!("{} as c{i}", (d.render)(&alias(p, c), render))
+        })
         .collect::<Vec<_>>()
         .join(", ");
     let (from_where, values) = from_where(plan, d, PAGE_FIRST_PARAM);
@@ -1031,7 +1072,7 @@ pub fn build_select(plan: &Plan, d: &Dialect) -> (String, Vec<String>) {
         plan.sort,
         join_order_keys(&plan.tables, &plan.ons),
         plan.descending,
-        |(p, c)| alias(p, c),
+        |(p, c)| order_expr(d, alias(p, c), plan.tables[p].columns[c].render),
     ));
     if d.numbered {
         sql.push_str(" limit $1 offset $2");
@@ -1062,10 +1103,15 @@ pub(crate) fn build_table_value_counts(
     conditions: &[Condition],
     d: &Dialect,
 ) -> Result<(String, Vec<String>), DbError> {
-    let group = (d.quote)(&table.columns[column_index(table, column)?].name);
+    let col = &table.columns[column_index(table, column)?];
+    let column = (d.quote)(&col.name);
     let (where_clause, values) = table_where_clause(conditions, table, d, COUNT_FIRST_PARAM)?;
     Ok((
-        (d.value_counts)(&group, &format!("from {from}{where_clause}")),
+        (d.value_counts)(
+            &order_expr(d, column.clone(), col.render),
+            &(d.render)(&column, col.render),
+            &format!("from {from}{where_clause}"),
+        ),
         values,
     ))
 }
@@ -1081,9 +1127,13 @@ pub fn build_value_counts(
     let table = plan.tables.get(pos).ok_or_else(|| {
         DbError::BadParameter(format!("column_join: position {pos} is not in the join"))
     })?;
-    let group = join_alias(plan, d, pos, column_index(table, column)?);
+    let idx = column_index(table, column)?;
+    let render = table.columns[idx].render;
+    let column = join_alias(plan, d, pos, idx);
+    let rendered = (d.render)(&column, render);
+    let group = order_expr(d, column, render);
     let (from_where, values) = from_where(plan, d, COUNT_FIRST_PARAM);
-    Ok(((d.value_counts)(&group, &from_where), values))
+    Ok(((d.value_counts)(&group, &rendered, &from_where), values))
 }
 
 fn join_alias(plan: &Plan, d: &Dialect, pos: usize, col: usize) -> String {
@@ -1146,6 +1196,7 @@ mod tests {
             name: Ident::for_test(name),
             type_name: ty.into(),
             class,
+            render: Render::Cast,
             compare: None,
             collation: None,
             key: None,
@@ -1262,13 +1313,13 @@ mod tests {
     fn a_mysql_zero_date_compares_the_columns_text_on_the_table_route() {
         let dialect = Dialect {
             quote: crate::db::quote_ident,
-            cast_text: |c| format!("{c}::text"),
+            render: |c, _| format!("{c}::text"),
             cast_param: |p, t| format!("{p}::{t}"),
             numbered: true,
             ilike: IlikeStyle::Native,
             text_bare: false,
             json_path: |_, _, _| unreachable!(),
-            value_counts: |_, _| unreachable!(),
+            value_counts: |_, _, _| unreachable!(),
         };
         let table = TableMeta {
             schema: None,

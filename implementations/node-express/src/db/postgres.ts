@@ -65,14 +65,14 @@ import {
 
 export const JOIN_DIALECT: JoinDialect = {
   quote: quoteIdent,
-  castText: (expr) => `${expr}::text`,
+  render: (expr) => `${expr}::text`,
   castParam: (p, target) => `${p}::${target}`,
   numbered: true,
   ilike: "native",
   textBare: false,
   // collate "C" makes the minimum and the tie order byte order, whatever the column's collation.
-  valueCounts: (group, fromWhere) =>
-    `v, n, group_count, total from (select min(${group}::text collate "C") as v, ` +
+  valueCounts: (group, rendered, fromWhere) =>
+    `v, n, group_count, total from (select min(${rendered} collate "C") as v, ` +
     `count(*) as n, count(*) over () as group_count, (sum(count(*)) over ())::int8 as total ` +
     `${fromWhere} group by ${group}) g order by n desc, g.v collate "C" nulls last limit ${VALUE_COUNTS_LIMIT}`,
   // (col -> $3::text -> $4::int ->> $5::text): one bind per step; the cast
@@ -593,7 +593,7 @@ export class PostgresSource implements DbSource {
       // FROM itself is schema-qualified): an unqualified `order by "col"`
       // would resolve to the ::text-cast output column in selectList,
       // sorting lexicographically instead of by the real typed value.
-      const orderClause = tableOrderClause(meta, sort, opts.descending, quoteIdent);
+      const orderClause = tableOrderClause(meta, sort, opts.descending, JOIN_DIALECT);
 
       // Identifiers spliced here are schema-validated (realSchema via
       // resolveSchema, table via readableTableOid's exact relname match,

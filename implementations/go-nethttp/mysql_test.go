@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -523,5 +524,52 @@ func TestMySQLColumnClass(t *testing.T) {
 		if got := mysqlColumnClass(c.dataType, c.columnType); got != c.want {
 			t.Errorf("%s: got %v want %v", c.dataType, got, c.want)
 		}
+	}
+}
+
+func TestMySQLTypesCastCannotReadGetTheirOwnRendering(t *testing.T) {
+	for _, dt := range []string{"geometry", "point", "geomcollection", "geometrycollection", "MULTIPOLYGON"} {
+		for _, v := range []mysqlVariant{variantMySQL, variantMariaDB} {
+			if got := mysqlColumnRender(dt, v); got != renderWKT {
+				t.Errorf("%s on %v: got %v want WKT", dt, v, got)
+			}
+		}
+	}
+	if got := mysqlColumnRender("vector", variantMariaDB); got != renderMariaDBVector {
+		t.Errorf("MariaDB vector: got %v", got)
+	}
+	if got := mysqlColumnRender("vector", variantMySQL); got != renderMySQLVector {
+		t.Errorf("MySQL vector: got %v", got)
+	}
+	if got := mysqlColumnRender("bit", variantMySQL); got != renderCast {
+		t.Errorf("bit: got %v", got)
+	}
+	if got := mysqlRender("`v`", renderMariaDBVector); got != "CAST(VEC_ToText(`v`) AS CHAR)" {
+		t.Errorf("MariaDB vector SQL: %s", got)
+	}
+	if got := mysqlRender("`v`", renderMySQLVector); got != "CAST(VECTOR_TO_STRING(`v`) AS CHAR)" {
+		t.Errorf("MySQL vector SQL: %s", got)
+	}
+}
+
+func TestMySQLVectorSortsAndGroupsByItsText(t *testing.T) {
+	meta := tableMeta{name: "t", columns: []colMeta{
+		{name: "v", class: classOther, render: renderMySQLVector},
+		{name: "p", class: classOther, render: renderWKT},
+	}}
+	v, p := "v", "p"
+	if got := tableOrderClause(meta, &v, false, mysqlJoinDialect); got != " order by CAST(VECTOR_TO_STRING(`t`.`v`) AS CHAR) asc" {
+		t.Errorf("vector sort: %q", got)
+	}
+	if got := tableOrderClause(meta, &p, false, mysqlJoinDialect); got != " order by `t`.`p` asc" {
+		t.Errorf("geometry sort: %q", got)
+	}
+	sql, _, err := buildTableValueCounts(meta, "`t`", "v", nil, mysqlJoinDialect)
+	if err != nil || !strings.Contains(sql, "group by CAST(VECTOR_TO_STRING(`v`) AS CHAR))") {
+		t.Errorf("vector value counts: %v %s", err, sql)
+	}
+	sql, _, err = buildTableValueCounts(meta, "`t`", "p", nil, mysqlJoinDialect)
+	if err != nil || !strings.Contains(sql, "group by `p`)") {
+		t.Errorf("geometry value counts: %v %s", err, sql)
 	}
 }

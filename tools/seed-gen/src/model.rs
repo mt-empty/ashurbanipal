@@ -273,7 +273,7 @@ pub const DECOY_LABELS: [&str; 2] = ["decoy-1", "decoy-2"];
 /// The default schema's tables, in creation order.
 pub fn default_schema(d: &Dialect) -> Vec<Table> {
     use Ty::*;
-    vec![
+    let mut tables = vec![
         table(
             "users",
             vec![
@@ -614,7 +614,11 @@ pub fn default_schema(d: &Dialect) -> Vec<Table> {
         )
         .comment("Conformance-suite sentinel row; not part of the application schema.")
         .no_analyze(),
-    ]
+    ];
+    // Engine-only fixtures go before the sentinel, which must stay last.
+    let sentinel = tables.len() - 1;
+    tables.splice(sentinel..sentinel, fixtures::engine_tables(d));
+    tables
 }
 
 /// A fulfilment subsystem in its own schema, referencing the default one:

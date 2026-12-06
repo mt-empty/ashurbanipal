@@ -2,7 +2,8 @@ use crate::assert::{assert_exact, assert_row_estimate, assert_status};
 use crate::backend::{Backend, Comments, SchemaModel, UnanalyzedCount};
 use crate::common::TestServer;
 
-/// The seed's base tables; [`seeded_listing`] adds its views.
+/// The seed's base tables on every engine; [`seeded_listing`] adds each
+/// engine's own tables and its views.
 pub(crate) const SEEDED_TABLES: [&str; 18] = [
     "_conformance_meta",
     "audit_log",
@@ -26,10 +27,12 @@ pub(crate) const SEEDED_TABLES: [&str; 18] = [
 
 /// Every `(name, kind)` `/api/tables` lists for the seed, in byte order.
 pub(crate) fn seeded_listing() -> Vec<(&'static str, &'static str)> {
+    let backend = Backend::current();
     let mut all: Vec<(&str, &str)> = SEEDED_TABLES
         .iter()
+        .chain(backend.engine_tables())
         .map(|t| (*t, "table"))
-        .chain(Backend::current().seeded_views().iter().copied())
+        .chain(backend.seeded_views().iter().copied())
         .collect();
     all.sort_unstable();
     all

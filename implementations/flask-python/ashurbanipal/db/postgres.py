@@ -145,14 +145,14 @@ def _quote_ident(ident: str) -> str:
 
 _JOIN_DIALECT = Dialect(
     quote=_quote_ident,
-    cast_text=lambda expr: f"{expr}::text",
+    render=lambda expr, _render: f"{expr}::text",
     cast_param=lambda ph, target: f"{ph}::{target}",
     placeholder="%s",
     ilike="native",
     json_path=_json_path,
     # collate "C" makes the minimum and the tie order byte order, whatever the column's collation.
-    value_counts=lambda group, from_where: (
-        f'v, n, group_count, total from (select min({group}::text collate "C") as v, '
+    value_counts=lambda group, rendered, from_where: (
+        f'v, n, group_count, total from (select min({rendered} collate "C") as v, '
         f"count(*) as n, count(*) over () as group_count, (sum(count(*)) over ())::int8 as total "
         f'{from_where} group by {group}) g order by n desc, g.v collate "C" nulls last limit {VALUE_COUNTS_LIMIT}'
     ),
@@ -463,7 +463,7 @@ class PgSource(DbSource):
             where_clause, filter_values = table_where_clause(opts.filter or [], meta, _JOIN_DIALECT)
 
             select_list = ", ".join(f"{_quote_ident(c.name)}::text" for c in columns)
-            order_clause = table_order_clause(meta, sort, opts.descending, _quote_ident)
+            order_clause = table_order_clause(meta, sort, opts.descending, _JOIN_DIALECT)
             query = (
                 f"select {select_list} from {_quote_ident(resolved_schema)}.{_quote_ident(table)}"
                 f"{where_clause}{order_clause} limit %s offset %s"

@@ -253,6 +253,25 @@ internal fun typedClass(t: TypedCompare?): ColumnClass? = when (t?.form) {
     ValueForm.MYSQL_TIME, ValueForm.PG_TIME, ValueForm.PG_TIME_TZ -> ColumnClass.TIME
 }
 
+/** How a column is read as text (`spec/protocol.md` §5.4.3); each dialect spells every value. */
+enum class CellRender {
+    /** The dialect's plain cast to text. */
+    CAST,
+
+    /** MySQL/MariaDB geometry: WKT, prefixed `SRID=n;` when the SRID isn't 0. */
+    WKT,
+
+    /** MariaDB `vector`, which `CAST` refuses. */
+    MARIADB_VECTOR,
+
+    /** MySQL 9 `vector`. */
+    MYSQL_VECTOR,
+    ;
+
+    /** MySQL 9 restricts what a `vector` compares with, so sort and value counts use its text. */
+    val ordersByText: Boolean get() = this == MARIADB_VECTOR || this == MYSQL_VECTOR
+}
+
 /** One column as the live catalog reports it. [collation] is set where two text collations can clash (§5.4.1). */
 data class ColMeta(
     val name: String,
@@ -264,6 +283,7 @@ data class ColMeta(
     val comment: String? = null,
     /** Null: filters compare the column's text cast. */
     val compare: TypedCompare? = null,
+    val render: CellRender = CellRender.CAST,
 ) {
     /** The §5.4.1 shape of this column. */
     fun columnInfo() = ColumnInfo(
@@ -309,8 +329,15 @@ fun groupUniqueKeys(parts: List<KeyPart>): List<UniqueKey> {
  * A single-table query's order by, every column qualified by the table name so
  * it never resolves to a text-cast output column.
  */
-fun tableOrderClause(meta: TableMeta, sort: String?, descending: Boolean, quote: (String) -> String): String {
-    return orderByClause(sort?.let(meta::index), meta.orderKeys, descending) { "${quote(meta.name)}.${quote(meta.columns[it].name)}" }
+/** The expression a column sorts and groups by. */
+internal fun orderExpr(d: JoinDialect, expr: String, render: CellRender): String =
+    if (render.ordersByText) d.render(expr, render) else expr
+
+internal fun tableOrderClause(meta: TableMeta, sort: String?, descending: Boolean, d: JoinDialect): String {
+    return orderByClause(sort?.let(meta::index), meta.orderKeys, descending) {
+        val col = meta.columns[it]
+        orderExpr(d, "${d.quote(meta.name)}.${d.quote(col.name)}", col.render)
+    }
 }
 
 /**
@@ -463,7 +490,8 @@ fun planJoin(spec: JoinSpec, tables: List<TableMeta>, opts: JoinOpts): JoinPlan 
 /** How a source spells the pieces that differ between engines. */
 internal class JoinDialect(
     val quote: (String) -> String,
-    val castText: (String) -> String,
+    /** The expression reading a column as text. */
+    val render: (String, CellRender) -> String,
     /** Converts the `?` placeholder to a [TypedCompare.cast] target. */
     val castParam: (String, String) -> String,
     /** `native`, `like` or `lowered-like`. */
@@ -472,10 +500,10 @@ internal class JoinDialect(
     val jsonPath: (String, List<Any>) -> Pair<String, List<String>>,
     /**
      * The value-counts statement without its leading `select`, given the group
-     * expression and the `from … [where …]` it groups (`spec/protocol.md` §5.13).
+     * column, its text rendering and the `from … [where …]` it groups (`spec/protocol.md` §5.13).
      * Columns: the smallest rendering, its count, the group count and the row total.
      */
-    val valueCounts: (String, String) -> String,
+    val valueCounts: (String, String, String) -> String,
     /** A `utf8mb4` text-class column compares as stored, so its own collation decides case; any other charset keeps the cast, since a value it cannot store would be a database error (spec/protocol.md §5.4.2). */
     val textBare: Boolean = false,
 )
@@ -523,7 +551,7 @@ private fun filterSql(terms: List<FilterTerm>, d: JoinDialect): Pair<String, Lis
         val lhs = when {
             t.path != null -> d.jsonPath(t.expr, t.path).let { (sql, pathValues) -> values.addAll(pathValues); sql }
             typed != null || (d.textBare && t.col.columnClass == ColumnClass.TEXT && t.col.collation?.startsWith("utf8mb4") == true) -> t.expr
-            else -> d.castText(t.expr)
+            else -> d.render(t.expr, t.col.render)
         }
         val inner = when (cond.op) {
             in OPS_WITHOUT_VALUE -> "$lhs ${opSqlKeyword(cond.op)}"
@@ -593,10 +621,14 @@ internal fun joinOrderKeys(tables: List<TableMeta>, ons: List<List<Triple<Int, I
  */
 internal fun buildJoinSelect(plan: JoinPlan, d: JoinDialect): Pair<String, List<String>> {
     fun alias(pos: Int, col: Int) = joinAlias(plan, d, pos, col)
-    val selectList = plan.selection.mapIndexed { i, (p, c) -> "${d.castText(alias(p, c))} as c$i" }.joinToString(", ")
+    val selectList = plan.selection.mapIndexed { i, (p, c) ->
+        "${d.render(alias(p, c), plan.tables[p].columns[c].render)} as c$i"
+    }.joinToString(", ")
     val (fromWhere, values) = joinFromWhere(plan, d)
     val sql = StringBuilder("$selectList $fromWhere")
-    sql.append(orderByClause(plan.sort, joinOrderKeys(plan.tables, plan.ons), plan.descending) { (p, c) -> alias(p, c) })
+    sql.append(orderByClause(plan.sort, joinOrderKeys(plan.tables, plan.ons), plan.descending) { (p, c) ->
+        orderExpr(d, alias(p, c), plan.tables[p].columns[c].render)
+    })
     sql.append(" limit ? offset ?")
     return sql.toString() to values
 }
@@ -626,17 +658,20 @@ internal fun buildTableValueCounts(
     conditions: List<Condition>?,
     d: JoinDialect,
 ): Pair<String, List<String>> {
-    val group = d.quote(table.columns[table.index(column)].name)
+    val col = table.columns[table.index(column)]
+    val expr = d.quote(col.name)
     val where = conditions?.let { tableWhereClause(it, table, d) } ?: WhereClause("", emptyList())
-    return d.valueCounts(group, "from $from${where.sql}") to where.values
+    return d.valueCounts(orderExpr(d, expr, col.render), d.render(expr, col.render), "from $from${where.sql}") to where.values
 }
 
 /** Renders the value-counts statement over a join's rows, grouped by [column] of the table at [pos] (`spec/protocol.md` §5.13.2). */
 internal fun buildJoinValueCounts(plan: JoinPlan, d: JoinDialect, pos: Int, column: String): Pair<String, List<String>> {
     if (pos < 0 || pos >= plan.tables.size) throw BadParameterException("column_join: position $pos is not in the join")
-    val group = joinAlias(plan, d, pos, plan.tables[pos].index(column))
+    val idx = plan.tables[pos].index(column)
+    val expr = joinAlias(plan, d, pos, idx)
+    val render = plan.tables[pos].columns[idx].render
     val (fromWhere, values) = joinFromWhere(plan, d)
-    return d.valueCounts(group, fromWhere) to values
+    return d.valueCounts(orderExpr(d, expr, render), d.render(expr, render), fromWhere) to values
 }
 
 private fun joinAlias(plan: JoinPlan, d: JoinDialect, pos: Int, col: Int) =

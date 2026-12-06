@@ -88,7 +88,7 @@ fn self_join() -> Value {
 }
 
 /// The label the server chose for column `(join, column)`.
-fn label(body: &Value, join: u64, column: &str) -> String {
+pub(crate) fn label(body: &Value, join: u64, column: &str) -> String {
     body["columns"]
         .as_array()
         .unwrap()

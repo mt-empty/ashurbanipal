@@ -14,7 +14,7 @@ use super::{
 use crate::filter::ValueForm;
 use crate::join::{
     self, group_unique_keys, table_order_clause, tie_break_keys, ColMeta, ColumnClass, Dialect,
-    IlikeStyle, JoinData, JoinOpts, JoinSpec, KeyPart, TableMeta, TypedCompare, UniqueKey,
+    IlikeStyle, JoinData, JoinOpts, JoinSpec, KeyPart, Render, TableMeta, TypedCompare, UniqueKey,
 };
 
 /// Selects fork-specific query timeout syntax (`spec/protocol.md` §6).
@@ -43,8 +43,33 @@ fn quote_ident_mysql(ident: &Ident) -> String {
     format!("`{}`", ident.as_str().replace('`', "``"))
 }
 
-fn cast_text(column: &str) -> String {
-    format!("CAST({column} AS CHAR)")
+// ST_AsWKT and VEC_ToText return utf8mb3; the outer cast reads every
+// rendering in the connection's character set, as a plain cell is.
+fn render(column: &str, render: Render) -> String {
+    let text = match render {
+        Render::Cast => column.to_string(),
+        Render::Wkt => format!(
+            "CASE WHEN ST_SRID({column}) = 0 THEN ST_AsWKT({column}) \
+             ELSE CONCAT('SRID=', ST_SRID({column}), ';', ST_AsWKT({column})) END"
+        ),
+        Render::MariadbVector => format!("VEC_ToText({column})"),
+        Render::MysqlVector => format!("VECTOR_TO_STRING({column})"),
+    };
+    format!("CAST({text} AS CHAR)")
+}
+
+/// The types a plain `CAST(… AS CHAR)` can't read: MariaDB refuses them
+/// (error 4079) and MySQL returns NULL (`spec/protocol.md` §5.4.3).
+fn column_render(data_type: &str, variant: Variant) -> Render {
+    match data_type.to_ascii_lowercase().as_str() {
+        "geometry" | "point" | "linestring" | "polygon" | "multipoint" | "multilinestring"
+        | "multipolygon" | "geometrycollection" | "geomcollection" => Render::Wkt,
+        "vector" => match variant {
+            Variant::MariaDb => Render::MariadbVector,
+            Variant::MySql => Render::MysqlVector,
+        },
+        _ => Render::Cast,
+    }
 }
 
 fn cast_param(placeholder: &str, target: &str) -> String {
@@ -78,10 +103,10 @@ macro_rules! listed_table_type_sql {
 // The binary cast makes the minimum and the tie order byte order without
 // `utf8mb4_bin`'s trailing-space padding; the outer cast reads the bytes back
 // in the connection's character set, as the page's own cast does.
-fn value_counts(group: &str, from_where: &str) -> String {
+fn value_counts(group: &str, rendered: &str, from_where: &str) -> String {
     format!(
         "cast(g.v as char) as v, n, group_count, total from (\
-         select min(cast(cast({group} as char) as binary)) as v, count(*) as n, \
+         select min(cast({rendered} as binary)) as v, count(*) as n, \
          count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total \
          {from_where} group by {group}) g \
          order by n desc, g.v is null, g.v limit {}",
@@ -91,7 +116,7 @@ fn value_counts(group: &str, from_where: &str) -> String {
 
 const DIALECT: Dialect = Dialect {
     quote: quote_ident_mysql,
-    cast_text,
+    render,
     cast_param,
     numbered: false,
     ilike: IlikeStyle::LoweredLike,
@@ -359,6 +384,7 @@ impl MySqlSource {
                 };
                 let (key, references) = column_key(&name, pk_columns.contains(&name), &fk_columns);
                 ColMeta {
+                    render: column_render(&data_type, variant),
                     class,
                     compare,
                     collation,
@@ -726,16 +752,17 @@ impl DbSource for MySqlSource {
             None => (String::new(), Vec::new()),
         };
 
-        let select_list = column_names
+        let select_list = meta
+            .columns
             .iter()
-            .map(|c| format!("CAST({} AS CHAR)", quote_ident_mysql(c)))
+            .map(|c| render(&quote_ident_mysql(&c.name), c.render))
             .collect::<Vec<_>>()
             .join(", ");
         // Table-qualified, same reason as postgres.rs/sqlite.rs: an
         // unqualified `order by` would resolve to the CAST-output column in
         // select_list, sorting lexicographically instead of by the real
         // typed value.
-        let order_clause = table_order_clause(&meta, sort, opts.descending, quote_ident_mysql);
+        let order_clause = table_order_clause(&meta, sort, opts.descending, &DIALECT);
         let columns: Vec<ColumnInfo> = meta.columns.into_iter().map(ColumnInfo::from).collect();
         let sql = timed_select(
             variant,
@@ -1890,12 +1917,76 @@ mod tests {
         assert_eq!(column_class("geometry", "geometry"), Other);
     }
 
+    #[test]
+    fn types_cast_cannot_read_get_their_own_rendering() {
+        use Render::*;
+        for dt in [
+            "geometry",
+            "point",
+            "geomcollection",
+            "geometrycollection",
+            "MULTIPOLYGON",
+        ] {
+            assert_eq!(column_render(dt, Variant::MySql), Wkt, "{dt}");
+            assert_eq!(column_render(dt, Variant::MariaDb), Wkt, "{dt}");
+        }
+        assert_eq!(column_render("vector", Variant::MariaDb), MariadbVector);
+        assert_eq!(column_render("vector", Variant::MySql), MysqlVector);
+        assert_eq!(column_render("bit", Variant::MySql), Cast);
+        assert_eq!(
+            render("`v`", MariadbVector),
+            "CAST(VEC_ToText(`v`) AS CHAR)"
+        );
+        assert_eq!(
+            render("`v`", MysqlVector),
+            "CAST(VECTOR_TO_STRING(`v`) AS CHAR)"
+        );
+    }
+
+    #[test]
+    fn a_vector_sorts_and_groups_by_its_text() {
+        let col = |name: &str, render: Render| ColMeta {
+            name: Ident::for_test(name),
+            type_name: String::new(),
+            class: ColumnClass::Other,
+            render,
+            compare: None,
+            collation: None,
+            key: None,
+            references: None,
+            comment: None,
+        };
+        let meta = TableMeta {
+            schema: None,
+            name: Ident::for_test("t"),
+            columns: vec![col("v", Render::MysqlVector), col("p", Render::Wkt)],
+            order_keys: Vec::new(),
+        };
+        let (v, p) = (Ident::for_test("v"), Ident::for_test("p"));
+        assert_eq!(
+            table_order_clause(&meta, Some(&v), false, &DIALECT),
+            " order by CAST(VECTOR_TO_STRING(`t`.`v`) AS CHAR) asc"
+        );
+        assert_eq!(
+            table_order_clause(&meta, Some(&p), false, &DIALECT),
+            " order by `t`.`p` asc"
+        );
+        let (sql, _) = join::build_table_value_counts(&meta, "`t`", "v", &[], &DIALECT).unwrap();
+        assert!(
+            sql.contains("group by CAST(VECTOR_TO_STRING(`v`) AS CHAR))"),
+            "{sql}"
+        );
+        let (sql, _) = join::build_table_value_counts(&meta, "`t`", "p", &[], &DIALECT).unwrap();
+        assert!(sql.contains("group by `p`)"), "{sql}");
+    }
+
     fn fixture_column(c: &serde_json::Value) -> ColMeta {
         let s = |k: &str| c[k].as_str().unwrap();
         ColMeta {
             name: Ident::for_test(s("name")),
             type_name: s("column_type").to_string(),
             class: column_class(s("data_type"), s("column_type")),
+            render: column_render(s("data_type"), Variant::MySql),
             compare: typed_compare(s("data_type")),
             collation: c
                 .get("collation")

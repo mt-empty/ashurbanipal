@@ -165,6 +165,36 @@ class JoinSupportTest {
     }
 
     @Test
+    fun `types CAST cannot read get their own rendering`() {
+        for (dt in listOf("geometry", "point", "geomcollection", "geometrycollection", "MULTIPOLYGON")) {
+            assertEquals(CellRender.WKT, mysqlColumnRender(dt, Variant.MYSQL), dt)
+            assertEquals(CellRender.WKT, mysqlColumnRender(dt, Variant.MARIADB), dt)
+        }
+        assertEquals(CellRender.MARIADB_VECTOR, mysqlColumnRender("vector", Variant.MARIADB))
+        assertEquals(CellRender.MYSQL_VECTOR, mysqlColumnRender("vector", Variant.MYSQL))
+        assertEquals(CellRender.CAST, mysqlColumnRender("bit", Variant.MYSQL))
+        assertEquals("CAST(VEC_ToText(`v`) AS CHAR)", mysqlRender("`v`", CellRender.MARIADB_VECTOR))
+        assertEquals("CAST(VECTOR_TO_STRING(`v`) AS CHAR)", mysqlRender("`v`", CellRender.MYSQL_VECTOR))
+    }
+
+    @Test
+    fun `a vector sorts and groups by its text`() {
+        val meta = TableMeta(
+            "t",
+            listOf(
+                ColMeta("v", "vector(3)", ColumnClass.OTHER, render = CellRender.MYSQL_VECTOR),
+                ColMeta("p", "point", ColumnClass.OTHER, render = CellRender.WKT),
+            ),
+        )
+        assertEquals(" order by CAST(VECTOR_TO_STRING(`t`.`v`) AS CHAR) asc", tableOrderClause(meta, "v", false, MYSQL_DIALECT))
+        assertEquals(" order by `t`.`p` asc", tableOrderClause(meta, "p", false, MYSQL_DIALECT))
+        val (vector, _) = buildTableValueCounts(meta, "`t`", "v", null, MYSQL_DIALECT)
+        assertTrue(vector.contains("group by CAST(VECTOR_TO_STRING(`v`) AS CHAR))"), vector)
+        val (point, _) = buildTableValueCounts(meta, "`t`", "p", null, MYSQL_DIALECT)
+        assertTrue(point.contains("group by `p`)"), point)
+    }
+
+    @Test
     fun `column classes follow the engine's catalog types`() {
         assertEquals(ColumnClass.NUMBER, pgColumnClass("integer", "", "", false))
         assertEquals(ColumnClass.enum("public.mood"), pgColumnClass("USER-DEFINED", "public", "mood", true))

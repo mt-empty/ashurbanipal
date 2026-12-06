@@ -267,6 +267,14 @@ impl Backend {
         }
     }
 
+    /// Base tables only this engine's seed has: types other engines lack.
+    pub fn engine_tables(self) -> &'static [&'static str] {
+        match self {
+            Backend::Mysql => &["mysql_types"],
+            Backend::Postgres | Backend::Sqlite => &[],
+        }
+    }
+
     /// The seed's views and materialized views, with the `kind` `/api/tables`
     /// reports (`spec/protocol.md` §5.2). Only Postgres has materialized views.
     pub fn seeded_views(self) -> &'static [(&'static str, &'static str)] {

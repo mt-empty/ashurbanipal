@@ -95,6 +95,52 @@ set session sql_mode = @seed_sql_mode;\n\n",
     }
 }
 
+/// Tables of types only one engine has, which a plain cast to text can't
+/// read (spec/protocol.md §5.4.3).
+pub fn engine_tables(d: &Dialect) -> Vec<Table> {
+    match d.engine {
+        Engine::Mysql => vec![table(
+            "mysql_types",
+            vec![
+                col("id", Ty::Int).pk(),
+                col("point_v", Ty::Raw("point")),
+                col("geometry_v", Ty::Raw("geometry")),
+            ],
+        )
+        .note(
+            "Types `CAST(… AS CHAR)` can't read: MariaDB refuses them, MySQL returns\n\
+             NULL. MariaDB 11.7+ and MySQL 9 also get a `vector_v` column, added at\n\
+             load time so the seed still loads on older servers.",
+        )],
+        Engine::Postgres | Engine::Sqlite => Vec::new(),
+    }
+}
+
+pub fn engine_tables_insert(d: &Dialect) -> &'static str {
+    match d.engine {
+        Engine::Mysql => "insert into `mysql_types` values\n\
+    \x20   (1, ST_GeomFromText('POINT(1 2)', 4326), ST_GeomFromText('LINESTRING(0 0,1 1)')),\n\
+    \x20   (2, ST_GeomFromText('POINT(3 4)'), null),\n\
+    \x20   (3, null, null);\n\
+set @seed_version = version();\n\
+set @seed_major = cast(substring_index(@seed_version, '.', 1) as unsigned);\n\
+set @seed_minor = cast(substring_index(substring_index(@seed_version, '.', 2), '.', -1) as unsigned);\n\
+set @seed_vec_from = case\n\
+    \x20   when @seed_version like '%MariaDB%' then if(@seed_major * 100 + @seed_minor >= 1107, 'VEC_FromText', null)\n\
+    \x20   when @seed_major >= 9 then 'STRING_TO_VECTOR'\n\
+    end;\n\
+set @ddl = if(@seed_vec_from is null, 'do 0', 'alter table `mysql_types` add column `vector_v` vector(3)');\n\
+prepare stmt from @ddl;\n\
+execute stmt;\n\
+deallocate prepare stmt;\n\
+set @ddl = if(@seed_vec_from is null, 'do 0', concat('update `mysql_types` set `vector_v` = ', @seed_vec_from, '(''[1,2,3]'') where `id` = 1'));\n\
+prepare stmt from @ddl;\n\
+execute stmt;\n\
+deallocate prepare stmt;\n\n",
+        Engine::Postgres | Engine::Sqlite => "",
+    }
+}
+
 /// Inserted out of `(path, day)` order, so storage order differs from the
 /// order §5.4's tie-break must produce. `hits` repeats, and `ref_code`
 /// sorts `/home` before `/docs`, so tie-breaking on the wrong key shows.

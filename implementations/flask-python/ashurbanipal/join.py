@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Any, TypeGuard, assert_never
 
 from .db import (
@@ -275,6 +276,22 @@ def typed_class(t: TypedCompare | None) -> ColumnClass | None:
             assert_never(t.form)
 
 
+class CellRender(Enum):
+    """How a column is read as text (`spec/protocol.md` §5.4.3); each dialect
+    spells every member."""
+
+    CAST = "cast"  # the dialect's plain cast to text
+    WKT = "wkt"  # MySQL/MariaDB geometry, prefixed SRID=n; when the SRID isn't 0
+    MARIADB_VECTOR = "mariadb-vector"  # MariaDB vector, which CAST refuses
+    MYSQL_VECTOR = "mysql-vector"  # MySQL 9 vector
+
+    @property
+    def orders_by_text(self) -> bool:
+        """MySQL 9 restricts what a `vector` compares with, so sort and value
+        counts use its text instead of the raw column."""
+        return self in (CellRender.MARIADB_VECTOR, CellRender.MYSQL_VECTOR)
+
+
 @dataclass
 class ColMeta:
     """One column as the live catalog reports it."""
@@ -287,6 +304,7 @@ class ColMeta:
     key: KeyKind | None = None
     references: ColumnRef | None = None
     comment: str | None = None
+    render: CellRender = CellRender.CAST
 
     def column_info(self) -> ColumnInfo:
         """The §5.4.1 shape of this column."""
@@ -368,13 +386,21 @@ class TableMeta:
             raise BadJoin(f"{self.name} has no column {column!r}") from None
 
 
-def table_order_clause(meta: TableMeta, sort: str | None, descending: bool, quote: Callable[[str], str]) -> str:
+def _order_expr(d: Dialect, expr: str, render: CellRender) -> str:
+    """The expression a column sorts and groups by."""
+    return d.render(expr, render) if render.orders_by_text else expr
+
+
+def table_order_clause(meta: TableMeta, sort: str | None, descending: bool, d: Dialect) -> str:
     """A single-table query's order by, every column qualified by the table name so it
     never resolves to a text-cast output column."""
     sort_index = None if sort is None else meta.index(sort)
-    return order_by_clause(
-        sort_index, meta.order_keys, descending, lambda i: f"{quote(meta.name)}.{quote(meta.columns[i].name)}"
-    )
+
+    def render(i: int) -> str:
+        col = meta.columns[i]
+        return _order_expr(d, f"{d.quote(meta.name)}.{d.quote(col.name)}", col.render)
+
+    return order_by_clause(sort_index, meta.order_keys, descending, render)
 
 
 def unknown_join_table(err: DbError, table: str) -> DbError:
@@ -589,7 +615,8 @@ class Dialect:
     """How a backend spells the pieces that differ between engines."""
 
     quote: Callable[[str], str]
-    cast_text: Callable[[str], str]
+    # The expression reading a column as text.
+    render: Callable[[str, CellRender], str]
     # Converts a bound placeholder to a TypedCompare cast target.
     cast_param: Callable[[str, str], str]
     placeholder: str  # "%s" (psycopg, pymysql) or "?" (sqlite3)
@@ -598,10 +625,10 @@ class Dialect:
     # placeholder, and the values it binds in placeholder order.
     json_path: Callable[[str, tuple[PathStep, ...], str], tuple[str, list[str]]]
     # The value-counts statement without its leading select, given the group
-    # expression and the "from … [where …]" it groups (spec/protocol.md
-    # §5.13). Columns: the smallest rendering, its count, the group count and
-    # the row total.
-    value_counts: Callable[[str, str], str]
+    # column, its text rendering and the "from … [where …]" it groups
+    # (spec/protocol.md §5.13). Columns: the smallest rendering, its count,
+    # the group count and the row total.
+    value_counts: Callable[[str, str, str], str]
     # A utf8mb4 text-class column compares as stored, so its own collation
     # decides case; any other charset keeps the cast, since a value it cannot
     # store would be a database error (spec/protocol.md §5.4.2).
@@ -690,7 +717,7 @@ def _filter_sql(terms: list[tuple[Condition, str, ColMeta]], d: Dialect) -> tupl
             bare = typed is not None or (
                 d.text_bare and col.column_class == TEXT and (col.collation or "").startswith("utf8mb4")
             )
-            lhs = expr if bare else d.cast_text(expr)
+            lhs = expr if bare else d.render(expr, col.render)
         if isinstance(cond, NullCheck):
             inner = f"{lhs} {OP_SQL[cond.op]}"
         elif isinstance(cond, Comparison):
@@ -740,10 +767,18 @@ def build_select(plan: JoinPlan, d: Dialect) -> tuple[str, list[str]]:
     def alias(pos: int, col: int) -> str:
         return _join_alias(plan, d, pos, col)
 
-    select_list = ", ".join(f"{d.cast_text(alias(p, c))} as c{i}" for i, (p, c) in enumerate(plan.selection))
+    select_list = ", ".join(
+        f"{d.render(alias(p, c), plan.tables[p].columns[c].render)} as c{i}"
+        for i, (p, c) in enumerate(plan.selection)
+    )
     from_where, values = _join_from_where(plan, d)
     sql = f"{select_list} {from_where}"
-    sql += order_by_clause(plan.sort, join_order_keys(plan.tables, plan.ons), plan.descending, lambda k: alias(*k))
+    sql += order_by_clause(
+        plan.sort,
+        join_order_keys(plan.tables, plan.ons),
+        plan.descending,
+        lambda k: _order_expr(d, alias(*k), plan.tables[k[0]].columns[k[1]].render),
+    )
     sql += f" limit {d.placeholder} offset {d.placeholder}"
     return sql, values
 
@@ -766,9 +801,11 @@ def build_table_value_counts(
     """Renders the value-counts statement over one table's rows (no leading
     `select`, as `build_count`); `from_` is the table's quoted name, and
     `column` is checked against `table` like a filter column."""
-    group = d.quote(table.columns[table.index(column)].name)
+    col = table.columns[table.index(column)]
+    expr = d.quote(col.name)
     where_clause, values = table_where_clause(conditions, table, d)
-    return d.value_counts(group, f"from {from_}{where_clause}"), values
+    group = _order_expr(d, expr, col.render)
+    return d.value_counts(group, d.render(expr, col.render), f"from {from_}{where_clause}"), values
 
 
 def build_value_counts(plan: JoinPlan, d: Dialect, pos: int, column: str) -> tuple[str, list[str]]:
@@ -776,9 +813,11 @@ def build_value_counts(plan: JoinPlan, d: Dialect, pos: int, column: str) -> tup
     `column` of the table at `pos` (`spec/protocol.md` §5.13.2)."""
     if pos < 0 or pos >= len(plan.tables):
         raise BadParam(f"column_join: position {pos} is not in the join")
-    group = _join_alias(plan, d, pos, plan.tables[pos].index(column))
+    idx = plan.tables[pos].index(column)
+    expr = _join_alias(plan, d, pos, idx)
+    render = plan.tables[pos].columns[idx].render
     from_where, values = _join_from_where(plan, d)
-    return d.value_counts(group, from_where), values
+    return d.value_counts(_order_expr(d, expr, render), d.render(expr, render), from_where), values
 
 
 def _join_alias(plan: JoinPlan, d: Dialect, pos: int, col: int) -> str:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, assert_never
 from urllib.parse import urlsplit
 
 import pymysql
@@ -18,6 +18,7 @@ from ..join import (
     TEXT,
     UUID,
     VALUE_COUNTS_LIMIT,
+    CellRender,
     ColMeta,
     ColumnClass,
     Dialect,
@@ -145,9 +146,56 @@ def _json_path(expr: str, path: tuple[PathStep, ...], ph: str) -> tuple[str, lis
     return sql, [p, p]
 
 
+def _render(column: str, render: CellRender) -> str:
+    # ST_AsWKT and VEC_ToText return utf8mb3; the outer cast reads every
+    # rendering in the connection's character set, as a plain cell is.
+    match render:
+        case CellRender.CAST:
+            text = column
+        case CellRender.WKT:
+            text = (
+                f"CASE WHEN ST_SRID({column}) = 0 THEN ST_AsWKT({column}) "
+                f"ELSE CONCAT('SRID=', ST_SRID({column}), ';', ST_AsWKT({column})) END"
+            )
+        case CellRender.MARIADB_VECTOR:
+            text = f"VEC_ToText({column})"
+        case CellRender.MYSQL_VECTOR:
+            text = f"VECTOR_TO_STRING({column})"
+        case _:
+            assert_never(render)
+    return f"CAST({text} AS CHAR)"
+
+
+_GEOMETRY_TYPES = frozenset(
+    {
+        "geometry",
+        "point",
+        "linestring",
+        "polygon",
+        "multipoint",
+        "multilinestring",
+        "multipolygon",
+        "geometrycollection",
+        "geomcollection",
+    }
+)
+
+
+def column_render(data_type: str, mariadb: bool) -> CellRender:
+    """The rendering for the types a plain `CAST(… AS CHAR)` can't read:
+    MariaDB refuses them (error 4079) and MySQL returns NULL
+    (`spec/protocol.md` §5.4.3)."""
+    dt = data_type.lower()
+    if dt in _GEOMETRY_TYPES:
+        return CellRender.WKT
+    if dt == "vector":
+        return CellRender.MARIADB_VECTOR if mariadb else CellRender.MYSQL_VECTOR
+    return CellRender.CAST
+
+
 _JOIN_DIALECT = Dialect(
     quote=_quote_ident,
-    cast_text=lambda expr: f"CAST({expr} AS CHAR)",
+    render=_render,
     cast_param=lambda ph, target: f"CAST({ph} AS {target})",
     placeholder="%s",
     ilike="lowered-like",
@@ -156,9 +204,9 @@ _JOIN_DIALECT = Dialect(
     # The binary cast makes the minimum and the tie order byte order without
     # utf8mb4_bin's trailing-space padding; the outer cast reads the bytes back
     # in the connection's character set, as the page's own cast does.
-    value_counts=lambda group, from_where: (
+    value_counts=lambda group, rendered, from_where: (
         f"cast(g.v as char) as v, n, group_count, total from ("
-        f"select min(cast(cast({group} as char) as binary)) as v, count(*) as n, "
+        f"select min(cast({rendered} as binary)) as v, count(*) as n, "
         f"count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total "
         f"{from_where} group by {group}) g order by n desc, g.v is null, g.v limit {VALUE_COUNTS_LIMIT}"
     ),
@@ -445,8 +493,8 @@ class MySqlSource(DbSource):
 
                 where_clause, filter_values = table_where_clause(opts.filter or [], meta, _JOIN_DIALECT)
 
-                select_list = ", ".join(f"CAST({_quote_ident(c.name)} AS CHAR)" for c in columns)
-                order_clause = table_order_clause(meta, sort, opts.descending, _quote_ident)
+                select_list = ", ".join(_render(_quote_ident(c.name), c.render) for c in meta.columns)
+                order_clause = table_order_clause(meta, sort, opts.descending, _JOIN_DIALECT)
                 sql = _timed_select(
                     variant,
                     timeout,
@@ -513,6 +561,7 @@ class MySqlSource(DbSource):
                 type_name="json" if name in json_columns else column_type,
                 column_class=JSON if name in json_columns else column_class(data_type, column_type),
                 compare=None if name in json_columns else typed_compare(data_type),
+                render=column_render(data_type, variant == _MARIADB),
                 collation=collation or None,
                 key=column_key(name, pk_columns, fk_columns),
                 references=fk_columns.get(name),

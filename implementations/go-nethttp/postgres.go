@@ -58,17 +58,17 @@ func init() {
 
 var pgJoinDialect = joinDialect{
 	quote:     quoteIdent,
-	castText:  func(c string) string { return c + "::text" },
+	render:    func(c string, _ cellRender) string { return c + "::text" },
 	castParam: func(p, target string) string { return p + "::" + target },
 	numbered:  true,
 	ilike:     ilikeNative,
 	jsonPath:  pgJSONPath,
 	// collate "C" makes the minimum and the tie order byte order, whatever the column's collation.
-	valueCounts: func(group, fromWhere string) string {
-		return fmt.Sprintf(`v, n, group_count, total from (select min(%[1]s::text collate "C") as v, `+
+	valueCounts: func(group, rendered, fromWhere string) string {
+		return fmt.Sprintf(`v, n, group_count, total from (select min(%[2]s collate "C") as v, `+
 			`count(*) as n, count(*) over () as group_count, (sum(count(*)) over ())::int8 as total `+
-			`%[2]s group by %[1]s) g order by n desc, g.v collate "C" nulls last limit %[3]d`,
-			group, fromWhere, valueCountsLimit)
+			`%[3]s group by %[1]s) g order by n desc, g.v collate "C" nulls last limit %[4]d`,
+			group, rendered, fromWhere, valueCountsLimit)
 	},
 }
 
@@ -884,9 +884,9 @@ func (c *PostgresSource) QueryTable(ctx context.Context, schema *string, table s
 		}
 	}
 
-	selectParts := make([]string, len(columns))
-	for i, col := range columns {
-		selectParts[i] = quoteIdent(col.Name) + "::text"
+	selectParts := make([]string, len(meta.columns))
+	for i, col := range meta.columns {
+		selectParts[i] = pgJoinDialect.render(quoteIdent(col.name), col.render)
 	}
 	selectList := strings.Join(selectParts, ", ")
 
@@ -895,7 +895,7 @@ func (c *PostgresSource) QueryTable(ctx context.Context, schema *string, table s
 	// FROM itself is schema-qualified): an unqualified `order by "col"`
 	// would resolve to the ::text-cast output column in selectList,
 	// sorting lexicographically instead of by the real typed value.
-	orderClause := tableOrderClause(meta, sort, opts.Descending, quoteIdent)
+	orderClause := tableOrderClause(meta, sort, opts.Descending, pgJoinDialect)
 
 	// Identifiers spliced here are schema-validated (realSchema via
 	// resolveSchema, table via readableTableOID's exact relname match,

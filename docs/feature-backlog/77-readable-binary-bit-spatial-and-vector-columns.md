@@ -224,15 +224,17 @@ shows as a number, as in the other tools.
 
 ## Order
 
-1. Story 74 S3 seeds. Append new seed-gen tables so the RNG draw order
-   doesn't shift.
-2. §3 geometry and vector: today one column fails the whole table.
-3. §2 binary.
-4. §4 bit.
-5. §5 SQLite floor and catalog.
-6. §5 Go and Spring `<undecodable>`.
+One PR per step. Each PR adds the story 74 S3 fixtures it needs, as
+literal rows appended to seed-gen so the RNG draw order doesn't shift. An
+FTS5 fixture added before step 4 would make every port list its shadow
+tables.
 
-Each step can be its own PR.
+1. §3 geometry and vector: today one column fails the whole table. Adds
+   `mysql_types` and a per-column render kind in every port.
+2. §2 binary, with the typed byte comparison.
+3. §4 bit.
+4. §5 SQLite floor and catalog.
+5. §5 Go and Spring `<undecodable>`.
 
 ## What "done" means
 
