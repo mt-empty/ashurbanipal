@@ -22,6 +22,11 @@ mechanism, would have to change (`PORTING.md`, Governance).
 A version is supported while its own project still maintains it. When a
 version reaches end of life, the range below drops it.
 
+A floor may also rise while the older version is still maintained. Raise
+it whenever a newer version lets an adapter drop a fallback, a version
+check or a workaround. A simpler adapter is worth more than support for an
+older engine.
+
 | Backend | Supported | Why not older |
 |---------|-----------|---------------|
 | Postgres | 15 and later | 14 reached end of life in November 2026. Below 14 the adapter is wrong, not just untested: a never-analyzed table has `reltuples = 0`, not `-1`, so §5.3 reports 0 rows for a table that has rows. |
