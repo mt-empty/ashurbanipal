@@ -214,7 +214,7 @@ Out of scope for this runner — see [Explicitly out of scope](#explicitly-out-o
 
 | ID | Requirement | Test |
 |---|---|---|
-| `P5.9-SHAPE` | One entry per FK constraint targeting `table`; a referrer with two FKs to the target appears twice; `columns` pairs `{from,to}` explicit; `constraint` present; `(table, constraint)` unique per response | `referenced_by::lists_incoming_fk_constraints_with_explicit_column_pairs` |
+| `P5.9-SHAPE` | One entry per FK constraint targeting `table`; a referrer with two FKs to the target appears twice; `columns` pairs `{from,to}` explicit; `constraint` present; `(table, constraint)` unique per response; the referrers of `users` are an exact list on every engine | `referenced_by::lists_incoming_fk_constraints_with_explicit_column_pairs` |
 | `P5.9-COMPOSITE-INCLUDED` | Composite FKs ARE included here (contrast §5.4.1), one entry with every column pair in constraint order | `referenced_by::composite_foreign_keys_are_included_with_every_column_pair` |
 | `P5.9-ZERO-REFERRERS` | A table nothing references returns `[]`, not an error | `referenced_by::a_table_nothing_references_returns_an_empty_list` |
 | `P5.9-VIEW` | A view or materialized view returns `[]` | `referenced_by::a_view_has_no_referrers` |
@@ -236,7 +236,7 @@ Out of scope for this runner — see [Explicitly out of scope](#explicitly-out-o
 | `P5.10-INDEX-COLUMNS` | Key columns in index order; `INCLUDE` columns are not listed | `structure::index_columns_are_the_key_columns_in_order` |
 | `P5.10-INDEX-UNIQUE` | An index backing a UNIQUE constraint is listed with `unique: true` | `structure::a_unique_constraint_backing_index_is_listed_as_unique` |
 | `P5.10-INDEX-PARTIAL` | A partial index carries `predicate` (Postgres, SQLite); never emitted on MySQL/MariaDB, nor `null` for a non-partial index | `structure::partial_index_predicate_is_reported_where_supported` |
-| `P5.10-INDEX-EXPRESSION` | An expression entry stays in position as its expression text (Postgres seed only; others self-skip) | `structure::expression_index_entries_are_kept_as_expression_text` |
+| `P5.10-INDEX-EXPRESSION` | An expression entry stays in position, as its expression text where the catalog keeps it (Postgres); SQLite reports a placeholder; MySQL/MariaDB self-skip (no expression index in the seed) | `structure::expression_index_entries_are_kept_as_expression_text` |
 | `P5.10-CHECK` | A named check carries its SQL text (Postgres, MySQL/MariaDB); `[]` on SQLite | `structure::check_constraints_are_reported_where_introspectable` |
 | `P5.10-CROSS-SCHEMA` | An FK into another schema carries the referenced `schema` (Postgres; MySQL/SQLite self-skip) | `structure::cross_schema_foreign_keys_carry_the_referenced_schema` |
 | `P5.10-TABLE-EXACT-MATCH` | `table` matched against §5.2 exactly; unknown or injection-shaped input → 400, never reaches SQL; `table` required | `structure::unknown_or_malicious_table_values_are_rejected_cleanly` |

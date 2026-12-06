@@ -163,8 +163,9 @@ false entry stays clickable: an empty filtered grid is a valid answer.
 
 - Conformance: for every entry of a seeded row, assert that the flag
   equals "the §5.4 drill-in returns a row". This holds on every seed and
-  needs no seed parity. Asserting a fixed list of true and false entries
-  across engines needs [[35-conformance-seed-dialect-parity]].
+  needs no seed parity. Every seed has the same rows
+  ([[35-conformance-seed-dialect-parity]]), so a fixed list of true and
+  false entries can also be asserted across engines.
 - e2e: present, absent and unknown, across two rows with different child
   rows.
 

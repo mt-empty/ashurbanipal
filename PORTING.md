@@ -250,8 +250,8 @@ version, target, pass/fail per requirement ID from
 `conformance/runner/COVERAGE.md`).
 
 **Non-Postgres targets:** apply `conformance/seed/seed.mysql.sql` or
-`seed.sqlite.sql` instead (hand-authored dialect counterparts — the
-Postgres seed's generator emits Postgres-only SQL). The runner reads the
+`seed.sqlite.sql` instead. `tools/seed-gen` generates them from the same
+model as `seed.sql`. The runner reads the
 engine from that seed's `_conformance_meta.dialect` column and asserts
 that engine's flavor of the spec's documented relaxations
 (`conformance/runner/backend.rs`); `ASHURBANIPAL_CONFORMANCE_BACKEND` is a

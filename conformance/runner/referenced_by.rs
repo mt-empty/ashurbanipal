@@ -23,44 +23,62 @@ async fn referenced_by(srv: &TestServer, table: &str) -> Vec<serde_json::Value> 
 
 /// P5.9-SHAPE: one entry per FK constraint targeting `table`; a referrer
 /// with two FKs to the target appears twice; `columns` pairs are explicit.
-/// Presence-based — the exact referrer set of `users` differs by dialect
-/// (the hand-authored MySQL/SQLite seeds carry fewer FKs,
-/// `docs/feature-backlog/35-conformance-seed-dialect-parity.md`), so this
-/// never asserts the list or its length.
+/// Every engine's seed comes from one model with the same foreign keys, so
+/// the referrers of `users` are an exact list.
 #[tokio::test]
 async fn lists_incoming_fk_constraints_with_explicit_column_pairs() {
     let srv = TestServer::spawn().await;
     let entries = referenced_by(&srv, "users").await;
 
-    for (ref_table, from_col) in [
-        ("orders", "user_id"),
-        ("support_tickets", "user_id"),
-        ("support_tickets", "assigned_admin_id"),
-    ] {
-        let entry = entries
-            .iter()
-            .find(|e| {
-                e["table"] == ref_table
-                    && e["columns"].as_array().unwrap().len() == 1
-                    && e["columns"][0]["from"] == from_col
-            })
-            .unwrap_or_else(|| {
-                panic!("referenced_by(users) missing {ref_table}.{from_col}: {entries:#?}")
-            });
+    let mut same_schema: Vec<(&str, &str)> = Vec::new();
+    let mut other_schema: Vec<(&str, &str)> = Vec::new();
+    for e in &entries {
+        let table = e["table"].as_str().unwrap();
+        let columns = e["columns"].as_array().unwrap();
+        assert_exact(columns.len(), 1, &format!("{table}: single-column FK"));
+        let from = columns[0]["from"].as_str().unwrap();
         assert_exact(
-            entry["columns"][0]["to"].clone(),
+            columns[0]["to"].clone(),
             serde_json::json!("id"),
-            &format!("{ref_table}.{from_col} -> users.id"),
+            &format!("{table}.{from} -> users.id"),
         );
         assert!(
-            entry["constraint"].as_str().is_some_and(|s| !s.is_empty()),
-            "{ref_table}.{from_col}: `constraint` must be a non-empty string"
+            e["constraint"].as_str().is_some_and(|s| !s.is_empty()),
+            "{table}.{from}: `constraint` must be a non-empty string"
         );
-        assert!(
-            entry.as_object().unwrap().get("schema").is_none(),
-            "{ref_table}.{from_col}: a same-schema referrer must omit `schema`"
-        );
+        // `schema` is omitted for a same-schema referrer, never null.
+        match e.get("schema") {
+            None => same_schema.push((table, from)),
+            Some(serde_json::Value::String(schema)) => other_schema.push((schema, table)),
+            Some(other) => {
+                panic!("{table}.{from}: `schema` must be omitted or a string, got {other}")
+            }
+        }
     }
+    same_schema.sort();
+    assert_exact(
+        same_schema,
+        vec![
+            ("audit_log", "actor_user_id"),
+            ("events", "user_id"),
+            ("orders", "user_id"),
+            ("payments", "processed_by_user_id"),
+            ("reviews", "user_id"),
+            ("sessions", "user_id"),
+            ("support_tickets", "assigned_admin_id"),
+            ("support_tickets", "user_id"),
+        ],
+        "same-schema referrers of users",
+    );
+    let expected_other: Vec<(&str, &str)> = match Backend::current().cross_schema_referrers() {
+        CrossSchemaReferrers::Reported => vec![("warehouse", "shipment_events")],
+        CrossSchemaReferrers::ScopedToResolvedSchema => Vec::new(),
+    };
+    assert_exact(
+        other_schema,
+        expected_other,
+        "other-schema referrers of users",
+    );
 
     // `(table, constraint)` is unique within one response.
     let keys: Vec<(&str, &str)> = entries

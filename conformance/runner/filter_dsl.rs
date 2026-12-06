@@ -186,8 +186,8 @@ async fn empty_param_and_empty_array_mean_no_filter() {
 
 // ==================== row-content semantics ====================
 
-/// Equality narrowing: `orders.status = completed` matches the 100/201
-/// seeded completed orders and nothing else.
+/// Equality narrowing: `orders.status = completed` matches the 112 seeded
+/// completed orders and nothing else.
 #[tokio::test]
 async fn equality_filter_narrows_rows() {
     let srv = TestServer::spawn().await;

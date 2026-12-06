@@ -100,18 +100,16 @@ pub enum CheckConstraints {
     AlwaysEmpty,
 }
 
-/// Whether the dialect's seed carries an expression index
-/// (`users_email_lower_idx`); MySQL/MariaDB and SQLite seeds do not.
+/// What `/api/tables/structure` shows for the seed's expression index
+/// `users_email_lower_idx`.
 pub enum ExpressionIndexes {
-    Seeded,
-    NotSeeded,
-}
-
-/// Whether the dialect's seed has a column of a class `/api/tables/join`
-/// (§5.11.2) never joins: `users.metadata` is `jsonb` / `json`.
-pub enum NotJoinableColumns {
-    Seeded,
-    /// SQLite declares it `TEXT`, which is joinable.
+    /// Postgres: the key entry is the expression's text.
+    Text,
+    /// SQLite: the catalog keeps no expression text, so the entry is a
+    /// placeholder (`docs/adapter-decisions.md` §5.10).
+    Placeholder,
+    /// MySQL/MariaDB: tools/seed-gen leaves it out, because MariaDB has no
+    /// expression indexes.
     NotSeeded,
 }
 
@@ -240,13 +238,6 @@ impl Backend {
         }
     }
 
-    pub fn not_joinable_columns(self) -> NotJoinableColumns {
-        match self {
-            Backend::Postgres | Backend::Mysql => NotJoinableColumns::Seeded,
-            Backend::Sqlite => NotJoinableColumns::NotSeeded,
-        }
-    }
-
     pub fn typed_value_check(self) -> TypedValueCheck {
         match self {
             Backend::Postgres | Backend::Mysql => TypedValueCheck::Enforced,
@@ -270,8 +261,9 @@ impl Backend {
 
     pub fn expression_indexes(self) -> ExpressionIndexes {
         match self {
-            Backend::Postgres => ExpressionIndexes::Seeded,
-            Backend::Mysql | Backend::Sqlite => ExpressionIndexes::NotSeeded,
+            Backend::Postgres => ExpressionIndexes::Text,
+            Backend::Sqlite => ExpressionIndexes::Placeholder,
+            Backend::Mysql => ExpressionIndexes::NotSeeded,
         }
     }
 

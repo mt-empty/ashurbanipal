@@ -1,36 +1,15 @@
 -- GENERATED FILE — do not hand-edit.
--- Source: tools/seed-gen (`cargo run` from that directory, output redirected here).
--- Realistic, varied data for exercising the Ashurbanipal DB browser: ten tables
--- spanning uuid/bigint-identity PKs, enums, numeric/real, arrays, inet, jsonb,
--- date/timestamptz, varchar(n), and NULLs throughout, plus single-column FKs
--- (including two distinct FK columns from one table to the same target) and one
--- deliberately empty table, across three schemas (public, other_schema, warehouse)
--- including cross-schema FKs. Idempotent (drops first) so it can be re-run against
--- a live dev db.
+-- Source: tools/seed-gen (`mise run conformance:seed-gen`).
+-- The Postgres conformance seed. Every engine's seed holds the same rows,
+-- rendered from one table model; conformance/seed/README.md lists what the
+-- fixtures exercise.
+-- Apply with: psql "$DSN" -f this file
+-- Idempotent: drops and recreates its own tables and schemas.
 
 create extension if not exists pgcrypto;
 
--- A second schema with its own table, same name pattern as nothing else here —
--- the conformance fixture proving every catalog/data query is scoped to
--- current_schema() (spec/protocol.md §6) rather than enumerating every schema
--- on the connection: `decoy_items` must never appear in `/api/tables` (the
--- connection's `current_schema()` is `public`), and must be rejected as an
--- unknown table if requested directly.
 drop schema if exists other_schema cascade;
-create schema other_schema;
-create table other_schema.decoy_items (
-    id bigint generated always as identity primary key,
-    label text not null
-);
-insert into other_schema.decoy_items (label) values ('decoy-1'), ('decoy-2');
-
--- A third schema, `warehouse`, whose tables reference `public` (see write_schema());
--- created there, after `public`'s tables exist, but dropped up front like
--- other_schema — `cascade` covers the ordering either way.
 drop schema if exists warehouse cascade;
-
--- New tables are dropped before the originals they reference — `cascade` handles
--- dependent constraints/views either way, but this keeps the drop order honest.
 drop materialized view if exists order_totals_by_status;
 drop view if exists active_users;
 drop table if exists _conformance_meta cascade;
@@ -40,21 +19,36 @@ drop table if exists page_hits cascade;
 drop table if exists feature_flags cascade;
 drop table if exists inventory_counts cascade;
 drop table if exists inventory_locations cascade;
+drop table if exists saved_reports cascade;
 drop table if exists audit_log cascade;
 drop table if exists payments cascade;
 drop table if exists support_tickets cascade;
 drop table if exists reviews cascade;
-drop table if exists saved_reports cascade;
 drop table if exists sessions cascade;
 drop table if exists events cascade;
+drop table if exists products cascade;
 drop table if exists order_extra cascade;
 drop table if exists orders cascade;
-drop table if exists products cascade;
 drop table if exists users cascade;
-drop type if exists ticket_status cascade;
 drop type if exists payment_status cascade;
-drop type if exists order_status cascade;
+drop type if exists ticket_status cascade;
 drop type if exists product_category cascade;
+drop type if exists order_status cascade;
+
+create schema other_schema;
+
+-- A second schema with one table: the fixture proving every catalog and
+-- data query is scoped to the default schema (spec/protocol.md §6).
+-- `decoy_items` must never appear in `/api/tables`, and must be rejected
+-- as an unknown table if requested directly.
+create table other_schema.decoy_items (
+    id bigint generated always as identity primary key,
+    label text not null
+);
+
+insert into other_schema.decoy_items (label) values
+    ('decoy-1'),
+    ('decoy-2');
 
 create type order_status as enum ('pending', 'completed', 'cancelled', 'refunded');
 create type product_category as enum ('electronics', 'books', 'home', 'toys', 'apparel');
@@ -72,6 +66,8 @@ create table users (
     last_login_at timestamptz,
     created_at timestamptz not null default now()
 );
+create index users_email_lower_idx on users (lower(email));
+create index users_active_login_idx on users (is_active, last_login_at) include (login_count);
 
 create table orders (
     id uuid primary key default gen_random_uuid(),
@@ -83,6 +79,7 @@ create table orders (
     line_items jsonb not null default '[]',
     created_at timestamptz not null default now()
 );
+create index orders_pending_idx on orders (user_id) where status = 'pending';
 
 -- 1:1 detail table: order_id is both this table's own PK and an FK into orders(id).
 create table order_extra (
@@ -136,6 +133,7 @@ create table reviews (
     is_verified_purchase boolean not null default false,
     created_at timestamptz not null default now()
 );
+create index reviews_product_created_idx on reviews (product_id, created_at);
 
 create table support_tickets (
     id bigint generated always as identity primary key,
@@ -170,8 +168,8 @@ create table audit_log (
     occurred_at timestamptz not null
 );
 
--- Deliberately zero rows (see main()'s analyze block) — exercises the UI's
--- genuine empty-table state rather than the "stats not populated yet" one.
+-- Deliberately zero rows, and analyzed: the genuine empty-table state,
+-- not the "no statistics yet" one.
 create table saved_reports (
     id bigint generated always as identity primary key,
     name text not null,
@@ -180,7 +178,7 @@ create table saved_reports (
 );
 
 -- Composite primary key: inventory_counts' (warehouse_code, bin_code) FK
--- below references this pair together, never either column alone — the
+-- references this pair together, never either column alone — the
 -- conformance fixture for "composite FKs omit key/references metadata
 -- entirely" (spec/protocol.md §5.4.1).
 create table inventory_locations (
@@ -192,7 +190,7 @@ create table inventory_locations (
 );
 
 -- product_id is an ordinary single-column FK (contrast with the composite
--- one below); photo is the bytea fixture.
+-- one below); photo is the binary fixture.
 create table inventory_counts (
     id bigint generated always as identity primary key,
     warehouse_code varchar(10) not null,
@@ -204,7 +202,7 @@ create table inventory_counts (
     foreign key (warehouse_code, bin_code) references inventory_locations(warehouse_code, bin_code)
 );
 
--- Deliberately never ANALYZEd (see main()) — the empty-common-values and
+-- Deliberately never analyzed: the empty-common-values and
 -- -1-approx_rows conformance fixture.
 create table feature_flags (
     id bigint generated always as identity primary key,
@@ -255,19 +253,14 @@ create table json_docs (
     doc_json json
 );
 
--- Conformance sentinel (conformance/runner reads this when it isn't asked
--- to apply the seed itself) — see write_conformance_meta().
+-- Conformance sentinel: the runner reads it to check the seed's version and
+-- dialect. Never analyzed: its row is inserted last, after the analyze pass.
 create table _conformance_meta (
     seed_version text not null,
     dialect text not null,
     checksum text not null,
     generated_at timestamptz not null default now()
 );
-
-create index users_email_lower_idx on users (lower(email));
-create index users_active_login_idx on users (is_active, last_login_at) include (login_count);
-create index orders_pending_idx on orders (user_id) where status = 'pending';
-create index reviews_product_created_idx on reviews (product_id, created_at);
 
 comment on table users is 'Registered application users.';
 comment on column users.metadata is 'Free-form per-user preferences and feature flags, stored as JSON.';
@@ -319,8 +312,9 @@ create table warehouse.users (
     shift varchar(10) not null
 );
 
-comment on table warehouse.shipments is 'Outbound shipments fulfilling orders placed in the public schema.';
-comment on table warehouse.users is 'Warehouse floor accounts; not the same table as public.users.';
+comment on table warehouse.shipments is 'Outbound shipments fulfilling orders placed in the default schema.';
+
+comment on table warehouse.users is 'Warehouse floor accounts; not the same table as the default schema''s users.';
 
 insert into users (id, email, full_name, age, is_active, login_count, metadata, last_login_at, created_at) values
     ('8bc78ddc-e82d-49be-8bbf-83708e726b4b', 'may@example.net', 'Elmo Dach', 73, true, 105, '{"role": "admin", "prefs": {"theme": "light"}}'::jsonb, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '26476 minutes', TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '224 days'),
@@ -584,34 +578,34 @@ insert into orders (id, user_id, status, total_cents, discount_pct, tags, line_i
     ('dcaf1985-7bb3-4caa-8bef-728086e36831', 'c8435260-1fce-47fa-b480-da41893f9c0b', 'cancelled', 8768, 35.22, array['priority'], '[{"sku": "WIDGET-4067", "qty": 3}, {"sku": "WIDGET-9118", "qty": 1}]'::jsonb, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '118253 minutes'),
     ('9485ea9e-54e7-4ff2-904d-567da697e165', 'c8435260-1fce-47fa-b480-da41893f9c0b', 'cancelled', 17087, NULL, NULL, '[{"sku": "WIDGET-5143", "qty": 1}, {"sku": "WIDGET-9019", "qty": 2}]'::jsonb, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '72935 minutes');
 
-insert into order_extra (order_id, gift_message, is_gift) values
-    ('2e85cf52-a40f-4c01-a599-23beb3e131ef', NULL, false),
-    ('3d67a441-0803-4411-87fc-0d9e230d555c', NULL, false),
-    ('02545edf-ed54-4f9a-862c-7f3690188824', NULL, false),
-    ('13491bc9-6ed8-43ea-8c37-05a766fb5457', NULL, false),
-    ('0121c882-8358-4b01-8cc7-4b883afa4cbd', 'Congrats on the new place.', true),
-    ('d111d378-6ed5-4328-8d31-43dca3c87f8b', 'Enjoy!', true),
-    ('b22839df-4127-4088-8675-d4cfe8389f43', NULL, false),
-    ('6c2bcec2-8fb4-4e57-9035-402aadc717fe', 'Enjoy!', true),
-    ('dd3557bf-dd6d-4785-a53d-3ad941c132c5', 'Congrats on the new place.', true),
-    ('03753e25-f7e9-49a8-9683-54a50e5d55ce', NULL, false),
-    ('95982344-29f5-4222-ba16-82f1171746dc', 'Enjoy!', true),
-    ('82d860ac-4570-47ce-9994-e6de5d32d3f6', NULL, false),
-    ('066fc7ba-de63-4953-b6c6-7b5feaf80af5', NULL, false),
-    ('922b6381-628b-4efe-8ffe-5510a2e82998', 'Happy birthday!', true),
-    ('44fcfa59-bcb3-4a4d-a58e-0351a5b001ac', NULL, false),
-    ('1d435e9c-efd2-4138-ae7c-9bb600952944', 'Happy birthday!', true),
-    ('c4504d8f-8f26-4663-883e-94fed49af826', NULL, false),
-    ('73d1beab-a419-480a-9e87-0551b46d873e', NULL, false),
-    ('48f1279a-c3db-4930-9588-78b5546c36ae', 'Thanks for everything.', true),
-    ('3838cf6c-48de-40f5-850a-fff090b8235e', NULL, true),
-    ('325696ea-3a07-4de5-9c92-6905606453e4', 'Enjoy!', true),
-    ('c8d08c37-a03f-45fe-9c75-794b3daf8124', NULL, false),
-    ('f9faefc4-f185-41ab-a673-27582b957012', 'Thanks for everything.', true),
-    ('43fc7a9c-d1d8-4ca8-a1ed-507c264fc9c0', NULL, false),
-    ('a1814653-f4bd-4ebe-bcc2-731fcb36d020', 'Happy birthday!', true),
-    ('d39f1712-ef47-4b42-82de-5f45d2ee5d9e', 'Enjoy!', true),
-    ('1cfcec0b-d247-4bc4-ac7a-bfb0b6377568', NULL, false);
+insert into order_extra (order_id, gift_message, is_gift, created_at) values
+    ('2e85cf52-a40f-4c01-a599-23beb3e131ef', NULL, false, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '115158 minutes'),
+    ('3d67a441-0803-4411-87fc-0d9e230d555c', NULL, false, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '9997 minutes'),
+    ('02545edf-ed54-4f9a-862c-7f3690188824', NULL, false, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '216185 minutes'),
+    ('13491bc9-6ed8-43ea-8c37-05a766fb5457', NULL, false, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '262980 minutes'),
+    ('0121c882-8358-4b01-8cc7-4b883afa4cbd', 'Congrats on the new place.', true, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '213777 minutes'),
+    ('d111d378-6ed5-4328-8d31-43dca3c87f8b', 'Enjoy!', true, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '255472 minutes'),
+    ('b22839df-4127-4088-8675-d4cfe8389f43', NULL, false, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '190745 minutes'),
+    ('6c2bcec2-8fb4-4e57-9035-402aadc717fe', 'Enjoy!', true, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '186148 minutes'),
+    ('dd3557bf-dd6d-4785-a53d-3ad941c132c5', 'Congrats on the new place.', true, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '194912 minutes'),
+    ('03753e25-f7e9-49a8-9683-54a50e5d55ce', NULL, false, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '123167 minutes'),
+    ('95982344-29f5-4222-ba16-82f1171746dc', 'Enjoy!', true, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '181391 minutes'),
+    ('82d860ac-4570-47ce-9994-e6de5d32d3f6', NULL, false, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '242344 minutes'),
+    ('066fc7ba-de63-4953-b6c6-7b5feaf80af5', NULL, false, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '15898 minutes'),
+    ('922b6381-628b-4efe-8ffe-5510a2e82998', 'Happy birthday!', true, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '155520 minutes'),
+    ('44fcfa59-bcb3-4a4d-a58e-0351a5b001ac', NULL, false, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '240375 minutes'),
+    ('1d435e9c-efd2-4138-ae7c-9bb600952944', 'Happy birthday!', true, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '211410 minutes'),
+    ('c4504d8f-8f26-4663-883e-94fed49af826', NULL, false, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '154080 minutes'),
+    ('73d1beab-a419-480a-9e87-0551b46d873e', NULL, false, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '160599 minutes'),
+    ('48f1279a-c3db-4930-9588-78b5546c36ae', 'Thanks for everything.', true, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '84512 minutes'),
+    ('3838cf6c-48de-40f5-850a-fff090b8235e', NULL, true, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '172325 minutes'),
+    ('325696ea-3a07-4de5-9c92-6905606453e4', 'Enjoy!', true, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '5323 minutes'),
+    ('c8d08c37-a03f-45fe-9c75-794b3daf8124', NULL, false, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '14783 minutes'),
+    ('f9faefc4-f185-41ab-a673-27582b957012', 'Thanks for everything.', true, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '61436 minutes'),
+    ('43fc7a9c-d1d8-4ca8-a1ed-507c264fc9c0', NULL, false, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '260117 minutes'),
+    ('a1814653-f4bd-4ebe-bcc2-731fcb36d020', 'Happy birthday!', true, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '270040 minutes'),
+    ('d39f1712-ef47-4b42-82de-5f45d2ee5d9e', 'Enjoy!', true, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '150178 minutes'),
+    ('1cfcec0b-d247-4bc4-ac7a-bfb0b6377568', NULL, false, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '92086 minutes');
 
 insert into products (sku, name, category, price, weight_kg, in_stock, description, created_on) values
     ('APRL-1001', 'Multi-channelled Jacket', 'apparel', 475.89, 11.98, false, NULL, DATE '2026-07-19' - 79),
@@ -53117,22 +53111,22 @@ insert into inventory_counts (warehouse_code, bin_code, product_id, quantity, ph
     ('WH1', 'A02', 16, 1522, NULL, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '14 days');
 
 insert into feature_flags (key, enabled, rollout_pct, created_at) values
-    ('new_dashboard', false, NULL, DATE '2026-07-19' - 29),
-    ('beta_checkout', true, 35, DATE '2026-07-19' - 217),
-    ('dark_mode_default', true, 85, DATE '2026-07-19' - 284),
-    ('export_v2', false, NULL, DATE '2026-07-19' - 270),
-    ('inline_editing', false, NULL, DATE '2026-07-19' - 164),
-    ('sibling_health_badges', true, 11, DATE '2026-07-19' - 146);
+    ('new_dashboard', false, NULL, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '29 days'),
+    ('beta_checkout', true, 35, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '217 days'),
+    ('dark_mode_default', true, 85, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '284 days'),
+    ('export_v2', false, NULL, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '270 days'),
+    ('inline_editing', false, NULL, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '164 days'),
+    ('sibling_health_badges', true, 11, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '146 days');
 
 insert into page_hits (path, day, hits, ref_code, detail) values
-    ('/pricing', '2026-07-03', 41, null, '{"ms": 41}'),
+    ('/pricing', '2026-07-03', 41, NULL, '{"ms": 41}'),
     ('/docs', '2026-07-02', 12, 'b', '{"ms": 12}'),
-    ('/pricing', '2026-07-01', 12, null, null),
-    ('/docs', '2026-07-03', 30, null, '{"ms": 30}'),
+    ('/pricing', '2026-07-01', 12, NULL, NULL),
+    ('/docs', '2026-07-03', 30, NULL, '{"ms": 30}'),
     ('/home', '2026-07-02', 8, 'a', '{"ms": 8}'),
-    ('/docs', '2026-07-01', 12, null, null),
-    ('/home', '2026-07-01', 30, null, '{"ms": 9}'),
-    ('/pricing', '2026-07-02', 27, null, '{"ms": 27}');
+    ('/docs', '2026-07-01', 12, NULL, NULL),
+    ('/home', '2026-07-01', 30, NULL, '{"ms": 9}'),
+    ('/pricing', '2026-07-02', 27, NULL, '{"ms": 27}');
 
 insert into typed_samples values
     (1, -32768, -2147483648, -9223372036854775808, -1234567890123456789012345678901234567890.5, '-3.4028235e38', '-1.7976931348623157e308', '0001-01-01 BC', '4713-01-01 00:00:00 BC', '0001-01-01 00:00:00+00 BC', '00:00:00', '00:00:00-15:59'),
@@ -53149,7 +53143,7 @@ insert into json_docs (id, doc, doc_json) values
     (2, '{"status": "FAILED", "n": 9, "flag": false, "nested": null}', '{"status": "FAILED", "n": 9, "flag": false, "nested": null}'),
     (3, '{"status": null}', '{"status": null}'),
     (4, '{}', '{}'),
-    (5, null, null),
+    (5, NULL, NULL),
     (6, '"not json"', '"not json"');
 
 insert into warehouse.carriers (name, contact_email, is_active) values
@@ -53622,12 +53616,8 @@ insert into warehouse.users (username, shift) values
     ('picker-01', 'late'),
     ('picker-02', 'night');
 
-
--- pg_class.reltuples is only populated by ANALYZE/autovacuum; without this,
--- a freshly seeded dev db shows -1 via /table-counts until autovacuum runs. This
--- also matters for saved_reports specifically: it has zero rows by design (an
--- empty-table UI state), and without an ANALYZE it wouldn't show up in pg_stats
--- at all, which would look like "never analyzed" rather than "genuinely empty".
+-- Refreshes the row estimates; feature_flags is left out: the
+-- never-analyzed fixture.
 analyze users;
 analyze orders;
 analyze order_extra;
@@ -53649,10 +53639,10 @@ analyze warehouse.shipments;
 analyze warehouse.shipment_events;
 analyze warehouse.users;
 
--- /api/tables lists both with their kind (spec §5.2). The view keeps no row
--- estimate; the materialized view is analyzed so it has one.
+-- /api/tables lists views with their kind (spec §5.2); a view keeps no row estimate.
 create view active_users as select id, email, full_name from users where is_active;
 create materialized view order_totals_by_status as
     select status, count(*) as order_count, sum(total_cents) as total_cents from orders group by status;
 analyze order_totals_by_status;
-insert into _conformance_meta (seed_version, dialect, checksum) values ('11', 'postgres', '2e9c5e749a819202');
+
+insert into _conformance_meta (seed_version, dialect, checksum, generated_at) values ('12', 'postgres', '155f3424a76fcdc2', TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '0 minutes');

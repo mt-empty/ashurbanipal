@@ -118,21 +118,16 @@ description = "run the demo host app, auto-rebuilding and restarting on src/ or 
 run = "mise watch rust:demo --restart"
 
 ["rust:seed-demo-sqlite"]
-description = "seed tools/seed-gen's `sqlite` dialect into implementations/rust/target/demo-sqlite.db (override with SQLITE_PATH) unless it already exists; used by rust:demo-sqlite and rust:demo-mixed"
+description = "load conformance/seed/seed.sqlite.sql into implementations/rust/target/demo-sqlite.db (override with SQLITE_PATH) unless that file is newer than the seed; used by rust:demo-sqlite and rust:demo-mixed"
 hide = true
-# tools/seed-gen isn't part of this Cargo workspace (own Cargo.toml/lock, see
-# CLAUDE.md) — `cargo run` in its own dir, redirected to a file and only then
-# fed to sqlite3 (same generate-then-load idiom as conformance:seed-gen),
-# not piped straight in: a failed `cargo run` would otherwise feed sqlite3
-# empty stdin, which exits 0 and silently leaves an empty/stale db. Only
-# seeds when the file is absent: reseeding is ~30k+ audit_log rows and would
-# make every dev-loop restart slow for no reason once the db already exists.
-run = "mkdir -p \"$(dirname \"$SQLITE_PATH\")\" && test -f \"$SQLITE_PATH\" || { (cd ../../../tools/seed-gen && cargo run --quiet -- sqlite) > \"$SQLITE_PATH.sql\" && sqlite3 \"$SQLITE_PATH\" < \"$SQLITE_PATH.sql\" && rm -f \"$SQLITE_PATH.sql\"; }"
+# Reseeds only when the seed changed, so dev-loop restarts reuse the db; a
+# failed load removes the file, so the next run doesn't reuse half a seed.
+run = "mkdir -p \"$(dirname \"$SQLITE_PATH\")\" && test \"$SQLITE_PATH\" -nt ../../../conformance/seed/seed.sqlite.sql || { rm -f \"$SQLITE_PATH\" && sqlite3 \"$SQLITE_PATH\" < ../../../conformance/seed/seed.sqlite.sql || { rm -f \"$SQLITE_PATH\"; exit 1; }; }"
 env = { SQLITE_PATH = "../target/demo-sqlite.db" }
 dir = "implementations/rust/axum"
 
 ["rust:demo-sqlite"]
-description = "run the demo host app against SQLite (DB_BACKEND=sqlite) at http://localhost:4000/__ashurbanipal — seeds tools/seed-gen's `sqlite` dialect into implementations/rust/target/demo-sqlite.db on first run (override the path with SQLITE_PATH), then reuses it on later runs"
+description = "run the demo host app against SQLite (DB_BACKEND=sqlite) at http://localhost:4000/__ashurbanipal — loads conformance/seed/seed.sqlite.sql into implementations/rust/target/demo-sqlite.db (override the path with SQLITE_PATH) when the seed is newer than that file, then reuses it"
 depends = ["rust:seed-demo-sqlite"]
 run = "cargo run -p ashurbanipal-axum --example demo --features sqlite"
 env = { DB_BACKEND = "sqlite", SQLITE_PATH = "../target/demo-sqlite.db" }

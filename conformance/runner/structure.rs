@@ -247,12 +247,14 @@ async fn partial_index_predicate_is_reported_where_supported() {
     );
 }
 
-/// P5.10-INDEX-EXPRESSION: an expression entry stays in its position as its
-/// expression text instead of being dropped (Postgres seeds one).
+/// P5.10-INDEX-EXPRESSION: an expression entry stays in its position
+/// instead of being dropped, as its expression text where the catalog keeps
+/// it.
 #[tokio::test]
 async fn expression_index_entries_are_kept_as_expression_text() {
     let srv = TestServer::spawn().await;
-    if let ExpressionIndexes::NotSeeded = Backend::current().expression_indexes() {
+    let kind = Backend::current().expression_indexes();
+    if let ExpressionIndexes::NotSeeded = kind {
         eprintln!("structure: skipping expression-index check — this dialect's seed has none");
         return;
     }
@@ -260,10 +262,17 @@ async fn expression_index_entries_are_kept_as_expression_text() {
     let cols = array(&index(&body, "users_email_lower_idx")["columns"], "columns");
     assert_eq!(cols.len(), 1, "one key entry expected: {cols:#?}");
     let text = cols[0].as_str().unwrap().to_ascii_lowercase();
-    assert!(
-        text.contains("lower") && text.contains("email"),
-        "expression entry must be its text, got {text:?}"
-    );
+    match kind {
+        ExpressionIndexes::Text => assert!(
+            text.contains("lower") && text.contains("email"),
+            "expression entry must be its text, got {text:?}"
+        ),
+        ExpressionIndexes::Placeholder => assert_eq!(
+            text, "<expression>",
+            "expression entry must be the placeholder (docs/adapter-decisions.md §5.10)"
+        ),
+        ExpressionIndexes::NotSeeded => unreachable!(),
+    }
 }
 
 /// P5.10-CHECK: a named check carries its SQL text where the engine can
