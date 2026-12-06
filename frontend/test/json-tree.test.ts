@@ -91,3 +91,15 @@ test("nesting recurses: object in array in object", () => {
   const obj = entriesOf(arr)[0].node;
   assert.equal(entriesOf(obj)[0].key, "inner");
 });
+
+test("negative, exponent and long-decimal numbers show the text as stored", () => {
+  const text = (json: string) => (folded(json) as { text: string; value: string }).text;
+  assert.equal(text("-9007199254740993"), "-9007199254740993");
+  assert.equal(text("12345678901234567890123456789"), "12345678901234567890123456789");
+  // JSON.parse would turn these into Infinity and 0.0025.
+  assert.equal(text("1e400"), "1e400");
+  assert.equal(text("-2.5E-3"), "-2.5E-3");
+  // More digits than a double holds.
+  assert.equal(text("0.1000000000000000055511151231257827"), "0.1000000000000000055511151231257827");
+  assert.equal((entriesOf(folded("[1.10]"))[0].node as { value: string }).value, "1.10");
+});
