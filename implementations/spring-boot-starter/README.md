@@ -9,7 +9,7 @@ Requires Java 17+, Spring Boot 4.0.9+ and, in Kotlin apps, Kotlin 2.2+.
 Gradle:
 
 ```kotlin
-implementation("io.github.mt-empty:ashurbanipal-spring-boot-starter:0.16.0")
+implementation("io.github.mt-empty:ashurbanipal-spring-boot-starter:0.17.0")
 ```
 
 Maven:
@@ -18,7 +18,7 @@ Maven:
 <dependency>
   <groupId>io.github.mt-empty</groupId>
   <artifactId>ashurbanipal-spring-boot-starter</artifactId>
-  <version>0.16.0</version>
+  <version>0.17.0</version>
 </dependency>
 ```
 
