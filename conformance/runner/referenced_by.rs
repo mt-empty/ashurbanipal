@@ -46,9 +46,13 @@ async fn lists_incoming_fk_constraints_with_explicit_column_pairs() {
             e["constraint"].as_str().is_some_and(|s| !s.is_empty()),
             "{table}.{from}: `constraint` must be a non-empty string"
         );
-        match e.get("schema").and_then(|s| s.as_str()) {
+        // `schema` is omitted for a same-schema referrer, never null.
+        match e.get("schema") {
             None => same_schema.push((table, from)),
-            Some(schema) => other_schema.push((schema, table)),
+            Some(serde_json::Value::String(schema)) => other_schema.push((schema, table)),
+            Some(other) => {
+                panic!("{table}.{from}: `schema` must be omitted or a string, got {other}")
+            }
         }
     }
     same_schema.sort();

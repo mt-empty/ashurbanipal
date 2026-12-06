@@ -267,12 +267,10 @@ async fn expression_index_entries_are_kept_as_expression_text() {
             text.contains("lower") && text.contains("email"),
             "expression entry must be its text, got {text:?}"
         ),
-        ExpressionIndexes::Placeholder => {
-            assert!(
-                !text.is_empty(),
-                "expression entry must be a non-empty placeholder"
-            )
-        }
+        ExpressionIndexes::Placeholder => assert_eq!(
+            text, "<expression>",
+            "expression entry must be the placeholder (docs/adapter-decisions.md §5.10)"
+        ),
         ExpressionIndexes::NotSeeded => unreachable!(),
     }
 }
