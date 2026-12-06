@@ -1,6 +1,6 @@
 # Conformance seed: dialect parity for MySQL/SQLite
 
-> **Status:** DONE · **Area:** conformance, infra · **Ref:** branch `test/conformance-seed-generated-dialects`
+> **Status:** DONE · **Area:** conformance, infra · **Ref:** PR #390
 
 `tools/seed-gen` generates all three conformance seeds from one table
 model and one dataset: `seed.sql`, `seed.mysql.sql` and

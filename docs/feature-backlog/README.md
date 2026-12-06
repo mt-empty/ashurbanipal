@@ -61,7 +61,7 @@ Each row links its rationale doc. Status lives in that doc's
 | [29](29-remember-schema-per-source.md) | Remember the selected schema per source | frontend | PR #90 (2026-09-05) |
 | [32](32-cross-engine-column-type-rendering.md) | Cross-engine column-type rendering | frontend | implemented 2026-09-06 |
 | [34](34-rfc9457-problem-details.md) | RFC 9457 problem+json error bodies | spec, ports, frontend, conformance | migrated in one pass across spec + all five ports + frontend + conformance (no production consumers existed, so the incremental dual-format rollout below was skipped) |
-| [35](35-conformance-seed-dialect-parity.md) | Conformance seed: dialect parity for MySQL/SQLite | conformance, infra | branch `test/conformance-seed-generated-dialects` |
+| [35](35-conformance-seed-dialect-parity.md) | Conformance seed: dialect parity for MySQL/SQLite | conformance, infra | PR #390 |
 | [37](37-visible-loading-state-for-slow-queries.md) | Visible loading state for slow queries | frontend, e2e | implemented 2026-10-22 with story 38 (`features/load-bar.ts`, `loading-bar.spec.ts`); the elapsed-time text and Cancel were left out |
 | [38](38-table-auto-refresh-with-interval-and-countdown.md) | Table auto-refresh with interval and countdown | frontend, docs | implemented 2026-10-22 (`features/auto-refresh.ts`, `auto-refresh.spec.ts`) |
 | [40](40-server-side-table-joins.md) | Server-side table joins | spec, ports, conformance, docs | implemented 2026-10-15 in spec §5.11 and all five ports; the conformance cases pass on all five ports against Postgres, MySQL, MariaDB and SQLite (actix-web on Postgres only) |
