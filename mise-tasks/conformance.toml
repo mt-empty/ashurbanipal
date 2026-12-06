@@ -1,13 +1,13 @@
 # conformance:* — the implementation-neutral conformance suite (conformance/).
 
 ["conformance:seed-gen"]
-description = "regenerate .devcontainer/db/init/01-seed.sql and conformance/seed/seed.sql from tools/seed-gen (same generator, kept identical)"
-confirm = "Overwrite the committed seed SQL (.devcontainer/db/init/01-seed.sql, conformance/seed/seed.sql) from tools/seed-gen?"
-run = "cargo run > ../../.devcontainer/db/init/01-seed.sql && cp ../../.devcontainer/db/init/01-seed.sql ../../conformance/seed/seed.sql"
+description = "regenerate every conformance seed from tools/seed-gen: .devcontainer/db/init/01-seed.sql and conformance/seed/seed.sql (Postgres, kept identical), seed.mysql.sql and seed.sqlite.sql"
+confirm = "Overwrite the committed seed SQL (.devcontainer/db/init/01-seed.sql, conformance/seed/seed.sql, seed.mysql.sql, seed.sqlite.sql) from tools/seed-gen?"
+run = "cargo build --quiet && cargo run --quiet > ../../.devcontainer/db/init/01-seed.sql && cp ../../.devcontainer/db/init/01-seed.sql ../../conformance/seed/seed.sql && cargo run --quiet -- mysql > ../../conformance/seed/seed.mysql.sql && cargo run --quiet -- sqlite > ../../conformance/seed/seed.sqlite.sql"
 dir = "tools/seed-gen"
 
 ["conformance:seed-check"]
-description = "verify .devcontainer/db/init/01-seed.sql and conformance/seed/seed.sql match tools/seed-gen's current output"
+description = "verify every committed seed (.devcontainer/db/init/01-seed.sql, conformance/seed/seed.sql, seed.mysql.sql, seed.sqlite.sql) matches tools/seed-gen's current output"
 run = "tools/check-seed-sync.sh"
 
 ["conformance:test"]

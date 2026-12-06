@@ -5,14 +5,17 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 generated=$(mktemp)
 trap 'rm -f "$generated"' EXIT
 
-(cd "$root/tools/seed-gen" && cargo run) >"$generated"
-
-cmp -s "$generated" "$root/.devcontainer/db/init/01-seed.sql" || {
-    printf '%s\n' ".devcontainer/db/init/01-seed.sql is out of date; run: mise run conformance:seed-gen" >&2
-    exit 1
+check() {
+    (cd "$root/tools/seed-gen" && cargo run --quiet -- "$1") >"$generated"
+    shift
+    for committed in "$@"; do
+        cmp -s "$generated" "$root/$committed" || {
+            printf '%s\n' "$committed is out of date; run: mise run conformance:seed-gen" >&2
+            exit 1
+        }
+    done
 }
 
-cmp -s "$generated" "$root/conformance/seed/seed.sql" || {
-    printf '%s\n' "conformance/seed/seed.sql is out of date; run: mise run conformance:seed-gen" >&2
-    exit 1
-}
+check postgres .devcontainer/db/init/01-seed.sql conformance/seed/seed.sql
+check mysql conformance/seed/seed.mysql.sql
+check sqlite conformance/seed/seed.sqlite.sql

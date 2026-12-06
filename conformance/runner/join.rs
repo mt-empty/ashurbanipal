@@ -8,7 +8,7 @@
 //! `COVERAGE.md`); each port covers the `query_timeout` label in its own tests.
 
 use crate::assert::{assert_exact, assert_problem_code, assert_status, key_cmp};
-use crate::backend::{Backend, NotJoinableColumns, SchemaModel, TypedValueCheck};
+use crate::backend::{Backend, SchemaModel, TypedValueCheck};
 use crate::common::TestServer;
 use serde_json::{json, Value};
 
@@ -954,24 +954,19 @@ async fn oversize_join_is_rejected() {
 async fn incompatible_column_pairs_are_rejected() {
     let srv = TestServer::spawn().await;
     let mut cross = orders_users("left");
-    cross["joins"][0]["on"][0]["left"]["column"] = json!("status");
+    cross["joins"][0]["on"][0]["left"]["column"] = json!("total_cents");
     let resp = get_join(&srv, &cross, &[]).await;
-    assert_problem_code(resp, 400, "invalid_join", "orders.status to users.id").await;
+    assert_problem_code(resp, 400, "invalid_join", "orders.total_cents to users.id").await;
 
-    match Backend::current().not_joinable_columns() {
-        NotJoinableColumns::Seeded => {
-            let json_pair = json!({
-                "table": "users",
-                "joins": [{
-                    "type": "inner", "table": "users",
-                    "on": [{"left": {"join": 0, "column": "metadata"}, "right": "metadata"}]
-                }]
-            });
-            let resp = get_join(&srv, &json_pair, &[]).await;
-            assert_problem_code(resp, 400, "invalid_join", "json to json").await;
-        }
-        NotJoinableColumns::NotSeeded => {}
-    }
+    let json_pair = json!({
+        "table": "users",
+        "joins": [{
+            "type": "inner", "table": "users",
+            "on": [{"left": {"join": 0, "column": "metadata"}, "right": "metadata"}]
+        }]
+    });
+    let resp = get_join(&srv, &json_pair, &[]).await;
+    assert_problem_code(resp, 400, "invalid_join", "json to json").await;
 
     let float_pair = json!({
         "table": "products",

@@ -1,7 +1,7 @@
 use crate::assert::{
     assert_exact, assert_problem_code, assert_row_estimate, assert_status, key_cmp,
 };
-use crate::backend::{Backend, Comments, NotJoinableColumns};
+use crate::backend::{Backend, Comments};
 use crate::common::TestServer;
 use crate::filter_dsl::texts;
 use crate::tables::seeded_names;
@@ -841,17 +841,14 @@ async fn columns_report_their_column_class() {
     let backend = Backend::current();
     let (id_class, status_class) = match backend {
         Backend::Postgres => ("uuid", "enum"),
-        Backend::Mysql | Backend::Sqlite => ("number", "text"),
-    };
-    let metadata_class = match backend.not_joinable_columns() {
-        NotJoinableColumns::Seeded => "json",
-        NotJoinableColumns::NotSeeded => "text",
+        // No native uuid: tools/seed-gen stores one as text.
+        Backend::Mysql | Backend::Sqlite => ("text", "text"),
     };
     let mut expected = vec![
         ("orders", "total_cents", "number"),
         ("orders", "id", id_class),
         ("orders", "status", status_class),
-        ("users", "metadata", metadata_class),
+        ("users", "metadata", "json"),
         ("products", "weight_kg", "float"),
     ];
     if backend == Backend::Postgres {
