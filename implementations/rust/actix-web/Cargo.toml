@@ -1,6 +1,6 @@
 [package]
 name = "ashurbanipal-actix-web"
-version = "0.16.0"
+version = "0.17.0"
 edition = "2021"
 rust-version = "1.94"
 description = "Embeddable, read-only web UI for browsing a service's own database tables (Actix-web adapter)"
@@ -14,7 +14,7 @@ categories = ["web-programming", "database"]
 actix-web = { version = "4.18.2", default-features = false }
 # Not used directly; holds hosts to an actix-http with no known advisory.
 actix-http = { version = "3.21.3", default-features = false }
-ashurbanipal = { version = "0.16", path = "../core", default-features = false }
+ashurbanipal = { version = "0.17", path = "../core", default-features = false }
 serde = { version = "1.0.225", features = ["derive"] }
 serde_json = "1.0.142"
 

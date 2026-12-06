@@ -5,6 +5,36 @@ Notable changes to the `ashurbanipal-axum` adapter. Format follows
 version is tracked separately in `spec/CHANGELOG.md`. Changes before 0.3.0 are
 not tracked here — see the git history.
 
+## [0.17.0] - 2026-12-06
+
+### Features
+
+- *(protocol)* List Postgres partitioned tables and report their foreign keys once (#358)
+- *(frontend)* Show the host's service name in the header and tab title (#375)
+- *(protocol)* [**breaking**] Count the rows that match a filter (#377)
+- *(frontend)* Count the rows that match the filter, on request (#378)
+- *(protocol)* [**breaking**] Count the rows per value in one column (#382)
+- *(frontend)* Copy the page as TSV from a copy rows menu (#384)
+- *(protocol)* [**breaking**] Report unchecked siblings as healthy null (#387)
+- *(protocol)* [**breaking**] List views and materialized views in /api/tables (#345)
+
+### Bug Fixes
+
+- *(frontend)* Keep saved joins and view state per mount (#355)
+- *(frontend)* Keep view state changes from other tabs (#357)
+- *(rust)* Stop the viewer's TLS setup from panicking a host's rustls config (#362)
+- *(frontend)* Keep the pager and count on the rows in view after a failed load (#381)
+- Read MySQL and MariaDB geometry and vector columns as text (#392)
+
+### Security
+
+- *(rust)* Require dependency versions with no known RustSec advisory (#363)
+
+### Documentation
+
+- Plain READMEs and a Diátaxis cleanup of the docs (#342)
+- *(protocol)* Name the bundled UI as the only client (#380)
+
 ## [0.16.0] - 2026-11-29
 
 ### Features
