@@ -154,6 +154,7 @@ Out of scope for this runner — see [Explicitly out of scope](#explicitly-out-o
 | ID | Requirement | Test |
 |---|---|---|
 | `P5.4.3-STRING-OR-NULL` | Every cell is a JSON string or `null`, never number/bool/nested | `table_data::every_cell_value_is_a_json_string_or_null` |
+| `P5.4.3-ENGINE-TYPES` | A MySQL/MariaDB geometry reads as WKT (`SRID=n;` prefixed when the SRID isn't 0) and a vector as its list; neither fails the table; each cell's text filters back to its row, value-counts by it and sorts, on a table and on either side of a join | `engine_types::mysql_geometry_and_vector_cells_read_as_text`, `engine_types::mysql_geometry_and_vector_text_filters_and_counts`, `engine_types::mysql_geometry_and_vector_read_as_text_through_a_join` |
 | `P5.4.3-UNDECODABLE-SENTINEL` | Undecodable value → `"<undecodable>"` sentinel | **gap** — see [Known gaps](#known-gaps) |
 
 ### §5.4.4 `total_approx`

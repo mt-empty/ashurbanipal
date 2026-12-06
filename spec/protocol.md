@@ -573,6 +573,18 @@ SQL `NULL` is JSON `null`. A value that cannot be decoded as text MUST be
 replaced by the sentinel string `"<undecodable>"` rather than failing the
 request.
 
+A type the engine's plain cast can't read MUST NOT fail the request: the
+query uses that engine's text function instead. Each engine's list of such
+types is in `docs/adapter-decisions.md`. On MySQL and MariaDB:
+- A geometry renders as WKT, prefixed `SRID=n;` when its SRID isn't 0
+  (EWKT): `SRID=4326;POINT(1 2)`.
+- A vector renders as its bracketed list of numbers.
+
+Postgres and SQLite have no such type: PostGIS `geometry`, the built-in
+geometric types and pgvector's `vector` read through the plain cast.
+
+A filter or value count on such a column compares the same text.
+
 A port that returns JSON numbers for numeric columns is **non-conformant**
 — the frontend's type-aware rendering keys off column *type metadata*
 (§5.4.1), not JSON value types.

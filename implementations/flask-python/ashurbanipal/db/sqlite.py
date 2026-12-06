@@ -161,16 +161,16 @@ def _json_path(expr: str, path: tuple[PathStep, ...], ph: str) -> tuple[str, lis
 
 _JOIN_DIALECT = Dialect(
     quote=quote_ident,
-    cast_text=lambda expr: f"CAST({expr} AS TEXT)",
+    render=lambda expr, _render: f"CAST({expr} AS TEXT)",
     cast_param=lambda ph, target: f"CAST({ph} AS {target})",
     placeholder="?",
     ilike="like",
     json_path=_json_path,
     # A cast keeps the column's own collation (NOCASE, say), so collate binary
     # makes the minimum and the tie order byte order.
-    value_counts=lambda group, from_where: (
+    value_counts=lambda group, rendered, from_where: (
         f"v, n, group_count, total from ("
-        f"select min(cast({group} as text) collate binary) as v, count(*) as n, "
+        f"select min({rendered} collate binary) as v, count(*) as n, "
         f"count(*) over () as group_count, sum(count(*)) over () as total "
         f"{from_where} group by {group}) g "
         f"order by n desc, g.v is null, g.v collate binary limit {VALUE_COUNTS_LIMIT}"
@@ -400,8 +400,8 @@ class SqliteSource(DbSource):
 
                 quoted_table = quote_ident(table)
 
-            select_list = ", ".join(f"CAST({quote_ident(c.name)} AS TEXT)" for c in columns)
-            order_clause = table_order_clause(meta, sort, opts.descending, quote_ident)
+            select_list = ", ".join(_JOIN_DIALECT.render(quote_ident(c.name), c.render) for c in meta.columns)
+            order_clause = table_order_clause(meta, sort, opts.descending, _JOIN_DIALECT)
             sql = f"select {select_list} from {quoted_table}{where_clause}{order_clause} limit ? offset ?"
 
             with _bound(conn, opts.timeout_secs):

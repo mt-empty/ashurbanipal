@@ -13,6 +13,7 @@ drop database if exists `other_schema`;
 drop database if exists `warehouse`;
 drop view if exists active_users;
 drop table if exists `_conformance_meta`;
+drop table if exists `mysql_types`;
 drop table if exists `json_docs`;
 drop table if exists `typed_samples`;
 drop table if exists `page_hits`;
@@ -259,6 +260,15 @@ create table `json_docs` (
     `id` int primary key,
     `doc` json,
     `doc_json` json
+);
+
+-- Types `CAST(… AS CHAR)` can't read: MariaDB refuses them, MySQL returns
+-- NULL. MariaDB 11.7+ and MySQL 9 also get a `vector_v` column, added at
+-- load time so the seed still loads on older servers.
+create table `mysql_types` (
+    `id` int primary key,
+    `point_v` point,
+    `geometry_v` geometry
 );
 
 -- Conformance sentinel: the runner reads it to check the seed's version and
@@ -53147,6 +53157,26 @@ insert into `json_docs` (`id`, `doc`, `doc_json`) values
     (5, NULL, NULL),
     (6, '"not json"', '"not json"');
 
+insert into `mysql_types` values
+    (1, ST_GeomFromText('POINT(1 2)', 4326), ST_GeomFromText('LINESTRING(0 0,1 1)')),
+    (2, ST_GeomFromText('POINT(3 4)'), null),
+    (3, null, null);
+set @seed_version = version();
+set @seed_major = cast(substring_index(@seed_version, '.', 1) as unsigned);
+set @seed_minor = cast(substring_index(substring_index(@seed_version, '.', 2), '.', -1) as unsigned);
+set @seed_vec_from = case
+    when @seed_version like '%MariaDB%' then if(@seed_major * 100 + @seed_minor >= 1107, 'VEC_FromText', null)
+    when @seed_major >= 9 then 'STRING_TO_VECTOR'
+end;
+set @ddl = if(@seed_vec_from is null, 'do 0', 'alter table `mysql_types` add column `vector_v` vector(3)');
+prepare stmt from @ddl;
+execute stmt;
+deallocate prepare stmt;
+set @ddl = if(@seed_vec_from is null, 'do 0', concat('update `mysql_types` set `vector_v` = ', @seed_vec_from, '(''[1,2,3]'') where `id` = 1'));
+prepare stmt from @ddl;
+execute stmt;
+deallocate prepare stmt;
+
 insert into `warehouse`.`carriers` (`id`, `name`, `contact_email`, `is_active`) values
     (1, 'Northwind Freight', 'keira@example.com', true),
     (2, 'BlueDart Logistics', 'maryjane@example.com', true),
@@ -53619,9 +53649,9 @@ insert into `warehouse`.`users` (`id`, `username`, `shift`) values
 
 -- Refreshes the row estimates; feature_flags is left out: the
 -- never-analyzed fixture.
-analyze table `users`, `orders`, `order_extra`, `products`, `events`, `sessions`, `reviews`, `support_tickets`, `payments`, `audit_log`, `saved_reports`, `inventory_locations`, `inventory_counts`, `page_hits`, `typed_samples`, `json_docs`, `warehouse`.`carriers`, `warehouse`.`shipments`, `warehouse`.`shipment_events`, `warehouse`.`users`;
+analyze table `users`, `orders`, `order_extra`, `products`, `events`, `sessions`, `reviews`, `support_tickets`, `payments`, `audit_log`, `saved_reports`, `inventory_locations`, `inventory_counts`, `page_hits`, `typed_samples`, `json_docs`, `mysql_types`, `warehouse`.`carriers`, `warehouse`.`shipments`, `warehouse`.`shipment_events`, `warehouse`.`users`;
 
 -- /api/tables lists views with their kind (spec §5.2); a view keeps no row estimate.
 create view active_users as select id, email, full_name from users where is_active;
 
-insert into `_conformance_meta` (seed_version, dialect, checksum, generated_at) values ('12', 'mysql', '58b3c56eb6acbc4b', TIMESTAMP('2026-07-19 00:00:00') - INTERVAL 0 MINUTE);
+insert into `_conformance_meta` (seed_version, dialect, checksum, generated_at) values ('13', 'mysql', '5d0b33faffd97887', TIMESTAMP('2026-07-19 00:00:00') - INTERVAL 0 MINUTE);

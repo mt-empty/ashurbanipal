@@ -270,11 +270,25 @@ function namesZeroDate(t: TypedCompare | undefined, values: readonly string[]): 
   return (t?.form === "mysql-date" || t?.form === "mysql-datetime") && values.some((v) => v.startsWith("0000-00-00"));
 }
 
+/**
+ * How a column is read as text when the dialect's plain cast can't
+ * (spec/protocol.md §5.4.3): `wkt` is MySQL/MariaDB geometry, prefixed
+ * `SRID=n;` when the SRID isn't 0; the vectors are each fork's `vector`.
+ */
+export type CellRender = "wkt" | "mariadb-vector" | "mysql-vector";
+
+/** MySQL 9 restricts what a `vector` compares with, so sort and value counts use its text. */
+function orderExpr(d: JoinDialect, expr: string, render: CellRender | undefined): string {
+  return render === "mariadb-vector" || render === "mysql-vector" ? d.render(expr, render) : expr;
+}
+
 /** One column as the live catalog reports it. */
 export interface ColMeta {
   name: string;
   type: string;
   class: ColumnClass;
+  /** Absent: the dialect's plain cast to text. */
+  render?: CellRender;
   /** Absent: filters compare the column's text cast. */
   compare?: TypedCompare;
   /** Set where two text collations can clash (spec/protocol.md §5.4.1). */
@@ -345,15 +359,13 @@ export function tableOrderClause(
   meta: TableMeta,
   sort: string | undefined,
   descending: boolean,
-  quote: (name: string) => string,
+  d: JoinDialect,
 ): string {
   const i = sort === undefined ? -1 : meta.columns.findIndex((c) => c.name === sort);
-  return orderByClause(
-    i < 0 ? undefined : i,
-    meta.orderKeys,
-    descending,
-    (k) => `${quote(meta.name)}.${quote(meta.columns[k].name)}`,
-  );
+  return orderByClause(i < 0 ? undefined : i, meta.orderKeys, descending, (k) => {
+    const col = meta.columns[k];
+    return orderExpr(d, `${d.quote(meta.name)}.${d.quote(col.name)}`, col.render);
+  });
 }
 
 /**
@@ -536,7 +548,8 @@ export type IlikeStyle = "native" | "like" | "lowered-like";
 /** How a backend spells the pieces that differ between engines. */
 export interface JoinDialect {
   quote(name: string): string;
-  castText(expr: string): string;
+  /** The expression reading a column as text. */
+  render(expr: string, render?: CellRender): string;
   /** Converts a bound placeholder to a {@link TypedCompare} cast target. */
   castParam(placeholder: string, target: string): string;
   /** `$n` placeholders (Postgres) instead of `?`. */
@@ -548,10 +561,11 @@ export interface JoinDialect {
   jsonPath(expr: string, path: PathStep[], bind: (value: string) => string): string;
   /**
    * The value-counts statement without its leading `select`, given the group
-   * expression and the `from … [where …]` it groups (spec/protocol.md §5.13).
+   * column, its text rendering and the `from … [where …]` it groups
+   * (spec/protocol.md §5.13).
    * Columns: `v` the smallest rendering, `n` its count, `group_count`, `total`.
    */
-  valueCounts(group: string, fromWhere: string): string;
+  valueCounts(group: string, rendered: string, fromWhere: string): string;
 }
 
 /**
@@ -619,7 +633,7 @@ function filterSql(terms: FilterTerm[], d: JoinDialect, firstParam: number): { c
       return target ? d.castParam(p, target) : p;
     };
     const bare = typed || (d.textBare && col.class.kind === "text" && col.collation?.startsWith("utf8mb4"));
-    const lhs = cond.path !== undefined ? d.jsonPath(expr, cond.path, bind) : bare ? expr : d.castText(expr);
+    const lhs = cond.path !== undefined ? d.jsonPath(expr, cond.path, bind) : bare ? expr : d.render(expr, col.render);
     let inner: string;
     if (!opTakesValue(cond.op)) {
       inner = `${lhs} ${opSql(cond.op)}`;
@@ -704,14 +718,16 @@ export function joinOrderKeys(tables: TableMeta[], ons: [number, number, number]
  */
 export function buildJoinSelect(plan: JoinPlan, d: JoinDialect): { body: string; values: string[] } {
   const alias = (pos: number, col: number): string => joinAlias(plan, d, pos, col);
-  const selectList = plan.selection.map(([p, c], i) => `${d.castText(alias(p, c))} as c${i}`).join(", ");
+  const selectList = plan.selection
+    .map(([p, c], i) => `${d.render(alias(p, c), plan.tables[p].columns[c].render)} as c${i}`)
+    .join(", ");
   const { sql: fromWhere, values } = joinFromWhere(plan, d, PAGE_FIRST_PARAM);
   let sql = `${selectList} ${fromWhere}`;
   sql += orderByClause(
     plan.sort,
     joinOrderKeys(plan.tables, plan.ons),
     plan.descending,
-    ([p, c]) => alias(p, c),
+    ([p, c]) => orderExpr(d, alias(p, c), plan.tables[p].columns[c].render),
     (a, b) => a[0] === b[0] && a[1] === b[1],
   );
   sql += d.numbered ? " limit $1 offset $2" : " limit ? offset ?";
@@ -748,9 +764,11 @@ export function buildTableValueCounts(
   conditions: Condition[],
   d: JoinDialect,
 ): { body: string; values: string[] } {
-  const group = d.quote(table.columns[columnIndex(table, column)].name);
+  const col = table.columns[columnIndex(table, column)];
+  const expr = d.quote(col.name);
   const { where, values } = tableWhereClause(conditions, table, d, COUNT_FIRST_PARAM);
-  return { body: d.valueCounts(group, `from ${from}${where}`), values };
+  const body = d.valueCounts(orderExpr(d, expr, col.render), d.render(expr, col.render), `from ${from}${where}`);
+  return { body, values };
 }
 
 /** Renders the value-counts statement over a join's rows, grouped by `column` of the table at `pos` (spec/protocol.md §5.13.2). */
@@ -763,9 +781,11 @@ export function buildJoinValueCounts(
   if (!Number.isInteger(pos) || pos < 0 || pos >= plan.tables.length) {
     throw new BadParamError(`column_join: position ${pos} is not in the join`);
   }
-  const group = joinAlias(plan, d, pos, columnIndex(plan.tables[pos], column));
+  const idx = columnIndex(plan.tables[pos], column);
+  const expr = joinAlias(plan, d, pos, idx);
+  const { render } = plan.tables[pos].columns[idx];
   const { sql, values } = joinFromWhere(plan, d, COUNT_FIRST_PARAM);
-  return { body: d.valueCounts(group, sql), values };
+  return { body: d.valueCounts(orderExpr(d, expr, render), d.render(expr, render), sql), values };
 }
 
 function joinAlias(plan: JoinPlan, d: JoinDialect, pos: number, col: number): string {

@@ -43,14 +43,14 @@ private fun <T> query(conn: Connection, sql: String, params: List<Any?> = emptyL
 
 internal val SQLITE_DIALECT = JoinDialect(
     quote = ::quoteIdent,
-    castText = { "CAST($it AS TEXT)" },
+    render = { c, _ -> "CAST($c AS TEXT)" },
     castParam = { ph, target -> "CAST($ph AS $target)" },
     ilike = "like",
     // A cast keeps the column's own collation (NOCASE, say), so collate binary
     // makes the minimum and the tie order byte order.
-    valueCounts = { group, fromWhere ->
+    valueCounts = { group, rendered, fromWhere ->
         "v, n, group_count, total from (" +
-            "select min(cast($group as text) collate binary) as v, count(*) as n, " +
+            "select min($rendered collate binary) as v, count(*) as n, " +
             "count(*) over () as group_count, sum(count(*)) over () as total " +
             "$fromWhere group by $group) g order by n desc, g.v is null, g.v collate binary limit $VALUE_COUNTS_LIMIT"
     },
@@ -345,8 +345,8 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
             val whereClause = opts.filter?.let { tableWhereClause(it, meta, SQLITE_DIALECT) } ?: WhereClause("", emptyList())
             val quotedTable = quoteIdent(realTable)
 
-            val selectList = columns.joinToString(", ") { "CAST(${quoteIdent(it.name)} AS TEXT)" }
-            val orderClause = tableOrderClause(meta, sort, opts.descending, ::quoteIdent)
+            val selectList = meta.columns.joinToString(", ") { SQLITE_DIALECT.render(quoteIdent(it.name), it.render) }
+            val orderClause = tableOrderClause(meta, sort, opts.descending, SQLITE_DIALECT)
             val sql = "select $selectList from $quotedTable${whereClause.sql}$orderClause limit ? offset ?"
 
             val bindArgs = mutableListOf<Any?>()

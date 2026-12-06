@@ -53,19 +53,19 @@ func init() {
 
 var sqliteJoinDialect = joinDialect{
 	quote:     quoteIdent,
-	castText:  func(c string) string { return "CAST(" + c + " AS TEXT)" },
+	render:    func(c string, _ cellRender) string { return "CAST(" + c + " AS TEXT)" },
 	castParam: func(p, target string) string { return "CAST(" + p + " AS " + target + ")" },
 	numbered:  false,
 	ilike:     ilikeLike,
 	jsonPath:  sqliteJSONPath,
 	// A cast keeps the column's own collation (NOCASE, say), so collate binary
 	// makes the minimum and the tie order byte order.
-	valueCounts: func(group, fromWhere string) string {
+	valueCounts: func(group, rendered, fromWhere string) string {
 		return fmt.Sprintf(`v, n, group_count, total from (`+
-			`select min(cast(%[1]s as text) collate binary) as v, count(*) as n, `+
+			`select min(%[2]s collate binary) as v, count(*) as n, `+
 			`count(*) over () as group_count, sum(count(*)) over () as total `+
-			`%[2]s group by %[1]s) g order by n desc, g.v is null, g.v collate binary limit %[3]d`,
-			group, fromWhere, valueCountsLimit)
+			`%[3]s group by %[1]s) g order by n desc, g.v is null, g.v collate binary limit %[4]d`,
+			group, rendered, fromWhere, valueCountsLimit)
 	},
 }
 
@@ -652,13 +652,13 @@ func (c *SQLiteSource) QueryTable(ctx context.Context, schema *string, table str
 		}
 	}
 
-	selectParts := make([]string, len(columns))
-	for i, col := range columns {
-		selectParts[i] = fmt.Sprintf("CAST(%s AS TEXT)", quoteIdent(col.Name))
+	selectParts := make([]string, len(meta.columns))
+	for i, col := range meta.columns {
+		selectParts[i] = sqliteJoinDialect.render(quoteIdent(col.name), col.render)
 	}
 	selectList := strings.Join(selectParts, ", ")
 
-	orderClause := tableOrderClause(meta, sort, opts.Descending, quoteIdent)
+	orderClause := tableOrderClause(meta, sort, opts.Descending, sqliteJoinDialect)
 
 	// Identifiers spliced here are schema-validated (realTable via
 	// requireTableOn, columns via tableMeta, sort via the findExact

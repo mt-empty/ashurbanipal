@@ -1,9 +1,17 @@
 import mysql, { type Pool } from "mysql2/promise";
 import { afterAll, describe, expect, it } from "vitest";
-import { MySqlSource, mysqlColumnClass, timedSelect, type Variant } from "../../src/db/mysql.js";
+import {
+  JOIN_DIALECT,
+  MySqlSource,
+  mysqlColumnClass,
+  mysqlColumnRender,
+  mysqlRender,
+  timedSelect,
+  type Variant,
+} from "../../src/db/mysql.js";
 import type { QueryOpts } from "../../src/db/types.js";
 import { isQueryTimeout, NotAllowedError } from "../../src/errors.js";
-import { BadJoinError, parseJoin } from "../../src/join.js";
+import { BadJoinError, buildTableValueCounts, parseJoin, type TableMeta, tableOrderClause } from "../../src/join.js";
 import { describeWithEnv } from "../helpers.js";
 
 // Live-instance coverage against the devcontainer's MySQL and MariaDB services.
@@ -330,3 +338,39 @@ function runSuiteFor(label: string, envVar: "MYSQL_TEST_URL" | "MARIADB_TEST_URL
 
 runSuiteFor("MySQL", "MYSQL_TEST_URL", "mysql");
 runSuiteFor("MariaDB", "MARIADB_TEST_URL", "mariadb");
+
+describe("mysqlColumnRender", () => {
+  it("gives the types CAST cannot read their own rendering", () => {
+    for (const dt of ["geometry", "point", "geomcollection", "geometrycollection", "MULTIPOLYGON"]) {
+      expect(mysqlColumnRender(dt, false)).toBe("wkt");
+      expect(mysqlColumnRender(dt, true)).toBe("wkt");
+    }
+    expect(mysqlColumnRender("vector", true)).toBe("mariadb-vector");
+    expect(mysqlColumnRender("vector", false)).toBe("mysql-vector");
+    expect(mysqlColumnRender("bit", false)).toBeUndefined();
+    expect(mysqlRender("`v`", "mariadb-vector")).toBe("CAST(VEC_ToText(`v`) AS CHAR)");
+    expect(mysqlRender("`v`", "mysql-vector")).toBe("CAST(VECTOR_TO_STRING(`v`) AS CHAR)");
+  });
+});
+
+describe("a MySQL vector column", () => {
+  const meta: TableMeta = {
+    name: "t",
+    columns: [
+      { name: "v", type: "vector(3)", class: { kind: "other" }, render: "mysql-vector" },
+      { name: "p", type: "point", class: { kind: "other" }, render: "wkt" },
+    ],
+    orderKeys: [],
+  };
+
+  it("sorts and groups by its text, while geometry stays on the raw column", () => {
+    expect(tableOrderClause(meta, "v", false, JOIN_DIALECT)).toBe(
+      " order by CAST(VECTOR_TO_STRING(`t`.`v`) AS CHAR) asc",
+    );
+    expect(tableOrderClause(meta, "p", false, JOIN_DIALECT)).toBe(" order by `t`.`p` asc");
+    expect(buildTableValueCounts(meta, "`t`", "v", [], JOIN_DIALECT).body).toContain(
+      "group by CAST(VECTOR_TO_STRING(`v`) AS CHAR))",
+    );
+    expect(buildTableValueCounts(meta, "`t`", "p", [], JOIN_DIALECT).body).toContain("group by `p`)");
+  });
+});

@@ -222,16 +222,16 @@ async function keyMetadata(
 
 export const JOIN_DIALECT: JoinDialect = {
   quote: quoteIdent,
-  castText: (expr) => `CAST(${expr} AS TEXT)`,
+  render: (expr) => `CAST(${expr} AS TEXT)`,
   castParam: (p, target) => `CAST(${p} AS ${target})`,
   numbered: false,
   ilike: "like",
   textBare: false,
   // A cast keeps the column's own collation (NOCASE, say), so collate binary
   // makes the minimum and the tie order byte order.
-  valueCounts: (group, fromWhere) =>
+  valueCounts: (group, rendered, fromWhere) =>
     `v, n, group_count, total from (` +
-    `select min(cast(${group} as text) collate binary) as v, count(*) as n, ` +
+    `select min(${rendered} collate binary) as v, count(*) as n, ` +
     `count(*) over () as group_count, sum(count(*)) over () as total ` +
     `${fromWhere} group by ${group}) g order by n desc, g.v is null, g.v collate binary limit ${VALUE_COUNTS_LIMIT}`,
   // SQLite does not enforce a declared JSON type and json_extract raises on a
@@ -476,8 +476,10 @@ export class SqliteSource implements DbSource {
     // SQLite (confirmed empirically), not the source column name — row
     // access by name below (cellToJson via col.name) would otherwise
     // silently read undefined for every cell.
-    const selectList = columns.map((c) => `CAST(${quoteIdent(c.name)} AS TEXT) AS ${quoteIdent(c.name)}`).join(", ");
-    const orderClause = tableOrderClause(meta, sort, opts.descending, quoteIdent);
+    const selectList = meta.columns
+      .map((c) => `${JOIN_DIALECT.render(quoteIdent(c.name), c.render)} AS ${quoteIdent(c.name)}`)
+      .join(", ");
+    const orderClause = tableOrderClause(meta, sort, opts.descending, JOIN_DIALECT);
     const sql = `select ${selectList} from ${quotedTable}${whereClause}${orderClause} limit ? offset ?`;
     const params = [...filterValues, opts.limit, opts.offset];
 

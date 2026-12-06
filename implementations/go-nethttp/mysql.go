@@ -68,7 +68,7 @@ func init() {
 
 var mysqlJoinDialect = joinDialect{
 	quote:     quoteIdentMySQL,
-	castText:  func(c string) string { return "CAST(" + c + " AS CHAR)" },
+	render:    mysqlRender,
 	castParam: func(p, target string) string { return "CAST(" + p + " AS " + target + ")" },
 	numbered:  false,
 	ilike:     ilikeLoweredLike,
@@ -77,13 +77,46 @@ var mysqlJoinDialect = joinDialect{
 	// The binary cast makes the minimum and the tie order byte order without
 	// utf8mb4_bin's trailing-space padding; the outer cast reads the bytes back
 	// in the connection's character set, as the page's own cast does.
-	valueCounts: func(group, fromWhere string) string {
+	valueCounts: func(group, rendered, fromWhere string) string {
 		return fmt.Sprintf(`cast(g.v as char) as v, n, group_count, total from (`+
-			`select min(cast(cast(%[1]s as char) as binary)) as v, count(*) as n, `+
+			`select min(cast(%[2]s as binary)) as v, count(*) as n, `+
 			`count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total `+
-			`%[2]s group by %[1]s) g order by n desc, g.v is null, g.v limit %[3]d`,
-			group, fromWhere, valueCountsLimit)
+			`%[3]s group by %[1]s) g order by n desc, g.v is null, g.v limit %[4]d`,
+			group, rendered, fromWhere, valueCountsLimit)
 	},
+}
+
+// mysqlRender: ST_AsWKT and VEC_ToText return utf8mb3; the outer cast reads
+// every rendering in the connection's character set, as a plain cell is.
+func mysqlRender(c string, r cellRender) string {
+	text := c
+	switch r {
+	case renderWKT:
+		text = "CASE WHEN ST_SRID(" + c + ") = 0 THEN ST_AsWKT(" + c + ") " +
+			"ELSE CONCAT('SRID=', ST_SRID(" + c + "), ';', ST_AsWKT(" + c + ")) END"
+	case renderMariaDBVector:
+		text = "VEC_ToText(" + c + ")"
+	case renderMySQLVector:
+		text = "VECTOR_TO_STRING(" + c + ")"
+	}
+	return "CAST(" + text + " AS CHAR)"
+}
+
+// mysqlColumnRender picks a rendering for the types a plain CAST(… AS CHAR)
+// can't read: MariaDB refuses them (error 4079) and MySQL returns NULL
+// (spec/protocol.md §5.4.3).
+func mysqlColumnRender(dataType string, variant mysqlVariant) cellRender {
+	switch strings.ToLower(dataType) {
+	case "geometry", "point", "linestring", "polygon", "multipoint", "multilinestring",
+		"multipolygon", "geometrycollection", "geomcollection":
+		return renderWKT
+	case "vector":
+		if variant == variantMariaDB {
+			return renderMariaDBVector
+		}
+		return renderMySQLVector
+	}
+	return renderCast
 }
 
 // mysqlJSONPath: only JSON_EXTRACT takes a bound path; the CASE maps a JSON
@@ -347,7 +380,7 @@ func (c *MySQLSource) tableMeta(ctx context.Context, tx queryer, variant mysqlVa
 		// column_type keeps what data_type drops: tinyint(1), int unsigned, an enum's members.
 		col := colMeta{
 			name: name, typeName: columnType, class: mysqlColumnClass(dataType, columnType),
-			compare: mysqlTypedCompare(dataType), comment: comment,
+			render: mysqlColumnRender(dataType, variant), compare: mysqlTypedCompare(dataType), comment: comment,
 		}
 		if jsonColumns[name] {
 			col.typeName, col.class, col.compare = "json", classJSON, nil
@@ -860,9 +893,9 @@ func (c *MySQLSource) QueryTable(ctx context.Context, schema *string, table stri
 		}
 	}
 
-	selectParts := make([]string, len(columns))
-	for i, col := range columns {
-		selectParts[i] = fmt.Sprintf("CAST(%s AS CHAR)", quoteIdentMySQL(col.Name))
+	selectParts := make([]string, len(meta.columns))
+	for i, col := range meta.columns {
+		selectParts[i] = mysqlRender(quoteIdentMySQL(col.name), col.render)
 	}
 	selectList := strings.Join(selectParts, ", ")
 
@@ -870,7 +903,7 @@ func (c *MySQLSource) QueryTable(ctx context.Context, schema *string, table stri
 	// unqualified `order by` would resolve to the CAST-output column in
 	// selectList, sorting lexicographically instead of by the real typed
 	// value.
-	orderClause := tableOrderClause(meta, sort, opts.Descending, quoteIdentMySQL)
+	orderClause := tableOrderClause(meta, sort, opts.Descending, mysqlJoinDialect)
 
 	// Identifiers spliced here are schema-validated (realSchema via
 	// resolveSchemaInTx, realTable/columns via allowedTablesInTx/

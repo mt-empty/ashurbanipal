@@ -355,6 +355,49 @@ def test_join_column_classes() -> None:
         assert column_class(t, t) == expected, t
 
 
+def test_types_cast_cannot_read_get_their_own_rendering() -> None:
+    from ashurbanipal.db.mysql import _render, column_render
+    from ashurbanipal.join import CellRender
+
+    for dt in ("geometry", "point", "geomcollection", "geometrycollection", "MULTIPOLYGON"):
+        assert column_render(dt, mariadb=False) == CellRender.WKT, dt
+        assert column_render(dt, mariadb=True) == CellRender.WKT, dt
+    assert column_render("vector", mariadb=True) == CellRender.MARIADB_VECTOR
+    assert column_render("vector", mariadb=False) == CellRender.MYSQL_VECTOR
+    assert column_render("bit", mariadb=False) == CellRender.CAST
+    assert _render("`v`", CellRender.MARIADB_VECTOR) == "CAST(VEC_ToText(`v`) AS CHAR)"
+    assert _render("`v`", CellRender.MYSQL_VECTOR) == "CAST(VECTOR_TO_STRING(`v`) AS CHAR)"
+
+
+def test_a_vector_sorts_and_groups_by_its_text() -> None:
+    from ashurbanipal.db.mysql import _JOIN_DIALECT
+    from ashurbanipal.join import (
+        OTHER,
+        CellRender,
+        ColMeta,
+        TableMeta,
+        build_table_value_counts,
+        table_order_clause,
+    )
+
+    meta = TableMeta(
+        name="t",
+        columns=[
+            ColMeta("v", "vector(3)", OTHER, render=CellRender.MYSQL_VECTOR),
+            ColMeta("p", "point", OTHER, render=CellRender.WKT),
+        ],
+    )
+    assert (
+        table_order_clause(meta, "v", False, _JOIN_DIALECT)
+        == " order by CAST(VECTOR_TO_STRING(`t`.`v`) AS CHAR) asc"
+    )
+    assert table_order_clause(meta, "p", False, _JOIN_DIALECT) == " order by `t`.`p` asc"
+    body, _ = build_table_value_counts(meta, "`t`", "v", [], _JOIN_DIALECT)
+    assert "group by CAST(VECTOR_TO_STRING(`v`) AS CHAR))" in body
+    body, _ = build_table_value_counts(meta, "`t`", "p", [], _JOIN_DIALECT)
+    assert "group by `p`)" in body
+
+
 def test_percent_signs_in_names_reach_sql_as_literal_text(seeded) -> None:
     # PyMySQL formats a parameterized query with `%`, so a name holding one must still be browsable.
     conn = pymysql.connect(**seeded.kwargs)

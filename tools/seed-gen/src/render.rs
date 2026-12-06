@@ -74,6 +74,7 @@ pub fn seed(d: &Dialect) -> String {
     insert(&mut out, d, &fixtures::page_hits());
     out.push_str(fixtures::typed_samples_insert(d));
     insert(&mut out, d, &fixtures::json_docs(d));
+    out.push_str(fixtures::engine_tables_insert(d));
     if d.schemas {
         for r in &data.warehouse {
             insert(&mut out, d, r);

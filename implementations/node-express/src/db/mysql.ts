@@ -7,6 +7,7 @@ import {
   buildJoinSelect,
   buildJoinValueCounts,
   buildTableValueCounts,
+  type CellRender,
   COUNT_FIRST_PARAM,
   type ColMeta,
   type ColumnClass,
@@ -80,9 +81,43 @@ export function quoteIdentMysql(ident: string): string {
   return `\`${ident.replace(/`/g, "``")}\``;
 }
 
+// ST_AsWKT and VEC_ToText return utf8mb3; the outer cast reads every
+// rendering in the connection's character set, as a plain cell is.
+export function mysqlRender(c: string, render?: CellRender): string {
+  const text =
+    render === "wkt"
+      ? `CASE WHEN ST_SRID(${c}) = 0 THEN ST_AsWKT(${c}) ELSE CONCAT('SRID=', ST_SRID(${c}), ';', ST_AsWKT(${c})) END`
+      : render === "mariadb-vector"
+        ? `VEC_ToText(${c})`
+        : render === "mysql-vector"
+          ? `VECTOR_TO_STRING(${c})`
+          : c;
+  return `CAST(${text} AS CHAR)`;
+}
+
+const GEOMETRY_TYPES = new Set([
+  "geometry",
+  "point",
+  "linestring",
+  "polygon",
+  "multipoint",
+  "multilinestring",
+  "multipolygon",
+  "geometrycollection",
+  "geomcollection",
+]);
+
+/** The types a plain `CAST(… AS CHAR)` can't read: MariaDB refuses them (error 4079) and MySQL returns NULL (spec/protocol.md §5.4.3). */
+export function mysqlColumnRender(dataType: string, mariadb: boolean): CellRender | undefined {
+  const dt = dataType.toLowerCase();
+  if (GEOMETRY_TYPES.has(dt)) return "wkt";
+  if (dt === "vector") return mariadb ? "mariadb-vector" : "mysql-vector";
+  return undefined;
+}
+
 export const JOIN_DIALECT: JoinDialect = {
   quote: quoteIdentMysql,
-  castText: (expr) => `CAST(${expr} AS CHAR)`,
+  render: mysqlRender,
   castParam: (p, target) => `CAST(${p} AS ${target})`,
   numbered: false,
   ilike: "lowered-like",
@@ -90,9 +125,9 @@ export const JOIN_DIALECT: JoinDialect = {
   // The binary cast makes the minimum and the tie order byte order without
   // utf8mb4_bin's trailing-space padding; the outer cast reads the bytes back
   // in the connection's character set, as the page's own cast does.
-  valueCounts: (group, fromWhere) =>
+  valueCounts: (group, rendered, fromWhere) =>
     `cast(g.v as char) as v, n, group_count, total from (` +
-    `select min(cast(cast(${group} as char) as binary)) as v, count(*) as n, ` +
+    `select min(cast(${rendered} as binary)) as v, count(*) as n, ` +
     `count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total ` +
     `${fromWhere} group by ${group}) g order by n desc, g.v is null, g.v limit ${VALUE_COUNTS_LIMIT}`,
   // Only JSON_EXTRACT takes a bound path; the CASE maps a JSON null to SQL
@@ -475,6 +510,8 @@ export class MySqlSource implements DbSource {
           { name, type: String(r.column_type), class: mysqlColumnClass(r.data_type as string, String(r.column_type)) };
       const compare = jsonColumns.has(name) ? undefined : mysqlTypedCompare(r.data_type as string);
       if (compare) col.compare = compare;
+      const render = mysqlColumnRender(r.data_type as string, variant === "mariadb");
+      if (render) col.render = render;
       if (r.collation_name) col.collation = r.collation_name as string;
       applyKeys(col, pkColumns, fkColumns);
       const comment = r.column_comment as string;
@@ -652,11 +689,11 @@ export class MySqlSource implements DbSource {
       );
 
       // Alias CAST results to the column names expected by cellToJson.
-      const selectList = columns
-        .map((c) => `CAST(${quoteIdentMysql(c.name)} AS CHAR) AS ${quoteIdentMysql(c.name)}`)
+      const selectList = meta.columns
+        .map((c) => `${mysqlRender(quoteIdentMysql(c.name), c.render)} AS ${quoteIdentMysql(c.name)}`)
         .join(", ");
       // Qualify the source column so ORDER BY keeps its native type.
-      const orderClause = tableOrderClause(meta, sort, opts.descending, quoteIdentMysql);
+      const orderClause = tableOrderClause(meta, sort, opts.descending, JOIN_DIALECT);
       const dataSql = timedSelect(
         variant,
         timeoutMs,

@@ -13,7 +13,7 @@ use super::{
 use crate::filter::ValueForm;
 use crate::join::{
     self, table_order_clause, tie_break_keys, ColMeta, ColumnClass, Dialect, IlikeStyle, JoinData,
-    JoinOpts, JoinSpec, TableMeta, TypedCompare, UniqueKey,
+    JoinOpts, JoinSpec, Render, TableMeta, TypedCompare, UniqueKey,
 };
 
 /// A table `readable_table_oid_in_tx` found, named as the catalog spells it.
@@ -22,7 +22,8 @@ struct ReadableTable {
     name: Ident,
 }
 
-fn cast_text(column: &str) -> String {
+// Postgres casts every type to text, `bytea` included.
+fn render(column: &str, _render: Render) -> String {
     format!("{column}::text")
 }
 
@@ -51,9 +52,9 @@ fn json_path(
 }
 
 // `collate "C"` makes the minimum and the tie order byte order, whatever the column's collation.
-fn value_counts(group: &str, from_where: &str) -> String {
+fn value_counts(group: &str, rendered: &str, from_where: &str) -> String {
     format!(
-        "v, n, group_count, total from (select min({group}::text collate \"C\") as v, \
+        "v, n, group_count, total from (select min({rendered} collate \"C\") as v, \
          count(*) as n, count(*) over () as group_count, (sum(count(*)) over ())::int8 as total \
          {from_where} group by {group}) g \
          order by n desc, g.v collate \"C\" nulls last limit {}",
@@ -63,7 +64,7 @@ fn value_counts(group: &str, from_where: &str) -> String {
 
 const DIALECT: Dialect = Dialect {
     quote: quote_ident,
-    cast_text,
+    render,
     cast_param,
     numbered: true,
     ilike: IlikeStyle::Native,
@@ -559,6 +560,7 @@ impl PgPoolSource {
                     let (key, references) =
                         column_key(&name, pk_columns.contains(&name), &fk_columns);
                     ColMeta {
+                        render: Render::Cast,
                         compare: typed_compare(&data_type),
                         class: column_class(&data_type, &udt_schema, &udt_name, is_enum),
                         collation,
@@ -849,9 +851,10 @@ impl DbSource for PgPoolSource {
             None => (String::new(), Vec::new()),
         };
 
-        let select_list = column_names
+        let select_list = meta
+            .columns
             .iter()
-            .map(|c| format!("{}::text", quote_ident(c)))
+            .map(|c| render(&quote_ident(&c.name), c.render))
             .collect::<Vec<_>>()
             .join(", ");
         // Table-qualified (by relation name, not schema — a FROM item's
@@ -859,7 +862,7 @@ impl DbSource for PgPoolSource {
         // FROM itself is schema-qualified): an unqualified `order by "col"`
         // would resolve to the `::text`-cast output column in select_list,
         // sorting lexicographically instead of by the real typed value.
-        let order_clause = table_order_clause(&meta, sort, opts.descending, quote_ident);
+        let order_clause = table_order_clause(&meta, sort, opts.descending, &DIALECT);
         let columns: Vec<ColumnInfo> = meta.columns.into_iter().map(ColumnInfo::from).collect();
         let sql = format!(
             "select {select_list} from {}.{}{where_clause}{order_clause} limit $1 offset $2",
@@ -1250,6 +1253,7 @@ mod tests {
                 s("udt_name"),
                 c["is_enum"].as_bool().unwrap(),
             ),
+            render: Render::Cast,
             compare: typed_compare(s("data_type")),
             collation: c
                 .get("collation")

@@ -105,10 +105,12 @@ with a non-UTF-8 value so a cast to text can't pass by chance:
   MySQL, `BLOB` in a `WITHOUT ROWID` table on SQLite.
 - MySQL: a non-UTF-8 `varbinary`, `bit(1)` and `bit(8)`, a `point` with
   an SRID; `vector` on MariaDB 11.7+ and MySQL 9 only, so the seed still
-  loads on MySQL 8.4.
+  loads on MySQL 8.4. The `SRID` column attribute is MySQL-only: use a
+  plain `point` column holding `ST_GeomFromText(…, 4326)`, which keeps
+  its SRID on both engines.
 - SQLite: a virtual and a stored generated column, an FTS5 table (its
-  shadow tables must not be listed), and a `STRICT` table with an `ANY`
-  column.
+  shadow tables must not be listed), a `STRICT` table with an `ANY`
+  column, and a `TEXT` cell holding invalid UTF-8.
 *Size:* M.
 
 ### S4. Edge-case identifiers are never tested end to end

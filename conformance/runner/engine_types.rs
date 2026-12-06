@@ -1,0 +1,234 @@
+//! Column types only one engine has, which a plain cast to text can't read
+//! (`spec/protocol.md` §5.4.3), seeded in `mysql_types` on MySQL/MariaDB.
+//! The vector column exists only on servers that have the type.
+
+use crate::assert::{assert_exact, assert_status};
+use crate::backend::Backend;
+use crate::common::TestServer;
+use crate::filter_dsl::fetch;
+use serde_json::{json, Value};
+
+async fn mysql_types(srv: &TestServer) -> Value {
+    let resp = srv
+        .client()
+        .get(srv.url("/api/tables/data"))
+        .query(&[("table", "mysql_types"), ("sort", "id")])
+        .send()
+        .await
+        .unwrap();
+    assert_status(&resp, 200, "mysql_types");
+    resp.json().await.unwrap()
+}
+
+fn column<'a>(body: &'a Value, name: &str) -> Vec<Option<&'a str>> {
+    body["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r[name].as_str())
+        .collect()
+}
+
+/// P5.4.3-ENGINE-TYPES: geometry reads as WKT, prefixed `SRID=n;` when the
+/// SRID isn't 0, and a vector as its bracketed list; the table opens.
+#[tokio::test]
+async fn mysql_geometry_and_vector_cells_read_as_text() {
+    let srv = TestServer::spawn().await;
+    if Backend::current() != Backend::Mysql {
+        return;
+    }
+    let body = mysql_types(&srv).await;
+    assert_exact(
+        column(&body, "point_v"),
+        vec![Some("SRID=4326;POINT(1 2)"), Some("POINT(3 4)"), None],
+        "mysql_types.point_v",
+    );
+    assert_exact(
+        column(&body, "geometry_v"),
+        vec![Some("LINESTRING(0 0,1 1)"), None, None],
+        "mysql_types.geometry_v",
+    );
+    let columns = body["columns"].as_array().unwrap();
+    for c in columns.iter().filter(|c| c["name"] != "id") {
+        assert_exact(c["class"].as_str(), Some("other"), &format!("class of {c}"));
+    }
+    if columns.iter().any(|c| c["name"] == "vector_v") {
+        let vector = column(&body, "vector_v");
+        assert!(
+            vector[0].is_some_and(|v| v.starts_with('[') && v.ends_with(']')),
+            "mysql_types.vector_v reads as a bracketed list: {vector:?}"
+        );
+        assert_exact(
+            &vector[1..],
+            &[None, None][..],
+            "mysql_types.vector_v nulls",
+        );
+    }
+}
+
+/// P5.4.3-ENGINE-TYPES: each geometry and vector cell's text filters back
+/// to its row, value counts group them by value, and each column sorts.
+#[tokio::test]
+async fn mysql_geometry_and_vector_text_filters_and_counts() {
+    let srv = TestServer::spawn().await;
+    if Backend::current() != Backend::Mysql {
+        return;
+    }
+    let body = mysql_types(&srv).await;
+    let names = names_but_id(&body);
+    for name in &names {
+        for value in column(&body, name).into_iter().flatten() {
+            let ast = json!([{"column": name, "op": "=", "value": value}]);
+            let resp = fetch(&srv, "mysql_types", &ast.to_string()).await;
+            assert_status(&resp, 200, &format!("{name} = {value:?}"));
+            let found: Value = resp.json().await.unwrap();
+            assert_exact(
+                column(&found, name),
+                vec![Some(value)],
+                &format!("rows where {name} = {value:?}"),
+            );
+        }
+    }
+
+    for name in &names {
+        let resp = srv
+            .client()
+            .get(srv.url("/api/tables/value-counts"))
+            .query(&[("table", "mysql_types"), ("column", name.as_str())])
+            .send()
+            .await
+            .unwrap();
+        assert_status(&resp, 200, &format!("value counts of {name}"));
+        let counts: Value = resp.json().await.unwrap();
+        assert_exact(
+            counted(&counts),
+            expected_counts(column(&body, name)),
+            &format!("value counts of mysql_types.{name}"),
+        );
+
+        for order in ["asc", "desc"] {
+            let resp = srv
+                .client()
+                .get(srv.url("/api/tables/data"))
+                .query(&[
+                    ("table", "mysql_types"),
+                    ("sort", name.as_str()),
+                    ("order", order),
+                ])
+                .send()
+                .await
+                .unwrap();
+            assert_status(&resp, 200, &format!("sort by {name} {order}"));
+            let sorted: Value = resp.json().await.unwrap();
+            let mut got = column(&sorted, name);
+            let mut want = column(&body, name);
+            got.sort();
+            want.sort();
+            assert_exact(got, want, &format!("rows sorted by {name} {order}"));
+        }
+    }
+}
+
+fn names_but_id(body: &Value) -> Vec<String> {
+    body["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["name"].as_str().map(String::from))
+        .filter(|n| n != "id")
+        .collect()
+}
+
+/// A value-counts response as `(value, count)` pairs, sorted.
+fn counted(counts: &Value) -> Vec<(Option<String>, u64)> {
+    let mut values: Vec<(Option<String>, u64)> = counts["values"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["value"].as_str().map(String::from),
+                e["count"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    values.sort();
+    values
+}
+
+/// What value counts over `cells` return, in [`counted`]'s order.
+fn expected_counts(cells: Vec<Option<&str>>) -> Vec<(Option<String>, u64)> {
+    let mut map = std::collections::BTreeMap::<Option<String>, u64>::new();
+    for cell in cells {
+        *map.entry(cell.map(String::from)).or_default() += 1;
+    }
+    map.into_iter().collect()
+}
+
+/// P5.4.3-ENGINE-TYPES: through a join, on either side, each geometry and
+/// vector column reads the same text, value-counts by it and sorts.
+#[tokio::test]
+async fn mysql_geometry_and_vector_read_as_text_through_a_join() {
+    let srv = TestServer::spawn().await;
+    if Backend::current() != Backend::Mysql {
+        return;
+    }
+    let table = mysql_types(&srv).await;
+    let join = json!({
+        "table": "mysql_types",
+        "joins": [{
+            "type": "inner", "table": "mysql_types",
+            "on": [{"left": {"join": 0, "column": "id"}, "right": "id"}]
+        }]
+    });
+    let body = crate::join::ok_body(&srv, &join, &[]).await;
+    for name in names_but_id(&table) {
+        let mut want = column(&table, &name);
+        want.sort();
+        for side in [0u64, 1] {
+            let label = crate::join::label(&body, side, &name);
+            let mut got = column(&body, &label);
+            got.sort();
+            assert_exact(got, want.clone(), &format!("joined {name} at {side}"));
+
+            let resp = srv
+                .client()
+                .get(srv.url("/api/tables/join/value-counts"))
+                .query(&[
+                    ("join", join.to_string()),
+                    ("column", name.clone()),
+                    ("column_join", side.to_string()),
+                ])
+                .send()
+                .await
+                .unwrap();
+            assert_status(&resp, 200, &format!("join value counts of {name}"));
+            let counts: Value = resp.json().await.unwrap();
+            assert_exact(
+                counted(&counts),
+                expected_counts(column(&table, &name)),
+                &format!("join value counts of {name} at {side}"),
+            );
+
+            for order in ["asc", "desc"] {
+                let sorted = crate::join::ok_body(
+                    &srv,
+                    &join,
+                    &[
+                        ("sort", name.clone()),
+                        ("sort_join", side.to_string()),
+                        ("order", order.to_string()),
+                    ],
+                )
+                .await;
+                let mut got = column(&sorted, &label);
+                got.sort();
+                assert_exact(
+                    got,
+                    want.clone(),
+                    &format!("join sorted by {name} at {side} {order}"),
+                );
+            }
+        }
+    }
+}

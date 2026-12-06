@@ -11,7 +11,7 @@ use super::{
 };
 use crate::join::{
     self, group_unique_keys, table_order_clause, tie_break_keys, ColMeta, ColumnClass, Dialect,
-    IlikeStyle, JoinData, JoinOpts, JoinSpec, KeyPart, TableMeta, TypedCompare, UniqueKey,
+    IlikeStyle, JoinData, JoinOpts, JoinSpec, KeyPart, Render, TableMeta, TypedCompare, UniqueKey,
 };
 
 /// SQLite's only schema for a single database file.
@@ -276,7 +276,7 @@ fn column_class(declared: &str) -> ColumnClass {
     }
 }
 
-fn cast_text(column: &str) -> String {
+fn render(column: &str, _render: Render) -> String {
     format!("CAST({column} AS TEXT)")
 }
 
@@ -303,10 +303,10 @@ fn json_path(
 }
 
 // A cast keeps the column's own collation (`NOCASE`, say), so `collate binary` makes the minimum and the tie order byte order.
-fn value_counts(group: &str, from_where: &str) -> String {
+fn value_counts(group: &str, rendered: &str, from_where: &str) -> String {
     format!(
         "v, n, group_count, total from (\
-         select min(cast({group} as text) collate binary) as v, count(*) as n, \
+         select min({rendered} collate binary) as v, count(*) as n, \
          count(*) over () as group_count, sum(count(*)) over () as total \
          {from_where} group by {group}) g \
          order by n desc, g.v is null, g.v collate binary limit {}",
@@ -316,7 +316,7 @@ fn value_counts(group: &str, from_where: &str) -> String {
 
 const DIALECT: Dialect = Dialect {
     quote: quote_ident,
-    cast_text,
+    render,
     cast_param,
     numbered: false,
     ilike: IlikeStyle::Like,
@@ -344,6 +344,7 @@ async fn table_meta(
             let (key, references) = column_key(&name, pk_columns.contains(&name), &fk_columns);
             let class = column_class(&declared);
             ColMeta {
+                render: Render::Cast,
                 compare: typed_compare(&class),
                 class,
                 collation: None,
@@ -492,12 +493,13 @@ impl DbSource for SqliteSource {
                     None => (String::new(), Vec::new()),
                 };
 
-                let select_list = column_names
+                let select_list = meta
+                    .columns
                     .iter()
-                    .map(|c| format!("CAST({} AS TEXT)", quote_ident(c)))
+                    .map(|c| render(&quote_ident(&c.name), c.render))
                     .collect::<Vec<_>>()
                     .join(", ");
-                let order_clause = table_order_clause(&meta, sort, opts.descending, quote_ident);
+                let order_clause = table_order_clause(&meta, sort, opts.descending, &DIALECT);
                 let quoted_table = quote_ident(table);
                 let sql = format!(
                     "select {select_list} from {quoted_table}{where_clause}{order_clause} limit ? offset ?"
@@ -1688,6 +1690,7 @@ mod tests {
             },
             compare: typed_compare(&class),
             class,
+            render: Render::Cast,
             collation: None,
             key: None,
             references: None,

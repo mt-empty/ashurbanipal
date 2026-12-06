@@ -11,12 +11,12 @@ import javax.sql.DataSource
 
 internal val PG_DIALECT = JoinDialect(
     quote = ::quoteIdent,
-    castText = { "$it::text" },
+    render = { c, _ -> "$c::text" },
     castParam = { ph, target -> "$ph::$target" },
     ilike = "native",
     // collate "C" makes the minimum and the tie order byte order, whatever the column's collation.
-    valueCounts = { group, fromWhere ->
-        "v, n, group_count, total from (select min($group::text collate \"C\") as v, " +
+    valueCounts = { group, rendered, fromWhere ->
+        "v, n, group_count, total from (select min($rendered collate \"C\") as v, " +
             "count(*) as n, count(*) over () as group_count, (sum(count(*)) over ())::int8 as total " +
             "$fromWhere group by $group) g order by n desc, g.v collate \"C\" nulls last limit $VALUE_COUNTS_LIMIT"
     },
@@ -481,7 +481,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
             ?: WhereClause("", emptyList())
 
         val selectList = columns.joinToString(", ") { "${quoteIdent(it.name)}::text" }
-        val orderClause = tableOrderClause(meta, sort, opts.descending, ::quoteIdent)
+        val orderClause = tableOrderClause(meta, sort, opts.descending, PG_DIALECT)
         val sql = "select $selectList from ${quoteIdent(realSchema)}.${quoteIdent(table)}" +
             "${whereClause.sql}$orderClause limit ? offset ?"
 

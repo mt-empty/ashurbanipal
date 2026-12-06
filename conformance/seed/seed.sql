@@ -53645,4 +53645,4 @@ create materialized view order_totals_by_status as
     select status, count(*) as order_count, sum(total_cents) as total_cents from orders group by status;
 analyze order_totals_by_status;
 
-insert into _conformance_meta (seed_version, dialect, checksum, generated_at) values ('12', 'postgres', '155f3424a76fcdc2', TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '0 minutes');
+insert into _conformance_meta (seed_version, dialect, checksum, generated_at) values ('13', 'postgres', '155f3424a76fcdc2', TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '0 minutes');

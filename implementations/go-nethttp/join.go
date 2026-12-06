@@ -370,11 +370,38 @@ func (t *typedCompare) namesZeroDate(values []string) bool {
 	return false
 }
 
+// cellRender is how a column is read as text (spec/protocol.md §5.4.3); each
+// dialect spells every value.
+type cellRender int
+
+const (
+	renderCast cellRender = iota // the dialect's plain cast to text
+	// renderWKT is MySQL/MariaDB geometry: WKT, prefixed SRID=n; when the SRID isn't 0.
+	renderWKT
+	renderMariaDBVector // MariaDB vector, which CAST refuses
+	renderMySQLVector   // MySQL 9 vector
+)
+
+// ordersByText reports a render whose raw column MySQL 9 won't sort or
+// group, so sort and value counts use its text.
+func (r cellRender) ordersByText() bool {
+	return r == renderMariaDBVector || r == renderMySQLVector
+}
+
+// orderExpr is the expression a column sorts and groups by.
+func orderExpr(d joinDialect, expr string, r cellRender) string {
+	if r.ordersByText() {
+		return d.render(expr, r)
+	}
+	return expr
+}
+
 // colMeta is one column as the live catalog reports it.
 type colMeta struct {
 	name     string
 	typeName string
 	class    columnClass
+	render   cellRender
 	// compare is nil when filters compare the column's text cast.
 	compare    *typedCompare
 	collation  *string // set where two text collations can clash (spec/protocol.md §5.4.1)
@@ -483,7 +510,7 @@ func groupUniqueKeys(parts []keyPart) []uniqueKey {
 
 // tableOrderClause renders a single-table query's order by, every column
 // qualified by the table name so it never resolves to a text-cast output column.
-func tableOrderClause(meta tableMeta, sort *string, descending bool, quote func(string) string) string {
+func tableOrderClause(meta tableMeta, sort *string, descending bool, d joinDialect) string {
 	var sortIndex *int
 	if sort != nil {
 		if i := slices.IndexFunc(meta.columns, func(c colMeta) bool { return c.name == *sort }); i >= 0 {
@@ -491,7 +518,8 @@ func tableOrderClause(meta tableMeta, sort *string, descending bool, quote func(
 		}
 	}
 	return orderByClause(sortIndex, meta.orderKeys, descending, func(i int) string {
-		return quote(meta.name) + "." + quote(meta.columns[i].name)
+		c := meta.columns[i]
+		return orderExpr(d, d.quote(meta.name)+"."+d.quote(c.name), c.render)
 	})
 }
 
@@ -785,8 +813,9 @@ const (
 
 // joinDialect is how a backend spells the pieces that differ between engines.
 type joinDialect struct {
-	quote    func(string) string
-	castText func(string) string
+	quote func(string) string
+	// render is the expression reading a column as text.
+	render func(expr string, r cellRender) string
 	// castParam converts a bound placeholder to a typedCompare cast target.
 	castParam func(placeholder, target string) string
 	numbered  bool // $n placeholders (Postgres) instead of ?
@@ -799,10 +828,11 @@ type joinDialect struct {
 	// bind records each value and returns its placeholder.
 	jsonPath func(expr string, path []PathStep, bind func(string) string) string
 	// valueCounts renders the value-counts statement without its leading
-	// select, given the group expression and the "from … [where …]" it groups
+	// select, given the group column, its text rendering and the
+	// "from … [where …]" it groups
 	// (spec/protocol.md §5.13). Columns: the smallest rendering, its count,
 	// the group count and the row total.
-	valueCounts func(group, fromWhere string) string
+	valueCounts func(group, rendered, fromWhere string) string
 }
 
 // jsonPathString is $."key"[0]… for MySQL and SQLite, bound as one
@@ -889,7 +919,7 @@ func filterSQL(terms []filterTerm, d joinDialect, firstParam int) (string, []str
 		case typed != nil, d.textBare && t.col.isUtf8mb4Text():
 			lhs = t.expr
 		default:
-			lhs = d.castText(t.expr)
+			lhs = d.render(t.expr, t.col.render)
 		}
 		placeholder := func(v string) string {
 			p := bind(v)
@@ -994,12 +1024,15 @@ func buildJoinSelect(p *joinPlan, d joinDialect) (string, []string) {
 	alias := func(pos, col int) string { return joinAlias(p, d, pos, col) }
 	parts := make([]string, len(p.selection))
 	for i, s := range p.selection {
-		parts[i] = fmt.Sprintf("%s as c%d", d.castText(alias(s[0], s[1])), i)
+		r := p.tables[s[0]].columns[s[1]].render
+		parts[i] = fmt.Sprintf("%s as c%d", d.render(alias(s[0], s[1]), r), i)
 	}
 	fromWhere, values := joinFromWhere(p, d, pageFirstParam)
 	var sb strings.Builder
 	sb.WriteString(strings.Join(parts, ", ") + " " + fromWhere)
-	sb.WriteString(orderByClause(p.sort, joinOrderKeys(p.tables, p.ons), p.descending, func(k [2]int) string { return alias(k[0], k[1]) }))
+	sb.WriteString(orderByClause(p.sort, joinOrderKeys(p.tables, p.ons), p.descending, func(k [2]int) string {
+		return orderExpr(d, alias(k[0], k[1]), p.tables[k[0]].columns[k[1]].render)
+	}))
 	if d.numbered {
 		sb.WriteString(" limit $1 offset $2")
 	} else {
@@ -1032,7 +1065,9 @@ func buildTableValueCounts(table tableMeta, from, column string, conditions []Co
 	if err != nil {
 		return "", nil, err
 	}
-	return d.valueCounts(d.quote(table.columns[idx].name), "from "+from+whereClause), values, nil
+	col := table.columns[idx]
+	expr := d.quote(col.name)
+	return d.valueCounts(orderExpr(d, expr, col.render), d.render(expr, col.render), "from "+from+whereClause), values, nil
 }
 
 // buildJoinValueCounts renders the value-counts statement over a join's
@@ -1046,7 +1081,9 @@ func buildJoinValueCounts(p *joinPlan, d joinDialect, pos int, column string) (s
 		return "", nil, err
 	}
 	fromWhere, values := joinFromWhere(p, d, countFirstParam)
-	return d.valueCounts(joinAlias(p, d, pos, idx), fromWhere), values, nil
+	expr := joinAlias(p, d, pos, idx)
+	r := p.tables[pos].columns[idx].render
+	return d.valueCounts(orderExpr(d, expr, r), d.render(expr, r), fromWhere), values, nil
 }
 
 func joinAlias(p *joinPlan, d joinDialect, pos, col int) string {
