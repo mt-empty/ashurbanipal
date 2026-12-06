@@ -4,9 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
-
-	"golang.org/x/sync/errgroup"
 )
 
 // siblingTimeout bounds each individual health check so one dead sibling
@@ -22,50 +21,51 @@ type SiblingStatus struct {
 	Healthy *bool `json:"healthy"`
 }
 
-// checkSiblings fans health checks out in parallel via errgroup, one GET
-// per sibling against its resolved health URL. A sibling with no health
-// path is never checked (healthy=null). A check failure (network error,
-// non-2xx, timeout, unresolvable URL) yields healthy=false, never an error
-// response — errgroup's error return is unused for exactly that reason
-// (spec/protocol.md §5.6: "never an error response").
+// checkSiblings health-checks every sibling in parallel, keeping
+// configuration order.
 func checkSiblings(ctx context.Context, client *http.Client, view siblingsView) []SiblingStatus {
 	statuses := make([]SiblingStatus, len(view.Siblings))
-	g, ctx := errgroup.WithContext(ctx)
+	var wg sync.WaitGroup
 	for i, sibling := range view.Siblings {
-		i, sibling := i, sibling
-		g.Go(func() error {
-			statuses[i] = SiblingStatus{Name: sibling.Name, Label: sibling.Label, BaseURL: sibling.BaseURL}
-			if view.isInstance(sibling) {
-				statuses[i].Healthy = new(true)
-				return nil
-			}
-			if sibling.HealthPath == "" {
-				return nil
-			}
-			statuses[i].Healthy = new(false)
-			healthURL, ok := siblingHealthURL(sibling.BaseURL, sibling.HealthPath)
-			if !ok {
-				return nil
-			}
-			checkCtx, cancel := context.WithTimeout(ctx, siblingTimeout)
-			defer cancel()
-			req, err := http.NewRequestWithContext(checkCtx, http.MethodGet, healthURL, nil)
-			if err != nil {
-				return nil
-			}
-			resp, err := client.Do(req)
-			if err != nil {
-				return nil
-			}
-			defer resp.Body.Close()
-			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-				*statuses[i].Healthy = true
-			}
-			return nil
-		})
+		wg.Go(func() { statuses[i] = checkSibling(ctx, client, view, sibling) })
 	}
-	_ = g.Wait() // no goroutine above ever returns a non-nil error
+	wg.Wait()
 	return statuses
+}
+
+// checkSibling never fails: a sibling with no health path is not checked
+// (Healthy nil), and any check failure is Healthy false, never an error
+// response (spec/protocol.md §5.6).
+func checkSibling(ctx context.Context, client *http.Client, view siblingsView, sibling Sibling) SiblingStatus {
+	status := SiblingStatus{Name: sibling.Name, Label: sibling.Label, BaseURL: sibling.BaseURL}
+	switch {
+	case view.isInstance(sibling):
+		status.Healthy = new(true)
+	case sibling.HealthPath != "":
+		status.Healthy = new(probeSibling(ctx, client, sibling))
+	}
+	return status
+}
+
+// probeSibling is false on a network error, non-2xx, timeout or
+// unresolvable URL.
+func probeSibling(ctx context.Context, client *http.Client, sibling Sibling) bool {
+	healthURL, ok := siblingHealthURL(sibling.BaseURL, sibling.HealthPath)
+	if !ok {
+		return false
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, siblingTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(checkCtx, http.MethodGet, healthURL, nil)
+	if err != nil {
+		return false
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode >= 200 && resp.StatusCode < 300
 }
 
 // siblingHealthURL resolves healthPath against baseURL's origin

@@ -1,6 +1,6 @@
 # Frontend static checks: wire types, indexed access and import cycles
 
-> **Status:** OPEN · **Priority:** P3 · **Area:** frontend
+> **Status:** PARTIAL · **Priority:** P3 · **Area:** frontend · **Ref:** §3 shipped in PR #388 (Biome `noImportCycles`); §1 and §2 open
 
 Make the frontend's build catch more mistakes before they run: check its
 wire types against `spec/openapi.yaml`, turn on `noUncheckedIndexedAccess`,
@@ -33,28 +33,23 @@ parser and builder (`lib/join-dsl.ts`, `features/join-sql.ts`,
 `lib/join-tokens.ts`, `lib/join-draft.ts`) and in node-express's
 `src/join.ts`, which the demo imports.
 
-## 3. Replace `tools/check-frontend-cycles.sh`
+## 3. Replace `tools/check-frontend-cycles.sh` — DONE
 
-It is a hand-written Tarjan SCC over a regex-parsed import graph, run as a
-`node -e '…'` string inside a `sh` script. It also checks that app code
-never imports `src/demo/`. The regex is fragile, and an apostrophe in the
-embedded JavaScript breaks the shell quoting.
+`frontend:lint` now runs both checks in Biome (`frontend/biome.json`):
 
-Biome 2.6, the frontend's linter (`frontend/package.json`), now has
-`suspicious/noImportCycles`, which skips `import type` edges by default
-(`ignoreTypes`). Check first whether it fits. Other options: `madge
---circular` or `dpdm`. Any replacement must keep all three current
-properties:
+- `suspicious/noImportCycles` checks the value-import graph. It skips
+  `import type` and inline `type` specifiers, which esbuild erases, and it
+  counts re-export and side-effect imports.
+- A `noRestrictedImports` override on `src/**`, `!src/demo/**` rejects
+  any app import of `src/demo/`.
 
-- `import type` edges excluded;
-- re-export (`export … from`) edges included;
-- the `src/` → `src/demo/` boundary check (Biome's `noRestrictedImports`
-  may cover it, or keep it as a small script).
+A module that imports itself is not flagged. That cannot change
+evaluation order, so it is an accepted gap.
 
 ## What "done" means
 
 - `frontend:typecheck` fails when a type in `types.ts` drifts from
   `spec/openapi.yaml`.
 - `noUncheckedIndexedAccess` is on, with no errors.
-- The cycle check runs on a maintained tool and keeps the three
-  properties above.
+- ~~The cycle check runs on a maintained tool, skips type-only imports,
+  counts re-exports and keeps the `src/demo/` boundary.~~ Done.

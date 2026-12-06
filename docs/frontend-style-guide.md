@@ -21,8 +21,8 @@ deviation as something review flags.
 ## 1. Source layout (`frontend/src/`)
 
 `src/` is grouped into four role-based layers plus `demo/`. Imports only
-ever point *down* this list; `frontend:check-cycles` fails CI on any
-value-import cycle, which a back-edge would create.
+ever point *down* this list; `frontend:lint` (Biome's `noImportCycles`)
+fails CI on any value-import cycle, which a back-edge would create.
 
 ```
 src/
@@ -88,7 +88,8 @@ When module A needs a function from an upstream module B, route it through
 an import-free seam (`bootstrap/reload.ts`) or move the shared helper to a
 leaf (`lib/format.ts`) — never add the back-edge. Nothing enforces the
 layer *direction* yet (only the cycle and the `src/` → `src/demo/`
-boundary); a direction assertion is a possible add to `check-cycles`.
+boundary); a direction assertion is a possible add as a
+`noRestrictedImports` override in `frontend/biome.json`.
 
 The payoff: a reviewer with "the bug is in pagination" opens
 `features/grid.ts` instead of searching one file for a banner, and a

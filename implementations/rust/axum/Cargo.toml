@@ -13,7 +13,6 @@ categories = ["web-programming", "database"]
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["json", "query"] }
 ashurbanipal = { version = "0.16", path = "../core", default-features = false }
-sqlx = { workspace = true }
 serde = { version = "1.0.225", features = ["derive"] }
 serde_json = "1.0.142"
 
@@ -41,6 +40,7 @@ escargot = "1.0.1"
 flate2 = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "query"] }
 tower = { version = "0.5", features = ["util"] }
+sqlx = { workspace = true }
 
 [[example]]
 name = "demo"
