@@ -1064,7 +1064,7 @@ fn feature_flags(rng: &mut StdRng) -> Rows {
             V::text(*key),
             V::Bool(enabled),
             rollout,
-            V::DateMinusDays(created_days_ago),
+            V::TsMinusDays(created_days_ago),
         ]);
     }
     rows(

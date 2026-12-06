@@ -206,6 +206,10 @@ impl Table {
         self.comment = Some(text);
         self
     }
+    fn no_analyze(mut self) -> Table {
+        self.analyze = false;
+        self
+    }
     fn indexes(mut self, indexes: Vec<Index>) -> Table {
         self.indexes = indexes;
         self
@@ -604,8 +608,12 @@ pub fn default_schema(d: &Dialect) -> Vec<Table> {
                     .default(Default::Now),
             ],
         )
-        .note("Conformance sentinel: the runner reads it to check the seed's version and dialect.")
-        .comment("Conformance-suite sentinel row; not part of the application schema."),
+        .note(
+            "Conformance sentinel: the runner reads it to check the seed's version and\n\
+             dialect. Never analyzed: its row is inserted last, after the analyze pass.",
+        )
+        .comment("Conformance-suite sentinel row; not part of the application schema.")
+        .no_analyze(),
     ]
 }
 

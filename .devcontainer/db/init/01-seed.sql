@@ -253,7 +253,8 @@ create table json_docs (
     doc_json json
 );
 
--- Conformance sentinel: the runner reads it to check the seed's version and dialect.
+-- Conformance sentinel: the runner reads it to check the seed's version and
+-- dialect. Never analyzed: its row is inserted last, after the analyze pass.
 create table _conformance_meta (
     seed_version text not null,
     dialect text not null,
@@ -53110,12 +53111,12 @@ insert into inventory_counts (warehouse_code, bin_code, product_id, quantity, ph
     ('WH1', 'A02', 16, 1522, NULL, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '14 days');
 
 insert into feature_flags (key, enabled, rollout_pct, created_at) values
-    ('new_dashboard', false, NULL, DATE '2026-07-19' - 29),
-    ('beta_checkout', true, 35, DATE '2026-07-19' - 217),
-    ('dark_mode_default', true, 85, DATE '2026-07-19' - 284),
-    ('export_v2', false, NULL, DATE '2026-07-19' - 270),
-    ('inline_editing', false, NULL, DATE '2026-07-19' - 164),
-    ('sibling_health_badges', true, 11, DATE '2026-07-19' - 146);
+    ('new_dashboard', false, NULL, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '29 days'),
+    ('beta_checkout', true, 35, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '217 days'),
+    ('dark_mode_default', true, 85, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '284 days'),
+    ('export_v2', false, NULL, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '270 days'),
+    ('inline_editing', false, NULL, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '164 days'),
+    ('sibling_health_badges', true, 11, TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '146 days');
 
 insert into page_hits (path, day, hits, ref_code, detail) values
     ('/pricing', '2026-07-03', 41, NULL, '{"ms": 41}'),
@@ -53615,8 +53616,8 @@ insert into warehouse.users (username, shift) values
     ('picker-01', 'late'),
     ('picker-02', 'night');
 
--- Row estimates come only from ANALYZE, so a freshly loaded seed would
--- read -1 everywhere. feature_flags is left out: the never-analyzed fixture.
+-- Refreshes the row estimates; feature_flags is left out: the
+-- never-analyzed fixture.
 analyze users;
 analyze orders;
 analyze order_extra;
@@ -53633,7 +53634,6 @@ analyze inventory_counts;
 analyze page_hits;
 analyze typed_samples;
 analyze json_docs;
-analyze _conformance_meta;
 analyze warehouse.carriers;
 analyze warehouse.shipments;
 analyze warehouse.shipment_events;
@@ -53645,4 +53645,4 @@ create materialized view order_totals_by_status as
     select status, count(*) as order_count, sum(total_cents) as total_cents from orders group by status;
 analyze order_totals_by_status;
 
-insert into _conformance_meta (seed_version, dialect, checksum, generated_at) values ('12', 'postgres', 'ac553619d9973feb', TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '0 minutes');
+insert into _conformance_meta (seed_version, dialect, checksum, generated_at) values ('12', 'postgres', '155f3424a76fcdc2', TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '0 minutes');

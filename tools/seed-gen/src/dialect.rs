@@ -1,7 +1,9 @@
 //! What differs between engines: one `Dialect` value per engine, made of
-//! capability flags plus type and literal spelling. Rendering code branches
-//! on these flags, never on an engine name, so a new engine is a new
-//! `Dialect` value and its two `match`es below.
+//! capability flags plus type and literal spelling. `render` branches only
+//! on the flags; the spelling functions here (`ident`, `ty`, `default` and
+//! the literal functions) match on the engine, and so do the per-engine
+//! fixtures in `fixtures`. `main`'s module doc lists every step to add an
+//! engine.
 
 use uuid::Uuid;
 
@@ -52,6 +54,9 @@ pub struct Dialect {
     /// Rows of an identity table carry their id, instead of the engine
     /// assigning it, so foreign keys never depend on assignment order.
     pub explicit_identity_values: bool,
+    /// A primary key alone doesn't forbid NULL (SQLite, outside an
+    /// `INTEGER PRIMARY KEY`), so key columns also get `not null`.
+    pub primary_key_allows_null: bool,
     /// A JSON column stores any text without checking it.
     pub json_accepts_any_text: bool,
     pub analyze: Analyze,
@@ -77,9 +82,6 @@ pub enum Analyze {
     PerTable,
     /// One `analyze table a, b, …;`, skipping the never-analyzed fixture.
     OneStatement,
-    /// A bare `analyze;`. The engine keeps no estimate the server reads, so
-    /// the never-analyzed fixture holds regardless.
-    Everything,
 }
 
 pub const POSTGRES: Dialect = Dialect {
@@ -96,6 +98,7 @@ pub const POSTGRES: Dialect = Dialect {
     expression_indexes: true,
     materialized_views: true,
     explicit_identity_values: false,
+    primary_key_allows_null: false,
     json_accepts_any_text: false,
     analyze: Analyze::PerTable,
     home_schema: Some("public"),
@@ -122,6 +125,7 @@ pub const MYSQL: Dialect = Dialect {
     expression_indexes: false,
     materialized_views: false,
     explicit_identity_values: true,
+    primary_key_allows_null: false,
     json_accepts_any_text: false,
     analyze: Analyze::OneStatement,
     home_schema: None,
@@ -147,8 +151,9 @@ pub const SQLITE: Dialect = Dialect {
     expression_indexes: true,
     materialized_views: false,
     explicit_identity_values: true,
+    primary_key_allows_null: true,
     json_accepts_any_text: true,
-    analyze: Analyze::Everything,
+    analyze: Analyze::PerTable,
     home_schema: None,
     schema_kind: "schema",
     drop_cascade: false,

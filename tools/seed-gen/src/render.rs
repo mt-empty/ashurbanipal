@@ -164,7 +164,7 @@ fn column(d: &Dialect, t: &Table, c: &Col) -> String {
     if c.pk {
         s.push_str(" primary key");
     }
-    if c.not_null {
+    if c.not_null || (c.pk && d.primary_key_allows_null) {
         s.push_str(" not null");
     }
     if c.unique {
@@ -398,8 +398,8 @@ fn analyze<'a>(out: &mut String, d: &Dialect, tables: impl Iterator<Item = &'a T
     match d.analyze {
         Analyze::PerTable => {
             out.push_str(
-                "-- Row estimates come only from ANALYZE, so a freshly loaded seed would\n\
-                 -- read -1 everywhere. feature_flags is left out: the never-analyzed fixture.\n",
+                "-- Refreshes the row estimates; feature_flags is left out: the\n\
+                 -- never-analyzed fixture.\n",
             );
             for name in &names {
                 writeln!(out, "analyze {name};").unwrap();
@@ -412,7 +412,6 @@ fn analyze<'a>(out: &mut String, d: &Dialect, tables: impl Iterator<Item = &'a T
             );
             writeln!(out, "analyze table {};", names.join(", ")).unwrap();
         }
-        Analyze::Everything => out.push_str("analyze;\n"),
     }
     out.push('\n');
 }

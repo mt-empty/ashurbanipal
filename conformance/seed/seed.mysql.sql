@@ -261,7 +261,8 @@ create table `json_docs` (
     `doc_json` json
 );
 
--- Conformance sentinel: the runner reads it to check the seed's version and dialect.
+-- Conformance sentinel: the runner reads it to check the seed's version and
+-- dialect. Never analyzed: its row is inserted last, after the analyze pass.
 create table `_conformance_meta` (
     `seed_version` text not null,
     `dialect` text not null,
@@ -53110,12 +53111,12 @@ insert into `inventory_counts` (`id`, `warehouse_code`, `bin_code`, `product_id`
     (40, 'WH1', 'A02', 16, 1522, NULL, TIMESTAMP('2026-07-19 00:00:00') - INTERVAL 14 DAY);
 
 insert into `feature_flags` (`id`, `key`, `enabled`, `rollout_pct`, `created_at`) values
-    (1, 'new_dashboard', false, NULL, DATE('2026-07-19') - INTERVAL 29 DAY),
-    (2, 'beta_checkout', true, 35, DATE('2026-07-19') - INTERVAL 217 DAY),
-    (3, 'dark_mode_default', true, 85, DATE('2026-07-19') - INTERVAL 284 DAY),
-    (4, 'export_v2', false, NULL, DATE('2026-07-19') - INTERVAL 270 DAY),
-    (5, 'inline_editing', false, NULL, DATE('2026-07-19') - INTERVAL 164 DAY),
-    (6, 'sibling_health_badges', true, 11, DATE('2026-07-19') - INTERVAL 146 DAY);
+    (1, 'new_dashboard', false, NULL, TIMESTAMP('2026-07-19 00:00:00') - INTERVAL 29 DAY),
+    (2, 'beta_checkout', true, 35, TIMESTAMP('2026-07-19 00:00:00') - INTERVAL 217 DAY),
+    (3, 'dark_mode_default', true, 85, TIMESTAMP('2026-07-19 00:00:00') - INTERVAL 284 DAY),
+    (4, 'export_v2', false, NULL, TIMESTAMP('2026-07-19 00:00:00') - INTERVAL 270 DAY),
+    (5, 'inline_editing', false, NULL, TIMESTAMP('2026-07-19 00:00:00') - INTERVAL 164 DAY),
+    (6, 'sibling_health_badges', true, 11, TIMESTAMP('2026-07-19 00:00:00') - INTERVAL 146 DAY);
 
 insert into `page_hits` (`path`, `day`, `hits`, `ref_code`, `detail`) values
     ('/pricing', '2026-07-03', 41, NULL, '{"ms": 41}'),
@@ -53618,9 +53619,9 @@ insert into `warehouse`.`users` (`id`, `username`, `shift`) values
 
 -- Refreshes the row estimates; feature_flags is left out: the
 -- never-analyzed fixture.
-analyze table `users`, `orders`, `order_extra`, `products`, `events`, `sessions`, `reviews`, `support_tickets`, `payments`, `audit_log`, `saved_reports`, `inventory_locations`, `inventory_counts`, `page_hits`, `typed_samples`, `json_docs`, `_conformance_meta`, `warehouse`.`carriers`, `warehouse`.`shipments`, `warehouse`.`shipment_events`, `warehouse`.`users`;
+analyze table `users`, `orders`, `order_extra`, `products`, `events`, `sessions`, `reviews`, `support_tickets`, `payments`, `audit_log`, `saved_reports`, `inventory_locations`, `inventory_counts`, `page_hits`, `typed_samples`, `json_docs`, `warehouse`.`carriers`, `warehouse`.`shipments`, `warehouse`.`shipment_events`, `warehouse`.`users`;
 
 -- /api/tables lists views with their kind (spec §5.2); a view keeps no row estimate.
 create view active_users as select id, email, full_name from users where is_active;
 
-insert into `_conformance_meta` (seed_version, dialect, checksum, generated_at) values ('12', 'mysql', '4cd7cd17301442b1', TIMESTAMP('2026-07-19 00:00:00') - INTERVAL 0 MINUTE);
+insert into `_conformance_meta` (seed_version, dialect, checksum, generated_at) values ('12', 'mysql', '58b3c56eb6acbc4b', TIMESTAMP('2026-07-19 00:00:00') - INTERVAL 0 MINUTE);

@@ -30,7 +30,7 @@ drop table if exists users;
 pragma foreign_keys = on;
 
 create table users (
-    id TEXT primary key,
+    id TEXT primary key not null,
     email TEXT not null unique,
     full_name TEXT not null,
     age INTEGER,
@@ -44,7 +44,7 @@ create index users_email_lower_idx on users (lower(email));
 create index users_active_login_idx on users (is_active, last_login_at);
 
 create table orders (
-    id TEXT primary key,
+    id TEXT primary key not null,
     user_id TEXT not null references users(id) on delete cascade,
     status TEXT not null default 'pending',
     total_cents INTEGER not null,
@@ -57,14 +57,14 @@ create index orders_pending_idx on orders (user_id) where status = 'pending';
 
 -- 1:1 detail table: order_id is both this table's own PK and an FK into orders(id).
 create table order_extra (
-    order_id TEXT primary key references orders(id),
+    order_id TEXT primary key not null references orders(id),
     gift_message TEXT,
     is_gift INTEGER not null default 0,
     created_at DATETIME not null
 );
 
 create table products (
-    id INTEGER primary key,
+    id INTEGER primary key not null,
     sku TEXT not null unique,
     name TEXT not null,
     category TEXT not null,
@@ -76,7 +76,7 @@ create table products (
 );
 
 create table events (
-    id INTEGER primary key,
+    id INTEGER primary key not null,
     user_id TEXT references users(id) on delete set null on update cascade,
     event_type TEXT not null,
     payload JSON not null,
@@ -87,7 +87,7 @@ create table events (
 );
 
 create table sessions (
-    id TEXT primary key,
+    id TEXT primary key not null,
     user_id TEXT not null references users(id),
     device_type TEXT not null,
     user_agent TEXT not null,
@@ -97,7 +97,7 @@ create table sessions (
 );
 
 create table reviews (
-    id INTEGER primary key,
+    id INTEGER primary key not null,
     user_id TEXT not null references users(id),
     product_id INTEGER not null references products(id),
     order_id TEXT references orders(id),
@@ -110,7 +110,7 @@ create table reviews (
 create index reviews_product_created_idx on reviews (product_id, created_at);
 
 create table support_tickets (
-    id INTEGER primary key,
+    id INTEGER primary key not null,
     user_id TEXT not null references users(id),
     assigned_admin_id TEXT references users(id),
     order_id TEXT references orders(id),
@@ -122,7 +122,7 @@ create table support_tickets (
 );
 
 create table payments (
-    id INTEGER primary key,
+    id INTEGER primary key not null,
     order_id TEXT not null references orders(id),
     processed_by_user_id TEXT references users(id),
     related_event_id INTEGER references events(id),
@@ -133,7 +133,7 @@ create table payments (
 );
 
 create table audit_log (
-    id INTEGER primary key,
+    id INTEGER primary key not null,
     actor_user_id TEXT references users(id),
     session_id TEXT references sessions(id),
     event_id INTEGER references events(id),
@@ -145,7 +145,7 @@ create table audit_log (
 -- Deliberately zero rows, and analyzed: the genuine empty-table state,
 -- not the "no statistics yet" one.
 create table saved_reports (
-    id INTEGER primary key,
+    id INTEGER primary key not null,
     name TEXT not null,
     is_public INTEGER not null default 0,
     created_at DATETIME not null
@@ -166,7 +166,7 @@ create table inventory_locations (
 -- product_id is an ordinary single-column FK (contrast with the composite
 -- one below); photo is the binary fixture.
 create table inventory_counts (
-    id INTEGER primary key,
+    id INTEGER primary key not null,
     warehouse_code TEXT not null,
     bin_code TEXT not null,
     product_id INTEGER references products(id),
@@ -179,7 +179,7 @@ create table inventory_counts (
 -- Deliberately never analyzed: the empty-common-values and
 -- -1-approx_rows conformance fixture.
 create table feature_flags (
-    id INTEGER primary key,
+    id INTEGER primary key not null,
     key TEXT not null unique,
     enabled INTEGER not null default 1,
     rollout_pct INTEGER,
@@ -206,7 +206,7 @@ create unique index page_hits_a_lower_path on page_hits (lower(path), day);
 -- values keep to 15 significant digits: SQLite before 3.52 renders no more
 -- (docs/adapter-decisions.md §5.4.2).
 create table typed_samples (
-    id INTEGER primary key,
+    id INTEGER primary key not null,
     integer_v INTEGER,
     numeric_v NUMERIC,
     real_v REAL,
@@ -219,12 +219,13 @@ create table typed_samples (
 -- key, a nested object, an array, booleans, a decimal, and keys holding
 -- `.`, a space, `*` and a non-ASCII letter. Row 6 never yields a value.
 create table json_docs (
-    id INTEGER primary key,
+    id INTEGER primary key not null,
     doc JSON,
     doc_json JSON
 );
 
--- Conformance sentinel: the runner reads it to check the seed's version and dialect.
+-- Conformance sentinel: the runner reads it to check the seed's version and
+-- dialect. Never analyzed: its row is inserted last, after the analyze pass.
 create table _conformance_meta (
     seed_version TEXT not null,
     dialect TEXT not null,
@@ -53027,12 +53028,12 @@ insert into inventory_counts (id, warehouse_code, bin_code, product_id, quantity
     (40, 'WH1', 'A02', 16, 1522, NULL, datetime('2026-07-19 00:00:00', '-14 days'));
 
 insert into feature_flags (id, key, enabled, rollout_pct, created_at) values
-    (1, 'new_dashboard', 0, NULL, date('2026-07-19', '-29 days')),
-    (2, 'beta_checkout', 1, 35, date('2026-07-19', '-217 days')),
-    (3, 'dark_mode_default', 1, 85, date('2026-07-19', '-284 days')),
-    (4, 'export_v2', 0, NULL, date('2026-07-19', '-270 days')),
-    (5, 'inline_editing', 0, NULL, date('2026-07-19', '-164 days')),
-    (6, 'sibling_health_badges', 1, 11, date('2026-07-19', '-146 days'));
+    (1, 'new_dashboard', 0, NULL, datetime('2026-07-19 00:00:00', '-29 days')),
+    (2, 'beta_checkout', 1, 35, datetime('2026-07-19 00:00:00', '-217 days')),
+    (3, 'dark_mode_default', 1, 85, datetime('2026-07-19 00:00:00', '-284 days')),
+    (4, 'export_v2', 0, NULL, datetime('2026-07-19 00:00:00', '-270 days')),
+    (5, 'inline_editing', 0, NULL, datetime('2026-07-19 00:00:00', '-164 days')),
+    (6, 'sibling_health_badges', 1, 11, datetime('2026-07-19 00:00:00', '-146 days'));
 
 insert into page_hits (path, day, hits, ref_code, detail) values
     ('/pricing', '2026-07-03', 41, NULL, '{"ms": 41}'),
@@ -53060,9 +53061,26 @@ insert into json_docs (id, doc, doc_json) values
     (5, NULL, NULL),
     (6, 'not json', 'not json');
 
-analyze;
+-- Refreshes the row estimates; feature_flags is left out: the
+-- never-analyzed fixture.
+analyze users;
+analyze orders;
+analyze order_extra;
+analyze products;
+analyze events;
+analyze sessions;
+analyze reviews;
+analyze support_tickets;
+analyze payments;
+analyze audit_log;
+analyze saved_reports;
+analyze inventory_locations;
+analyze inventory_counts;
+analyze page_hits;
+analyze typed_samples;
+analyze json_docs;
 
 -- /api/tables lists views with their kind (spec §5.2); a view keeps no row estimate.
 create view active_users as select id, email, full_name from users where is_active;
 
-insert into _conformance_meta (seed_version, dialect, checksum, generated_at) values ('12', 'sqlite', 'b019602310c060c6', datetime('2026-07-19 00:00:00', '-0 minutes'));
+insert into _conformance_meta (seed_version, dialect, checksum, generated_at) values ('12', 'sqlite', 'af8444048326e989', datetime('2026-07-19 00:00:00', '-0 minutes'));
