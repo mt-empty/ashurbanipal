@@ -98,6 +98,17 @@ untyped column, no `WITHOUT ROWID` or `STRICT` table. The MySQL seed leaves out 
 MariaDB has none, though MySQL 8.0.13+ has them
 (`docs/adapter-decisions.md:404`). Add each one as a capability of the
 engine in `tools/seed-gen/src/dialect.rs`.
+
+[[77-readable-binary-bit-spatial-and-vector-columns]] needs these, each
+with a non-UTF-8 value so a cast to text can't pass by chance:
+- A uuid stored as bytes, as primary key and as FK target: `binary(16)` on
+  MySQL, `BLOB` in a `WITHOUT ROWID` table on SQLite.
+- MySQL: a non-UTF-8 `varbinary`, `bit(1)` and `bit(8)`, a `point` with
+  an SRID; `vector` on MariaDB 11.7+ and MySQL 9 only, so the seed still
+  loads on MySQL 8.4.
+- SQLite: a virtual and a stored generated column, an FTS5 table (its
+  shadow tables must not be listed), and a `STRICT` table with an `ANY`
+  column.
 *Size:* M.
 
 ### S4. Edge-case identifiers are never tested end to end

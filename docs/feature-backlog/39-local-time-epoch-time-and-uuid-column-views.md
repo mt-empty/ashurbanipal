@@ -1,4 +1,4 @@
-# Local-time display for timestamps
+# Local time, epoch time and UUID column views
 
 > **Status:** OPEN · **Priority:** P2 · **Area:** frontend, docs, e2e
 
@@ -8,6 +8,8 @@ Timestamps show in the zone the database session uses, usually UTC. A
 user in Berlin reads `2026-10-14 01:33:58+00` and must add two hours in
 their head. They should be able to see the same instant in their
 browser's time zone.
+
+Follow-ups add opt-in epoch-time and UUID views for other columns (§8).
 
 ## 2. Decisions so far
 
@@ -222,6 +224,18 @@ use the session zone.
 
 **Tier 3 — per column.** A clock toggle on each timestamp column header.
 Needs per-table state, so it follows Tier 2.
+
+**Other per-column views.** Two opt-in views, as DBeaver offers. Both
+use Tier 3's per-table column state, so they follow it. Copy and filter
+keep the stored text, as in every tier.
+
+- **Epoch time.** A number column read as an instant: seconds,
+  milliseconds, or SQLite Julian days. A number carries no type signal,
+  so the user must choose the unit. Shown in the same local and UTC form
+  as §5.2. This covers a date stored as a Unix-time integer, which shows
+  as a plain number today (story 77 §7).
+- **UUID.** A 16-byte binary value shown in dashed uuid form. Needs
+  binary values on the wire as hex first (story 77 §2).
 
 **Out of scope for all tiers:** looser date shapes inside JSON, translating typed filters (needs
 `AT TIME ZONE` in SQL, a protocol change), an arbitrary timezone picker
