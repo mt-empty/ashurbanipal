@@ -82,9 +82,10 @@ Top-level `catalogs` has one entry per engine (`postgres`, `mysql`,
     (absent for the default collation).
   - `mysql`: `name`, `data_type`, `column_type`, optional `collation`.
   - `sqlite`: `name`, `declared` (may be empty).
-- Tables mirror the conformance seeds (`conformance/seed/`). A table the
-  seeds lack, kept for a shape no seed table has (a collation clash, no
-  unique key, a label collision), carries `"synthetic": true`.
+- Tables are shaped like the conformance seeds (`conformance/seed/`), but
+  need not match them column for column. A table the seeds lack, kept for
+  a shape no seed table has (a collation clash, no unique key, a label
+  collision), carries `"synthetic": true`.
 
 ## `filter-builder-tests.json` — backend AST validation + table-route WHERE building, per engine
 

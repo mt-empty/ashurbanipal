@@ -6,8 +6,9 @@ Add the column classes, identifiers, key shapes, values and roles that
 real schemas have and the shared seeds lack, so conformance and e2e can
 test them. Every other test layer can only test what a seed holds.
 
-From story 57 (S2–S8). Story 35 owns FK parity between the three
-conformance seeds; these gaps are about what all three lack.
+From story 57 (S2–S8). `tools/seed-gen` generates all three conformance
+seeds from one model (story 35), so a fixture added there reaches every
+engine that can hold it.
 
 Adding a table to the conformance seed is costly. `SEEDED_TABLES`
 (`conformance/runner/tables.rs:5`) and
@@ -27,14 +28,14 @@ that needs it. "n/a" means the engine has no such thing. `shop.sql` and
 
 | Fixture | `shop.sql` | `tracker.sql` | `seed.sql` (Postgres) | `seed.mysql.sql` | `seed.sqlite.sql` |
 |---|---|---|---|---|---|
-| json / jsonb | jsonb | jsonb | jsonb | json (2 columns) | text only |
-| Arrays | — | — | `text[]` only (`orders.tags`) | n/a | n/a |
+| json / jsonb | jsonb | jsonb | jsonb | json | `JSON` (declared; stored as text) |
+| Arrays | — | — | `text[]` only (`orders.tags`) | n/a (`orders.tags` is json) | n/a (`orders.tags` is JSON text) |
 | Enum | — | — (text + check) | 4 enum types (`seed.sql:54`) | — (varchar; no native `ENUM`) | n/a |
-| uuid | yes | yes | yes | — | — |
-| bytea / blob | — | — | thin: `inventory_counts.photo`, 10 bytes max | — | — |
-| Exact numeric with precision | — | `numeric(6,2)` | `numeric(5,2)`, `numeric(10,2)` | `decimal`, `decimal(65,30)` (`typed_samples`) | `REAL`; `NUMERIC` in `typed_samples` |
-| Timestamp with zone | yes | yes | yes | `timestamp(6)` (`typed_samples`) | text |
-| Timestamp without zone | — | — | `typed_samples` | `datetime` | text |
+| uuid | yes | yes | yes | `char(36)` | `TEXT` |
+| bytea / blob | — | — | thin: `inventory_counts.photo`, 10 bytes max | thin: `longblob`, same rows | thin: `BLOB`, same rows |
+| Exact numeric with precision | — | `numeric(6,2)` | `numeric(5,2)`, `numeric(10,2)` | `decimal(5,2)`, `decimal(10,2)`, `decimal(65,30)` (`typed_samples`) | `NUMERIC(5,2)`, `NUMERIC(10,2)`; `NUMERIC` in `typed_samples` |
+| Timestamp with zone | yes | yes | yes | `timestamp(6)` (`typed_samples`) | n/a |
+| Timestamp without zone | — | — | `typed_samples` | `datetime` | `DATETIME` (declared; stored as text) |
 | time | — | — | `time`, `timetz` (`typed_samples`) | `time(6)` (`typed_samples`) | `TIME` (`typed_samples`) |
 | interval, xml, geometric, money, range, bit | — | — | — | — | — |
 | Generated (computed) column | — | — | — | — | — |
@@ -88,15 +89,15 @@ drives the join check and the UI's type-aware rendering. *Size:* M.
 
 ### S3. MySQL and SQLite seeds miss engine-specific types
 
-`seed.mysql.sql` has no native `ENUM` or `SET`, no `YEAR`, `BLOB`,
+`seed.mysql.sql` has no native `ENUM` or `SET`, no `YEAR`,
 `BINARY`, `BIT` or generated column (`typed_samples` covers `TIMESTAMP`,
 `TIME` and `unsigned`), no MariaDB `uuid`, and no 4-byte UTF-8 text (the
-case `utf8mb4` exists for). `seed.sqlite.sql` declares only `INTEGER`,
-`REAL` and `TEXT`, plus `typed_samples`' `NUMERIC`, `DATE`, `DATETIME` and
-`TIME`: no `BLOB`, no untyped column, no `WITHOUT ROWID` or `STRICT`
-table. The conformance runner also lacks MySQL expression indexes on
-purpose (`conformance/runner/backend.rs:103-104`), though MySQL 8.0.13+
-has them (`docs/adapter-decisions.md:404`). Do it alongside story 35.
+case `utf8mb4` exists for). `seed.sqlite.sql` declares `INTEGER`, `REAL`,
+`TEXT`, `NUMERIC`, `DATE`, `DATETIME`, `TIME`, `JSON` and `BLOB`: no
+untyped column, no `WITHOUT ROWID` or `STRICT` table. The MySQL seed leaves out the expression index because
+MariaDB has none, though MySQL 8.0.13+ has them
+(`docs/adapter-decisions.md:404`). Add each one as a capability of the
+engine in `tools/seed-gen/src/dialect.rs`.
 *Size:* M.
 
 ### S4. Edge-case identifiers are never tested end to end
