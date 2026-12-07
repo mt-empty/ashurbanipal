@@ -24,7 +24,6 @@ import {
 } from "./filter.js";
 
 /** Bounds for GET /api/tables/join (spec/protocol.md §5.11.1). */
-export const MAX_JOIN_BYTES = 8192;
 export const MAX_JOIN_TABLES = 4;
 export const MAX_JOIN_PAIRS = 3;
 
@@ -126,10 +125,6 @@ function toPos(raw: unknown, what: string): ColumnPos {
 
 /** Validates the join object's structure only; names and types are checked by planJoin. */
 export function parseJoin(raw: string): JoinSpec {
-  const bytes = Buffer.byteLength(raw, "utf8");
-  if (bytes > MAX_JOIN_BYTES) {
-    throw new BadJoinError(`join too long: ${bytes} bytes (max ${MAX_JOIN_BYTES})`);
-  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);

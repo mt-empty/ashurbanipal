@@ -147,8 +147,8 @@ async function main(): Promise<void> {
   app.get("/", (_req, res) => res.redirect(307, "/__ashurbanipal"));
   app.use(viewer);
 
-  // Node's 16 KB default answers 431 before the router runs; a filter or join
-  // inside the protocol's 8192-byte decoded bound can percent-encode to ~25 KB.
+  // Node's 16 KB default answers 431 before the router runs, and a long filter
+  // or join percent-encodes past it.
   createServer({ maxHeaderSize: 65536 }, app).listen(port, "0.0.0.0", () => {
     console.log(
       `demo host (backend=${backend}) on http://localhost:${port} — browser at http://localhost:${port}/__ashurbanipal`,
