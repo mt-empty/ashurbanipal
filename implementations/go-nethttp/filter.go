@@ -10,9 +10,6 @@ import (
 	"strings"
 )
 
-// MaxFilterBytes bounds the URL-decoded filter JSON (spec/protocol.md §5.4.2).
-const MaxFilterBytes = 8192
-
 // MaxConditions caps conditions per request (spec/protocol.md §5.4.2).
 const MaxConditions = 10
 
@@ -196,10 +193,6 @@ func ParseFilterForJoin(raw string) ([]Condition, error) {
 var conditionKeys = keyShape{"logic": nil, "not": nil, "column": nil, "op": nil, "value": nil, "join": nil, "path": nil}
 
 func parseFilter(raw string, allowJoin bool) ([]Condition, error) {
-	if len(raw) > MaxFilterBytes {
-		return nil, filterErr("filter too long: %d bytes (max %d)", len(raw), MaxFilterBytes)
-	}
-
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	var conditions []Condition
