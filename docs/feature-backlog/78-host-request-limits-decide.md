@@ -1,6 +1,6 @@
 # Let the host's server decide how long a request can be
 
-> **Status:** OPEN · **Priority:** P2 · **Area:** spec, ports, conformance, frontend, docs
+> **Status:** DONE · **Priority:** P2 · **Area:** spec, ports, conformance, frontend, docs · **Ref:** PR #396
 
 ## 1. The ask
 
