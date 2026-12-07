@@ -1,4 +1,4 @@
-import { $ } from "./dom.js";
+import { $, el } from "./dom.js";
 import type { SiblingInstance } from "./types.js";
 
 const PRODUCT_NAME = "Ashurbanipal";
@@ -8,10 +8,12 @@ let instance: SiblingInstance | null = null;
 let viewTitle: string | null = null;
 
 function render(): void {
-  // The label tells apart tabs open on the same service in different places.
-  const full = instance ? `${instance.name} (${instance.label})` : PRODUCT_NAME;
+  // The label tells apart pages open on the same service in different places.
+  const full = instance ? `${instance.name} / ${instance.label}` : PRODUCT_NAME;
   const header = $("app-name");
-  header.textContent = instance?.name ?? PRODUCT_NAME;
+  const name = el("span", "app-name-service", instance?.name ?? PRODUCT_NAME);
+  header.replaceChildren(name);
+  if (instance) header.append(el("span", "app-name-label", instance.label));
   header.title = instance ? full : "";
   document.title = viewTitle ? `${viewTitle} — ${full}` : full;
 }

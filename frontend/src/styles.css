@@ -120,8 +120,13 @@ main { height: 100%; overflow: auto; scrollbar-gutter: stable; scroll-padding-le
 
 /* ==== Top bar ==== */
 #topbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--gap-lg); }
-h1 { font-size: .9rem; margin: 0; font-weight: 600; max-width: 16rem; min-width: 0;
-     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+h1 { font-size: .9rem; margin: 0; font-weight: 600; max-width: 20rem; min-width: 0;
+     display: flex; gap: .35em; white-space: nowrap; }
+.app-name-service, .app-name-label { overflow: hidden; text-overflow: ellipsis; }
+/* The name gives way first, so a long one can't push the label out of view. */
+.app-name-service { min-width: 0; }
+.app-name-label { flex-shrink: 0; max-width: 50%; font-weight: 400; color: var(--text-muted); }
+.app-name-label::before { content: "/ "; }
 #scope { display: flex; align-items: center; gap: var(--gap); }
 #topbar-end { margin-left: auto; display: flex; align-items: center; gap: var(--gap); }
 /* Hidden by default (single-source / single-schema deployments never show
