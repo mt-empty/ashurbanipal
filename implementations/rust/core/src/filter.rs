@@ -1,7 +1,6 @@
 //! Validates filter JSON ASTs (`spec/protocol.md` §5.4.2); DSL text parsing
 //! remains frontend-only (`spec/filter-dsl.md`).
 
-pub const MAX_FILTER_BYTES: usize = 8192;
 pub const MAX_CONDITIONS: usize = 10;
 pub const MAX_IN_ITEMS: usize = 1000;
 pub const MAX_PATH_STEPS: usize = 8;
@@ -504,12 +503,6 @@ pub fn parse_for_join(raw: &str) -> Result<Vec<Condition>, FilterError> {
 }
 
 fn parse_inner(raw: &str, allow_join: bool) -> Result<Vec<Condition>, FilterError> {
-    if raw.len() > MAX_FILTER_BYTES {
-        return Err(err(format!(
-            "filter too long: {} bytes (max {MAX_FILTER_BYTES})",
-            raw.len()
-        )));
-    }
     let conditions: Vec<Condition> = serde_json::from_str(raw)
         .map_err(|e| err(format!("filter must be a JSON array of conditions: {e}")))?;
     if conditions.len() > MAX_CONDITIONS {

@@ -14,7 +14,6 @@ use crate::filter::{
     check_path, check_value_shape, Condition, FilterOp, FilterValue, Logic, PathStep, ValueForm,
 };
 
-pub const MAX_JOIN_BYTES: usize = 8192;
 pub const MAX_TABLES: usize = 4;
 pub const MAX_PAIRS: usize = 3;
 
@@ -97,12 +96,6 @@ impl JoinSpec {
     /// Structural validation only; names and types are checked by [`plan`]
     /// against the catalog.
     pub fn parse(raw: &str) -> Result<JoinSpec, JoinError> {
-        if raw.len() > MAX_JOIN_BYTES {
-            return Err(err(format!(
-                "join too long: {} bytes (max {MAX_JOIN_BYTES})",
-                raw.len()
-            )));
-        }
         let spec: JoinSpec = serde_json::from_str(raw).map_err(|e| {
             err(format!(
                 "join must be a JSON object of the documented shape: {e}"
