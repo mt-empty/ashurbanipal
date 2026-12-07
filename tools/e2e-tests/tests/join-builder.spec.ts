@@ -338,10 +338,10 @@ test("an unsaved join gets a dashed chip with Save…, and its URL reproduces it
   await page.keyboard.press("Escape");
 
   const url = page.url();
-  expect(new URL(url).searchParams.get("join")).toBe(ORDERS_USERS_CANONICAL);
+  expect(urlParam(page, "join")).toBe(ORDERS_USERS_CANONICAL);
   await expect(page.locator("#copy-menu-btn")).toBeEnabled();
   await gotoApp(page);
-  await gotoApp(page, new URL(url).search);
+  await gotoApp(page, new URL(url).hash);
   await expect(page.locator("th.band")).toHaveText(["orders o", "users u"]);
 });
 

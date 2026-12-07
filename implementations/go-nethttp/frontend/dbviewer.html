@@ -657,8 +657,9 @@ dialog dl .record-acts:hover { opacity: 1; }
 /* Lives in the dialog header, so it stays visible regardless of hover —
    a standalone action, not a per-field affordance. */
 .dialog-head-title { display: flex; align-items: center; gap: .5rem; }
-.dialog-head-title a { color: inherit; text-decoration: none; }
-.dialog-head-title a:hover { text-decoration: underline; text-underline-offset: .15em; }
+.dialog-head-title a { color: inherit; text-decoration: underline solid; text-underline-offset: .15em;
+                       text-decoration-color: color-mix(in srgb, currentColor 50%, transparent); }
+.dialog-head-title a:hover { text-decoration-color: currentColor; }
 .dialog-head .copy { position: static; top: auto; transform: none; opacity: 1;
                      border: 1px solid var(--border); border-radius: 4px;
                      padding: .1rem .4rem; font-size: .85em; }
@@ -1241,6 +1242,41 @@ FROM table [alias]
 </dialog>
 
 <script type="module">
+// src/lib/host-refusal.ts
+var HOST_REFUSED = "host_refused";
+function requestTargetBytes(sent) {
+  const url = new URL(sent, "http://host.invalid");
+  return url.pathname.length + url.search.length;
+}
+function formatKB(bytes) {
+  return `${(bytes / 1024).toFixed(1)} KB`;
+}
+var ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+var MAX_DETAIL = 120;
+var SIZE_WORDS = /too (large|long|big)|exceed|limit/i;
+function refusalDetail(status, body) {
+  const text = body.slice(0, 8192).replace(/<(head|script|style)\b[\s\S]*?<\/\1>/gi, "").replace(/<\/?(p|h[1-6]|div|li|tr|br|hr|title)\b[^>]*>/gi, "\n").replace(/<[^>]*>/g, "").replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
+    if (e[0] !== "#") return ENTITIES[e.toLowerCase()] ?? m;
+    const code = e[1] === "x" || e[1] === "X" ? Number.parseInt(e.slice(2), 16) : Number(e.slice(1));
+    return code > 0 && code <= 1114111 ? String.fromCodePoint(code) : m;
+  });
+  const lines = text.split("\n").map((l) => l.replace(/\s+/g, " ").trim()).filter((l) => l && !l.includes(String(status)));
+  const line = lines.find((l) => SIZE_WORDS.test(l)) ?? lines[0];
+  if (line === void 0) return null;
+  return line.length > MAX_DETAIL ? `${line.slice(0, MAX_DETAIL - 1)}\u2026` : line;
+}
+function hostRefusalMessage(status, bytes, body) {
+  const size = `its URL is ${formatKB(bytes)}`;
+  if (status === 414 || status === 431) {
+    return `The host's server refused this request as too long (${size}). Ask the host to raise its request size limit.`;
+  }
+  const detail = refusalDetail(status, body);
+  const said = detail ? ` It said: ${detail}` : "";
+  if (status >= 500) return `A proxy or the host's server answered (${status}) instead of Ashurbanipal.${said}`;
+  const maybe = status === 400 || status === 413 ? ` It may be too long (${size}).` : "";
+  return `The host's server refused this request (${status}) before Ashurbanipal saw it.${maybe}${said}`;
+}
+
 // src/lib/mount-key.ts
 function mountOfPath(pathname) {
   return pathname.replace(/\/+$/, "");
@@ -1261,7 +1297,7 @@ function onProtocolSkew(cb) {
   if (skewMessage !== null) cb(skewMessage);
 }
 function checkProtocolVersion(resp) {
-  if (protocolChecked) return;
+  if (protocolChecked || !resp.ok && !resp.headers.has("x-ashurbanipal-protocol")) return;
   protocolChecked = true;
   const got = resp.headers.get("x-ashurbanipal-protocol");
   if (got === PROTOCOL_VERSION) return;
@@ -1276,7 +1312,11 @@ var ApiError = class extends Error {
     this.code = code;
   }
 };
-async function errorFromResponse(resp) {
+async function errorFromResponse(resp, sent) {
+  if (!resp.headers.has("x-ashurbanipal-protocol")) {
+    const body = await resp.text().catch(() => "");
+    return new ApiError(hostRefusalMessage(resp.status, requestTargetBytes(sent), body), HOST_REFUSED);
+  }
   try {
     const body = await resp.json();
     if (body && typeof body === "object" && "title" in body && typeof body.title === "string") {
@@ -1307,10 +1347,11 @@ function prefetch(path, kind, ttlMs = Number.POSITIVE_INFINITY) {
   const [route, params] = splitPath(path);
   const key3 = keyOf(route, params);
   if (prefetched.some((p) => p.key === key3)) return;
-  const response = fetch(API + path);
+  const sent = API + path;
+  const response = fetch(sent);
   response.catch(() => {
   });
-  prefetched.push({ kind, route, params, key: key3, response, expires: now + ttlMs });
+  prefetched.push({ kind, route, params, key: key3, sent, response, expires: now + ttlMs });
 }
 function clearPrefetched(kind) {
   prefetched = prefetched.filter((p) => p.kind !== kind);
@@ -1330,16 +1371,19 @@ function takePrefetched(path) {
   const found = prefetched.find((p) => p.key === key3);
   if (!found) return void 0;
   prefetched = prefetched.filter((p) => p !== found);
-  if (found.kind === "boot") return found.response;
+  const { sent } = found;
+  if (found.kind === "boot") return found.response.then((resp) => ({ resp, sent }));
   return found.response.then(
-    (r) => r.status >= 500 ? void 0 : r,
+    (resp) => resp.status >= 500 ? void 0 : { resp, sent },
     () => void 0
   );
 }
 async function api(path, init) {
-  const resp = !init && await takePrefetched(path) || await fetch(API + path, init);
+  const taken = init ? void 0 : await takePrefetched(path);
+  const sent = taken?.sent ?? API + path;
+  const resp = taken?.resp ?? await fetch(sent, init);
   if (splitPath(path)[0] === "/tables") checkProtocolVersion(resp);
-  if (!resp.ok) throw await errorFromResponse(resp);
+  if (!resp.ok) throw await errorFromResponse(resp, sent);
   return resp.json();
 }
 
@@ -1597,7 +1641,7 @@ function buildApiReference() {
           {
             name: "join",
             required: true,
-            notes: 'URL-encoded JSON object `{table, schema?, joins: [{type: "inner" | "left", table, schema?, on: [{left: {join, column}, right}]}], columns?: [{join, column}]}`, at most 8192 bytes; a table\'s own `schema` must be one GET /schemas lists, and the table must be in it'
+            notes: 'URL-encoded JSON object `{table, schema?, joins: [{type: "inner" | "left", table, schema?, on: [{left: {join, column}, right}]}], columns?: [{join, column}]}`; a table\'s own `schema` must be one GET /schemas lists, and the table must be in it'
           },
           {
             name: "filter",
@@ -1706,7 +1750,7 @@ function buildApiReference() {
     filter: {
       wire_format: "URL-encoded JSON array of condition objects: [{logic?, not?, column, path?, op, value?}, ...]",
       operators: ["=", "!=", ">", ">=", "<", "<=", "LIKE", "ILIKE", "IN", "BETWEEN", "IS NULL", "IS NOT NULL"],
-      limits: { max_conditions: 10, max_json_bytes: 8192 },
+      limits: { max_conditions: 10 },
       notes: [
         '`logic` ("AND" | "OR") must be absent on the first condition and present on every later one; AND binds tighter than OR (SQL precedence \u2014 no parentheses/nesting exist).',
         "`not: true` negates its single condition; optional, defaults to false.",
@@ -1716,7 +1760,7 @@ function buildApiReference() {
         '`path` steps into a column whose `class` is json: 1 to 8 steps, each a key (a string of 1 to 255 UTF-8 bytes with no `"`, `\\` or control character) or an array index (an integer 0 to 2147483647). Its value always compares as text, case-sensitively: a string unquoted, a number or object as its JSON text, a boolean as true/false. A missing key, a JSON null and a step into the wrong kind all read as NULL. A path on any other column is a 400 invalid_filter.',
         "an empty condition array is treated identically to an absent `filter` param.",
         "on GET /tables/join a condition may carry `join` (the table position, default 0); on GET /tables/data any `join` is a 400.",
-        "at most 10 conditions and 8192 bytes of URL-decoded JSON \u2014 exceeding either is a 400.",
+        "at most 10 conditions \u2014 more is a 400. There is no length limit of ours, but the host's server, or a proxy in front of it, may refuse a long request with a 414, a 431 or a 400; such a refusal lacks the `x-ashurbanipal-protocol` header.",
         "this UI's filter box is a convenience that accepts `[NOT] column OP value [AND|OR ...]` text (plus `column [NOT] IN (a, b)`, `column [NOT] BETWEEN lo AND hi`, and `column->key->0` for a path) and compiles it to this AST client-side \u2014 DSL text sent as the `filter` param is a 400."
       ],
       example: [
@@ -1737,16 +1781,11 @@ $("api-help-btn").onclick = () => {
 $("api-help-copy").onclick = () => copyText($("api-help-pre").textContent ?? "", $("api-help-copy"));
 
 // src/lib/filter-dsl.ts
-var FILTER_MAX_DSL_BYTES = 1024;
 var FILTER_MAX_CONDITIONS = 10;
 var PATH_MAX_STEPS = 8;
 var PATH_MAX_KEY_BYTES = 255;
 var PATH_MAX_INDEX = 2 ** 31 - 1;
 var utf8 = new TextEncoder();
-function filterTooLong(text) {
-  if (text.length > FILTER_MAX_DSL_BYTES) return true;
-  return text.length * 3 > FILTER_MAX_DSL_BYTES && utf8.encode(text).length > FILTER_MAX_DSL_BYTES;
-}
 var RESERVED_WORD_RE = /^(AND|OR|NOT)$/i;
 var FilterDslError = class extends Error {
   position;
@@ -1774,7 +1813,6 @@ function parseFilterDsl(input2, aliases) {
     const position = new TextEncoder().encode(input2.slice(0, index)).length;
     return new FilterDslError(message, position, index);
   };
-  if (filterTooLong(input2)) throw err(`filter too long (max ${FILTER_MAX_DSL_BYTES} bytes)`, 0);
   let pos = 0;
   const peekAt = (i) => {
     if (i >= input2.length) return null;
@@ -2077,10 +2115,7 @@ function filterClause(column, op, value) {
   return value === void 0 ? `${column} ${op}` : `${column} ${op} ${quoteFilterValue(value)}`;
 }
 function eqClause(column, raw) {
-  if (raw == null) return filterClause(column, "IS NULL");
-  if (filterTooLong(raw)) return null;
-  const clause = filterClause(column, "=", raw);
-  return filterTooLong(clause) ? null : clause;
+  return raw == null ? filterClause(column, "IS NULL") : filterClause(column, "=", raw);
 }
 function pathText(column, path) {
   if (path.length > PATH_MAX_STEPS) return null;
@@ -2357,7 +2392,6 @@ function dropScopeSchema(def, scopeSchema) {
 // src/lib/join-dsl.ts
 var JOIN_MAX_TABLES = 4;
 var JOIN_MAX_PAIRS = 3;
-var JOIN_MAX_BYTES = 8192;
 var JOIN_KEYWORDS = /* @__PURE__ */ new Set([
   "SELECT",
   "FROM",
@@ -3261,7 +3295,7 @@ function dropOneStaleInput(code) {
   }
   return false;
 }
-var NOT_THE_INPUTS = /* @__PURE__ */ new Set(["query_timeout", "invalid_join", "not_readable"]);
+var NOT_THE_INPUTS = /* @__PURE__ */ new Set(["query_timeout", "invalid_join", "not_readable", HOST_REFUSED]);
 function dropStaleSort(req, code) {
   if (!req.restoredSort || NOT_THE_INPUTS.has(code ?? "")) return null;
   const table = startTable(req.view);
@@ -3356,6 +3390,21 @@ function diffRows(data, highlightNew) {
   return result2;
 }
 
+// src/lib/view-fragment.ts
+var VIEW_KEYS = ["table", "source", "schema", "join", "filter", "sort", "order", "limit", "offset"];
+var VIEW_KEY_RE = new RegExp(`(^|&)(${VIEW_KEYS.join("|")})=`);
+function viewQuery(raw) {
+  const text = raw.replace(/^#/, "");
+  if (text === "") return new URLSearchParams();
+  return VIEW_KEY_RE.test(text) ? new URLSearchParams(text) : null;
+}
+function viewUrl(pathname, search2, query) {
+  const rest = new URLSearchParams(search2);
+  for (const key3 of VIEW_KEYS) rest.delete(key3);
+  const restText = rest.toString();
+  return `${pathname}${restText ? `?${restText}` : ""}#${query}`;
+}
+
 // src/core/url-intent.ts
 var KINDS = ["source", "schema", "table", "filter"];
 var asked = null;
@@ -3433,14 +3482,14 @@ function viewParams(view) {
   return params;
 }
 function viewHref(view) {
-  return `?${viewParams(view)}`;
+  return viewUrl(location.pathname, location.search, viewParams(view).toString());
 }
 function sourceQuery() {
   const { source } = state.scope;
   return source ? `?${new URLSearchParams({ source })}` : "";
 }
 function initState() {
-  const params = new URLSearchParams(location.search);
+  const params = viewQuery(location.hash) ?? new URLSearchParams();
   dropRetiredKeys();
   restoreFromStorage();
   recordUrlIntent(params);
@@ -5307,10 +5356,7 @@ async function joinWire(def) {
       );
     })
   );
-  const wire = JSON.stringify(toWire(def, (position) => names.get(position) ?? []));
-  if (new TextEncoder().encode(wire).length > JOIN_MAX_BYTES)
-    throw new ApiError("This join lists too many columns. Untick some columns or remove a table.", "invalid_join");
-  return wire;
+  return JSON.stringify(toWire(def, (position) => names.get(position) ?? []));
 }
 
 // src/features/join-form.ts
@@ -5855,12 +5901,10 @@ function fkLink(col, raw, row2, meta) {
   if (owner === null) return null;
   if (ref) {
     const clause2 = filterClause(columnText(ref.column), "=", raw);
-    if (filterTooLong(clause2)) return null;
     return { title: `go to ${refTarget(ref)} = ${raw}`, target: near(owner, ref.schema, ref.table), clause: clause2 };
   }
   if (!fk?.columns.every((c) => row2[c.from] != null)) return null;
   const clause = filterClauses(fk.columns.map((c) => ({ column: c.to, value: row2[c.from] })));
-  if (filterTooLong(clause)) return null;
   return { title: `go to ${fkTarget(fk)} where ${clause}`, target: near(owner, fk.schema, fk.table), clause };
 }
 function eqButton(isNull, onClick) {
@@ -6342,7 +6386,7 @@ function openTable(target, clause, ast, missing) {
 }
 var written = null;
 function noteStartupSettled() {
-  written ??= location.search;
+  written ??= viewQuery(location.hash)?.toString() ?? "";
 }
 function syncUrl(replaceHistory) {
   const params = viewParams(state.view);
@@ -6354,22 +6398,23 @@ function syncUrl(replaceHistory) {
   }
   if (state.filter) params.set("filter", state.filter);
   const query = params.toString();
-  if (replaceHistory || query === new URLSearchParams(location.search).toString()) {
-    history.replaceState(null, "", `?${query}`);
+  const url = viewUrl(location.pathname, location.search, query);
+  if (replaceHistory || query === viewQuery(location.hash)?.toString()) {
+    history.replaceState(null, "", url);
   } else {
-    history.pushState(null, "", `?${query}`);
+    history.pushState(null, "", url);
   }
-  written = location.search;
+  written = query;
 }
 window.addEventListener("popstate", () => {
   if (written === null) {
     location.reload();
     return;
   }
-  if (location.search === written) return;
-  written = location.search;
+  const params = viewQuery(location.hash);
+  if (params === null || params.toString() === written) return;
+  written = params.toString();
   supersedeLoads();
-  const params = new URLSearchParams(location.search);
   const previousSource = state.scope.source;
   const previousSchema = state.scope.schema;
   applyUrlExact(params);
@@ -6881,9 +6926,6 @@ function renderList(container, target, entries, row2, dismiss) {
       if (nullPair) {
         btn.disabled = true;
         btn.title = nullPair.to in row2 ? `${nullPair.to} is null in this row \u2014 no filter is expressible` : "this table has no primary key \u2014 no filter is expressible";
-      } else if (filterTooLong(drillInClause(entry, row2))) {
-        btn.disabled = true;
-        btn.title = "this row's values are too long for a filter \u2014 no filter is expressible";
       } else {
         const clause = drillInClause(entry, row2);
         btn.title = `go to ${label2} where ${clause}`;
@@ -7292,15 +7334,10 @@ function valueButton(value, clause) {
   btn.className = "cv-value";
   const text = value === null ? el("span", "cv-text cell-null", "\u2205") : el("span", "cv-text", value);
   btn.append(text);
-  if (clause === null) {
-    btn.disabled = true;
-    btn.title = "too long to filter on";
-  } else {
-    btn.onclick = () => {
-      $("cv-pop").hidePopover();
-      applyFilter(clause);
-    };
-  }
+  btn.onclick = () => {
+    $("cv-pop").hidePopover();
+    applyFilter(clause);
+  };
   return btn;
 }
 function renderCommonValues(values, cv) {
@@ -7503,7 +7540,7 @@ function hostOf(baseUrl) {
     return baseUrl;
   }
 }
-function sameViewHref(baseUrl, search2) {
+function sameViewHref(baseUrl, viewQuery2) {
   let url;
   try {
     url = new URL(baseUrl);
@@ -7511,7 +7548,7 @@ function sameViewHref(baseUrl, search2) {
     return baseUrl;
   }
   url.pathname = url.pathname.replace(/\/+$/, "");
-  for (const [key3, value] of new URLSearchParams(search2)) url.searchParams.set(key3, value);
+  if (viewQuery2) url.hash = viewQuery2;
   return url.toString();
 }
 
@@ -7678,7 +7715,7 @@ function paintLink(ref, name, label2, { sibling, sameView }) {
   ref.dot.className = dotClass(sibling.healthy);
   ref.state.textContent = state2;
   ref.a.setAttribute("aria-label", `${name} in ${label2}: ${state2}`);
-  ref.a.href = sameView ? sameViewHref(sibling.base_url, location.search) : sibling.base_url;
+  ref.a.href = sameView ? sameViewHref(sibling.base_url, viewQuery(location.hash)?.toString() ?? "") : sibling.base_url;
   if (ref.nameLink) {
     ref.nameLink.href = ref.a.href;
     ref.nameLink.title = `${name} in ${label2}`;
@@ -8429,13 +8466,10 @@ function buildCell(col, row2, { hidden, meta }, changed = false) {
     copyText(raw, btn);
   };
   const eq = eqClause(filterColumn(col), raw);
-  if (eq === null) filterBtn.remove();
-  else {
-    filterBtn.onclick = (e) => {
-      e.stopPropagation();
-      applyFilter(eq);
-    };
-  }
+  filterBtn.onclick = (e) => {
+    e.stopPropagation();
+    applyFilter(eq);
+  };
   const link = fkLink(col, raw, row2, meta);
   if (link) {
     cellText.classList.add("fk-cell");

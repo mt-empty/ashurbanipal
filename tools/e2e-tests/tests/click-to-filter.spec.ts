@@ -1,5 +1,5 @@
 import { expect, test } from "./support/fixtures";
-import { gotoApp, selectTable, waitForIdle } from "./support/helpers";
+import { gotoApp, selectTable, urlParam, waitForIdle } from "./support/helpers";
 
 test("clicking a cell's filter button composes and submits an exact-match filter", async ({ page }) => {
   await gotoApp(page);
@@ -76,33 +76,30 @@ test("a jsonb cell round-trips through the URL as a shareable filter", async ({ 
 
   const applied = await page.locator("#filter").inputValue();
   const url = new URL(page.url());
-  expect(url.searchParams.get("filter")).toBe(applied);
-  // Percent-encoding inflates it, but the DSL's own 1024-byte cap keeps the
-  // whole URL far below the ~8KB request line nginx/Apache accept by default.
-  expect(url.toString().length).toBeLessThan(2000);
+  expect(urlParam(page, "filter")).toBe(applied);
+  expect(url.search).toBe(""); // the view rides the fragment, which no server sees
 
-  await gotoApp(page, url.search); // the link, opened cold
+  await gotoApp(page, url.hash); // the link, opened cold
   await expect(page.locator("#filter")).toHaveValue(applied);
   await expect(page.locator("#error")).toBeEmpty();
   await expect(page.locator("#tbody tr")).toHaveCount(1);
 });
 
-test("a cell too long for the DSL cap offers no filter button, only copy", async ({ page }) => {
+test("a cell over 1 KiB still filters on its value", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "support_tickets");
 
-  // support_tickets.description is the one seeded column exceeding the
-  // parser's 1024-byte limit; pick the longest one actually on this page.
+  // support_tickets.description is the one seeded column past 1 KiB; pick
+  // the longest one actually on this page.
   const lengths = await page
     .locator('#tbody td[data-col="description"] .cell-text')
     .evaluateAll((els) => els.map((e) => (e.textContent ?? "").length));
   const longest = Math.max(...lengths);
-  expect(longest).toBeGreaterThan(1024); // guards against seed drift below the cap
+  expect(longest).toBeGreaterThan(1024); // guards against seed drift
   const long = page.locator('#tbody td[data-col="description"]').nth(lengths.indexOf(longest));
-  await expect(long.locator(".filter-eq")).toHaveCount(0);
-  await expect(long.locator(".copy")).toHaveCount(1);
-
-  const shortest = Math.min(...lengths);
-  const short = page.locator('#tbody td[data-col="description"]').nth(lengths.indexOf(shortest));
-  await expect(short.locator(".filter-eq")).toHaveCount(1);
+  await long.hover();
+  await long.locator(".filter-eq").click();
+  await waitForIdle(page);
+  await expect(page.locator("#error")).toBeEmpty();
+  await expect(page.locator("#tbody tr")).toHaveCount(1);
 });

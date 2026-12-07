@@ -628,8 +628,9 @@ dialog dl .record-acts:hover { opacity: 1; }
 /* Lives in the dialog header, so it stays visible regardless of hover —
    a standalone action, not a per-field affordance. */
 .dialog-head-title { display: flex; align-items: center; gap: .5rem; }
-.dialog-head-title a { color: inherit; text-decoration: none; }
-.dialog-head-title a:hover { text-decoration: underline; text-underline-offset: .15em; }
+.dialog-head-title a { color: inherit; text-decoration: underline solid; text-underline-offset: .15em;
+                       text-decoration-color: color-mix(in srgb, currentColor 50%, transparent); }
+.dialog-head-title a:hover { text-decoration-color: currentColor; }
 .dialog-head .copy { position: static; top: auto; transform: none; opacity: 1;
                      border: 1px solid var(--border); border-radius: 4px;
                      padding: .1rem .4rem; font-size: .85em; }

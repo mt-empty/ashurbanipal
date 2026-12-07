@@ -97,7 +97,7 @@ test("a fragment-only step back leaves a pending table switch alone", async ({ p
 });
 
 test("back from a deep link's next table returns to the linked table", async ({ page }) => {
-  await gotoApp(page, "?table=orders");
+  await gotoApp(page, "#table=orders");
   await expectTable(page, "orders");
   await selectTable(page, "products");
   await goBack(page);
@@ -256,4 +256,19 @@ test("a reload reopens an unsorted entry unsorted, though the table has a rememb
   expect(urlParam(page, "sort")).toBeNull();
   await goForward(page);
   await expectParam(page, "sort", sort);
+});
+
+test("a view link in the fragment opens cold and survives a reload", async ({ page }) => {
+  await gotoApp(page, "#table=orders&filter=status+%3D+completed");
+  await expect(page.locator("#filter")).toHaveValue("status = completed");
+  await expectTable(page, "orders");
+  await reloadApp(page);
+  await expect(page.locator("#filter")).toHaveValue("status = completed");
+  await expectTable(page, "orders");
+});
+
+test("view keys left in the query string are dropped from the page URL", async ({ page }) => {
+  await gotoApp(page, "?table=orders&filter=x#table=users");
+  await expectTable(page, "users");
+  expect(new URL(page.url()).search).toBe("");
 });

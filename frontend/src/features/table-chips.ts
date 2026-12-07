@@ -208,7 +208,7 @@ export async function loadTables({
   if (fellBack) {
     enterTable(tableNames[0] ?? null);
     applyStoredSort(tableNameInView());
-    // A ?filter= was written against the table the URL named; that table
+    // A filter= was written against the table the URL named; that table
     // isn't here, so its columns can't apply to the fallback — carrying it
     // over would 400 and dead-end the very load meant to recover (R5).
     clearFilter();

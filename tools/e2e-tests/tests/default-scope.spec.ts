@@ -1,5 +1,5 @@
 import { expect, test } from "./support/fixtures";
-import { gotoApp, selectTable } from "./support/helpers";
+import { gotoApp, pageParams, selectTable } from "./support/helpers";
 import { exerciseEveryRoute, expectScoped } from "./support/scope";
 
 // What the UI opens on an engine other than the shared demo's Postgres. playwright.config.ts runs it only when
@@ -16,7 +16,7 @@ test("every scoped request names the source and the engine's default schema", as
 test("the schema picker and page URL follow how many schemas the engine has", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "orders");
-  const params = new URL(page.url()).searchParams;
+  const params = pageParams(page);
   expect(params.get("source")).toBeNull();
   if (BACKEND === "sqlite") {
     await expect(page.locator("#schema-select-wrap")).toBeHidden();

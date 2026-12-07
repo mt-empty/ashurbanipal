@@ -1,5 +1,5 @@
 import { expect, test } from "./support/fixtures";
-import { gotoApp, selectTable } from "./support/helpers";
+import { gotoApp, pageParams, selectTable } from "./support/helpers";
 import { ORDERS_USERS_CANONICAL } from "./support/join";
 import { exerciseEveryRoute, expectScoped } from "./support/scope";
 
@@ -14,7 +14,7 @@ test("every scoped request after start-up names the source and the schema", asyn
 test("the page URL names the source and schema only where there was a choice", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "orders");
-  const params = new URL(page.url()).searchParams;
+  const params = pageParams(page);
   expect(params.get("source")).toBeNull();
   // One source, but three schemas.
   expect(params.get("schema")).toBe("public");

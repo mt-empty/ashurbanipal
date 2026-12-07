@@ -38,7 +38,7 @@ test("join-only glyphs drawn from a taller fallback font leave the title row as 
     });
   };
 
-  await gotoApp(page, "?table=orders");
+  await gotoApp(page, "#table=orders");
   const table = await titleRow();
   await gotoJoin(page, ORDERS_USERS);
   await expect(page.locator("#current")).toContainText("⟕");
