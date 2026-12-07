@@ -8,7 +8,6 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, TypeGuard, get_args
 
-MAX_FILTER_BYTES = 8192
 MAX_CONDITIONS = 10
 MAX_IN_ITEMS = 1000
 MAX_PATH_STEPS = 8
@@ -151,11 +150,13 @@ class FilterError(Exception):
 
 
 def load_json(raw: str) -> Any:
-    """`json.loads`, but a lone UTF-16 surrogate raises ValueError: psycopg
-    cannot encode one, so it would otherwise surface as a 500."""
-    value = json.loads(raw)
+    """`json.loads`, but a lone UTF-16 surrogate or nesting too deep to
+    decode raises ValueError: either would otherwise surface as a 500."""
     try:
+        value = json.loads(raw)
         json.dumps(value, ensure_ascii=False).encode("utf-8")
+    except RecursionError as e:
+        raise ValueError("nested too deeply") from e
     except UnicodeEncodeError as e:
         raise ValueError("a string holds a lone UTF-16 surrogate") from e
     return value
@@ -171,9 +172,6 @@ def parse_for_join(raw: str) -> list[Condition]:
 
 
 def _parse(raw: str, *, allow_join: bool) -> list[Condition]:
-    if len(raw.encode("utf-8")) > MAX_FILTER_BYTES:
-        raise FilterError(f"filter too long: {len(raw.encode('utf-8'))} bytes (max {MAX_FILTER_BYTES})")
-
     try:
         raw_conditions = load_json(raw)
     except ValueError as e:
