@@ -5,8 +5,6 @@ import tools.jackson.databind.ObjectMapper
 import tools.jackson.module.kotlin.jacksonMapperBuilder
 import tools.jackson.module.kotlin.readValue
 
-/** URL-decoded filter JSON bound (`spec/protocol.md` §5.4.2). */
-const val MAX_FILTER_BYTES = 8192
 const val MAX_CONDITIONS = 10
 const val MAX_IN_ITEMS = 1000
 const val MAX_PATH_STEPS = 8
@@ -22,7 +20,7 @@ internal val OPS_WITHOUT_VALUE = setOf("IS NULL", "IS NOT NULL")
 /** LIKE/ILIKE always compare the text cast, whatever the column's class. */
 internal val PATTERN_OPS = setOf("LIKE", "ILIKE")
 
-/** A structural, parse or oversize problem with the filter AST → 400 `invalid_filter` (`spec/protocol.md` §2). */
+/** A structural or parse problem with the filter AST → 400 `invalid_filter` (`spec/protocol.md` §2). */
 class FilterException(message: String) : RuntimeException(message)
 
 /** A bad request parameter outside the filter (`order`, `limit`/`offset`, `sort_join`) → 400 `invalid_parameter`. */
@@ -210,10 +208,6 @@ class FilterValidator {
         .build()
 
     fun parse(raw: String, allowJoin: Boolean = false): List<Condition> {
-        val byteLength = raw.toByteArray(Charsets.UTF_8).size
-        if (byteLength > MAX_FILTER_BYTES) {
-            throw FilterException("filter too long: $byteLength bytes (max $MAX_FILTER_BYTES)")
-        }
         // Jackson can deserialize null collection elements despite the Kotlin type.
         val conditions: List<Condition?> = try {
             mapper.readValue(raw)
