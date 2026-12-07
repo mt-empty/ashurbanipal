@@ -218,3 +218,11 @@ labels, help text and the dialect of SQL text the user copies, plus
 whether a §5.3 row estimate can exist, as before. A client must not use
 `engine` or a column's `type` spelling to decide what a request accepts
 or returns. No server sends anything different, so v1 stands.
+
+§5.4.2 and §5.11.1 drop the 8192-byte bounds on `filter` and `join`: a
+server must not refuse either for its length. The host's HTTP server, and
+any proxy in front of it, already bounds the request, and refuses before a
+port sees it; such a refusal carries no version header. The structural
+limits stay. A request that was a 400 for its length now succeeds, so this
+is not additive. It lands under §7's alpha exception, with every port, the
+conformance runner and the bundled UI changed together.

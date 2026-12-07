@@ -130,13 +130,28 @@ async fn dsl_text_in_filter_param_is_rejected() {
 }
 
 /// Malformed JSON → 400, including nesting deep enough to overflow a
-/// recursive decoder while staying under the byte bound.
+/// recursive decoder. 8000 levels URL-encode to about 48 KB, under the
+/// demo servers' 64 KB request limit.
 #[tokio::test]
 async fn deeply_nested_filter_is_rejected() {
     let srv = TestServer::spawn().await;
-    let deep = format!("{}{}", "[".repeat(2000), "]".repeat(2000));
+    let deep = format!("{}{}", "[".repeat(8000), "]".repeat(8000));
     let resp = fetch(&srv, "orders", &deep).await;
-    assert_problem_code(resp, 400, "invalid_filter", "filter nested 2000 deep").await;
+    assert_problem_code(resp, 400, "invalid_filter", "filter nested 8000 deep").await;
+}
+
+/// P5.4.2-NO-LENGTH-BOUND: a filter over 8192 decoded bytes is not refused
+/// for its length.
+#[tokio::test]
+async fn a_filter_over_8192_bytes_is_not_refused_for_length() {
+    let srv = TestServer::spawn().await;
+    let ast = serde_json::json!([{"column": "email", "op": "=", "value": "x".repeat(10_000)}]);
+    let body = assert_ast_accepted(&srv, "long-filter", "users", ast).await;
+    assert_eq!(
+        body["rows"].as_array().unwrap().len(),
+        0,
+        "no email is 10,000 x's"
+    );
 }
 
 /// Malformed input past the documented rules may be accepted or rejected, but

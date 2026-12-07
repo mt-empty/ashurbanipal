@@ -164,8 +164,9 @@ paths:
             spec/filter-dsl.md). `logic` is absent on the first element and
             required on every subsequent one; `value` is present iff `op`
             is not IS NULL / IS NOT NULL, and is an array for IN and
-            BETWEEN; at most 10 conditions; the encoded size is bounded
-            (see spec/protocol.md §5.4.2). An empty array means no filter.
+            BETWEEN; at most 10 conditions; no length bound (the host's
+            server bounds the request, spec/protocol.md §5.4.2). An empty
+            array means no filter.
             Structural violations, unknown columns, and a value that does
             not fit a typed column yield 400.
           content:
@@ -415,8 +416,8 @@ paths:
           description: >
             URL-encoded JSON object (spec/protocol.md §5.11.1). Tables are
             referenced by position: 0 is the base table, 1..n the entries
-            of `joins`. At most 4 tables, 1 to 3 `on` pairs per join, and
-            the encoded size is bounded. Unknown names (including a
+            of `joins`. At most 4 tables and 1 to 3 `on` pairs per join; no
+            length bound. Unknown names (including a
             table's own `schema`), an incompatible column pair, or a
             malformed object yield 400 `invalid_join`.
           content:

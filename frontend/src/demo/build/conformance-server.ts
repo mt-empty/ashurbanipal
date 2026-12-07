@@ -31,7 +31,9 @@ function acceptsGzip(header: string | undefined): boolean {
   return (q.get("gzip") ?? q.get("*") ?? 0) > 0;
 }
 
-createServer(async (req, res) => {
+// Node's 16 KB default would answer 431 to the conformance kit's 48 KB
+// deep-nesting case; 64 KB matches the Node demo.
+createServer({ maxHeaderSize: 65536 }, async (req, res) => {
   const url = new URL(req.url ?? "/", "http://localhost");
   if (url.pathname === "/health") {
     res.writeHead(200, { "content-type": "text/plain" }).end("ok");
