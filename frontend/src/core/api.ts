@@ -53,8 +53,7 @@ export class ApiError extends Error {
 
 async function errorFromResponse(resp: Response, sent: string): Promise<ApiError> {
   if (!resp.headers.has("x-ashurbanipal-protocol")) {
-    const body = await resp.text().catch(() => "");
-    return new ApiError(hostRefusalMessage(resp.status, requestTargetBytes(sent), body), HOST_REFUSED);
+    return new ApiError(hostRefusalMessage(resp.status, requestTargetBytes(sent)), HOST_REFUSED);
   }
   // An unrecognized/absent `code` still yields a usable message — clients
   // MUST treat it as a generic error of the given status (spec/protocol.md §2).

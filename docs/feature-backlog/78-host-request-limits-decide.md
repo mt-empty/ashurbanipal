@@ -50,7 +50,8 @@ an error response without the header is a host refusal:
 - **5xx:** "A proxy or the host's server answered (504) instead of
   Ashurbanipal." A proxy's timeout comes while the port is still working,
   so this is not called a refusal.
-- Add the line of the response text that says why, if any.
+- The response body is not read: Tomcat's page only repeats its status,
+  and Node, axum and actix-web send none.
 - Name no framework: the UI cannot tell which one it runs on, and the
   refusal may come from a proxy.
 

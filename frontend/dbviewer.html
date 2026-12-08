@@ -1251,30 +1251,14 @@ function requestTargetBytes(sent) {
 function formatKB(bytes) {
   return `${(bytes / 1024).toFixed(1)} KB`;
 }
-var ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
-var MAX_DETAIL = 120;
-var SIZE_WORDS = /too (large|long|big)|exceed|limit/i;
-function refusalDetail(status, body) {
-  const text = body.slice(0, 8192).replace(/<(head|script|style)\b[\s\S]*?<\/\1>/gi, "").replace(/<\/?(p|h[1-6]|div|li|tr|br|hr|title)\b[^>]*>/gi, "\n").replace(/<[^>]*>/g, "").replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
-    if (e[0] !== "#") return ENTITIES[e.toLowerCase()] ?? m;
-    const code = e[1] === "x" || e[1] === "X" ? Number.parseInt(e.slice(2), 16) : Number(e.slice(1));
-    return code > 0 && code <= 1114111 ? String.fromCodePoint(code) : m;
-  });
-  const lines = text.split("\n").map((l) => l.replace(/\s+/g, " ").trim()).filter((l) => l && !l.includes(String(status)));
-  const line = lines.find((l) => SIZE_WORDS.test(l)) ?? lines[0];
-  if (line === void 0) return null;
-  return line.length > MAX_DETAIL ? `${line.slice(0, MAX_DETAIL - 1)}\u2026` : line;
-}
-function hostRefusalMessage(status, bytes, body) {
+function hostRefusalMessage(status, bytes) {
   const size = `its URL is ${formatKB(bytes)}`;
   if (status === 414 || status === 431) {
     return `The host's server refused this request as too long (${size}). Ask the host to raise its request size limit.`;
   }
-  const detail = refusalDetail(status, body);
-  const said = detail ? ` It said: ${detail}` : "";
-  if (status >= 500) return `A proxy or the host's server answered (${status}) instead of Ashurbanipal.${said}`;
+  if (status >= 500) return `A proxy or the host's server answered (${status}) instead of Ashurbanipal.`;
   const maybe = status === 400 || status === 413 ? ` It may be too long (${size}).` : "";
-  return `The host's server refused this request (${status}) before Ashurbanipal saw it.${maybe}${said}`;
+  return `The host's server refused this request (${status}) before Ashurbanipal saw it.${maybe}`;
 }
 
 // src/lib/mount-key.ts
@@ -1314,8 +1298,7 @@ var ApiError = class extends Error {
 };
 async function errorFromResponse(resp, sent) {
   if (!resp.headers.has("x-ashurbanipal-protocol")) {
-    const body = await resp.text().catch(() => "");
-    return new ApiError(hostRefusalMessage(resp.status, requestTargetBytes(sent), body), HOST_REFUSED);
+    return new ApiError(hostRefusalMessage(resp.status, requestTargetBytes(sent)), HOST_REFUSED);
   }
   try {
     const body = await resp.json();
