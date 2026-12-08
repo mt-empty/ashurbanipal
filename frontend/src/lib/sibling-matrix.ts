@@ -90,11 +90,11 @@ function hostOf(baseUrl: string): string {
   }
 }
 
-// A link to the same view elsewhere: the target's base plus this page's query
-// parameters, which already hold source, schema, table, filter and sort. The
-// page is served at exactly the mount, so a trailing slash on base_url is
-// dropped; any query or fragment base_url already has is kept.
-export function sameViewHref(baseUrl: string, search: string): string {
+// A link to the same view elsewhere: the target's base with this page's view
+// query (source, schema, table, filter, sort) as its fragment. The page is
+// served at exactly the mount, so a trailing slash on base_url is dropped; any
+// query base_url has is kept, and its own fragment gives way to the view.
+export function sameViewHref(baseUrl: string, viewQuery: string): string {
   let url: URL;
   try {
     url = new URL(baseUrl);
@@ -102,6 +102,6 @@ export function sameViewHref(baseUrl: string, search: string): string {
     return baseUrl;
   }
   url.pathname = url.pathname.replace(/\/+$/, "");
-  for (const [key, value] of new URLSearchParams(search)) url.searchParams.set(key, value);
+  if (viewQuery) url.hash = viewQuery;
   return url.toString();
 }

@@ -4,7 +4,6 @@ import { test } from "node:test";
 import {
   columnText,
   eqClause,
-  filterTooLong,
   parseFilterDsl,
   pathEqClause,
   pathText,
@@ -109,20 +108,16 @@ test("a join alias spelled like a filter keyword parses once quoted", () => {
   ]);
 });
 
-test("filterTooLong counts UTF-8 bytes against the 1024-byte cap", () => {
-  assert.equal(filterTooLong("a".repeat(1024)), false);
-  assert.equal(filterTooLong("a".repeat(1025)), true);
-  // 342 three-byte characters are 1026 bytes but only 342 code units.
-  assert.equal(filterTooLong("€".repeat(341)), false);
-  assert.equal(filterTooLong("€".repeat(342)), true);
-});
-
-test("eqClause writes = or IS NULL, and nothing past the limit", () => {
+test("eqClause writes = or IS NULL, for a value of any length", () => {
   assert.equal(eqClause("status", "pending"), "status = pending");
   assert.equal(eqClause("o.note", "two words"), "o.note = 'two words'");
   assert.equal(eqClause("status", null), "status IS NULL");
-  assert.equal(eqClause("status", "x".repeat(1025)), null);
-  assert.equal(eqClause("status", "é".repeat(600)), null);
+  assert.equal(eqClause("status", "x".repeat(5000)), `status = ${"x".repeat(5000)}`);
+});
+
+test("a filter longer than 1024 bytes parses", () => {
+  const ids = Array.from({ length: 40 }, (_, i) => `'${String(i).padStart(36, "0")}'`);
+  assert.equal(parseFilterDsl(`id IN (${ids.join(", ")})`)[0].value?.length, 40);
 });
 
 test("pathText writes bare keys, digits for an index, and quotes the rest", () => {

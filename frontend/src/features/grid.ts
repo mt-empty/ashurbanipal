@@ -239,13 +239,10 @@ function buildCell(col: Column, row: Row, { hidden, meta }: CellContext, changed
     copyText(raw, btn);
   };
   const eq = eqClause(filterColumn(col), raw);
-  if (eq === null) filterBtn.remove();
-  else {
-    filterBtn.onclick = (e) => {
-      e.stopPropagation();
-      applyFilter(eq);
-    };
-  }
+  filterBtn.onclick = (e) => {
+    e.stopPropagation();
+    applyFilter(eq);
+  };
   const link = fkLink(col, raw, row, meta);
   if (link) {
     cellText.classList.add("fk-cell");

@@ -6,6 +6,7 @@ import {
   selectTable,
   tableKey,
   uiState,
+  urlParam,
   VIEW_KEY,
   waitForIdle,
 } from "./support/helpers";
@@ -35,7 +36,7 @@ test("the sort note's ✕ clears the sort, and the table stays unsorted when you
   await waitForIdle(page);
   await expect(page.locator("#sort-note")).toBeHidden();
   await expect(page.locator('thead th[data-col]:not([aria-sort="none"])')).toHaveCount(0);
-  expect(new URL(page.url()).searchParams.get("sort")).toBeNull();
+  expect(urlParam(page, "sort")).toBeNull();
 
   await selectTable(page, "users");
   await selectTable(page, "products");
@@ -121,7 +122,7 @@ test("the unsortable-column banner does not follow a switch to another table", a
 
 test("a stale remembered sort is dropped without discarding a shared link's filter", async ({ page }) => {
   // Two stale-risk inputs at once: the visitor's own stored sort names a
-  // dead column, while the link's ?filter= is perfectly valid. The sort is
+  // dead column, while the link's filter= is perfectly valid. The sort is
   // this visitor's incidental state, the filter is the link's whole point —
   // so the sort is dropped first and the filtered view still renders.
   await page.addInitScript(
@@ -132,7 +133,7 @@ test("a stale remembered sort is dropped without discarding a shared link's filt
   );
   await rejectSort(page, "ghost_col");
 
-  await gotoApp(page, `?table=orders&filter=${encodeURIComponent("status = completed")}`);
+  await gotoApp(page, `#table=orders&filter=${encodeURIComponent("status = completed")}`);
   await page.locator("#current").getByText("orders", { exact: true }).waitFor();
 
   await expect(page.locator("#error")).toBeEmpty();

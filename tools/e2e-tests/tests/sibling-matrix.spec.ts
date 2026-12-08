@@ -127,17 +127,17 @@ test("hovering a service name previews the cell it opens", async ({ page }) => {
 
 test("the same-view link carries the current view and follows it", async ({ page }) => {
   await mockSiblings(page, LABELLED);
-  await gotoApp(page, "?table=orders");
+  await gotoApp(page, "#table=orders");
   await openMatrix(page);
   const sameView = cell(page, "orders", 1).locator("a");
   await expect(sameView).toHaveText("same view · up");
-  await expect(sameView).toHaveAttribute("href", base("orders", "int") + new URL(page.url()).search);
+  await expect(sameView).toHaveAttribute("href", base("orders", "int") + new URL(page.url()).hash);
 
   await page.keyboard.press("Escape");
   await selectTable(page, "products");
   await openMatrix(page);
   expect(urlParam(page, "table")).toBe("products");
-  await expect(sameView).toHaveAttribute("href", base("orders", "int") + new URL(page.url()).search);
+  await expect(sameView).toHaveAttribute("href", base("orders", "int") + new URL(page.url()).hash);
 });
 
 test("a poll that changes only health keeps focus on the link", async ({ page }) => {
@@ -165,7 +165,7 @@ test("a poll that changes only health keeps focus on the link", async ({ page })
 
 test("the fallback note names this instance's label", async ({ page }) => {
   await mockSiblings(page, LABELLED);
-  await gotoApp(page, "?table=nosuchtable");
+  await gotoApp(page, "#table=nosuchtable");
   const shown = (await page.locator("#current").textContent()) ?? "";
   await expect(page.locator("#view-notice-text")).toHaveText(
     `There is no table nosuchtable in dev. Showing ${shown} instead.`,
@@ -370,7 +370,7 @@ test("a failed refresh keeps the last good list and label", async ({ page }) => 
       ? r.fulfill(problem(500, "boom", "database_error"))
       : r.fulfill({ contentType: "application/json", body: JSON.stringify(LABELLED) }),
   );
-  await gotoApp(page, "?table=nosuchtable");
+  await gotoApp(page, "#table=nosuchtable");
   await expect(page.locator("#view-notice-text")).toContainText("in dev");
   await openMatrix(page);
 

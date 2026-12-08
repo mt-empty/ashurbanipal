@@ -12,7 +12,6 @@ import (
 
 // Bounds for GET /api/tables/join (spec/protocol.md §5.11.1).
 const (
-	MaxJoinBytes  = 8192
 	MaxJoinTables = 4
 	MaxJoinPairs  = 3
 )
@@ -189,9 +188,6 @@ var joinKeys = keyShape{
 // ParseJoin validates the join object's structure only; names and types are
 // checked against the catalog by planJoin.
 func ParseJoin(raw string) (JoinSpec, error) {
-	if len(raw) > MaxJoinBytes {
-		return JoinSpec{}, badJoin("join too long: %d bytes (max %d)", len(raw), MaxJoinBytes)
-	}
 	dec := json.NewDecoder(strings.NewReader(raw))
 	dec.DisallowUnknownFields()
 	var w wireJoinSpec

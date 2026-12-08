@@ -6,10 +6,12 @@ import {
   failRequests,
   gotoApp,
   holdRequests,
+  hostRefusal,
   reloadApp,
   selectTable,
   tableData,
   VIEW_KEY,
+  waitForIdle,
 } from "./support/helpers";
 import { START_UP_ROUTES } from "./support/scope";
 
@@ -85,7 +87,7 @@ test("no protocol warning appears against a matching backend", async ({ page }) 
 });
 
 test("errors are surfaced as a visible role=alert region, not just logged", async ({ page }) => {
-  await gotoApp(page, "?table=orders&sort=nonexistent_col");
+  await gotoApp(page, "#table=orders&sort=nonexistent_col");
   await expect(page.locator("#error")).not.toBeEmpty();
   await expect(page.locator("#error")).toHaveAttribute("role", "alert");
   await expect(page.locator("#error")).toBeVisible();
@@ -141,4 +143,36 @@ test("a failed /sources call drops a remembered source from every request after 
   await reloadApp(page);
   await expect(page.locator("#tbody tr").first()).toBeVisible();
   expect(withSource).toEqual([]);
+});
+
+test("a refusal by the host's server says so, with the request's size", async ({ page }) => {
+  await gotoApp(page);
+  await page.route(tableData, (route) => route.fulfill(hostRefusal(431)));
+  await page.locator('#tables [data-table="users"]').click();
+  await expect(page.locator("#error")).toContainText(/refused this request as too long \(its URL is \d+\.\d KB\)/);
+});
+
+test("a host's HTML 400 on start-up names the refusal, not a protocol mismatch", async ({ page }) => {
+  // Tomcat's own page for a request line over its limit.
+  const tomcat =
+    '<!doctype html><html lang="en"><head><title>HTTP Status 400 – Bad Request</title></head>' +
+    "<body><h1>HTTP Status 400 – Bad Request</h1></body></html>";
+  await page.route(apiCall("/tables"), (route) => route.fulfill(hostRefusal(400, tomcat)));
+  await gotoApp(page);
+  await expect(page.locator("#error")).toContainText("refused this request (400) before Ashurbanipal saw it");
+  await expect(page.locator("#error")).toContainText(/It may be too long \(its URL is \d+\.\d KB\)\.$/);
+  await expect(page.locator("#protocol-warning")).toBeHidden();
+});
+
+test("a refused load keeps the table's stored sort", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "products");
+  await page.locator('th[data-col="price"]').click({ position: { x: 6, y: 6 } });
+  await waitForIdle(page);
+  await page.route(tableData, (route) => route.fulfill(hostRefusal(414)));
+  await gotoApp(page, "#table=products");
+  await expect(page.locator("#error")).toContainText("as too long");
+  await page.unrouteAll({ behavior: "wait" });
+  await gotoApp(page, "#table=products");
+  await expect(page.locator('th[data-col="price"]')).toHaveAttribute("aria-sort", "ascending");
 });

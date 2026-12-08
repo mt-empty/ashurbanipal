@@ -444,13 +444,9 @@ Structural rules (violations → 400):
 - Input these rules do not name, such as a key repeated within one object or
   a lone UTF-16 surrogate escape, MAY be accepted or rejected with 400, but
   MUST NOT produce a 5xx. The same holds for `join` (§5.11.1).
-- Implementations MUST bound the byte length of the JSON-encoded filter
-  parameter and reject oversize filters with 400, never a truncated
-  query. The suggested bound is 8192 bytes on the URL-decoded JSON text,
-  derived by measuring the JSON-over-DSL inflation of every valid case in
-  `spec/fixtures/parser-tests.json` (worst case 5.67x, so the DSL era's
-  1024 bytes of expressiveness needs ~5803 JSON bytes; 8192 is the
-  nearest clean power of two above).
+- Implementations MUST NOT refuse a filter for its length. The host's HTTP
+  server, and any proxy in front of it, bounds the request; a refusal it
+  sends carries no protocol version header (§7).
 - An empty array MUST be treated identically to an absent `filter`.
 
 Evaluation rules:
@@ -1042,9 +1038,8 @@ Response:
   column MUST match that table's real columns, exactly (case-sensitive);
   otherwise 400. A table the role cannot `SELECT` is rejected as in §6
   (`not_readable`).
-- Implementations MUST bound the byte length of the URL-decoded `join`
-  text and reject oversize values with 400, never a truncated query. The
-  bound is 8192 bytes, as §5.4.2's `filter`.
+- Implementations MUST NOT refuse a `join` for its length, as §5.4.2's
+  `filter`.
 
 #### 5.11.2 Column compatibility
 
@@ -1080,7 +1075,7 @@ comparison uses the columns' native types.
 #### 5.11.3 Filter and sort
 
 - `filter` follows §5.4.2 in full (operators, `logic`, `not`, `value`, the
-  limit of 10 conditions, the byte bound, the empty-array rule), with one
+  limit of 10 conditions, no length bound, the empty-array rule), with one
   addition: each condition MAY carry `join`, an integer position,
   default `0`. Out of range → 400 `invalid_filter`. A condition's `column`
   MUST match a real column of the table at that position. A `path`

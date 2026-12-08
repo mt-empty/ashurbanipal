@@ -212,6 +212,8 @@ can't:
    all-values-as-strings rule, `spec/protocol.md` §5.4.3) or omitting
    a required field fails CI automatically — the fuzzer explores the
    schema's cases, not whatever a human thought to hand-write.
+   The one skip: a generated URL longer than the demo servers accept
+   (`conformance/schemathesis/hooks.py`), which only tests that server.
 3. **Behavior conformance — golden fixtures over seeded data.** Schema
    fuzzing only proves a response has the right *shape*; it can't catch
    wrong *logic* — AND/OR precedence inverted, `total_approx` reacting to

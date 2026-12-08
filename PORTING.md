@@ -324,8 +324,8 @@ handling mirrors CSP:
    re-wrap these responses.
 2. **Where a server default rejects input the protocol considers valid,
    record it in `docs/adapter-decisions.md`** as a known per-port
-   deviation, with the host-side setting that lifts it. Spring's Tomcat
-   request-line limit is under §5.4.2, request size limits.
+   deviation, with the host-side setting that lifts it. Each server's
+   request-length limit is in its §5.4.2 table, request size limits.
 
 ## Listing bar
 

@@ -42,7 +42,6 @@ from .filter import (
     load_json,
 )
 
-MAX_JOIN_BYTES = 8192
 MAX_JOIN_TABLES = 4
 MAX_JOIN_PAIRS = 3
 
@@ -132,9 +131,6 @@ def parse_join(raw: str) -> JoinSpec:
     """Validates the join object's structure only; names and types are
     checked against the catalog by `plan_join`.
     """
-    size = len(raw.encode("utf-8"))
-    if size > MAX_JOIN_BYTES:
-        raise BadJoin(f"join too long: {size} bytes (max {MAX_JOIN_BYTES})")
     try:
         parsed = load_json(raw)
     except ValueError as e:

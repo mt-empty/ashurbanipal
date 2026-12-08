@@ -187,7 +187,7 @@ function buildApiReference() {
             name: "join",
             required: true,
             notes:
-              'URL-encoded JSON object `{table, schema?, joins: [{type: "inner" | "left", table, schema?, on: [{left: {join, column}, right}]}], columns?: [{join, column}]}`, at most 8192 bytes; a table\'s own `schema` must be one GET /schemas lists, and the table must be in it',
+              'URL-encoded JSON object `{table, schema?, joins: [{type: "inner" | "left", table, schema?, on: [{left: {join, column}, right}]}], columns?: [{join, column}]}`; a table\'s own `schema` must be one GET /schemas lists, and the table must be in it',
           },
           {
             name: "filter",
@@ -301,7 +301,7 @@ function buildApiReference() {
     filter: {
       wire_format: "URL-encoded JSON array of condition objects: [{logic?, not?, column, path?, op, value?}, ...]",
       operators: ["=", "!=", ">", ">=", "<", "<=", "LIKE", "ILIKE", "IN", "BETWEEN", "IS NULL", "IS NOT NULL"],
-      limits: { max_conditions: 10, max_json_bytes: 8192 },
+      limits: { max_conditions: 10 },
       notes: [
         '`logic` ("AND" | "OR") must be absent on the first condition and present on every later one; AND binds tighter than OR (SQL precedence — no parentheses/nesting exist).',
         "`not: true` negates its single condition; optional, defaults to false.",
@@ -311,7 +311,7 @@ function buildApiReference() {
         '`path` steps into a column whose `class` is json: 1 to 8 steps, each a key (a string of 1 to 255 UTF-8 bytes with no `"`, `\\` or control character) or an array index (an integer 0 to 2147483647). Its value always compares as text, case-sensitively: a string unquoted, a number or object as its JSON text, a boolean as true/false. A missing key, a JSON null and a step into the wrong kind all read as NULL. A path on any other column is a 400 invalid_filter.',
         "an empty condition array is treated identically to an absent `filter` param.",
         "on GET /tables/join a condition may carry `join` (the table position, default 0); on GET /tables/data any `join` is a 400.",
-        "at most 10 conditions and 8192 bytes of URL-decoded JSON — exceeding either is a 400.",
+        "at most 10 conditions — more is a 400. There is no length limit of ours, but the host's server, or a proxy in front of it, may refuse a long request with a 414, a 431 or a 400; such a refusal lacks the `x-ashurbanipal-protocol` header.",
         "this UI's filter box is a convenience that accepts `[NOT] column OP value [AND|OR ...]` text (plus `column [NOT] IN (a, b)`, `column [NOT] BETWEEN lo AND hi`, and `column->key->0` for a path) and compiles it to this AST client-side — DSL text sent as the `filter` param is a 400.",
       ],
       example: [

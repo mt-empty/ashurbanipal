@@ -10,7 +10,6 @@ import java.sql.SQLException
 import java.sql.SQLTimeoutException
 
 /** Bounds for `GET /api/tables/join` (`spec/protocol.md` §5.11.1). */
-const val MAX_JOIN_BYTES = 8192
 const val MAX_JOIN_TABLES = 4
 const val MAX_JOIN_PAIRS = 3
 
@@ -132,8 +131,6 @@ private fun toPos(node: JsonNode?, what: String): ColumnPos {
 
 /** Validates the join object's structure only; names and types are checked by [planJoin]. */
 fun parseJoin(raw: String): JoinSpec {
-    val bytes = raw.toByteArray(Charsets.UTF_8).size
-    if (bytes > MAX_JOIN_BYTES) throw BadJoinException("join too long: $bytes bytes (max $MAX_JOIN_BYTES)")
     val root = try {
         joinMapper.readTree(raw)
     } catch (e: Exception) {

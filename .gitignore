@@ -24,6 +24,7 @@ tools/bombadil/results/
 .pnpm-store/
 /conformance-report.json
 /.venv-schemathesis/
+/conformance/schemathesis/__pycache__/
 /.hypothesis/
 /.schemathesis/
 

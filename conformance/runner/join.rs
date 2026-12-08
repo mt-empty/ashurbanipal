@@ -856,9 +856,9 @@ async fn malformed_join_values_are_rejected() {
             .unwrap();
         assert_problem_code(resp, 400, "invalid_join", &format!("join={raw}")).await;
     }
-    // Deep enough to overflow a recursive decoder (Python 3.11's near 1000), small enough
-    // once URL-encoded for a 16 KB header limit such as Node's.
-    let deep = format!("{}{}", "[".repeat(2000), "]".repeat(2000));
+    // Deep enough to overflow a recursive decoder (Python's near 1000); about 48 KB once
+    // URL-encoded, under the demo servers' 64 KB request limit.
+    let deep = format!("{}{}", "[".repeat(8000), "]".repeat(8000));
     let resp = srv
         .client()
         .get(srv.url("/api/tables/join"))
@@ -866,7 +866,7 @@ async fn malformed_join_values_are_rejected() {
         .send()
         .await
         .unwrap();
-    assert_problem_code(resp, 400, "invalid_join", "join nested 2000 deep").await;
+    assert_problem_code(resp, 400, "invalid_join", "join nested 8000 deep").await;
 }
 
 /// P5.11-JOIN-STRUCTURE: keys are matched exactly; a decoder that folds case would
@@ -938,14 +938,21 @@ async fn missing_join_is_an_invalid_parameter() {
     assert_problem_code(resp, 400, "invalid_parameter", "join is required").await;
 }
 
-/// P5.11-JOIN-BOUND: an oversize `join` is a 400, never truncated.
+/// P5.11-NO-LENGTH-BOUND: a `join` over 8192 decoded bytes is not refused
+/// for its length. Whitespace pads it, since real names can't reach that size.
 #[tokio::test]
-async fn oversize_join_is_rejected() {
+async fn a_join_over_8192_bytes_is_not_refused_for_length() {
     let srv = TestServer::spawn().await;
-    let mut join = orders_users("left");
-    join["table"] = json!("t".repeat(9000));
-    let resp = get_join(&srv, &join, &[]).await;
-    assert_problem_code(resp, 400, "invalid_join", "join over 8192 bytes").await;
+    let join = orders_users("left").to_string();
+    let padded = format!("{{{}{}", " ".repeat(10_000), &join[1..]);
+    let resp = srv
+        .client()
+        .get(srv.url("/api/tables/join"))
+        .query(&[("join", padded.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_status(&resp, 200, "join padded past 8192 bytes");
 }
 
 /// P5.11-COMPATIBILITY: a pair across classes is a 400 `invalid_join`;

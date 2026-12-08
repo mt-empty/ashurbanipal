@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { FilterError, NotAllowedError } from "../src/errors.js";
 import {
   MAX_CONDITIONS,
-  MAX_FILTER_BYTES,
   MAX_IN_ITEMS,
   MAX_PATH_INDEX,
   MAX_PATH_KEY_BYTES,
@@ -14,8 +13,6 @@ import { type ColMeta, PAGE_FIRST_PARAM, type TableMeta, tableWhereClause } from
 import { pathIndex, pathKey, VALUE_OPS, type WireCondition, wireFilter } from "./arbitraries.js";
 import { type Engine, engineCatalog, engines } from "./catalog-fixture.js";
 import { anyString, fc } from "./support/property.js";
-
-const fits = (json: string): boolean => Buffer.byteLength(json, "utf8") <= MAX_FILTER_BYTES;
 
 // What parseFilter returns for a valid condition: `not` defaults to false and a null path is no path.
 const normalized = (c: WireCondition) => {
@@ -38,7 +35,6 @@ describe("filter AST validation (spec/protocol.md §5.4.2)", () => {
     fc.assert(
       fc.property(wireFilter(), (ast) => {
         const json = JSON.stringify(ast);
-        fc.pre(fits(json));
         expect(parseFilter(json)).toEqual(ast.map(normalized));
       }),
     );
@@ -48,7 +44,6 @@ describe("filter AST validation (spec/protocol.md §5.4.2)", () => {
     fc.assert(
       fc.property(wireFilter({ join: fc.nat({ max: 3 }) }), (ast) => {
         const json = JSON.stringify(ast);
-        fc.pre(fits(json));
         expect(parseFilterForJoin(json)).toEqual(ast.map(normalized));
       }),
     );
@@ -114,7 +109,7 @@ describe("filter AST validation (spec/protocol.md §5.4.2)", () => {
     );
   });
 
-  it("property: refuses more than 10 conditions, and oversize text", () => {
+  it("property: refuses more than 10 conditions", () => {
     fc.assert(
       fc.property(wireFilter(), fc.nat({ max: 3 }), (ast, extra) => {
         const many = Array.from({ length: MAX_CONDITIONS + 1 + extra }, (_, i) => ({
@@ -123,7 +118,6 @@ describe("filter AST validation (spec/protocol.md §5.4.2)", () => {
         }));
         if (many[0]) delete many[0].logic;
         throwsFilterError(() => parseFilter(JSON.stringify(many)));
-        throwsFilterError(() => parseFilter(JSON.stringify(ast) + " ".repeat(MAX_FILTER_BYTES)));
       }),
     );
   });
@@ -272,7 +266,6 @@ describe("filter SQL (spec/protocol.md §5.4.2: values are bound, never spliced)
         ([name, ast]) => {
           const [engine, table] = catalogTables.get(name) as [Engine, TableMeta];
           const json = JSON.stringify(ast);
-          fc.pre(fits(json));
           expect(() => tableWhereClause(parseFilter(json), table, engine.dialect, PAGE_FIRST_PARAM)).toThrow(
             NotAllowedError,
           );

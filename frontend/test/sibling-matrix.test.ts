@@ -124,31 +124,32 @@ test("repeated unlabelled names are told apart by host", () => {
   );
 });
 
-test("same-view hrefs append the query string to the mount", () => {
+test("same-view hrefs put the view query in the mount's fragment", () => {
   assert.equal(
-    sameViewHref("https://o.example/__ashurbanipal", "?table=orders"),
-    "https://o.example/__ashurbanipal?table=orders",
+    sameViewHref("https://o.example/__ashurbanipal", "table=orders&filter=id+%3D+1"),
+    "https://o.example/__ashurbanipal#table=orders&filter=id+%3D+1",
   );
   assert.equal(
-    sameViewHref("https://o.example/__ashurbanipal/", "?table=orders"),
-    "https://o.example/__ashurbanipal?table=orders",
+    sameViewHref("https://o.example/__ashurbanipal/", "table=orders"),
+    "https://o.example/__ashurbanipal#table=orders",
   );
   assert.equal(sameViewHref("https://o.example/__ashurbanipal", ""), "https://o.example/__ashurbanipal");
 });
 
-test("a base_url with its own query or fragment keeps both", () => {
+test("a base_url keeps its own query, and its fragment gives way to the view", () => {
   assert.equal(
-    sameViewHref("https://o.example/__ashurbanipal?tenant=a", "?table=orders"),
-    "https://o.example/__ashurbanipal?tenant=a&table=orders",
+    sameViewHref("https://o.example/__ashurbanipal?tenant=a", "table=orders"),
+    "https://o.example/__ashurbanipal?tenant=a#table=orders",
   );
   assert.equal(
-    sameViewHref("https://o.example/__ashurbanipal#top", "?table=orders"),
-    "https://o.example/__ashurbanipal?table=orders#top",
+    sameViewHref("https://o.example/__ashurbanipal#top", "table=orders"),
+    "https://o.example/__ashurbanipal#table=orders",
   );
+  assert.equal(sameViewHref("https://o.example/__ashurbanipal#top", ""), "https://o.example/__ashurbanipal#top");
 });
 
 test("an unparseable base_url is returned unchanged", () => {
-  assert.equal(sameViewHref("not a url", "?table=orders"), "not a url");
+  assert.equal(sameViewHref("not a url", "table=orders"), "not a url");
 });
 
 test("a row's name links to its cell in the instance's own column", () => {

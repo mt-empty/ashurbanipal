@@ -129,9 +129,11 @@ should block on.
     what is shown instead, until ✕ or the next change of source, schema,
     view or filter. A value restored from `localStorage` resets silently: it
     is incidental state, not something the user asked to see.
-  - **R6e — Host-facing exposure.** Filter text appears in URLs, so it
-    reaches browser history, `Referer` headers, and any access log that
-    records query strings. A host shipping those logs somewhere long-lived,
+  - **R6e — Host-facing exposure.** The page keeps its view, filter text
+    included, in the URL fragment, so it reaches browser history and copied
+    links but never a server, `Referer` header or access log. The API
+    requests carry the filter in their query strings, so an access log that
+    records those sees it. A host shipping those logs somewhere long-lived,
     or rendering link previews outside its trust perimeter, should account
     for that.
 - **R7 — Bounded rendering.** The UI renders what the server paginates it —
@@ -195,7 +197,7 @@ should block on.
   that source degrades silently to the server-reported default
   (`/schemas`' `default`), or the first listed schema when the server has
   none, via the same validation `loadSchemas()` already does (R5); a single-schema source never records an entry. Not
-  mirrored to the URL — a shared link's explicit `?schema=` still wins on
+  mirrored to the URL — a shared link's explicit `schema=` still wins on
   load; the per-source memory only fills in on an in-app source switch.
   *(Derives from: recognition rather than recall.)*
 - **R13 — A chip that navigates is a real link.** Table entries, and saved-join

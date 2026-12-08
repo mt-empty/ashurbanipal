@@ -512,17 +512,26 @@ test.
 | Flask | App-wide hook: the viewer's own blueprint matched the request, or no rule matched and the path is one of the viewer's | A root mount (`mount="/"` or `url_prefix="/"`) raises `ValueError` at registration. |
 | Spring | Filter on the exact paths; for another method from an unlisted `Host`, the handler mappings decide whether a host handler answers | `ashurbanipal.base-path=/` fails startup when the viewer is enabled. |
 
-## §5.4.2 — request size limits (Spring Boot)
+## §5.4.2 — request size limits
 
-Tomcat rejects a request line over 8 KB (`server.max-http-request-header-size`)
-with an HTML 400 before the starter runs, so a `filter` of a few KB decoded can
-fail with no Problem Details body even though §5.4.2 allows up to 8192 decoded
-bytes. URL-encoding can inflate a dense filter up to ~14.6x (measured at the
-frontend's 1024-byte DSL limit). The starter leaves the limit alone; a host that
-needs long filters raises it. The demo app (`demo/src/main/resources/application.yml`) and the
-schema-conformance job (`spring-boot-conformance.yml`) set 64 KB, so the
-Schemathesis run is not decided by the random length of a fuzzed URL. The other
-ports' server layers (hyper, `net/http`, llhttp, Werkzeug) allow far more.
+No port limits the length of `filter` or `join`. The host's HTTP server does,
+and refuses a longer request before the port runs, so the refusal carries no
+Problem Details body and no `x-ashurbanipal-protocol` header. The UI reports
+such a refusal as the host's, with the request's size. URL-encoding makes JSON
+about 1.6× longer for ASCII and up to 3× for other text.
+
+| Server | Default limit | Refusal | Host setting |
+|---|---|---|---|
+| Tomcat (Spring) | 8 KiB, request line and headers together | HTML 400 | `server.max-http-request-header-size` |
+| Node `http` (Express) | 16 KiB, request line and headers | 431 | `maxHeaderSize` on `http.createServer`, or `--max-http-header-size` |
+| Go `net/http` | 1 MiB of headers | 431 | `http.Server.MaxHeaderBytes` |
+| hyper (axum), actix-http (actix-web) | 65,534 bytes of request target, fixed by the `http` crate | 414 (axum), bare 400 (actix-web) | none; a longer URL cannot be served |
+| Werkzeug development server (Flask demo) | about 64 KiB of request line | HTML 414 | none; production WSGI servers set their own, such as gunicorn's `limit_request_line` |
+| nginx, as a proxy | 8 KiB per header line, request line included | 414 | `large_client_header_buffers` |
+
+The ports leave these alone. The Spring and Node demos set 64 KB, so long
+filters work there; the schema-conformance harness skips generated URLs over
+60,000 bytes (`conformance/schemathesis/hooks.py`).
 
 ## §2 — malformed multipart `Content-Type` (Spring Boot)
 

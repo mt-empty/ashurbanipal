@@ -13,7 +13,7 @@ categories = ["database"]
 [dependencies]
 sqlx = { workspace = true }
 serde = { version = "1.0.225", features = ["derive"] }
-serde_json = "1.0.142"
+serde_json = "1.0.157"
 toml = { version = "1", default-features = false, features = ["std", "serde", "parse"] }
 futures-util = { version = "0.3.32", default-features = false, features = ["alloc"] }
 # `rustls` selects `aws-lc-rs`; `sqlx`'s TLS feature in the workspace manifest must match.

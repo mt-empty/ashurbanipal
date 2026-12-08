@@ -36,7 +36,7 @@ The page sets User Timing marks (`frontend/src/core/perf-marks.ts`):
 | Scenario | Start | End |
 |---|---|---|
 | S1 fresh visit (no URL state, empty storage) | navigation | `rows-rendered` |
-| S2 deep link (`?schema=warehouse&table=shipment_events`) | navigation | `rows-rendered` |
+| S2 deep link (`#schema=warehouse&table=shipment_events`) | navigation | `rows-rendered` |
 | S3 reload of S2 | navigation | `rows-rendered` |
 | S4 click the `shipments` chip | the click | `rows-rendered` |
 | S5 Next page (page 1 → 2) | the click | `rows-rendered` |

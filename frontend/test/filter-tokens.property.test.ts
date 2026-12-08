@@ -1,18 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { filterTooLong, tryParseFilterDsl } from "../src/lib/filter-dsl.ts";
+import { tryParseFilterDsl } from "../src/lib/filter-dsl.ts";
 import { completionAt, tokenizeFilterDsl } from "../src/lib/filter-tokens.ts";
 import { anyFilterText, filterAst, joinViewFilter, printFilter } from "./arbitraries/filter.ts";
 import { fc } from "./support/property.ts";
 
 // A valid filter as typed in a table view or a join view.
 const validText = (alias?: fc.Arbitrary<string>) =>
-  fc
-    .oneof(
-      filterAst(0).map((ast) => printFilter(ast)),
-      joinViewFilter(alias).map(([names, ast]) => printFilter(ast, names)),
-    )
-    .filter((text) => !filterTooLong(text));
+  fc.oneof(
+    filterAst(0).map((ast) => printFilter(ast)),
+    joinViewFilter(alias).map(([names, ast]) => printFilter(ast, names)),
+  );
 
 const accepted = anyFilterText.filter((t) => tryParseFilterDsl(t) !== null);
 

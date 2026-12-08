@@ -24,7 +24,7 @@ test("PK-cell popover lists incoming FKs and drills into a referrer filtered to 
   await expect(pop).toBeHidden();
   await expect(page.locator("#filter")).toHaveValue(`user_id = ${userId}`);
   // The filter rides the URL (shareable view) but never localStorage (R6).
-  await expect(page).toHaveURL(/[?&]filter=/);
+  await expect(page).toHaveURL(/[#&]filter=/);
   expect(await uiState(page)).not.toHaveProperty("filter");
 
   const userIdCells = page.locator('#tbody td[data-col="user_id"] .cell-text');
