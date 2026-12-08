@@ -64,7 +64,7 @@ listOf("compileClasspath", "runtimeClasspath", "testCompileClasspath", "testRunt
 dependencies {
     // The default stays a literal so Dependabot can update it.
     if (springBootOverride == null) {
-        buildPlatform(platform("org.springframework.boot:spring-boot-dependencies:4.1.2"))
+        buildPlatform(platform("org.springframework.boot:spring-boot-dependencies:4.2.0"))
     } else {
         buildPlatform(platform("org.springframework.boot:spring-boot-dependencies:$springBootOverride"))
     }
