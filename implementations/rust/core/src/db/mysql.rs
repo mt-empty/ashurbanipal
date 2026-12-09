@@ -123,6 +123,7 @@ const DIALECT: Dialect = Dialect {
     text_bare: true,
     json_path,
     value_counts,
+    render_after_limit: false,
 };
 
 /// A column-level check MariaDB adds to every JSON column, matched exactly so a

@@ -323,6 +323,7 @@ const DIALECT: Dialect = Dialect {
     text_bare: false,
     json_path,
     value_counts,
+    render_after_limit: false,
 };
 
 async fn table_meta(

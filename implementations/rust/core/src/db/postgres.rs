@@ -51,6 +51,28 @@ fn json_path(
     out
 }
 
+/// One table page. Postgres renders the select list below a sort, on every
+/// row, so the page is cut from raw columns and only its rows are cast. The
+/// subquery takes the relation's name, so `order_clause`'s table-qualified
+/// names resolve inside and outside it; an unqualified name would resolve to
+/// the text-cast output column and sort as text.
+fn table_page_sql(
+    schema: &Ident,
+    meta: &TableMeta,
+    where_clause: &str,
+    order_clause: &str,
+) -> String {
+    let list =
+        |f: &dyn Fn(&ColMeta) -> String| meta.columns.iter().map(f).collect::<Vec<_>>().join(", ");
+    let (schema, table) = (quote_ident(schema), quote_ident(&meta.name));
+    format!(
+        "select {} from (select {} from {schema}.{table}{where_clause}{order_clause} \
+         limit $1 offset $2) {table}{order_clause}",
+        list(&|c| render(&quote_ident(&c.name), c.render)),
+        list(&|c| quote_ident(&c.name)),
+    )
+}
+
 // `collate "C"` makes the minimum and the tie order byte order, whatever the column's collation.
 fn value_counts(group: &str, rendered: &str, from_where: &str) -> String {
     format!(
@@ -71,6 +93,7 @@ const DIALECT: Dialect = Dialect {
     text_bare: false,
     json_path,
     value_counts,
+    render_after_limit: true,
 };
 
 /// `pg_class c`'s row estimate, summed over an inheritance parent's
@@ -851,24 +874,9 @@ impl DbSource for PgPoolSource {
             None => (String::new(), Vec::new()),
         };
 
-        let select_list = meta
-            .columns
-            .iter()
-            .map(|c| render(&quote_ident(&c.name), c.render))
-            .collect::<Vec<_>>()
-            .join(", ");
-        // Table-qualified (by relation name, not schema — a FROM item's
-        // correlation name is its own relation name regardless of whether
-        // FROM itself is schema-qualified): an unqualified `order by "col"`
-        // would resolve to the `::text`-cast output column in select_list,
-        // sorting lexicographically instead of by the real typed value.
         let order_clause = table_order_clause(&meta, sort, opts.descending, &DIALECT);
+        let sql = table_page_sql(&schema, &meta, &where_clause, &order_clause);
         let columns: Vec<ColumnInfo> = meta.columns.into_iter().map(ColumnInfo::from).collect();
-        let sql = format!(
-            "select {select_list} from {}.{}{where_clause}{order_clause} limit $1 offset $2",
-            quote_ident(&schema),
-            quote_ident(&found.name)
-        );
 
         // AssertSqlSafe: sql interpolates only schema-validated identifiers
         // and hardcoded operator fragments; all values are bound.
@@ -1272,6 +1280,36 @@ mod tests {
             splices_schema: true,
             column: fixture_column,
         }
+    }
+
+    #[test]
+    fn a_table_page_casts_only_the_rows_it_returns() {
+        let engine = fixture_engine();
+        let catalog = super::super::catalog_fixture::catalog(&engine);
+        let tables = super::super::catalog_fixture::tables(&engine, &catalog);
+        let schema = Ident::for_test("public");
+
+        let mut orders = tables["public.orders"].clone();
+        orders.columns.truncate(4);
+        let sort = orders.columns[3].name.clone();
+        let order = table_order_clause(&orders, Some(&sort), true, &DIALECT);
+        assert_eq!(
+            table_page_sql(&schema, &orders, " where (\"status\"::text = $3)", &order),
+            "select \"id\"::text, \"user_id\"::text, \"status\"::text, \"total_cents\"::text \
+             from (select \"id\", \"user_id\", \"status\", \"total_cents\" \
+             from \"public\".\"orders\" where (\"status\"::text = $3) \
+             order by \"orders\".\"total_cents\" desc, \"orders\".\"id\" desc \
+             limit $1 offset $2) \"orders\" \
+             order by \"orders\".\"total_cents\" desc, \"orders\".\"id\" desc"
+        );
+
+        let keyless = &tables["public.keyless"];
+        let order = table_order_clause(keyless, None, false, &DIALECT);
+        assert_eq!(
+            table_page_sql(&schema, keyless, "", &order),
+            "select \"order_id\"::text, \"note\"::text from (select \"order_id\", \"note\" \
+             from \"public\".\"keyless\" limit $1 offset $2) \"keyless\""
+        );
     }
 
     #[test]

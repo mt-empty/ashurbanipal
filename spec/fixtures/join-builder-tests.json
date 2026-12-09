@@ -256,7 +256,7 @@
       },
       "expect": {
         "postgres": {
-          "sql": "t0.\"id\"::text as c0, t1.\"id\"::text as c1 from \"public\".\"orders\" t0 inner join \"public\".\"orders\" t1 on t1.\"status\" = t0.\"status\" order by t0.\"id\" asc, t1.\"id\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0, s.c1::text as c1 from (select t0.\"id\" as c0, t1.\"id\" as c1, t0.\"id\" as k0, t1.\"id\" as k1 from \"public\".\"orders\" t0 inner join \"public\".\"orders\" t1 on t1.\"status\" = t0.\"status\" order by t0.\"id\" asc, t1.\"id\" asc limit $1 offset $2) s order by s.k0 asc, s.k1 asc",
           "values": [],
           "labels": ["id_0", "id_1"]
         },
@@ -298,7 +298,7 @@
       },
       "expect": {
         "postgres": {
-          "sql": "t0.\"id\"::text as c0, t1.\"id\"::text as c1 from \"public\".\"collated\" t0 inner join \"public\".\"collated\" t1 on t1.\"name_a\" = t0.\"name_a\" order by t0.\"id\" asc, t1.\"id\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0, s.c1::text as c1 from (select t0.\"id\" as c0, t1.\"id\" as c1, t0.\"id\" as k0, t1.\"id\" as k1 from \"public\".\"collated\" t0 inner join \"public\".\"collated\" t1 on t1.\"name_a\" = t0.\"name_a\" order by t0.\"id\" asc, t1.\"id\" asc limit $1 offset $2) s order by s.k0 asc, s.k1 asc",
           "values": [],
           "labels": ["id_0", "id_1"]
         },
@@ -319,7 +319,7 @@
       "join": {"table": "orders", "joins": [{"type": "inner", "table": "users", "on": [{"left": {"join": 0, "column": "user_id"}, "right": "id"}]}]},
       "expect": {
         "postgres": {
-          "sql": "t0.\"id\"::text as c0, t0.\"user_id\"::text as c1, t0.\"status\"::text as c2, t0.\"total_cents\"::text as c3, t0.\"discount_pct\"::text as c4, t0.\"tags\"::text as c5, t0.\"line_items\"::text as c6, t0.\"created_at\"::text as c7, t1.\"id\"::text as c8, t1.\"email\"::text as c9, t1.\"full_name\"::text as c10, t1.\"age\"::text as c11, t1.\"is_active\"::text as c12, t1.\"login_count\"::text as c13, t1.\"metadata\"::text as c14, t1.\"last_login_at\"::text as c15, t1.\"created_at\"::text as c16 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" order by t0.\"id\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0, s.c1::text as c1, s.c2::text as c2, s.c3::text as c3, s.c4::text as c4, s.c5::text as c5, s.c6::text as c6, s.c7::text as c7, s.c8::text as c8, s.c9::text as c9, s.c10::text as c10, s.c11::text as c11, s.c12::text as c12, s.c13::text as c13, s.c14::text as c14, s.c15::text as c15, s.c16::text as c16 from (select t0.\"id\" as c0, t0.\"user_id\" as c1, t0.\"status\" as c2, t0.\"total_cents\" as c3, t0.\"discount_pct\" as c4, t0.\"tags\" as c5, t0.\"line_items\" as c6, t0.\"created_at\" as c7, t1.\"id\" as c8, t1.\"email\" as c9, t1.\"full_name\" as c10, t1.\"age\" as c11, t1.\"is_active\" as c12, t1.\"login_count\" as c13, t1.\"metadata\" as c14, t1.\"last_login_at\" as c15, t1.\"created_at\" as c16, t0.\"id\" as k0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
           "values": [],
           "labels": [
             "id_0",
@@ -394,7 +394,7 @@
       },
       "expect": {
         "postgres": {
-          "sql": "t1.\"email\"::text as c0, t0.\"id\"::text as c1 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" order by t0.\"id\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0, s.c1::text as c1 from (select t1.\"email\" as c0, t0.\"id\" as c1, t0.\"id\" as k0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
           "values": [],
           "labels": ["email", "id"]
         },
@@ -419,7 +419,7 @@
       },
       "expect": {
         "postgres": {
-          "sql": "t0.\"id\"::text as c0, t1.\"id\"::text as c1, t0.\"status\"::text as c2 from \"public\".\"orders\" t0 left join \"public\".\"orders\" t1 on t1.\"user_id\" = t0.\"user_id\" order by t0.\"id\" asc, t1.\"id\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0, s.c1::text as c1, s.c2::text as c2 from (select t0.\"id\" as c0, t1.\"id\" as c1, t0.\"status\" as c2, t0.\"id\" as k0, t1.\"id\" as k1 from \"public\".\"orders\" t0 left join \"public\".\"orders\" t1 on t1.\"user_id\" = t0.\"user_id\" order by t0.\"id\" asc, t1.\"id\" asc limit $1 offset $2) s order by s.k0 asc, s.k1 asc",
           "values": [],
           "labels": ["id_0", "id_1", "status"]
         },
@@ -444,7 +444,7 @@
       },
       "expect": {
         "postgres": {
-          "sql": "t0.\"id\"::text as c0, t1.\"id\"::text as c1, t0.\"id_1\"::text as c2 from \"public\".\"label_clash\" t0 inner join \"public\".\"label_clash\" t1 on t1.\"id\" = t0.\"id\" order by t0.\"id\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0, s.c1::text as c1, s.c2::text as c2 from (select t0.\"id\" as c0, t1.\"id\" as c1, t0.\"id_1\" as c2, t0.\"id\" as k0 from \"public\".\"label_clash\" t0 inner join \"public\".\"label_clash\" t1 on t1.\"id\" = t0.\"id\" order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
           "values": [],
           "labels": ["id_0", "id_1_2", "id_1"]
         },
@@ -472,7 +472,7 @@
       },
       "expect": {
         "postgres": {
-          "sql": "t0.\"id\"::text as c0, t1.\"email\"::text as c1, t2.\"gift_message\"::text as c2 from \"public\".\"orders\" t0 left join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" left join \"public\".\"order_extra\" t2 on t2.\"order_id\" = t0.\"id\" order by t0.\"id\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0, s.c1::text as c1, s.c2::text as c2 from (select t0.\"id\" as c0, t1.\"email\" as c1, t2.\"gift_message\" as c2, t0.\"id\" as k0 from \"public\".\"orders\" t0 left join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" left join \"public\".\"order_extra\" t2 on t2.\"order_id\" = t0.\"id\" order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
           "values": [],
           "labels": ["id", "email", "gift_message"]
         },
@@ -513,7 +513,7 @@
       },
       "expect": {
         "postgres": {
-          "sql": "t0.\"path\"::text as c0, t1.\"hits\"::text as c1, t2.\"hits\"::text as c2, t3.\"hits\"::text as c3 from \"public\".\"page_hits\" t0 inner join \"public\".\"page_hits\" t1 on t1.\"hits\" = t0.\"hits\" and t1.\"day\" = t0.\"day\" and t1.\"path\" = t0.\"path\" left join \"public\".\"page_hits\" t2 on t2.\"path\" = t1.\"path\" and t2.\"day\" = t1.\"day\" left join \"public\".\"page_hits\" t3 on t3.\"path\" = t0.\"path\" order by t0.\"path\" asc, t0.\"day\" asc, t3.\"path\" asc, t3.\"day\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0, s.c1::text as c1, s.c2::text as c2, s.c3::text as c3 from (select t0.\"path\" as c0, t1.\"hits\" as c1, t2.\"hits\" as c2, t3.\"hits\" as c3, t0.\"path\" as k0, t0.\"day\" as k1, t3.\"path\" as k2, t3.\"day\" as k3 from \"public\".\"page_hits\" t0 inner join \"public\".\"page_hits\" t1 on t1.\"hits\" = t0.\"hits\" and t1.\"day\" = t0.\"day\" and t1.\"path\" = t0.\"path\" left join \"public\".\"page_hits\" t2 on t2.\"path\" = t1.\"path\" and t2.\"day\" = t1.\"day\" left join \"public\".\"page_hits\" t3 on t3.\"path\" = t0.\"path\" order by t0.\"path\" asc, t0.\"day\" asc, t3.\"path\" asc, t3.\"day\" asc limit $1 offset $2) s order by s.k0 asc, s.k1 asc, s.k2 asc, s.k3 asc",
           "values": [],
           "labels": ["path", "hits_1", "hits_2", "hits_3"]
         },
@@ -539,7 +539,7 @@
       },
       "expect": {
         "postgres": {
-          "sql": "t0.\"tracking_number\"::text as c0, t1.\"status\"::text as c1 from \"warehouse\".\"shipments\" t0 inner join \"public\".\"orders\" t1 on t1.\"id\" = t0.\"order_id\" order by t0.\"id\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0, s.c1::text as c1 from (select t0.\"tracking_number\" as c0, t1.\"status\" as c1, t0.\"id\" as k0 from \"warehouse\".\"shipments\" t0 inner join \"public\".\"orders\" t1 on t1.\"id\" = t0.\"order_id\" order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
           "values": [],
           "labels": ["tracking_number", "status"]
         },
@@ -559,7 +559,7 @@
       },
       "expect": {
         "postgres": {
-          "sql": "t0.\"id\"::text as c0, t1.\"tracking_number\"::text as c1 from \"public\".\"orders\" t0 left join \"warehouse\".\"shipments\" t1 on t1.\"order_id\" = t0.\"id\" order by t0.\"id\" asc, t1.\"id\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0, s.c1::text as c1 from (select t0.\"id\" as c0, t1.\"tracking_number\" as c1, t0.\"id\" as k0, t1.\"id\" as k1 from \"public\".\"orders\" t0 left join \"warehouse\".\"shipments\" t1 on t1.\"order_id\" = t0.\"id\" order by t0.\"id\" asc, t1.\"id\" asc limit $1 offset $2) s order by s.k0 asc, s.k1 asc",
           "values": [],
           "labels": ["id", "tracking_number"]
         },
@@ -580,7 +580,7 @@
       },
       "expect": {
         "postgres": {
-          "sql": "t0.\"id\"::text as c0, t1.\"name\"::text as c1 from \"warehouse\".\"shipments\" t0 left join \"warehouse\".\"carriers\" t1 on t1.\"id\" = t0.\"carrier_id\" order by t0.\"id\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0, s.c1::text as c1 from (select t0.\"id\" as c0, t1.\"name\" as c1, t0.\"id\" as k0 from \"warehouse\".\"shipments\" t0 left join \"warehouse\".\"carriers\" t1 on t1.\"id\" = t0.\"carrier_id\" order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
           "values": [],
           "labels": ["id", "name"]
         },
@@ -604,7 +604,7 @@
       },
       "expect": {
         "postgres": {
-          "sql": "t0.\"id\"::text as c0, t1.\"id\"::text as c1, t2.\"id\"::text as c2 from \"warehouse\".\"shipment_events\" t0 left join \"public\".\"users\" t1 on t1.\"id\" = t0.\"handled_by_user_id\" left join \"warehouse\".\"users\" t2 on t2.\"id\" = t0.\"id\" order by t0.\"id\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0, s.c1::text as c1, s.c2::text as c2 from (select t0.\"id\" as c0, t1.\"id\" as c1, t2.\"id\" as c2, t0.\"id\" as k0 from \"warehouse\".\"shipment_events\" t0 left join \"public\".\"users\" t1 on t1.\"id\" = t0.\"handled_by_user_id\" left join \"warehouse\".\"users\" t2 on t2.\"id\" = t0.\"id\" order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
           "values": [],
           "labels": ["id_0", "id_1", "id_2"]
         },
@@ -641,7 +641,7 @@
       "filter": [{"join": 1, "column": "email", "op": "=", "value": "ada@example.com"}],
       "expect": {
         "postgres": {
-          "sql": "t0.\"id\"::text as c0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t1.\"email\"::text = $3) order by t0.\"id\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t1.\"email\"::text = $3) order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
           "values": ["ada@example.com"],
           "labels": ["id"]
         },
@@ -667,7 +667,7 @@
       "filter": [{"column": "total_cents", "op": ">", "value": "100"}, {"logic": "OR", "not": true, "column": "total_cents", "op": "<=", "value": "10.5"}],
       "expect": {
         "postgres": {
-          "sql": "t0.\"id\"::text as c0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" > $3::int8) OR (NOT (t0.\"total_cents\" <= $4::numeric)) order by t0.\"id\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" > $3::int8) OR (NOT (t0.\"total_cents\" <= $4::numeric)) order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
           "values": ["100", "10.5"],
           "labels": ["id"]
         },
@@ -696,7 +696,7 @@
       ],
       "expect": {
         "postgres": {
-          "sql": "t0.\"id\"::text as c0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" IN ($3::int8, $4::int8, $5::int8)) AND (t1.\"created_at\" BETWEEN $6::timestamptz AND $7::timestamptz) order by t0.\"id\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" IN ($3::int8, $4::int8, $5::int8)) AND (t1.\"created_at\" BETWEEN $6::timestamptz AND $7::timestamptz) order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
           "values": ["1", "2", "3", "2024-01-01 00:00:00", "2024-12-31 23:59:59"],
           "labels": ["id"]
         },
@@ -722,7 +722,7 @@
       "filter": [{"column": "total_cents", "op": "BETWEEN", "value": ["1", "9.5"]}, {"logic": "OR", "column": "total_cents", "op": "LIKE", "value": "1%"}],
       "expect": {
         "postgres": {
-          "sql": "t0.\"id\"::text as c0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" BETWEEN $3::int8 AND $4::numeric) OR (t0.\"total_cents\"::text LIKE $5) order by t0.\"id\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" BETWEEN $3::int8 AND $4::numeric) OR (t0.\"total_cents\"::text LIKE $5) order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
           "values": ["1", "9.5", "1%"],
           "labels": ["id"]
         },
@@ -748,7 +748,7 @@
       "filter": [{"join": 1, "column": "full_name", "op": "ILIKE", "value": "%ada%"}],
       "expect": {
         "postgres": {
-          "sql": "t0.\"id\"::text as c0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t1.\"full_name\"::text ILIKE $3) order by t0.\"id\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t1.\"full_name\"::text ILIKE $3) order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
           "values": ["%ada%"],
           "labels": ["id"]
         },
@@ -774,7 +774,7 @@
       "filter": [{"join": 1, "column": "gift_message", "op": "IS NULL"}, {"logic": "AND", "column": "discount_pct", "op": "IS NOT NULL"}],
       "expect": {
         "postgres": {
-          "sql": "t0.\"id\"::text as c0 from \"public\".\"orders\" t0 left join \"public\".\"order_extra\" t1 on t1.\"order_id\" = t0.\"id\" where (t1.\"gift_message\"::text IS NULL) AND (t0.\"discount_pct\" IS NOT NULL) order by t0.\"id\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"orders\" t0 left join \"public\".\"order_extra\" t1 on t1.\"order_id\" = t0.\"id\" where (t1.\"gift_message\"::text IS NULL) AND (t0.\"discount_pct\" IS NOT NULL) order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
           "values": [],
           "labels": ["id"]
         },
@@ -870,7 +870,7 @@
       "filter": [{"column": "date_v", "op": "=", "value": "2016-02-29"}],
       "expect": {
         "postgres": {
-          "sql": "t0.\"id\"::text as c0 from \"public\".\"typed_samples\" t0 inner join \"public\".\"typed_samples\" t1 on t1.\"id\" = t0.\"id\" where (t0.\"date_v\" = $3::date) order by t0.\"id\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"typed_samples\" t0 inner join \"public\".\"typed_samples\" t1 on t1.\"id\" = t0.\"id\" where (t0.\"date_v\" = $3::date) order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
           "values": ["2016-02-29"],
           "labels": ["id"]
         },
@@ -949,7 +949,7 @@
       "order": "desc",
       "expect": {
         "postgres": {
-          "sql": "t0.\"id\"::text as c0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" order by t0.\"total_cents\" desc, t0.\"id\" desc limit $1 offset $2",
+          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"total_cents\" as k0, t0.\"id\" as k1 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" order by t0.\"total_cents\" desc, t0.\"id\" desc limit $1 offset $2) s order by s.k0 desc, s.k1 desc",
           "values": [],
           "labels": ["id"]
         },
@@ -976,7 +976,7 @@
       "sort_join": 1,
       "expect": {
         "postgres": {
-          "sql": "t0.\"id\"::text as c0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" order by t1.\"full_name\" asc, t0.\"id\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t1.\"full_name\" as k0, t0.\"id\" as k1 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" order by t1.\"full_name\" asc, t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc, s.k1 asc",
           "values": [],
           "labels": ["id"]
         },
@@ -1003,7 +1003,7 @@
       "order": "desc",
       "expect": {
         "postgres": {
-          "sql": "t0.\"id\"::text as c0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" order by t0.\"id\" desc limit $1 offset $2",
+          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" order by t0.\"id\" desc limit $1 offset $2) s order by s.k0 desc",
           "values": [],
           "labels": ["id"]
         },
@@ -1029,7 +1029,7 @@
       "order": "desc",
       "expect": {
         "postgres": {
-          "sql": "t0.\"id\"::text as c0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" order by t0.\"id\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
           "values": [],
           "labels": ["id"]
         },
@@ -1056,7 +1056,7 @@
       "order": "desc",
       "expect": {
         "postgres": {
-          "sql": "t0.\"path\"::text as c0 from \"public\".\"page_hits\" t0 left join \"public\".\"orders\" t1 on t1.\"total_cents\" = t0.\"hits\" order by t0.\"day\" desc, t0.\"path\" desc, t1.\"id\" desc limit $1 offset $2",
+          "sql": "s.c0::text as c0 from (select t0.\"path\" as c0, t0.\"day\" as k0, t0.\"path\" as k1, t1.\"id\" as k2 from \"public\".\"page_hits\" t0 left join \"public\".\"orders\" t1 on t1.\"total_cents\" = t0.\"hits\" order by t0.\"day\" desc, t0.\"path\" desc, t1.\"id\" desc limit $1 offset $2) s order by s.k0 desc, s.k1 desc, s.k2 desc",
           "values": [],
           "labels": ["path"]
         },
@@ -1081,7 +1081,7 @@
       },
       "expect": {
         "postgres": {
-          "sql": "t0.\"note\"::text as c0 from \"public\".\"keyless\" t0 inner join \"public\".\"keyless\" t1 on t1.\"order_id\" = t0.\"order_id\" limit $1 offset $2",
+          "sql": "s.c0::text as c0 from (select t0.\"note\" as c0 from \"public\".\"keyless\" t0 inner join \"public\".\"keyless\" t1 on t1.\"order_id\" = t0.\"order_id\" limit $1 offset $2) s",
           "values": [],
           "labels": ["note"]
         },
@@ -1132,7 +1132,7 @@
       },
       "expect": {
         "postgres": {
-          "sql": "t0.\"path\"::text as c0 from \"public\".\"page_hits\" t0 left join \"public\".\"orders\" t1 on t1.\"total_cents\" = t0.\"hits\" order by t0.\"path\" asc, t0.\"day\" asc, t1.\"id\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0 from (select t0.\"path\" as c0, t0.\"path\" as k0, t0.\"day\" as k1, t1.\"id\" as k2 from \"public\".\"page_hits\" t0 left join \"public\".\"orders\" t1 on t1.\"total_cents\" = t0.\"hits\" order by t0.\"path\" asc, t0.\"day\" asc, t1.\"id\" asc limit $1 offset $2) s order by s.k0 asc, s.k1 asc, s.k2 asc",
           "values": [],
           "labels": ["path"]
         },
@@ -1157,7 +1157,7 @@
       },
       "expect": {
         "postgres": {
-          "sql": "t0.\"a\"::text as c0 from \"public\".\"key_choice\" t0 inner join \"public\".\"key_choice\" t1 on t1.\"c\" = t0.\"c\" order by t0.\"a\" asc, t0.\"b\" asc, t1.\"a\" asc, t1.\"b\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0 from (select t0.\"a\" as c0, t0.\"a\" as k0, t0.\"b\" as k1, t1.\"a\" as k2, t1.\"b\" as k3 from \"public\".\"key_choice\" t0 inner join \"public\".\"key_choice\" t1 on t1.\"c\" = t0.\"c\" order by t0.\"a\" asc, t0.\"b\" asc, t1.\"a\" asc, t1.\"b\" asc limit $1 offset $2) s order by s.k0 asc, s.k1 asc, s.k2 asc, s.k3 asc",
           "values": [],
           "labels": ["a"]
         },
@@ -1182,7 +1182,7 @@
       },
       "expect": {
         "postgres": {
-          "sql": "t0.\"b\"::text as c0 from \"public\".\"key_tie\" t0 inner join \"public\".\"key_tie\" t1 on t1.\"b\" = t0.\"b\" order by t0.\"a\" asc, t1.\"a\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0 from (select t0.\"b\" as c0, t0.\"a\" as k0, t1.\"a\" as k1 from \"public\".\"key_tie\" t0 inner join \"public\".\"key_tie\" t1 on t1.\"b\" = t0.\"b\" order by t0.\"a\" asc, t1.\"a\" asc limit $1 offset $2) s order by s.k0 asc, s.k1 asc",
           "values": [],
           "labels": ["b"]
         },
@@ -1213,7 +1213,7 @@
       },
       "expect": {
         "postgres": {
-          "sql": "t0.\"path\"::text as c0 from \"public\".\"page_hits\" t0 inner join \"public\".\"page_hits\" t1 on t1.\"path\" = t0.\"path\" and t1.\"day\" = t0.\"day\" order by t0.\"path\" asc, t0.\"day\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0 from (select t0.\"path\" as c0, t0.\"path\" as k0, t0.\"day\" as k1 from \"public\".\"page_hits\" t0 inner join \"public\".\"page_hits\" t1 on t1.\"path\" = t0.\"path\" and t1.\"day\" = t0.\"day\" order by t0.\"path\" asc, t0.\"day\" asc limit $1 offset $2) s order by s.k0 asc, s.k1 asc",
           "values": [],
           "labels": ["path"]
         },
@@ -1238,7 +1238,7 @@
       },
       "expect": {
         "postgres": {
-          "sql": "t0.\"path\"::text as c0 from \"public\".\"page_hits\" t0 inner join \"public\".\"page_hits\" t1 on t1.\"path\" = t0.\"path\" order by t0.\"path\" asc, t0.\"day\" asc, t1.\"path\" asc, t1.\"day\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0 from (select t0.\"path\" as c0, t0.\"path\" as k0, t0.\"day\" as k1, t1.\"path\" as k2, t1.\"day\" as k3 from \"public\".\"page_hits\" t0 inner join \"public\".\"page_hits\" t1 on t1.\"path\" = t0.\"path\" order by t0.\"path\" asc, t0.\"day\" asc, t1.\"path\" asc, t1.\"day\" asc limit $1 offset $2) s order by s.k0 asc, s.k1 asc, s.k2 asc, s.k3 asc",
           "values": [],
           "labels": ["path"]
         },
@@ -1263,7 +1263,7 @@
       },
       "expect": {
         "postgres": {
-          "sql": "t0.\"id\"::text as c0 from \"public\".\"products\" t0 inner join \"public\".\"typed_samples\" t1 on t1.\"id\" = t0.\"id\" order by t0.\"id\" asc, t1.\"id\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0, t1.\"id\" as k1 from \"public\".\"products\" t0 inner join \"public\".\"typed_samples\" t1 on t1.\"id\" = t0.\"id\" order by t0.\"id\" asc, t1.\"id\" asc limit $1 offset $2) s order by s.k0 asc, s.k1 asc",
           "values": [],
           "labels": ["id"]
         },
@@ -1288,7 +1288,7 @@
       },
       "expect": {
         "postgres": {
-          "sql": "t1.\"id\"::text as c0 from \"public\".\"keyless\" t0 inner join \"public\".\"orders\" t1 on t1.\"id\" = t0.\"order_id\" order by t1.\"id\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0 from (select t1.\"id\" as c0, t1.\"id\" as k0 from \"public\".\"keyless\" t0 inner join \"public\".\"orders\" t1 on t1.\"id\" = t0.\"order_id\" order by t1.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
           "values": [],
           "labels": ["id"]
         },
@@ -1316,7 +1316,7 @@
       },
       "expect": {
         "postgres": {
-          "sql": "t0.\"order_id\"::text as c0 from \"public\".\"order_extra\" t0 inner join \"public\".\"orders\" t1 on t1.\"id\" = t0.\"order_id\" inner join \"public\".\"users\" t2 on t2.\"id\" = t1.\"user_id\" order by t0.\"order_id\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0 from (select t0.\"order_id\" as c0, t0.\"order_id\" as k0 from \"public\".\"order_extra\" t0 inner join \"public\".\"orders\" t1 on t1.\"id\" = t0.\"order_id\" inner join \"public\".\"users\" t2 on t2.\"id\" = t1.\"user_id\" order by t0.\"order_id\" asc limit $1 offset $2) s order by s.k0 asc",
           "values": [],
           "labels": ["order_id"]
         },
@@ -1341,7 +1341,7 @@
       },
       "expect": {
         "postgres": {
-          "sql": "t0.\"id\"::text as c0 from \"public\".\"orders\" t0 left join \"public\".\"orders\" t1 on t1.\"id\" = t0.\"user_id\" order by t0.\"id\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"orders\" t0 left join \"public\".\"orders\" t1 on t1.\"id\" = t0.\"user_id\" order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
           "values": [],
           "labels": ["id"]
         },
@@ -1366,7 +1366,7 @@
       },
       "expect": {
         "postgres": {
-          "sql": "t0.\"id\"::text as c0 from \"public\".\"collated\" t0 inner join \"public\".\"text_keyed\" t1 on t1.\"code\" = t0.\"name_a\" order by t0.\"id\" asc, t1.\"code\" asc limit $1 offset $2",
+          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0, t1.\"code\" as k1 from \"public\".\"collated\" t0 inner join \"public\".\"text_keyed\" t1 on t1.\"code\" = t0.\"name_a\" order by t0.\"id\" asc, t1.\"code\" asc limit $1 offset $2) s order by s.k0 asc, s.k1 asc",
           "values": [],
           "labels": ["id"]
         },
@@ -1383,7 +1383,7 @@
       "join": {"table": "json_docs", "joins": [{"type": "inner", "table": "json_docs", "on": [{"left": {"join": 0, "column": "id"}, "right": "id"}]}], "columns": [{"join": 0, "column": "id"}]},
       "filter": [{"join": 1, "column": "doc", "path": ["arr", 0, "user id"], "op": "=", "value": "42"}],
       "expect": {
-        "postgres": {"sql": "t0.\"id\"::text as c0 from \"public\".\"json_docs\" t0 inner join \"public\".\"json_docs\" t1 on t1.\"id\" = t0.\"id\" where ((t1.\"doc\" -> $3::text -> $4::int ->> $5::text) = $6) order by t0.\"id\" asc limit $1 offset $2", "values": ["arr", "0", "user id", "42"], "labels": ["id"]},
+        "postgres": {"sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"json_docs\" t0 inner join \"public\".\"json_docs\" t1 on t1.\"id\" = t0.\"id\" where ((t1.\"doc\" -> $3::text -> $4::int ->> $5::text) = $6) order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc", "values": ["arr", "0", "user id", "42"], "labels": ["id"]},
         "mysql": {"sql": "CAST(t0.`id` AS CHAR) as c0 from `ashurbanipal`.`json_docs` t0 inner join `ashurbanipal`.`json_docs` t1 on t1.`id` = t0.`id` where (CASE WHEN JSON_TYPE(JSON_EXTRACT(t1.`doc`, ?)) = CONVERT('NULL' USING utf8mb4) THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(t1.`doc`, ?)) END = ?) order by t0.`id` asc limit ? offset ?", "values": ["$.\"arr\"[0].\"user id\"", "$.\"arr\"[0].\"user id\"", "42"], "labels": ["id"]},
         "sqlite": {"sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"json_docs\" t0 inner join \"json_docs\" t1 on t1.\"id\" = t0.\"id\" where (CAST(CASE WHEN json_valid(t1.\"doc\") THEN CASE json_type(t1.\"doc\", ?) WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE json_extract(t1.\"doc\", ?) END END AS TEXT) = ?) order by t0.\"id\" asc limit ? offset ?", "values": ["$.\"arr\"[0].\"user id\"", "$.\"arr\"[0].\"user id\"", "42"], "labels": ["id"]}
       }

@@ -461,9 +461,8 @@ pub fn order_by_clause<T: Copy + PartialEq>(
     } else {
         "asc"
     };
-    let terms: Vec<String> = sort
+    let terms: Vec<String> = order_terms(sort, keys)
         .into_iter()
-        .chain(keys.into_iter().filter(|&k| Some(k) != sort))
         .map(|t| format!("{} {dir}", render(t)))
         .collect();
     if terms.is_empty() {
@@ -471,6 +470,13 @@ pub fn order_by_clause<T: Copy + PartialEq>(
     } else {
         format!(" order by {}", terms.join(", "))
     }
+}
+
+/// `sort`, then each key other than `sort`: the terms [`order_by_clause`] writes.
+fn order_terms<T: Copy + PartialEq>(sort: Option<T>, keys: impl IntoIterator<Item = T>) -> Vec<T> {
+    sort.into_iter()
+        .chain(keys.into_iter().filter(|&k| Some(k) != sort))
+        .collect()
 }
 
 /// A response column: where it came from and the label rows are keyed by.
@@ -852,6 +858,9 @@ pub struct Dialect {
     /// (`spec/protocol.md` §5.13). Columns: the smallest rendering, its
     /// count, the group count and the row total.
     pub value_counts: fn(&str, &str, &str) -> String,
+    /// Postgres renders the select list below a sort, on every row, so the
+    /// page is cut from raw columns first and only its rows are rendered.
+    pub render_after_limit: bool,
 }
 
 /// Renders the text at a validated `path` inside a JSON column expression;
@@ -1046,32 +1055,60 @@ pub enum IlikeStyle {
 /// MySQL can wrap it in its timeout hint). Returns the filter values in
 /// placeholder order. On numbered dialects `$1`/`$2` are limit and offset
 /// and filter values start at `$3`; otherwise bind filter values first,
-/// then limit, then offset.
+/// then limit, then offset. With [`Dialect::render_after_limit`] the page is
+/// a subquery `s` of raw columns `c{n}` and order terms `k{n}`, rendered and
+/// sorted again outside it.
 pub fn build_select(plan: &Plan, d: &Dialect) -> (String, Vec<String>) {
     let alias = |pos: usize, col: usize| join_alias(plan, d, pos, col);
-    let select_list = plan
-        .selection
-        .iter()
-        .enumerate()
-        .map(|(i, &(p, c))| {
-            let render = plan.tables[p].columns[c].render;
-            format!("{} as c{i}", (d.render)(&alias(p, c), render))
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    let (from_where, values) = from_where(plan, d, PAGE_FIRST_PARAM);
-    let mut sql = format!("{select_list} {from_where}");
-    sql.push_str(&order_by_clause(
-        plan.sort,
-        join_order_keys(&plan.tables, &plan.ons),
-        plan.descending,
-        |(p, c)| order_expr(d, alias(p, c), plan.tables[p].columns[c].render),
-    ));
-    if d.numbered {
-        sql.push_str(" limit $1 offset $2");
+    let render =
+        |(p, c): (usize, usize), expr: &str| (d.render)(expr, plan.tables[p].columns[c].render);
+    let order_key =
+        |(p, c): (usize, usize)| order_expr(d, alias(p, c), plan.tables[p].columns[c].render);
+    let limit = if d.numbered {
+        " limit $1 offset $2"
     } else {
-        sql.push_str(" limit ? offset ?");
-    }
+        " limit ? offset ?"
+    };
+    let (from_where, values) = from_where(plan, d, PAGE_FIRST_PARAM);
+    let keys = join_order_keys(&plan.tables, &plan.ons);
+    let order_clause = order_by_clause(plan.sort, keys.iter().copied(), plan.descending, order_key);
+    let sql = if d.render_after_limit {
+        let terms = order_terms(plan.sort, keys);
+        let inner_list = plan
+            .selection
+            .iter()
+            .enumerate()
+            .map(|(i, &(p, c))| format!("{} as c{i}", alias(p, c)))
+            .chain(
+                terms
+                    .iter()
+                    .enumerate()
+                    .map(|(j, &t)| format!("{} as k{j}", order_key(t))),
+            )
+            .collect::<Vec<_>>()
+            .join(", ");
+        let outer_list = plan
+            .selection
+            .iter()
+            .enumerate()
+            .map(|(i, &t)| format!("{} as c{i}", render(t, &format!("s.c{i}"))))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let outer_order =
+            order_by_clause(plan.sort.map(|_| 0), 0..terms.len(), plan.descending, |j| {
+                format!("s.k{j}")
+            });
+        format!("{outer_list} from (select {inner_list} {from_where}{order_clause}{limit}) s{outer_order}")
+    } else {
+        let select_list = plan
+            .selection
+            .iter()
+            .enumerate()
+            .map(|(i, &(p, c))| format!("{} as c{i}", render((p, c), &alias(p, c))))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("{select_list} {from_where}{order_clause}{limit}")
+    };
     (sql, values)
 }
 
@@ -1313,6 +1350,7 @@ mod tests {
             text_bare: false,
             json_path: |_, _, _| unreachable!(),
             value_counts: |_, _, _| unreachable!(),
+            render_after_limit: true,
         };
         let table = TableMeta {
             schema: None,
