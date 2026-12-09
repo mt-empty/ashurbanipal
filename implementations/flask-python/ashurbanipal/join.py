@@ -353,10 +353,15 @@ def order_by_clause(sort: Any, keys: Sequence[Any], descending: bool, render: Ca
     """` order by <sort>, <keys…>` with a key equal to `sort` left out, every term in
     one direction (asc when there is no sort); "" when there is nothing to order by."""
     direction = "desc" if descending and sort is not None else "asc"
-    terms = ([] if sort is None else [sort]) + [k for k in keys if k != sort]
+    terms = _order_terms(sort, keys)
     if not terms:
         return ""
     return " order by " + ", ".join(f"{render(t)} {direction}" for t in terms)
+
+
+def _order_terms(sort: Any, keys: Sequence[Any]) -> list[Any]:
+    """`sort`, then each key other than `sort`: the terms `order_by_clause` writes."""
+    return ([] if sort is None else [sort]) + [k for k in keys if k != sort]
 
 
 @dataclass
@@ -629,6 +634,9 @@ class Dialect:
     # decides case; any other charset keeps the cast, since a value it cannot
     # store would be a database error (spec/protocol.md §5.4.2).
     text_bare: bool = False
+    # Postgres renders the select list below a sort, on every row, so the page
+    # is cut from raw columns first and only its rows are rendered.
+    render_after_limit: bool = False
 
 
 def json_path_string(path: tuple[PathStep, ...]) -> str:
@@ -757,26 +765,35 @@ def table_where_clause(conditions: list[Condition], table: TableMeta, d: Dialect
 def build_select(plan: JoinPlan, d: Dialect) -> tuple[str, list[str]]:
     """Renders `<select list> from … limit … offset …` (no leading `select`,
     so MySQL can wrap it in its timeout hint) and the filter values in
-    placeholder order. Bind the values first, then limit, then offset.
+    placeholder order. Bind the values first, then limit, then offset. With
+    `render_after_limit` the page is a subquery `s` of raw columns `c<n>` and
+    order terms `k<n>`, rendered and sorted again outside it.
     """
 
     def alias(pos: int, col: int) -> str:
         return _join_alias(plan, d, pos, col)
 
-    select_list = ", ".join(
-        f"{d.render(alias(p, c), plan.tables[p].columns[c].render)} as c{i}"
-        for i, (p, c) in enumerate(plan.selection)
-    )
+    def render(key: tuple[int, int], expr: str) -> str:
+        return d.render(expr, plan.tables[key[0]].columns[key[1]].render)
+
+    def order_key(key: tuple[int, int]) -> str:
+        return _order_expr(d, alias(*key), plan.tables[key[0]].columns[key[1]].render)
+
+    limit = f" limit {d.placeholder} offset {d.placeholder}"
     from_where, values = _join_from_where(plan, d)
-    sql = f"{select_list} {from_where}"
-    sql += order_by_clause(
-        plan.sort,
-        join_order_keys(plan.tables, plan.ons),
-        plan.descending,
-        lambda k: _order_expr(d, alias(*k), plan.tables[k[0]].columns[k[1]].render),
+    keys = join_order_keys(plan.tables, plan.ons)
+    order_clause = order_by_clause(plan.sort, keys, plan.descending, order_key)
+    if not d.render_after_limit:
+        select_list = ", ".join(f"{render(k, alias(*k))} as c{i}" for i, k in enumerate(plan.selection))
+        return f"{select_list} {from_where}{order_clause}{limit}", values
+    terms = _order_terms(plan.sort, keys)
+    inner = [f"{alias(*k)} as c{i}" for i, k in enumerate(plan.selection)]
+    inner += [f"{order_key(t)} as k{j}" for j, t in enumerate(terms)]
+    outer = ", ".join(f"{render(k, f's.c{i}')} as c{i}" for i, k in enumerate(plan.selection))
+    outer_order = order_by_clause(
+        None if plan.sort is None else 0, range(len(terms)), plan.descending, lambda j: f"s.k{j}"
     )
-    sql += f" limit {d.placeholder} offset {d.placeholder}"
-    return sql, values
+    return f"{outer} from (select {', '.join(inner)} {from_where}{order_clause}{limit}) s{outer_order}", values
 
 
 def build_count(plan: JoinPlan, d: Dialect) -> tuple[str, list[str]]:

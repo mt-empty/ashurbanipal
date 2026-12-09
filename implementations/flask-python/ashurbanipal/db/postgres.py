@@ -143,6 +143,21 @@ def _quote_ident(ident: str) -> str:
     return quote_ident(ident).replace("%", "%%")
 
 
+def table_page_sql(schema: str, meta: TableMeta, where_clause: str, order_clause: str) -> str:
+    """One table page. Postgres renders the select list below a sort, on every
+    row, so the page is cut from raw columns and only its rows are cast. The
+    subquery takes the relation's name, so `order_clause`'s table-qualified
+    names resolve inside and outside it; an unqualified name would resolve to
+    the text-cast output column and sort as text."""
+    raw = [_quote_ident(c.name) for c in meta.columns]
+    table = _quote_ident(meta.name)
+    return (
+        f"select {', '.join(f'{c}::text' for c in raw)} from (select {', '.join(raw)} "
+        f"from {_quote_ident(schema)}.{table}{where_clause}{order_clause} limit %s offset %s) "
+        f"{table}{order_clause}"
+    )
+
+
 _JOIN_DIALECT = Dialect(
     quote=_quote_ident,
     render=lambda expr, _render: f"{expr}::text",
@@ -150,6 +165,7 @@ _JOIN_DIALECT = Dialect(
     placeholder="%s",
     ilike="native",
     json_path=_json_path,
+    render_after_limit=True,
     # collate "C" makes the minimum and the tie order byte order, whatever the column's collation.
     value_counts=lambda group, rendered, from_where: (
         f'v, n, group_count, total from (select min({rendered} collate "C") as v, '
@@ -462,12 +478,8 @@ class PgSource(DbSource):
 
             where_clause, filter_values = table_where_clause(opts.filter or [], meta, _JOIN_DIALECT)
 
-            select_list = ", ".join(f"{_quote_ident(c.name)}::text" for c in columns)
             order_clause = table_order_clause(meta, sort, opts.descending, _JOIN_DIALECT)
-            query = (
-                f"select {select_list} from {_quote_ident(resolved_schema)}.{_quote_ident(table)}"
-                f"{where_clause}{order_clause} limit %s offset %s"
-            )
+            query = table_page_sql(resolved_schema, meta, where_clause, order_clause)
             with _select_errors(table, sort, bool(filter_values)):
                 cur.execute(query, (*filter_values, opts.limit, opts.offset))
             pg_rows = cur.fetchall()
