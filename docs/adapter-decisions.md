@@ -84,6 +84,16 @@ can only decode-then-restringify would need a protocol conversation, not
 just a row in this table — see the locale/timezone drift example in
 `spec/protocol.md` §5.4.3.
 
+**Where the cast runs.** Postgres evaluates the select list below a sort
+and an `OFFSET`, so a cast there runs on every row the scan reads, not just
+the page. On wide `jsonb` or `text` columns that alone can exceed the query
+timeout on a table of 50,000 rows. On Postgres, the data and join routes
+therefore pick the page's rows from raw columns in a subquery, then cast
+those rows outside it and order them again by the same keys. MySQL, MariaDB
+and SQLite keep one statement: the subquery made no difference there
+(measured on MySQL 8.4, MariaDB 11.8 and SQLite 3.40). MySQL and MariaDB
+spend that time reading each wide row in full, cast or not.
+
 **Undecodable bytes** (spec/protocol.md §5.4.3's `"<undecodable>"`
 sentinel): SQLite is dynamically typed, so `CAST(blob AS TEXT)` passes raw
 bytes through unchanged — a genuinely non-UTF-8 BLOB reaches the Python
