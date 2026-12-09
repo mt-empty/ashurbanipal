@@ -18,8 +18,8 @@ importers:
         specifier: ^26.6.11
         version: 26.6.11
       monocart-coverage-reports:
-        specifier: 3.3.0
-        version: 3.3.0
+        specifier: 3.3.1
+        version: 3.3.1
       typescript:
         specifier: ^7.0.2
         version: 7.0.2
@@ -317,8 +317,8 @@ packages:
     resolution: {integrity: sha512-hXdUTZYIVOt1Ex//jAQi+wTZZpUpwBj/0QsOzqegb3rGMMeJiSEu5xLHnYfBrRV4RH2+OCSOO95Is/7x1WJ4bw==}
     engines: {node: '>=10'}
 
-  monocart-coverage-reports@3.3.0:
-    resolution: {integrity: sha512-6w4M1+W/VL/Zf84EoHO8hfZ7zAjQnux+GWI4eolUF8HA9L5+EPdAMv3itNVGjugJqpb/pO70AIQx4NHtlQMI7g==}
+  monocart-coverage-reports@3.3.1:
+    resolution: {integrity: sha512-olkC62pK7wWX/Ygd1Ls5pZiBo0DxObmdfkE1NWN83eeDbWjIryViG4C6wPFkWCXhjewbLoD2L72r0hrzLNJeCQ==}
     engines: {node: '>=22.18.0'}
     hasBin: true
 
@@ -602,7 +602,7 @@ snapshots:
     dependencies:
       semver: 7.8.5
 
-  monocart-coverage-reports@3.3.0:
+  monocart-coverage-reports@3.3.1:
     dependencies:
       '@jridgewell/sourcemap-codec': 1.6.0
       acorn: 8.19.0
