@@ -56,13 +56,32 @@ func init() {
 	})
 }
 
+// pgTablePageSQL renders one table page. Postgres renders the select list
+// below a sort, on every row, so the page is cut from raw columns and only
+// its rows are cast. The subquery takes the relation's name, so orderClause's
+// table-qualified names resolve inside and outside it; an unqualified name
+// would resolve to the text-cast output column and sort as text.
+func pgTablePageSQL(schema string, meta tableMeta, whereClause, orderClause string) string {
+	rendered := make([]string, len(meta.columns))
+	raw := make([]string, len(meta.columns))
+	for i, col := range meta.columns {
+		raw[i] = quoteIdent(col.name)
+		rendered[i] = pgJoinDialect.render(raw[i], col.render)
+	}
+	table := quoteIdent(meta.name)
+	return fmt.Sprintf("select %s from (select %s from %s.%s%s%s limit $1 offset $2) %s%s",
+		strings.Join(rendered, ", "), strings.Join(raw, ", "), quoteIdent(schema), table,
+		whereClause, orderClause, table, orderClause)
+}
+
 var pgJoinDialect = joinDialect{
-	quote:     quoteIdent,
-	render:    func(c string, _ cellRender) string { return c + "::text" },
-	castParam: func(p, target string) string { return p + "::" + target },
-	numbered:  true,
-	ilike:     ilikeNative,
-	jsonPath:  pgJSONPath,
+	quote:            quoteIdent,
+	render:           func(c string, _ cellRender) string { return c + "::text" },
+	castParam:        func(p, target string) string { return p + "::" + target },
+	numbered:         true,
+	ilike:            ilikeNative,
+	jsonPath:         pgJSONPath,
+	renderAfterLimit: true,
 	// collate "C" makes the minimum and the tie order byte order, whatever the column's collation.
 	valueCounts: func(group, rendered, fromWhere string) string {
 		return fmt.Sprintf(`v, n, group_count, total from (select min(%[2]s collate "C") as v, `+
@@ -884,17 +903,6 @@ func (c *PostgresSource) QueryTable(ctx context.Context, schema *string, table s
 		}
 	}
 
-	selectParts := make([]string, len(meta.columns))
-	for i, col := range meta.columns {
-		selectParts[i] = pgJoinDialect.render(quoteIdent(col.name), col.render)
-	}
-	selectList := strings.Join(selectParts, ", ")
-
-	// Table-qualified (by relation name, not schema — a FROM item's
-	// correlation name is its own relation name regardless of whether
-	// FROM itself is schema-qualified): an unqualified `order by "col"`
-	// would resolve to the ::text-cast output column in selectList,
-	// sorting lexicographically instead of by the real typed value.
 	orderClause := tableOrderClause(meta, sort, opts.Descending, pgJoinDialect)
 
 	// Identifiers spliced here are schema-validated (realSchema via
@@ -902,8 +910,7 @@ func (c *PostgresSource) QueryTable(ctx context.Context, schema *string, table s
 	// columns via tableMeta, sort via the requireExact check above, filter columns via
 	// tableWhereClause's own allow-list check); every value is a bound $N
 	// parameter.
-	query := fmt.Sprintf("select %s from %s.%s%s%s limit $1 offset $2",
-		selectList, quoteIdent(realSchema), quoteIdent(table), whereClause, orderClause)
+	query := pgTablePageSQL(realSchema, meta, whereClause, orderClause)
 
 	args := make([]interface{}, 0, 2+len(filterValues))
 	args = append(args, opts.Limit, opts.Offset)

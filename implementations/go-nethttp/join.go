@@ -537,19 +537,29 @@ func orderByClause[T comparable](sort *T, keys []T, descending bool, render func
 	if descending && sort != nil {
 		dir = "desc"
 	}
-	var terms []string
-	if sort != nil {
-		terms = append(terms, render(*sort)+" "+dir)
-	}
-	for _, k := range keys {
-		if sort == nil || k != *sort {
-			terms = append(terms, render(k)+" "+dir)
-		}
-	}
+	terms := orderTerms(sort, keys)
 	if len(terms) == 0 {
 		return ""
 	}
-	return " order by " + strings.Join(terms, ", ")
+	parts := make([]string, len(terms))
+	for i, t := range terms {
+		parts[i] = render(t) + " " + dir
+	}
+	return " order by " + strings.Join(parts, ", ")
+}
+
+// orderTerms is sort, then each key other than sort: the terms orderByClause writes.
+func orderTerms[T comparable](sort *T, keys []T) []T {
+	var terms []T
+	if sort != nil {
+		terms = append(terms, *sort)
+	}
+	for _, k := range keys {
+		if sort == nil || k != *sort {
+			terms = append(terms, k)
+		}
+	}
+	return terms
 }
 
 func (t tableMeta) columnNames() []string {
@@ -829,6 +839,10 @@ type joinDialect struct {
 	// (spec/protocol.md §5.13). Columns: the smallest rendering, its count,
 	// the group count and the row total.
 	valueCounts func(group, rendered, fromWhere string) string
+	// renderAfterLimit: Postgres renders the select list below a sort, on
+	// every row, so the page is cut from raw columns first and only its rows
+	// are rendered.
+	renderAfterLimit bool
 }
 
 // jsonPathString is $."key"[0]… for MySQL and SQLite, bound as one
@@ -1015,26 +1029,48 @@ func tableWhereClause(conditions []Condition, table tableMeta, d joinDialect, fi
 // buildJoinSelect renders "<select list> from … limit … offset …" (no
 // leading select, so MySQL can wrap it in its timeout hint) and the filter
 // values in placeholder order. Numbered dialects reserve $1/$2 for limit and
-// offset; others bind filter values first, then limit, then offset.
+// offset; others bind filter values first, then limit, then offset. With
+// renderAfterLimit the page is a subquery s of raw columns c<n> and order
+// terms k<n>, rendered and sorted again outside it.
 func buildJoinSelect(p *joinPlan, d joinDialect) (string, []string) {
 	alias := func(pos, col int) string { return joinAlias(p, d, pos, col) }
-	parts := make([]string, len(p.selection))
-	for i, s := range p.selection {
-		r := p.tables[s[0]].columns[s[1]].render
-		parts[i] = fmt.Sprintf("%s as c%d", d.render(alias(s[0], s[1]), r), i)
+	render := func(s [2]int, expr string) string { return d.render(expr, p.tables[s[0]].columns[s[1]].render) }
+	orderKey := func(k [2]int) string {
+		return orderExpr(d, alias(k[0], k[1]), p.tables[k[0]].columns[k[1]].render)
+	}
+	limit := " limit ? offset ?"
+	if d.numbered {
+		limit = " limit $1 offset $2"
 	}
 	fromWhere, values := joinFromWhere(p, d, pageFirstParam)
-	var sb strings.Builder
-	sb.WriteString(strings.Join(parts, ", ") + " " + fromWhere)
-	sb.WriteString(orderByClause(p.sort, joinOrderKeys(p.tables, p.ons), p.descending, func(k [2]int) string {
-		return orderExpr(d, alias(k[0], k[1]), p.tables[k[0]].columns[k[1]].render)
-	}))
-	if d.numbered {
-		sb.WriteString(" limit $1 offset $2")
-	} else {
-		sb.WriteString(" limit ? offset ?")
+	keys := joinOrderKeys(p.tables, p.ons)
+	orderClause := orderByClause(p.sort, keys, p.descending, orderKey)
+	if !d.renderAfterLimit {
+		parts := make([]string, len(p.selection))
+		for i, s := range p.selection {
+			parts[i] = fmt.Sprintf("%s as c%d", render(s, alias(s[0], s[1])), i)
+		}
+		return strings.Join(parts, ", ") + " " + fromWhere + orderClause + limit, values
 	}
-	return sb.String(), values
+	terms := orderTerms(p.sort, keys)
+	inner := make([]string, 0, len(p.selection)+len(terms))
+	outer := make([]string, len(p.selection))
+	for i, s := range p.selection {
+		inner = append(inner, fmt.Sprintf("%s as c%d", alias(s[0], s[1]), i))
+		outer[i] = fmt.Sprintf("%s as c%d", render(s, fmt.Sprintf("s.c%d", i)), i)
+	}
+	indexes := make([]int, len(terms))
+	for j, t := range terms {
+		inner = append(inner, fmt.Sprintf("%s as k%d", orderKey(t), j))
+		indexes[j] = j
+	}
+	var first *int
+	if p.sort != nil {
+		first = &indexes[0]
+	}
+	outerOrder := orderByClause(first, indexes, p.descending, func(j int) string { return fmt.Sprintf("s.k%d", j) })
+	return fmt.Sprintf("%s from (select %s %s%s%s) s%s",
+		strings.Join(outer, ", "), strings.Join(inner, ", "), fromWhere, orderClause, limit, outerOrder), values
 }
 
 // buildJoinCount renders "count(*) from …" (no leading select, as

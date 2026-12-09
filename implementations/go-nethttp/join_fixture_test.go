@@ -137,3 +137,30 @@ func runJoinFixture(t *testing.T, e fixtureEngine) {
 func TestJoinBuilderFixturesPostgres(t *testing.T) {
 	runJoinFixture(t, pgFixtureEngine)
 }
+
+func TestPgTablePageCastsOnlyTheRowsItReturns(t *testing.T) {
+	_, tables := loadCatalogFixture(t, pgFixtureEngine)
+
+	orders := tables["public.orders"]
+	orders.columns = orders.columns[:4]
+	sort := orders.columns[3].name
+	order := tableOrderClause(orders, &sort, true, pgJoinDialect)
+	got := pgTablePageSQL("public", orders, ` where ("status"::text = $3)`, order)
+	want := `select "id"::text, "user_id"::text, "status"::text, "total_cents"::text ` +
+		`from (select "id", "user_id", "status", "total_cents" ` +
+		`from "public"."orders" where ("status"::text = $3) ` +
+		`order by "orders"."total_cents" desc, "orders"."id" desc ` +
+		`limit $1 offset $2) "orders" ` +
+		`order by "orders"."total_cents" desc, "orders"."id" desc`
+	if got != want {
+		t.Errorf("orders page:\n got %s\nwant %s", got, want)
+	}
+
+	keyless := tables["public.keyless"]
+	got = pgTablePageSQL("public", keyless, "", tableOrderClause(keyless, nil, false, pgJoinDialect))
+	want = `select "order_id"::text, "note"::text from (select "order_id", "note" ` +
+		`from "public"."keyless" limit $1 offset $2) "keyless"`
+	if got != want {
+		t.Errorf("keyless page:\n got %s\nwant %s", got, want)
+	}
+}
