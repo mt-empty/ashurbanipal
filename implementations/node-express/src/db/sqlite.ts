@@ -224,6 +224,7 @@ export const JOIN_DIALECT: JoinDialect = {
   quote: quoteIdent,
   render: (expr) => `CAST(${expr} AS TEXT)`,
   castParam: (p, target) => `CAST(${p} AS ${target})`,
+  renderAfterLimit: false,
   numbered: false,
   ilike: "like",
   textBare: false,

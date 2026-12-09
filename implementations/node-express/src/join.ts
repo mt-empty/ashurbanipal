@@ -376,9 +376,14 @@ export function orderByClause<T>(
   same: (a: T, b: T) => boolean = (a, b) => a === b,
 ): string {
   const dir = descending && sort !== undefined ? "desc" : "asc";
-  const lead: T[] = sort === undefined ? [] : [sort];
-  const terms = lead.concat(keys.filter((k) => sort === undefined || !same(k, sort))).map((k) => `${render(k)} ${dir}`);
+  const terms = orderTerms(sort, keys, same).map((k) => `${render(k)} ${dir}`);
   return terms.length === 0 ? "" : ` order by ${terms.join(", ")}`;
+}
+
+/** `sort`, then each key other than `sort`: the terms {@link orderByClause} writes. */
+function orderTerms<T>(sort: T | undefined, keys: T[], same: (a: T, b: T) => boolean): T[] {
+  const lead: T[] = sort === undefined ? [] : [sort];
+  return lead.concat(keys.filter((k) => sort === undefined || !same(k, sort)));
 }
 
 export interface JoinOpts {
@@ -561,6 +566,11 @@ export interface JoinDialect {
    * Columns: `v` the smallest rendering, `n` its count, `group_count`, `total`.
    */
   valueCounts(group: string, rendered: string, fromWhere: string): string;
+  /**
+   * Postgres renders the select list below a sort, on every row, so the page
+   * is cut from raw columns first and only its rows are rendered.
+   */
+  renderAfterLimit: boolean;
 }
 
 /**
@@ -709,24 +719,36 @@ export function joinOrderKeys(tables: TableMeta[], ons: [number, number, number]
  * Renders `<select list> from … limit … offset …` (no leading `select`, so
  * MySQL can wrap it in its timeout hint) and the filter values in
  * placeholder order. Numbered dialects reserve $1/$2 for limit and offset;
- * others bind filter values first, then limit, then offset.
+ * others bind filter values first, then limit, then offset. With
+ * `renderAfterLimit` the page is a subquery `s` of raw columns `c<n>` and
+ * order terms `k<n>`, rendered and sorted again outside it.
  */
 export function buildJoinSelect(plan: JoinPlan, d: JoinDialect): { body: string; values: string[] } {
   const alias = (pos: number, col: number): string => joinAlias(plan, d, pos, col);
-  const selectList = plan.selection
-    .map(([p, c], i) => `${d.render(alias(p, c), plan.tables[p].columns[c].render)} as c${i}`)
-    .join(", ");
+  const render = ([p, c]: [number, number], expr: string): string => d.render(expr, plan.tables[p].columns[c].render);
+  const orderKey = ([p, c]: [number, number]): string => orderExpr(d, alias(p, c), plan.tables[p].columns[c].render);
+  const same = (a: [number, number], b: [number, number]): boolean => a[0] === b[0] && a[1] === b[1];
+  const limit = d.numbered ? " limit $1 offset $2" : " limit ? offset ?";
   const { sql: fromWhere, values } = joinFromWhere(plan, d, PAGE_FIRST_PARAM);
-  let sql = `${selectList} ${fromWhere}`;
-  sql += orderByClause(
-    plan.sort,
-    joinOrderKeys(plan.tables, plan.ons),
+  const keys = joinOrderKeys(plan.tables, plan.ons);
+  const orderClause = orderByClause(plan.sort, keys, plan.descending, orderKey, same);
+  if (!d.renderAfterLimit) {
+    const selectList = plan.selection.map((s, i) => `${render(s, alias(s[0], s[1]))} as c${i}`).join(", ");
+    return { body: `${selectList} ${fromWhere}${orderClause}${limit}`, values };
+  }
+  const terms = orderTerms(plan.sort, keys, same);
+  const inner = plan.selection
+    .map(([p, c], i) => `${alias(p, c)} as c${i}`)
+    .concat(terms.map((t, j) => `${orderKey(t)} as k${j}`))
+    .join(", ");
+  const outer = plan.selection.map((s, i) => `${render(s, `s.c${i}`)} as c${i}`).join(", ");
+  const outerOrder = orderByClause(
+    plan.sort === undefined ? undefined : 0,
+    terms.map((_, j) => j),
     plan.descending,
-    ([p, c]) => orderExpr(d, alias(p, c), plan.tables[p].columns[c].render),
-    (a, b) => a[0] === b[0] && a[1] === b[1],
+    (j) => `s.k${j}`,
   );
-  sql += d.numbered ? " limit $1 offset $2" : " limit ? offset ?";
-  return { body: sql, values };
+  return { body: `${outer} from (select ${inner} ${fromWhere}${orderClause}${limit}) s${outerOrder}`, values };
 }
 
 /**

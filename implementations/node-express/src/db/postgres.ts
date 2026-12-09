@@ -63,10 +63,27 @@ import {
   valueCountsFromRows,
 } from "./types.js";
 
+/**
+ * One table page. Postgres renders the select list below a sort, on every
+ * row, so the page is cut from raw columns and only its rows are cast. The
+ * subquery takes the relation's name, so `orderClause`'s table-qualified
+ * names resolve inside and outside it; an unqualified name would resolve to
+ * the text-cast output column and sort as text.
+ */
+export function tablePageSql(schema: string, meta: TableMeta, whereClause: string, orderClause: string): string {
+  const raw = meta.columns.map((col) => quoteIdent(col.name));
+  const table = quoteIdent(meta.name);
+  return (
+    `select ${raw.map((c) => `${c}::text`).join(", ")} from (select ${raw.join(", ")} ` +
+    `from ${quoteIdent(schema)}.${table}${whereClause}${orderClause} limit $1 offset $2) ${table}${orderClause}`
+  );
+}
+
 export const JOIN_DIALECT: JoinDialect = {
   quote: quoteIdent,
   render: (expr) => `${expr}::text`,
   castParam: (p, target) => `${p}::${target}`,
+  renderAfterLimit: true,
   numbered: true,
   ilike: "native",
   textBare: false,
@@ -586,13 +603,6 @@ export class PostgresSource implements DbSource {
         PAGE_FIRST_PARAM,
       );
 
-      const selectList = columns.map((col) => `${quoteIdent(col.name)}::text`).join(", ");
-
-      // Table-qualified (by relation name, not schema — a FROM item's
-      // correlation name is its own relation name regardless of whether
-      // FROM itself is schema-qualified): an unqualified `order by "col"`
-      // would resolve to the ::text-cast output column in selectList,
-      // sorting lexicographically instead of by the real typed value.
       const orderClause = tableOrderClause(meta, sort, opts.descending, JOIN_DIALECT);
 
       // Identifiers spliced here are schema-validated (realSchema via
@@ -600,7 +610,7 @@ export class PostgresSource implements DbSource {
       // columns via tableMeta, sort via the check above, filter columns via
       // tableWhereClause's own allow-list check); every value is a bound
       // $N parameter.
-      const query = `select ${selectList} from ${quoteIdent(realSchema)}.${quoteIdent(table)}${whereClause}${orderClause} limit $1 offset $2`;
+      const query = tablePageSql(realSchema, meta, whereClause, orderClause);
       const args: unknown[] = [opts.limit, opts.offset, ...filterValues];
 
       const { rows: dataRows } = await client.query(query, args).catch((err: unknown) => {

@@ -119,6 +119,7 @@ export const JOIN_DIALECT: JoinDialect = {
   quote: quoteIdentMysql,
   render: mysqlRender,
   castParam: (p, target) => `CAST(${p} AS ${target})`,
+  renderAfterLimit: false,
   numbered: false,
   ilike: "lowered-like",
   textBare: true,
