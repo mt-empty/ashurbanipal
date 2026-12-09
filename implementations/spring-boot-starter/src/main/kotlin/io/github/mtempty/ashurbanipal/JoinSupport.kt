@@ -343,9 +343,12 @@ internal fun tableOrderClause(meta: TableMeta, sort: String?, descending: Boolea
  */
 fun <T> orderByClause(sort: T?, keys: List<T>, descending: Boolean, render: (T) -> String): String {
     val dir = if (descending && sort != null) "desc" else "asc"
-    val terms = listOfNotNull(sort) + keys.filter { it != sort }
+    val terms = orderTerms(sort, keys)
     return if (terms.isEmpty()) "" else terms.joinToString(", ", prefix = " order by ") { "${render(it)} $dir" }
 }
+
+/** `sort`, then each key other than `sort`: the terms [orderByClause] writes. */
+private fun <T> orderTerms(sort: T?, keys: List<T>): List<T> = listOfNotNull(sort) + keys.filter { it != sort }
 
 /**
  * [schema] is the catalog-checked schema the table is spliced under; null on SQLite.
@@ -503,6 +506,8 @@ internal class JoinDialect(
     val valueCounts: (String, String, String) -> String,
     /** A `utf8mb4` text-class column compares as stored, so its own collation decides case; any other charset keeps the cast, since a value it cannot store would be a database error (spec/protocol.md §5.4.2). */
     val textBare: Boolean = false,
+    /** Postgres renders the select list below a sort, on every row, so the page is cut from raw columns first and only its rows are rendered. */
+    val renderAfterLimit: Boolean = false,
 )
 
 /**
@@ -614,20 +619,30 @@ internal fun joinOrderKeys(tables: List<TableMeta>, ons: List<List<Triple<Int, I
 /**
  * Renders `<select list> from … limit ? offset ?` (no leading `select`, so
  * MySQL can wrap it in its timeout hint) and the filter values in
- * placeholder order. Bind the values first, then limit, then offset.
+ * placeholder order. Bind the values first, then limit, then offset. With
+ * [JoinDialect.renderAfterLimit] the page is a subquery `s` of raw columns
+ * `c<n>` and order terms `k<n>`, rendered and sorted again outside it.
  */
 internal fun buildJoinSelect(plan: JoinPlan, d: JoinDialect): Pair<String, List<String>> {
     fun alias(pos: Int, col: Int) = joinAlias(plan, d, pos, col)
-    val selectList = plan.selection.mapIndexed { i, (p, c) ->
-        "${d.render(alias(p, c), plan.tables[p].columns[c].render)} as c$i"
-    }.joinToString(", ")
+    fun render(key: Pair<Int, Int>, expr: String) = d.render(expr, plan.tables[key.first].columns[key.second].render)
+    fun orderKey(key: Pair<Int, Int>) =
+        orderExpr(d, alias(key.first, key.second), plan.tables[key.first].columns[key.second].render)
+    val limit = " limit ? offset ?"
     val (fromWhere, values) = joinFromWhere(plan, d)
-    val sql = StringBuilder("$selectList $fromWhere")
-    sql.append(orderByClause(plan.sort, joinOrderKeys(plan.tables, plan.ons), plan.descending) { (p, c) ->
-        orderExpr(d, alias(p, c), plan.tables[p].columns[c].render)
-    })
-    sql.append(" limit ? offset ?")
-    return sql.toString() to values
+    val keys = joinOrderKeys(plan.tables, plan.ons)
+    val orderClause = orderByClause(plan.sort, keys, plan.descending, ::orderKey)
+    if (!d.renderAfterLimit) {
+        val selectList = plan.selection.mapIndexed { i, k -> "${render(k, alias(k.first, k.second))} as c$i" }
+            .joinToString(", ")
+        return "$selectList $fromWhere$orderClause$limit" to values
+    }
+    val terms = orderTerms(plan.sort, keys)
+    val inner = plan.selection.mapIndexed { i, (p, c) -> "${alias(p, c)} as c$i" } +
+        terms.mapIndexed { j, t -> "${orderKey(t)} as k$j" }
+    val outer = plan.selection.mapIndexed { i, k -> "${render(k, "s.c$i")} as c$i" }.joinToString(", ")
+    val outerOrder = orderByClause(plan.sort?.let { 0 }, terms.indices.toList(), plan.descending) { "s.k$it" }
+    return "$outer from (select ${inner.joinToString(", ")} $fromWhere$orderClause$limit) s$outerOrder" to values
 }
 
 /**

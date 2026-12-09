@@ -9,11 +9,26 @@ import org.springframework.transaction.support.TransactionTemplate
 import java.sql.SQLException
 import javax.sql.DataSource
 
+/**
+ * One table page. Postgres renders the select list below a sort, on every
+ * row, so the page is cut from raw columns and only its rows are cast. The
+ * subquery takes the relation's name, so [orderClause]'s table-qualified
+ * names resolve inside and outside it; an unqualified name would resolve to
+ * the text-cast output column and sort as text.
+ */
+internal fun pgTablePageSql(schema: String, meta: TableMeta, whereClause: String, orderClause: String): String {
+    val raw = meta.columns.map { quoteIdent(it.name) }
+    val table = quoteIdent(meta.name)
+    return "select ${raw.joinToString(", ") { "$it::text" }} from (select ${raw.joinToString(", ")} " +
+        "from ${quoteIdent(schema)}.$table$whereClause$orderClause limit ? offset ?) $table$orderClause"
+}
+
 internal val PG_DIALECT = JoinDialect(
     quote = ::quoteIdent,
     render = { c, _ -> "$c::text" },
     castParam = { ph, target -> "$ph::$target" },
     ilike = "native",
+    renderAfterLimit = true,
     // collate "C" makes the minimum and the tie order byte order, whatever the column's collation.
     valueCounts = { group, rendered, fromWhere ->
         "v, n, group_count, total from (select min($rendered collate \"C\") as v, " +
@@ -480,10 +495,8 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
         val whereClause = opts.filter?.let { tableWhereClause(it, meta, PG_DIALECT) }
             ?: WhereClause("", emptyList())
 
-        val selectList = columns.joinToString(", ") { "${quoteIdent(it.name)}::text" }
         val orderClause = tableOrderClause(meta, sort, opts.descending, PG_DIALECT)
-        val sql = "select $selectList from ${quoteIdent(realSchema)}.${quoteIdent(table)}" +
-            "${whereClause.sql}$orderClause limit ? offset ?"
+        val sql = pgTablePageSql(realSchema, meta, whereClause.sql, orderClause)
 
         val bindArgs = mutableListOf<Any>()
         bindArgs.addAll(whereClause.values)
