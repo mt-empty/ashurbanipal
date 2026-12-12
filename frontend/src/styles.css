@@ -50,6 +50,7 @@
   /* A JSON path's keys in the filter box, and the wash on the member a path filter matched. */
   --filter-key: light-dark(#9a5b13, #e0a96d);
   --json-match-bg: light-dark(#f6e7cf, #4a3820);
+  --mod-hint: light-dark(#2563eb, #6ea8fe);
   /* The scroller's layers, lowest first. #chrome is on top at rest and drops
      to the header's level once the header pins (features/sticky-header.ts),
      where the header wins by coming later: the filter's suggestion list
@@ -68,8 +69,9 @@
 
 /* ==== Layout ==== */
 /* Author-level display rules below would otherwise defeat the hidden
-   attribute's UA-level display:none. */
-[hidden] { display: none !important; }
+   attribute's UA-level display:none. until-found stays the browser's, as
+   display:none would hide it from find. */
+[hidden]:not([hidden="until-found" i]) { display: none !important; }
 body { margin: 0; height: 100vh; font-size: .875rem; }
 /* main is the only scroller: the chrome scrolls away with the page and only
    the table header pins (thead th, top: 0). The stable gutter keeps a classic
@@ -573,7 +575,7 @@ mark.json-match { background: var(--json-match-bg); color: inherit; border-radiu
                  font-size: .75rem; color: var(--text-muted); line-height: 1.5; }
 #siblings-foot p { margin: 0; }
 #siblings-foot p + p { margin-top: .25rem; }
-#siblings-foot kbd { font-family: var(--font-mono); font-size: .7rem; padding: 0 .25rem; border-radius: 4px;
+#siblings-foot kbd, #cell-pop-hint kbd { font-family: var(--font-mono); font-size: .7rem; padding: 0 .25rem; border-radius: 4px;
                      border: 1px solid var(--border-strong); }
 
 /* ==== Pager ==== */
@@ -652,7 +654,7 @@ dialog dl .record-acts:hover { opacity: 1; }
              color: var(--border-strong); transform-origin: 45% 50%; }
 .json-fold::before { content: "▾"; font-size: .65em; }
 .json-node.collapsed > .json-line:first-child .json-fold { transform: rotate(-90deg); }
-.json-node.collapsed > .json-children,
+/* A folded block's children carry hidden="until-found" (lib/json-tree.ts). */
 .json-node.collapsed > .json-line:last-child { display: none; }
 .json-ellipsis { display: none; opacity: .7; }
 .json-node.collapsed .json-ellipsis { display: inline; }
@@ -679,9 +681,9 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
 .cell-nl::after { content: "↵"; color: var(--text-muted); font-family: system-ui, sans-serif; font-size: .8em; }
 
 /* Icon buttons in the top bar. */
-#api-help-btn, #theme-toggle { flex: none; width: 1.75rem; height: 1.75rem; border-radius: 6px; padding: 0;
+#mod-hints-btn, #api-help-btn, #theme-toggle { flex: none; width: 1.75rem; height: 1.75rem; border-radius: 6px; padding: 0;
                 border: none; background: none; color: var(--text-muted); cursor: pointer; font: inherit; line-height: 1; }
-#api-help-btn:hover, #theme-toggle:hover { background: var(--hover); color: inherit; }
+#mod-hints-btn:hover, #api-help-btn:hover, #theme-toggle:hover { background: var(--hover); color: inherit; }
 /* Icon is pure CSS, no JS: it's driven by the same cascade the
    color-scheme rules above use (system prefers-color-scheme by default,
    overridden by an explicit :root[data-theme]), so it always reflects
@@ -708,11 +710,38 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
             inset: auto; top: calc(anchor(bottom) + .3rem); left: anchor(left);
             margin: 0; border: 1px solid var(--border-strong);
             border-radius: 8px; padding: 0; width: max-content;
-            max-width: min(40rem, 90vw);
+            min-width: min(18rem, 90vw); max-width: min(40rem, 90vw);
             box-shadow: 0 4px 16px #0004; }
 #cell-pop pre, #cell-pop .json-tree { margin: 0; padding: .6rem var(--gap-lg); overflow: auto;
                 max-height: 50vh; word-break: break-word; }
 #cell-pop pre { white-space: pre-wrap; }
+/* contain keeps the hint from widening the popup past its value. */
+#cell-pop-hint { margin: 0; padding: .3rem var(--gap-lg); border-top: 1px solid var(--rule);
+                 font-size: .75rem; color: var(--text-muted); contain: inline-size; }
+
+#value-dialog { width: min(70rem, 92vw); max-width: min(70rem, 92vw); }
+#value-dialog .json-tree { margin: 0; padding: var(--gap-lg); overflow: auto;
+                           max-height: var(--dialog-body-max-h); box-sizing: border-box; }
+#value-pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+#value-where { color: var(--text-muted); font-size: .8rem; max-width: 24rem;
+               overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+#mod-hints { display: flex; }
+#mod-hints-btn { anchor-name: --mod-hints-anchor; }
+#mod-hints-btn.mod-word { width: auto; padding: 0 .45rem; font-size: .75rem; font-weight: 600; }
+:root[data-mod-held] #mod-hints-btn { background: var(--active); color: inherit; }
+/* A top-layer popover: #masthead is sticky, so a positioned child could not rise above #chrome. */
+#mod-hints-note { position: fixed; position-anchor: --mod-hints-anchor; inset: auto;
+                  top: calc(anchor(bottom) + .4rem); right: anchor(right); margin: 0;
+                  width: max-content; max-width: 20rem; padding: .45rem .65rem; border-radius: 8px;
+                  border: 1px solid var(--border-strong); box-shadow: 0 4px 16px #0004;
+                  font-size: .8rem; line-height: 1.45; }
+.mod-hints-swatch { display: inline-block; width: 1.4em; height: .9em; vertical-align: -.1em; border-radius: 3px;
+                    outline: 1.5px dashed var(--mod-hint); outline-offset: -2px;
+                    background: color-mix(in srgb, var(--mod-hint) 6%, transparent); }
+:root:has(#mod-hints-note:popover-open) td.expandable, :root[data-mod-held] td.expandable {
+  outline: 1.5px dashed var(--mod-hint); outline-offset: -3px; border-radius: 6px;
+  background-color: color-mix(in srgb, var(--mod-hint) 6%, transparent); }
 
 /* Same shape as #cell-pop, anchored to the header's ▾ button. Separate
    anchor-name (--cv-anchor): both popovers can be open from the same

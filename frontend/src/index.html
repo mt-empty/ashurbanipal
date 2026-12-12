@@ -49,6 +49,7 @@
         <div id="siblings" hidden>
           <button id="siblings-btn" type="button" popovertarget="siblings-pop"><span id="siblings-dot" class="dot" aria-hidden="true"></span><span id="siblings-summary"></span></button>
         </div>
+        <span id="mod-hints"><button id="mod-hints-btn" type="button" aria-describedby="mod-hints-note"></button><span id="mod-hints-note" role="tooltip" popover="manual"></span></span>
         <button id="api-help-btn" type="button" aria-label="API reference for AI agents" title="API reference for AI agents — copy and paste to an AI agent">?</button>
         <button id="theme-toggle" type="button" aria-label="toggle light/dark theme" title="toggle light/dark theme"></button>
       </div>
@@ -124,6 +125,15 @@
     <form method="dialog"><button type="submit" aria-label="close">✕</button></form>
   </div>
   <pre id="payload-pre"></pre>
+</dialog>
+
+<dialog id="value-dialog" closedby="any">
+  <div class="dialog-head">
+    <span class="dialog-head-title"><strong id="value-name"></strong><code id="value-type" class="col-type"></code><button id="value-copy" class="copy" aria-label="copy value" title="copy value"><span class="copy-icon">⧉</span> copy</button><span id="value-where"></span></span>
+    <form method="dialog"><button type="submit" aria-label="close">✕</button></form>
+  </div>
+  <pre id="value-pre"></pre>
+  <div id="value-json" class="json-tree"></div>
 </dialog>
 
 <dialog id="record-dialog" closedby="any">
@@ -202,7 +212,7 @@ FROM table [alias]
     <p>“Same view” keeps your table, filter and sort. Other services open on their first table.</p>
   </div>
 </div>
-<div id="cell-pop" popover><pre id="cell-pre"></pre><div id="cell-json" class="json-tree"></div></div>
+<div id="cell-pop" popover><pre id="cell-pre"></pre><div id="cell-json" class="json-tree"></div><p id="cell-pop-hint"></p></div>
 <div id="refby-pop" popover><div id="refby-pop-list"></div></div>
 <div id="cv-pop" popover><div id="cv-pop-list"></div></div>
 <div id="refresh-pop" popover>

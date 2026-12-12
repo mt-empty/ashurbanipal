@@ -1,6 +1,7 @@
 import { loadData } from "../bootstrap/reload.js";
 import { tableEl } from "../bootstrap/table-focus.js";
 import { $, copyText, el, qs } from "../core/dom.js";
+import { hasModKey } from "../core/platform.js";
 import {
   getAppliedFilterAst,
   hiddenColumns,
@@ -14,7 +15,7 @@ import {
 import type { Column, Row, View, ViewData } from "../core/types.js";
 import type { KeyDescription } from "../lib/column-key.js";
 import { eqClause, filterClause } from "../lib/filter-dsl.js";
-import { formatCellValue, rendersAsJson, warnBadJsonCell } from "../lib/format.js";
+import { formatCellValue, rendersAsJson } from "../lib/format.js";
 import { type RowChanges, rowKey } from "../lib/row-diff.js";
 import { eqButton, fkLink, keyIcon, typeChip } from "./column-parts.js";
 import { columnMinWidth } from "./column-widths.js";
@@ -33,10 +34,11 @@ import {
   tableGroups,
 } from "./join-view.js";
 import { caseOnlyHint, matchSpans } from "./json-path.js";
-import { jsonLeafActions, jsonTreeOf, openRecordView } from "./record-view.js";
+import { openRecordView } from "./record-view.js";
 import { openReferencedByPopover } from "./referenced-by.js";
 import { knownCount, onCountChange } from "./row-count.js";
 import { keyDescriptionOf, type TableMeta, tableMeta } from "./table-meta.js";
+import { fillValue, openValueDialog } from "./value-dialog.js";
 import { navigateWithSeededFilter } from "./view-history.js";
 
 // The columns and view the grid last rendered; the columns menu, the counts,
@@ -144,32 +146,23 @@ function renderEmptyState(columnCount: number): void {
 }
 
 const cellTemplate = $<HTMLTemplateElement>("cell-template");
+const jsonCells = new WeakSet<HTMLElement>();
 const rowActionTemplate = $<HTMLTemplateElement>("row-action-template");
 
 // ---- cell preview ----
 function showCellPop(e: MouseEvent, text: string, col: Column, row: Row): void {
-  // The same rule as the record view (rendersAsJson): a tree when it parses,
-  // else the plain <pre>. Parse and render share one catch, so a malformed
-  // tree build degrades to plain text instead of throwing out of a click handler.
-  let isJson = rendersAsJson(col, text);
-  if (isJson) {
-    try {
-      const close = (run: () => void) => () => {
-        $("cell-pop").hidePopover();
-        run();
-      };
-      $("cell-json").replaceChildren(jsonTreeOf(col, text, jsonLeafActions(col, filterColumn(col), close)));
-    } catch (err) {
-      isJson = false;
-      warnBadJsonCell(col, err);
-    }
-  }
-  $("cell-pre").hidden = isJson;
-  $("cell-json").hidden = !isJson;
-  if (!isJson) $("cell-pre").textContent = text;
+  fillValue($("cell-pre"), $("cell-json"), text, col, () => $("cell-pop").hidePopover());
   const cell = e.currentTarget as HTMLElement;
   anchorPopover($("cell-pop"), "--cell-anchor", cell, sameRowCell(row, cell));
   $("cell-pop").showPopover();
+}
+
+// The value window's table and row, when the view is a table with a one-column key.
+function rowLabel(row: Row): string {
+  const table = tableInView();
+  if (!table) return "";
+  const pk = columnsInView.filter((c) => c.key === "pk");
+  return pk.length === 1 ? `${table.table} · row ${row[pk[0].name] ?? ""}` : table.table;
 }
 
 interface CellContext {
@@ -262,12 +255,22 @@ function buildCell(col: Column, row: Row, { hidden, meta }: CellContext, changed
     const jsonAtRender = rendersAsJson(col, raw);
     // scrollWidth > clientWidth is only known after layout, so decide
     // per click rather than per render.
+    const opens = () => jsonAtRender || cellText.scrollWidth > cellText.clientWidth;
     cellText.onclick = (e) => {
-      if (jsonAtRender || cellText.scrollWidth > cellText.clientWidth) {
-        showCellPop(e, raw, col, row);
-      }
+      if (!opens()) return;
+      if (hasModKey(e)) openValueDialog(raw, col, rowLabel(row));
+      else showCellPop(e, raw, col, row);
     };
-    if (jsonAtRender) td.classList.add("expandable");
+    // A keyboard-activated click carries no modifier flags, so Ctrl/⌘+Enter is caught here.
+    cellText.onkeydown = (e) => {
+      if (e.key !== "Enter" || !hasModKey(e) || !opens()) return;
+      e.preventDefault();
+      openValueDialog(raw, col, rowLabel(row));
+    };
+    if (jsonAtRender) {
+      td.classList.add("expandable");
+      jsonCells.add(td);
+    }
   }
   return td;
 }
@@ -472,14 +475,18 @@ export function renderRows(data: ViewData, { newRowKeys, changedCells, pkNames }
       return tr;
     }),
   );
-  // Overflow is only measurable after layout (JSON cells are marked at
-  // render instead). fk-cell/pk-cell are excluded: their title is already
-  // the escape hatch, and a click navigates rather than expands.
-  requestAnimationFrame(() => {
-    for (const el of tbody.querySelectorAll<HTMLElement>(".cell-text:not(.fk-cell):not(.pk-cell)")) {
-      if (el.scrollWidth > el.clientWidth) el.closest("td")?.classList.add("expandable");
-    }
-  });
+  requestAnimationFrame(markOverflowCells);
+}
+
+// Overflow is only measurable after layout, and column widths change it later,
+// so callers that show td.expandable re-run this. JSON cells always expand.
+// fk-cell/pk-cell are excluded: their title is already the escape hatch, and a
+// click navigates rather than expands.
+export function markOverflowCells(): void {
+  for (const el of $("tbody").querySelectorAll<HTMLElement>(".cell-text:not(.fk-cell):not(.pk-cell)")) {
+    const td = el.closest("td");
+    if (td && !jsonCells.has(td)) td.classList.toggle("expandable", el.scrollWidth > el.clientWidth);
+  }
 }
 
 // The page label reads the exact count once one is known (features/row-count.ts).
