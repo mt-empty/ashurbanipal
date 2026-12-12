@@ -6,7 +6,7 @@
       "table": "orders",
       "conditions": [{"column": "status", "op": "=", "value": "completed"}],
       "expect": {
-        "postgres": {"where": "(\"status\"::text = $3)", "values": ["completed"]},
+        "postgres": {"where": "(\"status\" = $3::\"public\".\"order_status\")", "values": ["completed"]},
         "mysql": {"where": "(`status` = ?)", "values": ["completed"]},
         "sqlite": {"where": "(CAST(\"status\" AS TEXT) = ?)", "values": ["completed"]}
       }
@@ -26,7 +26,7 @@
       "table": "orders",
       "conditions": [{"column": "status", "op": "=", "value": "completed"}, {"logic": "OR", "column": "status", "op": "=", "value": "pending"}],
       "expect": {
-        "postgres": {"where": "(\"status\"::text = $3) OR (\"status\"::text = $4)", "values": ["completed", "pending"]},
+        "postgres": {"where": "(\"status\" = $3::\"public\".\"order_status\") OR (\"status\" = $4::\"public\".\"order_status\")", "values": ["completed", "pending"]},
         "mysql": {"where": "(`status` = ?) OR (`status` = ?)", "values": ["completed", "pending"]},
         "sqlite": {"where": "(CAST(\"status\" AS TEXT) = ?) OR (CAST(\"status\" AS TEXT) = ?)", "values": ["completed", "pending"]}
       }
@@ -40,7 +40,7 @@
         {"logic": "OR", "column": "sku", "op": "=", "value": "TOYS-1001"}
       ],
       "expect": {
-        "postgres": {"where": "(\"category\"::text = $3) AND (\"created_on\" > $4::date) OR (\"sku\"::text = $5)", "values": ["electronics", "2016-01-01", "TOYS-1001"]},
+        "postgres": {"where": "(\"category\" = $3::\"public\".\"product_category\") AND (\"created_on\" > $4::date) OR (\"sku\" = $5::\"pg_catalog\".\"varchar\")", "values": ["electronics", "2016-01-01", "TOYS-1001"]},
         "mysql": {"where": "(`category` = ?) AND (`created_on` > ?) OR (`sku` = ?)", "values": ["electronics", "2016-01-01", "TOYS-1001"]},
         "sqlite": {
           "where": "(CAST(\"category\" AS TEXT) = ?) AND (CAST(\"created_on\" AS TEXT) > ?) OR (CAST(\"sku\" AS TEXT) = ?)",
@@ -53,7 +53,7 @@
       "table": "orders",
       "conditions": [{"not": true, "column": "status", "op": "=", "value": "completed"}],
       "expect": {
-        "postgres": {"where": "(NOT (\"status\"::text = $3))", "values": ["completed"]},
+        "postgres": {"where": "(NOT (\"status\" = $3::\"public\".\"order_status\"))", "values": ["completed"]},
         "mysql": {"where": "(NOT (`status` = ?))", "values": ["completed"]},
         "sqlite": {"where": "(NOT (CAST(\"status\" AS TEXT) = ?))", "values": ["completed"]}
       }
@@ -89,11 +89,11 @@
       }
     },
     {
-      "name": "is-null-on-a-text-compared-column-tests-its-text",
+      "name": "is-null-tests-the-column-or-its-text",
       "table": "users",
       "conditions": [{"column": "metadata", "op": "IS NULL"}],
       "expect": {
-        "postgres": {"where": "(\"metadata\"::text IS NULL)", "values": []},
+        "postgres": {"where": "(\"metadata\" IS NULL)", "values": []},
         "mysql": {"where": "(CAST(`metadata` AS CHAR) IS NULL)", "values": []},
         "sqlite": {"where": "(CAST(\"metadata\" AS TEXT) IS NULL)", "values": []}
       }
@@ -167,12 +167,12 @@
     },
     {
       "name": "injection-value-is-bound",
-      "table": "orders",
-      "conditions": [{"column": "status", "op": "=", "value": "'; DROP TABLE users; --"}],
+      "table": "users",
+      "conditions": [{"column": "email", "op": "=", "value": "'; DROP TABLE users; --"}],
       "expect": {
-        "postgres": {"where": "(\"status\"::text = $3)", "values": ["'; DROP TABLE users; --"]},
-        "mysql": {"where": "(`status` = ?)", "values": ["'; DROP TABLE users; --"]},
-        "sqlite": {"where": "(CAST(\"status\" AS TEXT) = ?)", "values": ["'; DROP TABLE users; --"]}
+        "postgres": {"where": "(\"email\" = $3::\"pg_catalog\".\"text\")", "values": ["'; DROP TABLE users; --"]},
+        "mysql": {"where": "(`email` = ?)", "values": ["'; DROP TABLE users; --"]},
+        "sqlite": {"where": "(CAST(\"email\" AS TEXT) = ?)", "values": ["'; DROP TABLE users; --"]}
       }
     },
     {
@@ -180,7 +180,7 @@
       "table": "users",
       "conditions": [{"column": "email", "op": "=", "value": ""}],
       "expect": {
-        "postgres": {"where": "(\"email\"::text = $3)", "values": [""]},
+        "postgres": {"where": "(\"email\" = $3::\"pg_catalog\".\"text\")", "values": [""]},
         "mysql": {"where": "(`email` = ?)", "values": [""]},
         "sqlite": {"where": "(CAST(\"email\" AS TEXT) = ?)", "values": [""]}
       }
@@ -296,7 +296,7 @@
       "table": "products",
       "conditions": [{"column": "sku", "op": "IN", "value": ["a", "b"]}],
       "expect": {
-        "postgres": {"where": "(\"sku\"::text IN ($3, $4))", "values": ["a", "b"]},
+        "postgres": {"where": "(\"sku\" IN ($3::\"pg_catalog\".\"varchar\", $4::\"pg_catalog\".\"varchar\"))", "values": ["a", "b"]},
         "mysql": {"where": "(`sku` IN (?, ?))", "values": ["a", "b"]},
         "sqlite": {"where": "(CAST(\"sku\" AS TEXT) IN (?, ?))", "values": ["a", "b"]}
       }
@@ -306,7 +306,7 @@
       "table": "orders",
       "conditions": [{"not": true, "column": "status", "op": "IN", "value": ["pending"]}],
       "expect": {
-        "postgres": {"where": "(NOT (\"status\"::text IN ($3)))", "values": ["pending"]},
+        "postgres": {"where": "(NOT (\"status\" IN ($3::\"public\".\"order_status\")))", "values": ["pending"]},
         "mysql": {"where": "(NOT (`status` IN (?)))", "values": ["pending"]},
         "sqlite": {"where": "(NOT (CAST(\"status\" AS TEXT) IN (?)))", "values": ["pending"]}
       }
@@ -316,7 +316,7 @@
       "table": "products",
       "conditions": [{"column": "price", "op": "BETWEEN", "value": ["10", "20.5"]}, {"logic": "AND", "column": "sku", "op": "=", "value": "x"}],
       "expect": {
-        "postgres": {"where": "(\"price\" BETWEEN $3::numeric AND $4::numeric) AND (\"sku\"::text = $5)", "values": ["10", "20.5", "x"]},
+        "postgres": {"where": "(\"price\" BETWEEN $3::numeric AND $4::numeric) AND (\"sku\" = $5::\"pg_catalog\".\"varchar\")", "values": ["10", "20.5", "x"]},
         "mysql": {"where": "(`price` BETWEEN CAST(? AS DECIMAL(65,30)) AND CAST(? AS DECIMAL(65,30))) AND (`sku` = ?)", "values": ["10", "20.5", "x"]},
         "sqlite": {"where": "(\"price\" BETWEEN ? AND ?) AND (CAST(\"sku\" AS TEXT) = ?)", "values": ["10", "20.5", "x"]}
       }
@@ -1612,7 +1612,7 @@
       "table": "users",
       "conditions": [{"column": "is_active", "op": "=", "value": "true"}],
       "expect": {
-        "postgres": {"where": "(\"is_active\"::text = $3)", "values": ["true"]},
+        "postgres": {"where": "(\"is_active\" = $3::\"pg_catalog\".\"bool\")", "values": ["true"]},
         "mysql": {"error": "invalid_value"},
         "sqlite": {"where": "(\"is_active\" = ?)", "values": ["true"]}
       }
@@ -1622,7 +1622,7 @@
       "table": "users",
       "conditions": [{"column": "is_active", "op": "=", "value": "1"}],
       "expect": {
-        "postgres": {"where": "(\"is_active\"::text = $3)", "values": ["1"]},
+        "postgres": {"where": "(\"is_active\" = $3::\"pg_catalog\".\"bool\")", "values": ["1"]},
         "mysql": {"where": "(`is_active` = CAST(? AS DECIMAL(65,30)))", "values": ["1"]},
         "sqlite": {"where": "(\"is_active\" = ?)", "values": ["1"]}
       }
@@ -1880,7 +1880,7 @@
       "table": "json_docs",
       "conditions": [{"column": "doc", "path": null, "op": "IS NULL"}],
       "expect": {
-        "postgres": {"where": "(\"doc\"::text IS NULL)", "values": []},
+        "postgres": {"where": "(\"doc\" IS NULL)", "values": []},
         "mysql": {"where": "(CAST(`doc` AS CHAR) IS NULL)", "values": []},
         "sqlite": {"where": "(CAST(\"doc\" AS TEXT) IS NULL)", "values": []}
       }
@@ -1890,6 +1890,96 @@
       "table": "json_docs",
       "raw": "[{\"column\": \"doc\", \"path\": [10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000], \"op\": \"=\", \"value\": \"x\"}]",
       "expect_error": "bad_path"
+    },
+    {
+      "name": "like-on-a-float-column-renders-its-whole-text",
+      "table": "products",
+      "conditions": [{"column": "weight_kg", "op": "LIKE", "value": "1.5%"}],
+      "expect": {
+        "postgres": {"where": "(\"weight_kg\"::text LIKE $3)", "values": ["1.5%"]},
+        "mysql": {"where": "(CAST(`weight_kg` AS CHAR(257)) LIKE ?)", "values": ["1.5%"]},
+        "sqlite": {"where": "(CAST(\"weight_kg\" AS TEXT) LIKE ?)", "values": ["1.5%"]}
+      }
+    },
+    {
+      "name": "pg-char-compares-as-bpchar",
+      "table": "compare_kinds",
+      "conditions": [{"column": "code", "op": "=", "value": "AB"}],
+      "expect": {
+        "postgres": {"where": "(\"code\" = $3::\"pg_catalog\".\"bpchar\")", "values": ["AB"]}
+      }
+    },
+    {
+      "name": "pg-citext-compares-as-citext-and-likes-as-text",
+      "table": "compare_kinds",
+      "conditions": [{"column": "handle", "op": "=", "value": "Ann"}, {"logic": "OR", "column": "handle", "op": "LIKE", "value": "a%"}],
+      "expect": {
+        "postgres": {"where": "(\"handle\" = $3::\"public\".\"citext\") OR (\"handle\"::text LIKE $4)", "values": ["Ann", "a%"]}
+      }
+    },
+    {
+      "name": "pg-enum-array-compares-in-its-own-type",
+      "table": "compare_kinds",
+      "conditions": [{"column": "statuses", "op": "IN", "value": ["{pending}", "{pending,completed}"]}],
+      "expect": {
+        "postgres": {"where": "(\"statuses\" IN ($3::\"public\".\"_order_status\", $4::\"public\".\"_order_status\"))", "values": ["{pending}", "{pending,completed}"]}
+      }
+    },
+    {
+      "name": "pg-composite-compares-as-text-but-is-null-tests-the-column",
+      "table": "compare_kinds",
+      "conditions": [{"column": "address", "op": "=", "value": "(a,b)"}, {"logic": "OR", "column": "address", "op": "IS NULL"}],
+      "expect": {
+        "postgres": {"where": "(\"address\"::text = $3) OR (\"address\" IS NULL)", "values": ["(a,b)"]}
+      }
+    },
+    {
+      "name": "pg-unordered-type-compares-as-text",
+      "table": "compare_kinds",
+      "conditions": [{"column": "spot", "op": "BETWEEN", "value": ["(0,0)", "(1,1)"]}],
+      "expect": {
+        "postgres": {"where": "(\"spot\"::text BETWEEN $3 AND $4)", "values": ["(0,0)", "(1,1)"]}
+      }
+    },
+    {
+      "name": "pg-type-the-role-cannot-use-compares-as-text",
+      "table": "compare_kinds",
+      "conditions": [{"column": "hidden_kind", "op": ">", "value": "x"}],
+      "expect": {
+        "postgres": {"where": "(\"hidden_kind\"::text > $3)", "values": ["x"]}
+      }
+    },
+    {
+      "name": "mysql-set-compares-bare",
+      "table": "compare_kinds",
+      "conditions": [{"column": "flags", "op": "=", "value": "gift,rush"}, {"logic": "OR", "column": "flags", "op": "ILIKE", "value": "%RUSH%"}],
+      "expect": {
+        "mysql": {"where": "(`flags` = ?) OR (LOWER(`flags`) LIKE LOWER(?))", "values": ["gift,rush", "%RUSH%"]}
+      }
+    },
+    {
+      "name": "mysql-enum-in-another-charset-compares-as-text",
+      "table": "compare_kinds",
+      "conditions": [{"column": "legacy_kind", "op": "=", "value": "a"}],
+      "expect": {
+        "mysql": {"where": "(CAST(`legacy_kind` AS CHAR) = ?)", "values": ["a"]}
+      }
+    },
+    {
+      "name": "mysql-fixed-decimal-double-renders-every-digit",
+      "table": "compare_kinds",
+      "conditions": [{"column": "precise", "op": "LIKE", "value": "%.0123456789"}],
+      "expect": {
+        "mysql": {"where": "(CAST(`precise` AS CHAR(257)) LIKE ?)", "values": ["%.0123456789"]}
+      }
+    },
+    {
+      "name": "mysql-uuid-compares-bare-but-likes-as-text",
+      "table": "compare_kinds",
+      "conditions": [{"column": "ref", "op": "=", "value": "ABCDEF01-0000-0000-0000-000000000000"}, {"logic": "OR", "column": "ref", "op": "LIKE", "value": "abc%"}, {"logic": "OR", "column": "ref", "op": "IS NULL"}],
+      "expect": {
+        "mysql": {"where": "(`ref` = ?) OR (CAST(`ref` AS CHAR) LIKE ?) OR (`ref` IS NULL)", "values": ["ABCDEF01-0000-0000-0000-000000000000", "abc%"]}
+      }
     }
   ]
 }

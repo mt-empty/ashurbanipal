@@ -64,7 +64,7 @@ create index `users_active_login_idx` on `users` (`is_active`, `last_login_at`);
 create table `orders` (
     `id` char(36) primary key,
     `user_id` char(36) not null comment 'The user who placed this order.',
-    `status` varchar(20) not null default 'pending',
+    `status` enum('pending','completed','cancelled','refunded') not null default 'pending',
     `total_cents` int not null,
     `discount_pct` decimal(5,2) comment 'Percentage discount applied at checkout, if any.',
     `tags` json,
@@ -86,7 +86,7 @@ create table `products` (
     `id` bigint not null auto_increment primary key,
     `sku` varchar(20) not null unique,
     `name` text not null,
-    `category` varchar(20) not null,
+    `category` enum('electronics','books','home','toys','apparel') not null,
     `price` decimal(10,2) not null,
     `weight_kg` float,
     `in_stock` boolean not null default true,
@@ -141,7 +141,7 @@ create table `support_tickets` (
     `order_id` char(36),
     `subject` text not null,
     `description` text not null comment 'Full ticket body as submitted by the customer.',
-    `status` varchar(20) not null default 'open',
+    `status` enum('open','in_progress','resolved','closed') not null default 'open',
     `created_at` datetime not null,
     `resolved_at` datetime,
     constraint `support_tickets_user_id_fkey` foreign key (`user_id`) references `users`(`id`),
@@ -155,7 +155,7 @@ create table `payments` (
     `processed_by_user_id` char(36),
     `related_event_id` bigint,
     `amount_cents` int not null,
-    `status` varchar(20) not null default 'pending',
+    `status` enum('pending','succeeded','failed','refunded') not null default 'pending',
     `gateway_response` json not null,
     `created_at` datetime not null,
     constraint `payments_order_id_fkey` foreign key (`order_id`) references `orders`(`id`),
@@ -53654,4 +53654,4 @@ analyze table `users`, `orders`, `order_extra`, `products`, `events`, `sessions`
 -- /api/tables lists views with their kind (spec §5.2); a view keeps no row estimate.
 create view active_users as select id, email, full_name from users where is_active;
 
-insert into `_conformance_meta` (seed_version, dialect, checksum, generated_at) values ('13', 'mysql', '5d0b33faffd97887', TIMESTAMP('2026-07-19 00:00:00') - INTERVAL 0 MINUTE);
+insert into `_conformance_meta` (seed_version, dialect, checksum, generated_at) values ('14', 'mysql', '5302dafb80e0f056', TIMESTAMP('2026-07-19 00:00:00') - INTERVAL 0 MINUTE);

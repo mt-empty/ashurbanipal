@@ -78,8 +78,10 @@ Top-level `catalogs` has one entry per engine (`postgres`, `mysql`,
   `columns`) as that query reports them: already limited to keys whose parts
   are plain `NOT NULL` columns. Column fields are engine-native:
   - `postgres`: `name`, `data_type`, `udt_schema`, `udt_name`, `is_enum`,
-    `type` (the full spelling, from `format_type`), optional `collation`
-    (absent for the default collation).
+    `typed` (the catalog query's verdict that comparison ops compare the
+    column in its own type, `spec/protocol.md` §5.4.2), `type` (the full
+    spelling, from `format_type`), optional `collation` (absent for the
+    default collation).
   - `mysql`: `name`, `data_type`, `column_type`, optional `collation`.
   - `sqlite`: `name`, `declared` (may be empty).
 - Tables are shaped like the conformance seeds (`conformance/seed/`), but
@@ -140,7 +142,9 @@ Each entry in `cases`:
     (MySQL, SQLite).
 
   An engine missing from `expect` doesn't run the case (no such column
-  there).
+  there). A case whose table is `synthetic` in `catalogs.json` runs only in
+  the unit runners: the black-box suite skips it, since the seed lacks the
+  table.
 
 ## `join-builder-tests.json` — backend join planning + SQL building, per engine
 
