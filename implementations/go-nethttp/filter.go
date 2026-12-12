@@ -242,7 +242,8 @@ func parseFilter(raw string, allowJoin bool) ([]Condition, error) {
 // which in a filtered query is the filter's (spec/protocol.md §5.4.2).
 func isBadValueSQLState(code string) bool {
 	switch code {
-	case "22P02", "22003", "22007", "22008", "22021", "22025", "22P05":
+	// 54000 is a Postgres array value with more than 6 dimensions.
+	case "22000", "22P02", "22003", "22007", "22008", "22015", "22021", "22023", "22025", "22P05", "54000":
 		return true
 	}
 	return false

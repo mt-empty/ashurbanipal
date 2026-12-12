@@ -67,22 +67,20 @@ func init() {
 }
 
 var mysqlJoinDialect = joinDialect{
-	quote:     quoteIdentMySQL,
-	render:    mysqlRender,
-	castParam: func(p, target string) string { return "CAST(" + p + " AS " + target + ")" },
-	numbered:  false,
-	ilike:     ilikeLoweredLike,
-	textBare:  true,
-	jsonPath:  mysqlJSONPath,
-	// The binary cast makes the minimum and the tie order byte order without
-	// utf8mb4_bin's trailing-space padding; the outer cast reads the bytes back
-	// in the connection's character set, as the page's own cast does.
-	valueCounts: func(group, rendered, fromWhere string) string {
-		return fmt.Sprintf(`cast(g.v as char) as v, n, group_count, total from (`+
-			`select min(cast(%[2]s as binary)) as v, count(*) as n, `+
+	quote:       quoteIdentMySQL,
+	render:      mysqlRender,
+	castParam:   func(p, target string) string { return "CAST(" + p + " AS " + target + ")" },
+	numbered:    false,
+	ilike:       ilikeLoweredLike,
+	bareCompare: true,
+	keyFirst:    true,
+	jsonPath:    mysqlJSONPath,
+	valueCounts: func(group, _, value, fromWhere string) string {
+		return fmt.Sprintf(`%[2]s as v, n, group_count, total from (select %[1]s as k, count(*) as n, `+
 			`count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total `+
-			`%[3]s group by %[1]s) g order by n desc, g.v is null, g.v limit %[4]d`,
-			group, rendered, fromWhere, valueCountsLimit)
+			`%[3]s group by %[1]s order by count(*) desc, %[1]s is null, %[1]s limit %[4]d) g `+
+			`order by n desc, g.k is null, g.k`,
+			group, value, fromWhere, valueCountsLimit)
 	},
 }
 
@@ -91,6 +89,9 @@ var mysqlJoinDialect = joinDialect{
 func mysqlRender(c string, r cellRender) string {
 	text := c
 	switch r {
+	case renderMySQLFloat:
+		// 257 characters: a sign, a DOUBLE(255,30)'s 255 digits and the point.
+		return "CAST(" + c + " AS CHAR(257))"
 	case renderWKT:
 		text = "CASE WHEN ST_SRID(" + c + ") = 0 THEN ST_AsWKT(" + c + ") " +
 			"ELSE CONCAT('SRID=', ST_SRID(" + c + "), ';', ST_AsWKT(" + c + ")) END"
@@ -115,6 +116,8 @@ func mysqlColumnRender(dataType string, variant mysqlVariant) cellRender {
 			return renderMariaDBVector
 		}
 		return renderMySQLVector
+	case "float", "double":
+		return renderMySQLFloat
 	}
 	return renderCast
 }
@@ -828,6 +831,57 @@ func (c *MySQLSource) TableCounts(ctx context.Context, schema *string) ([]CountE
 // SELECT privilege gate (`spec/protocol.md` §2). So is a view that no longer
 // resolves (1356) or whose definer is gone (1449, reported as 1045 to a role
 // without SET_USER_ID). A bad value in a filtered query (a cast out of range)
+
+// mysqlTablePageSQL renders one table page (no leading select, so it can be
+// wrapped in the timeout hint). MySQL sorts whole rows, wide columns
+// included, so a table with a unique key is cut from its key columns and
+// sort terms, then read back by key. The page is sorted again on the derived
+// table's own columns: sorting on the joined table's would send each rendered
+// cell through a buffer MySQL sizes too small for some DOUBLEs. The derived
+// table's alias differs from the table's name, which the order clause
+// qualifies its columns with.
+func mysqlTablePageSQL(schema string, meta tableMeta, whereClause string, sort *string, descending bool) string {
+	d := mysqlJoinDialect
+	qSchema, table := quoteIdentMySQL(schema), quoteIdentMySQL(meta.name)
+	orderClause := tableOrderClause(meta, sort, descending, d)
+	if len(meta.orderKeys) == 0 {
+		parts := make([]string, len(meta.columns))
+		for i, col := range meta.columns {
+			parts[i] = mysqlRender(quoteIdentMySQL(col.name), col.render)
+		}
+		return fmt.Sprintf("%s from %s.%s%s%s limit ? offset ?", strings.Join(parts, ", "), qSchema, table, whereClause, orderClause)
+	}
+	k := "k"
+	if strings.EqualFold(meta.name, "k") {
+		k = "k2"
+	}
+	list := make([]string, len(meta.columns))
+	for i, col := range meta.columns {
+		list[i] = mysqlRender(table+"."+quoteIdentMySQL(col.name), col.render)
+	}
+	terms := tableOrderExprs(meta, sort, d)
+	inner := make([]string, 0, len(meta.orderKeys)+len(terms))
+	on := make([]string, len(meta.orderKeys))
+	for i, idx := range meta.orderKeys {
+		key := quoteIdentMySQL(meta.columns[idx].name)
+		inner = append(inner, fmt.Sprintf("%s as r%d", key, i))
+		on[i] = fmt.Sprintf("%s.%s = %s.r%d", table, key, k, i)
+	}
+	indexes := make([]int, len(terms))
+	for j, t := range terms {
+		inner = append(inner, fmt.Sprintf("%s as k%d", t, j))
+		indexes[j] = j
+	}
+	var first *int
+	if sort != nil {
+		first = &indexes[0]
+	}
+	outerOrder := orderByClause(first, indexes, descending, func(j int) string { return fmt.Sprintf("%s.k%d", k, j) })
+	return fmt.Sprintf("%s from (select %s from %s.%s%s%s limit ? offset ?) %s join %s.%s on %s%s",
+		strings.Join(list, ", "), strings.Join(inner, ", "), qSchema, table, whereClause, orderClause,
+		k, qSchema, table, strings.Join(on, " and "), outerOrder)
+}
+
 // is a FilterError.
 func mapSelectDeniedMySQL(err error, table string, filtered bool) error {
 	var myErr *mysql.MySQLError
@@ -893,25 +947,12 @@ func (c *MySQLSource) QueryTable(ctx context.Context, schema *string, table stri
 		}
 	}
 
-	selectParts := make([]string, len(meta.columns))
-	for i, col := range meta.columns {
-		selectParts[i] = mysqlRender(quoteIdentMySQL(col.name), col.render)
-	}
-	selectList := strings.Join(selectParts, ", ")
-
-	// Table-qualified, same reason as postgres.go/sqlite.go: an
-	// unqualified `order by` would resolve to the CAST-output column in
-	// selectList, sorting lexicographically instead of by the real typed
-	// value.
-	orderClause := tableOrderClause(meta, sort, opts.Descending, mysqlJoinDialect)
-
 	// Identifiers spliced here are schema-validated (realSchema via
 	// resolveSchemaInTx, realTable/columns via allowedTablesInTx/
 	// allowedColumnsInTx, sort via the requireExact check above, filter
 	// columns via tableWhereClause's own allow-list check); every
 	// value is a bound ? parameter.
-	sqlBody := fmt.Sprintf("%s from %s.%s%s%s limit ? offset ?",
-		selectList, quoteIdentMySQL(realSchema), quoteIdentMySQL(realTable), whereClause, orderClause)
+	sqlBody := mysqlTablePageSQL(realSchema, meta, whereClause, sort, opts.Descending)
 	query := timedSelect(variant, c.timeoutSec, sqlBody)
 
 	args := make([]interface{}, 0, len(filterValues)+2)
