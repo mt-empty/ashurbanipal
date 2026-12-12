@@ -230,10 +230,12 @@ def enum_class(identity: str) -> ColumnClass:
 class TypedCompare:
     """How a filter compares a column in its own type (`spec/protocol.md`
     §5.4.2): the form a value must have, and the engine's cast target for the
-    bound value, from a hardcoded per-engine table (None binds it bare)."""
+    bound value, from a hardcoded per-engine table or, on Postgres, the
+    column's catalog type quoted as identifiers (None binds it bare)."""
 
     form: ValueForm | None
-    """None skips the value check: SQLite does not enforce column types."""
+    """None skips the value check: SQLite does not enforce column types, and a
+    Postgres type outside the hardcoded table reads the value itself."""
     cast: str | None = None
     int_cast: str | None = None
     """The target for a whole number that fits 64 bits, so an integer column
@@ -280,6 +282,9 @@ class CellRender(Enum):
     WKT = "wkt"  # MySQL/MariaDB geometry, prefixed SRID=n; when the SRID isn't 0
     MARIADB_VECTOR = "mariadb-vector"  # MariaDB vector, which CAST refuses
     MYSQL_VECTOR = "mysql-vector"  # MySQL 9 vector
+    # MySQL FLOAT/DOUBLE, whose plain cast MySQL sizes too short for the
+    # digits it prints, so a plan that buffers the text cuts it.
+    MYSQL_FLOAT = "mysql-float"
 
     @property
     def orders_by_text(self) -> bool:
@@ -301,6 +306,19 @@ class ColMeta:
     references: ColumnRef | None = None
     comment: str | None = None
     render: CellRender = CellRender.CAST
+
+    def compares_bare(self, op: str) -> bool:
+        """Where `Dialect.bare_compare` holds, whether `op` compares the column
+        as stored: a utf8mb4 text, ENUM or SET column for every op, a UUID
+        column for all but LIKE/ILIKE (`spec/protocol.md` §5.4.2)."""
+        utf8mb4 = (self.collation or "").startswith("utf8mb4")
+        match self.column_class.kind:
+            case "text" | "enum":
+                return utf8mb4
+            case "uuid":
+                return op not in PATTERN_OPS
+            case _:
+                return utf8mb4 and self.type_name.startswith("set(")
 
     def column_info(self) -> ColumnInfo:
         """The §5.4.1 shape of this column."""
@@ -397,11 +415,18 @@ def table_order_clause(meta: TableMeta, sort: str | None, descending: bool, d: D
     never resolves to a text-cast output column."""
     sort_index = None if sort is None else meta.index(sort)
 
-    def render(i: int) -> str:
-        col = meta.columns[i]
-        return _order_expr(d, f"{d.quote(meta.name)}.{d.quote(col.name)}", col.render)
+    return order_by_clause(sort_index, meta.order_keys, descending, lambda i: _table_order_expr(meta, i, d))
 
-    return order_by_clause(sort_index, meta.order_keys, descending, render)
+
+def table_order_exprs(meta: TableMeta, sort: str | None, d: Dialect) -> list[str]:
+    """The expressions `table_order_clause` orders by, in order."""
+    sort_index = None if sort is None else meta.index(sort)
+    return [_table_order_expr(meta, i, d) for i in _order_terms(sort_index, meta.order_keys)]
+
+
+def _table_order_expr(meta: TableMeta, i: int, d: Dialect) -> str:
+    col = meta.columns[i]
+    return _order_expr(d, f"{d.quote(meta.name)}.{d.quote(col.name)}", col.render)
 
 
 def unknown_join_table(err: DbError, table: str) -> DbError:
@@ -625,18 +650,27 @@ class Dialect:
     # The text at a checked path inside a JSON column expression, given the
     # placeholder, and the values it binds in placeholder order.
     json_path: Callable[[str, tuple[PathStep, ...], str], tuple[str, list[str]]]
-    # The value-counts statement without its leading select, given the group
-    # column, its text rendering and the "from … [where …]" it groups
-    # (spec/protocol.md §5.13). Columns: the smallest rendering, its count,
-    # the group count and the row total.
-    value_counts: Callable[[str, str, str], str]
-    # A utf8mb4 text-class column compares as stored, so its own collation
-    # decides case; any other charset keeps the cast, since a value it cannot
-    # store would be a database error (spec/protocol.md §5.4.2).
-    text_bare: bool = False
+    # The value-counts statement without its leading select (spec/protocol.md
+    # §5.13), given the group expression, the text that ties order by instead
+    # of the group (None for none), the rendering of the subquery's group
+    # column g.k, and the "from … [where …]" it groups. Columns: the
+    # rendering, its count, the group count and the row total.
+    value_counts: Callable[[str, str | None, str, str], str]
+    # Some columns compare as stored (ColMeta.compares_bare), so their own
+    # collation decides case; any other charset keeps the cast, since a value
+    # it cannot store would be a database error (spec/protocol.md §5.4.2).
+    bare_compare: bool = False
+    # IS [NOT] NULL tests every column itself, not a text cast.
+    null_test_bare: bool = False
+    # A column without a TypedCompare ties in value counts by its text, since
+    # its type may have equality but no ordering.
+    untyped_ties_by_text: bool = False
     # Postgres renders the select list below a sort, on every row, so the page
     # is cut from raw columns first and only its rows are rendered.
     render_after_limit: bool = False
+    # MySQL sorts whole rows, wide columns included, so the page is cut from
+    # each table's unique key and the sort terms, and its rows are read back by key.
+    key_first: bool = False
 
 
 def json_path_string(path: tuple[PathStep, ...]) -> str:
@@ -718,8 +752,10 @@ def _filter_sql(terms: list[tuple[Condition, str, ColMeta]], d: Dialect) -> tupl
             lhs, path_values = d.json_path(expr, cond.path, d.placeholder)
             values.extend(path_values)
         else:
-            bare = typed is not None or (
-                d.text_bare and col.column_class == TEXT and (col.collation or "").startswith("utf8mb4")
+            bare = (
+                typed is not None
+                or (d.null_test_bare and isinstance(cond, NullCheck))
+                or (d.bare_compare and col.compares_bare(cond.op))
             )
             lhs = expr if bare else d.render(expr, col.render)
         if isinstance(cond, NullCheck):
@@ -784,6 +820,9 @@ def build_select(plan: JoinPlan, d: Dialect) -> tuple[str, list[str]]:
     keys = join_order_keys(plan.tables, plan.ons)
     order_clause = order_by_clause(plan.sort, keys, plan.descending, order_key)
     if not d.render_after_limit:
+        key_first = _key_first_select(plan, d, from_where, order_clause, limit) if d.key_first else None
+        if key_first is not None:
+            return key_first, values
         select_list = ", ".join(f"{render(k, alias(*k))} as c{i}" for i, k in enumerate(plan.selection))
         return f"{select_list} {from_where}{order_clause}{limit}", values
     terms = _order_terms(plan.sort, keys)
@@ -794,6 +833,39 @@ def build_select(plan: JoinPlan, d: Dialect) -> tuple[str, list[str]]:
         None if plan.sort is None else 0, range(len(terms)), plan.descending, lambda j: f"s.k{j}"
     )
     return f"{outer} from (select {', '.join(inner)} {from_where}{order_clause}{limit}) s{outer_order}", values
+
+
+def _key_first_select(plan: JoinPlan, d: Dialect, from_where: str, order_clause: str, limit: str) -> str | None:
+    """The page cut from each selected table's unique key and the sort terms,
+    then each table read back by key and the page sorted again on the derived
+    table's own columns; None when a selected table has no key to read it back by."""
+    read_back = sorted({pos for pos, _ in plan.selection})
+    if any(not plan.tables[pos].order_keys for pos in read_back):
+        return None
+    terms = _order_terms(plan.sort, join_order_keys(plan.tables, plan.ons))
+    inner: list[str] = []
+    joins = ""
+    for pos in read_back:
+        t = plan.tables[pos]
+        on = []
+        for i, c in enumerate(t.order_keys):
+            inner.append(f"{_join_alias(plan, d, pos, c)} as r{pos}_{i}")
+            on.append(f"{_join_alias(plan, d, pos, c)} = s.r{pos}_{i}")
+        name = d.quote(t.name)
+        item = f"{d.quote(t.schema)}.{name} t{pos}" if t.schema is not None else f"{name} t{pos}"
+        joins += f" left join {item} on {' and '.join(on)}"
+    for j, (pos, c) in enumerate(terms):
+        inner.append(f"{_order_expr(d, _join_alias(plan, d, pos, c), plan.tables[pos].columns[c].render)} as k{j}")
+    select_list = ", ".join(
+        f"{d.render(_join_alias(plan, d, pos, c), plan.tables[pos].columns[c].render)} as c{i}"
+        for i, (pos, c) in enumerate(plan.selection)
+    )
+    outer_order = order_by_clause(
+        None if plan.sort is None else 0, range(len(terms)), plan.descending, lambda j: f"s.k{j}"
+    )
+    return (
+        f"{select_list} from (select {', '.join(inner)} {from_where}{order_clause}{limit}) s{joins}{outer_order}"
+    )
 
 
 def build_count(plan: JoinPlan, d: Dialect) -> tuple[str, list[str]]:
@@ -815,10 +887,16 @@ def build_table_value_counts(
     `select`, as `build_count`); `from_` is the table's quoted name, and
     `column` is checked against `table` like a filter column."""
     col = table.columns[table.index(column)]
-    expr = d.quote(col.name)
     where_clause, values = table_where_clause(conditions, table, d)
-    group = _order_expr(d, expr, col.render)
-    return d.value_counts(group, d.render(expr, col.render), f"from {from_}{where_clause}"), values
+    return _value_counts_sql(d, col, d.quote(col.name), f"from {from_}{where_clause}"), values
+
+
+def _value_counts_sql(d: Dialect, col: ColMeta, expr: str, from_where: str) -> str:
+    """One column's value-counts statement: grouped, ordered and cut on the
+    column itself, and only the returned groups rendered (`spec/protocol.md` §5.13.1)."""
+    text_tie = d.render(expr, col.render) if d.untyped_ties_by_text and col.compare is None else None
+    value = "g.k" if col.render.orders_by_text else d.render("g.k", col.render)
+    return d.value_counts(_order_expr(d, expr, col.render), text_tie, value, from_where)
 
 
 def build_value_counts(plan: JoinPlan, d: Dialect, pos: int, column: str) -> tuple[str, list[str]]:
@@ -827,10 +905,8 @@ def build_value_counts(plan: JoinPlan, d: Dialect, pos: int, column: str) -> tup
     if pos < 0 or pos >= len(plan.tables):
         raise BadParam(f"column_join: position {pos} is not in the join")
     idx = plan.tables[pos].index(column)
-    expr = _join_alias(plan, d, pos, idx)
-    render = plan.tables[pos].columns[idx].render
     from_where, values = _join_from_where(plan, d)
-    return d.value_counts(_order_expr(d, expr, render), d.render(expr, render), from_where), values
+    return _value_counts_sql(d, plan.tables[pos].columns[idx], _join_alias(plan, d, pos, idx), from_where), values
 
 
 def _join_alias(plan: JoinPlan, d: Dialect, pos: int, col: int) -> str:
