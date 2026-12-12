@@ -23,11 +23,13 @@ import {
   joinRows,
   joinTableRefs,
   jsonPathString,
+  orderByClause,
   PAGE_FIRST_PARAM,
   planJoin,
   type TableMeta,
   type TypedCompare,
   tableOrderClause,
+  tableOrderExprs,
   tableSchemas,
   tableWhereClause,
   tieBreakKeys,
@@ -84,6 +86,8 @@ export function quoteIdentMysql(ident: string): string {
 // ST_AsWKT and VEC_ToText return utf8mb3; the outer cast reads every
 // rendering in the connection's character set, as a plain cell is.
 export function mysqlRender(c: string, render?: CellRender): string {
+  // 257 characters: a sign, a DOUBLE(255,30)'s 255 digits and the point.
+  if (render === "mysql-float") return `CAST(${c} AS CHAR(257))`;
   const text =
     render === "wkt"
       ? `CASE WHEN ST_SRID(${c}) = 0 THEN ST_AsWKT(${c}) ELSE CONCAT('SRID=', ST_SRID(${c}), ';', ST_AsWKT(${c})) END`
@@ -112,7 +116,55 @@ export function mysqlColumnRender(dataType: string, mariadb: boolean): CellRende
   const dt = dataType.toLowerCase();
   if (GEOMETRY_TYPES.has(dt)) return "wkt";
   if (dt === "vector") return mariadb ? "mariadb-vector" : "mysql-vector";
+  if (dt === "float" || dt === "double") return "mysql-float";
   return undefined;
+}
+
+/**
+ * One table page (no leading `select`, so it can be wrapped in the timeout
+ * hint), each cell aliased to its column name for rowToJson. MySQL sorts
+ * whole rows, wide columns included, so a table with a unique key is cut from
+ * its key columns and sort terms, then read back by key. The page is sorted
+ * again on the derived table's own columns: sorting on the joined table's
+ * would send each rendered cell through a buffer MySQL sizes too small for
+ * some DOUBLEs. The derived table's alias differs from the table's name,
+ * which the order clause qualifies its columns with.
+ */
+export function mysqlTablePageSql(
+  schema: string,
+  meta: TableMeta,
+  whereClause: string,
+  sort: string | undefined,
+  descending: boolean,
+): string {
+  const from = `${quoteIdentMysql(schema)}.${quoteIdentMysql(meta.name)}`;
+  // Qualified source columns, so ORDER BY keeps their native type.
+  const orderClause = tableOrderClause(meta, sort, descending, JOIN_DIALECT);
+  if (meta.orderKeys.length === 0) {
+    const list = meta.columns
+      .map((c) => `${mysqlRender(quoteIdentMysql(c.name), c.render)} AS ${quoteIdentMysql(c.name)}`)
+      .join(", ");
+    return `${list} from ${from}${whereClause}${orderClause} limit ? offset ?`;
+  }
+  const table = quoteIdentMysql(meta.name);
+  const k = meta.name.toLowerCase() === "k" ? "k2" : "k";
+  const list = meta.columns
+    .map((c) => `${mysqlRender(`${table}.${quoteIdentMysql(c.name)}`, c.render)} AS ${quoteIdentMysql(c.name)}`)
+    .join(", ");
+  const terms = tableOrderExprs(meta, sort, JOIN_DIALECT);
+  const keys = meta.orderKeys.map((idx) => quoteIdentMysql(meta.columns[idx].name));
+  const inner = keys.map((key, i) => `${key} as r${i}`).concat(terms.map((t, j) => `${t} as k${j}`));
+  const on = keys.map((key, i) => `${table}.${key} = ${k}.r${i}`).join(" and ");
+  const outerOrder = orderByClause(
+    sort === undefined ? undefined : 0,
+    terms.map((_, j) => j),
+    descending,
+    (j) => `${k}.k${j}`,
+  );
+  return (
+    `${list} from (select ${inner.join(", ")} from ${from}${whereClause}${orderClause} limit ? offset ?) ` +
+    `${k} join ${from} on ${on}${outerOrder}`
+  );
 }
 
 export const JOIN_DIALECT: JoinDialect = {
@@ -122,15 +174,15 @@ export const JOIN_DIALECT: JoinDialect = {
   renderAfterLimit: false,
   numbered: false,
   ilike: "lowered-like",
-  textBare: true,
-  // The binary cast makes the minimum and the tie order byte order without
-  // utf8mb4_bin's trailing-space padding; the outer cast reads the bytes back
-  // in the connection's character set, as the page's own cast does.
-  valueCounts: (group, rendered, fromWhere) =>
-    `cast(g.v as char) as v, n, group_count, total from (` +
-    `select min(cast(${rendered} as binary)) as v, count(*) as n, ` +
+  bareCompare: true,
+  nullTestBare: false,
+  untypedTiesByText: false,
+  keyFirst: true,
+  valueCounts: (group, _textTie, value, fromWhere) =>
+    `${value} as v, n, group_count, total from (select ${group} as k, count(*) as n, ` +
     `count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total ` +
-    `${fromWhere} group by ${group}) g order by n desc, g.v is null, g.v limit ${VALUE_COUNTS_LIMIT}`,
+    `${fromWhere} group by ${group} order by count(*) desc, ${group} is null, ${group} limit ${VALUE_COUNTS_LIMIT}) g ` +
+    `order by n desc, g.k is null, g.k`,
   // Only JSON_EXTRACT takes a bound path; the CASE maps a JSON null to SQL
   // NULL, with CONVERT for MariaDB's collation check. Left uncast so the
   // utf8mb4_bin text compares case-sensitively.
@@ -689,16 +741,10 @@ export class MySqlSource implements DbSource {
         PAGE_FIRST_PARAM,
       );
 
-      // Alias CAST results to the column names expected by cellToJson.
-      const selectList = meta.columns
-        .map((c) => `${mysqlRender(quoteIdentMysql(c.name), c.render)} AS ${quoteIdentMysql(c.name)}`)
-        .join(", ");
-      // Qualify the source column so ORDER BY keeps its native type.
-      const orderClause = tableOrderClause(meta, sort, opts.descending, JOIN_DIALECT);
       const dataSql = timedSelect(
         variant,
         timeoutMs,
-        `${selectList} from ${quoteIdentMysql(realSchema)}.${quoteIdentMysql(realTable)}${whereClause}${orderClause} limit ? offset ?`,
+        mysqlTablePageSql(realSchema, meta, whereClause, sort, opts.descending),
       );
       const dataRows = await queryRows(conn, dataSql, [...filterValues, opts.limit, opts.offset]).catch(
         (err: unknown) => {

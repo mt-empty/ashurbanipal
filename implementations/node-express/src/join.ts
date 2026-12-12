@@ -205,10 +205,14 @@ const NOT_JOINABLE = new Set<ColumnClassName>(["float", "json", "array", "other"
 /**
  * How a filter compares a column in its own type (spec/protocol.md §5.4.2):
  * the form a value must have, and the engine's cast target for the bound
- * value, from a hardcoded per-engine table (absent binds it bare).
+ * value, from a hardcoded per-engine table or, on Postgres, the column's
+ * catalog type quoted as identifiers (absent binds it bare).
  */
 export interface TypedCompare {
-  /** Absent skips the value check: SQLite does not enforce column types. */
+  /**
+   * Absent skips the value check: SQLite does not enforce column types, and a
+   * Postgres type outside the hardcoded table reads the value itself.
+   */
   form?: ValueForm;
   cast?: string;
   /**
@@ -270,11 +274,33 @@ function namesZeroDate(t: TypedCompare | undefined, values: readonly string[]): 
  * (spec/protocol.md §5.4.3): `wkt` is MySQL/MariaDB geometry, prefixed
  * `SRID=n;` when the SRID isn't 0; the vectors are each fork's `vector`.
  */
-export type CellRender = "wkt" | "mariadb-vector" | "mysql-vector";
+export type CellRender = "wkt" | "mariadb-vector" | "mysql-vector" | "mysql-float";
 
 /** MySQL 9 restricts what a `vector` compares with, so sort and value counts use its text. */
+function ordersByText(render: CellRender | undefined): boolean {
+  return render === "mariadb-vector" || render === "mysql-vector";
+}
+
 function orderExpr(d: JoinDialect, expr: string, render: CellRender | undefined): string {
-  return render === "mariadb-vector" || render === "mysql-vector" ? d.render(expr, render) : expr;
+  return ordersByText(render) ? d.render(expr, render) : expr;
+}
+
+/**
+ * Where {@link JoinDialect.bareCompare} holds, whether `op` compares the
+ * column as stored: a `utf8mb4` text, ENUM or SET column for every op, a UUID
+ * column for all but LIKE/ILIKE (spec/protocol.md §5.4.2).
+ */
+function comparesBare(col: ColMeta, op: string): boolean {
+  const utf8mb4 = col.collation?.startsWith("utf8mb4") ?? false;
+  switch (col.class.kind) {
+    case "text":
+    case "enum":
+      return utf8mb4;
+    case "uuid":
+      return !opIsPattern(op);
+    default:
+      return utf8mb4 && col.type.startsWith("set(");
+  }
 }
 
 /** One column as the live catalog reports it. */
@@ -357,10 +383,18 @@ export function tableOrderClause(
   d: JoinDialect,
 ): string {
   const i = sort === undefined ? -1 : meta.columns.findIndex((c) => c.name === sort);
-  return orderByClause(i < 0 ? undefined : i, meta.orderKeys, descending, (k) => {
-    const col = meta.columns[k];
-    return orderExpr(d, `${d.quote(meta.name)}.${d.quote(col.name)}`, col.render);
-  });
+  return orderByClause(i < 0 ? undefined : i, meta.orderKeys, descending, (k) => tableOrderExpr(meta, k, d));
+}
+
+/** The expressions {@link tableOrderClause} orders by, in order. */
+export function tableOrderExprs(meta: TableMeta, sort: string | undefined, d: JoinDialect): string[] {
+  const i = sort === undefined ? -1 : meta.columns.findIndex((c) => c.name === sort);
+  return orderTerms(i < 0 ? undefined : i, meta.orderKeys, (a, b) => a === b).map((k) => tableOrderExpr(meta, k, d));
+}
+
+function tableOrderExpr(meta: TableMeta, k: number, d: JoinDialect): string {
+  const col = meta.columns[k];
+  return orderExpr(d, `${d.quote(meta.name)}.${d.quote(col.name)}`, col.render);
 }
 
 /**
@@ -555,22 +589,32 @@ export interface JoinDialect {
   /** `$n` placeholders (Postgres) instead of `?`. */
   numbered: boolean;
   ilike: IlikeStyle;
-  /** A `utf8mb4` text-class column compares as stored, so its own collation decides case; any other charset keeps the cast, since a value it cannot store would be a database error (spec/protocol.md §5.4.2). */
-  textBare: boolean;
+  /** Some columns compare as stored ({@link comparesBare}), so their own collation decides case; any other charset keeps the cast, since a value it cannot store would be a database error (spec/protocol.md §5.4.2). */
+  bareCompare: boolean;
+  /** `IS [NOT] NULL` tests every column itself, not a text cast. */
+  nullTestBare: boolean;
+  /** A column without a {@link TypedCompare} ties in value counts by its text, since its type may have equality but no ordering. */
+  untypedTiesByText: boolean;
   /** The text at a validated path inside a JSON column; `bind` records each value and returns its placeholder. */
   jsonPath(expr: string, path: PathStep[], bind: (value: string) => string): string;
   /**
-   * The value-counts statement without its leading `select`, given the group
-   * column, its text rendering and the `from … [where …]` it groups
-   * (spec/protocol.md §5.13).
-   * Columns: `v` the smallest rendering, `n` its count, `group_count`, `total`.
+   * The value-counts statement without its leading `select`
+   * (spec/protocol.md §5.13), given the group expression, the text that ties
+   * order by instead of the group (undefined for none), the rendering of the
+   * subquery's group column `g.k`, and the `from … [where …]` it groups.
+   * Columns: `v` the rendering, `n` its count, `group_count`, `total`.
    */
-  valueCounts(group: string, rendered: string, fromWhere: string): string;
+  valueCounts(group: string, textTie: string | undefined, value: string, fromWhere: string): string;
   /**
    * Postgres renders the select list below a sort, on every row, so the page
    * is cut from raw columns first and only its rows are rendered.
    */
   renderAfterLimit: boolean;
+  /**
+   * MySQL sorts whole rows, wide columns included, so the page is cut from
+   * each table's unique key and the sort terms, and its rows are read back by key.
+   */
+  keyFirst: boolean;
 }
 
 /**
@@ -637,7 +681,8 @@ function filterSql(terms: FilterTerm[], d: JoinDialect, firstParam: number): { c
       const target = typed && castFor(typed, v);
       return target ? d.castParam(p, target) : p;
     };
-    const bare = typed || (d.textBare && col.class.kind === "text" && col.collation?.startsWith("utf8mb4"));
+    const nullTest = cond.op === "IS NULL" || cond.op === "IS NOT NULL";
+    const bare = typed || (d.nullTestBare && nullTest) || (d.bareCompare && comparesBare(col, cond.op));
     const lhs = cond.path !== undefined ? d.jsonPath(expr, cond.path, bind) : bare ? expr : d.render(expr, col.render);
     let inner: string;
     if (!opTakesValue(cond.op)) {
@@ -733,6 +778,8 @@ export function buildJoinSelect(plan: JoinPlan, d: JoinDialect): { body: string;
   const keys = joinOrderKeys(plan.tables, plan.ons);
   const orderClause = orderByClause(plan.sort, keys, plan.descending, orderKey, same);
   if (!d.renderAfterLimit) {
+    const keyFirst = d.keyFirst ? keyFirstSelect(plan, d, fromWhere, orderClause, limit) : undefined;
+    if (keyFirst !== undefined) return { body: keyFirst, values };
     const selectList = plan.selection.map((s, i) => `${render(s, alias(s[0], s[1]))} as c${i}`).join(", ");
     return { body: `${selectList} ${fromWhere}${orderClause}${limit}`, values };
   }
@@ -749,6 +796,49 @@ export function buildJoinSelect(plan: JoinPlan, d: JoinDialect): { body: string;
     (j) => `s.k${j}`,
   );
   return { body: `${outer} from (select ${inner} ${fromWhere}${orderClause}${limit}) s${outerOrder}`, values };
+}
+
+/**
+ * The page cut from each selected table's unique key and the sort terms, then
+ * each table read back by key and the page sorted again on the derived
+ * table's own columns; undefined when a selected table has no key to read it
+ * back by.
+ */
+function keyFirstSelect(
+  plan: JoinPlan,
+  d: JoinDialect,
+  fromWhere: string,
+  orderClause: string,
+  limit: string,
+): string | undefined {
+  const readBack = [...new Set(plan.selection.map(([p]) => p))].sort((a, b) => a - b);
+  if (readBack.some((p) => plan.tables[p].orderKeys.length === 0)) return undefined;
+  const same = (a: [number, number], b: [number, number]): boolean => a[0] === b[0] && a[1] === b[1];
+  const terms = orderTerms(plan.sort, joinOrderKeys(plan.tables, plan.ons), same);
+  const inner: string[] = [];
+  let joins = "";
+  for (const p of readBack) {
+    const t = plan.tables[p];
+    const on = t.orderKeys.map((c, i) => {
+      inner.push(`${joinAlias(plan, d, p, c)} as r${p}_${i}`);
+      return `${joinAlias(plan, d, p, c)} = s.r${p}_${i}`;
+    });
+    const item = t.schema !== undefined ? `${d.quote(t.schema)}.${d.quote(t.name)} t${p}` : `${d.quote(t.name)} t${p}`;
+    joins += ` left join ${item} on ${on.join(" and ")}`;
+  }
+  for (const [j, [p, c]] of terms.entries()) {
+    inner.push(`${orderExpr(d, joinAlias(plan, d, p, c), plan.tables[p].columns[c].render)} as k${j}`);
+  }
+  const list = plan.selection
+    .map(([p, c], i) => `${d.render(joinAlias(plan, d, p, c), plan.tables[p].columns[c].render)} as c${i}`)
+    .join(", ");
+  const outerOrder = orderByClause(
+    plan.sort === undefined ? undefined : 0,
+    terms.map((_, j) => j),
+    plan.descending,
+    (j) => `s.k${j}`,
+  );
+  return `${list} from (select ${inner.join(", ")} ${fromWhere}${orderClause}${limit}) s${joins}${outerOrder}`;
 }
 
 /**
@@ -782,10 +872,18 @@ export function buildTableValueCounts(
   d: JoinDialect,
 ): { body: string; values: string[] } {
   const col = table.columns[columnIndex(table, column)];
-  const expr = d.quote(col.name);
   const { where, values } = tableWhereClause(conditions, table, d, COUNT_FIRST_PARAM);
-  const body = d.valueCounts(orderExpr(d, expr, col.render), d.render(expr, col.render), `from ${from}${where}`);
-  return { body, values };
+  return { body: valueCountsSql(d, col, d.quote(col.name), `from ${from}${where}`), values };
+}
+
+/**
+ * One column's value-counts statement: grouped, ordered and cut on the
+ * column itself, and only the returned groups rendered (spec/protocol.md §5.13.1).
+ */
+function valueCountsSql(d: JoinDialect, col: ColMeta, expr: string, fromWhere: string): string {
+  const textTie = d.untypedTiesByText && col.compare === undefined ? d.render(expr, col.render) : undefined;
+  const value = ordersByText(col.render) ? "g.k" : d.render("g.k", col.render);
+  return d.valueCounts(orderExpr(d, expr, col.render), textTie, value, fromWhere);
 }
 
 /** Renders the value-counts statement over a join's rows, grouped by `column` of the table at `pos` (spec/protocol.md §5.13.2). */
@@ -799,10 +897,8 @@ export function buildJoinValueCounts(
     throw new BadParamError(`column_join: position ${pos} is not in the join`);
   }
   const idx = columnIndex(plan.tables[pos], column);
-  const expr = joinAlias(plan, d, pos, idx);
-  const { render } = plan.tables[pos].columns[idx];
   const { sql, values } = joinFromWhere(plan, d, COUNT_FIRST_PARAM);
-  return { body: d.valueCounts(orderExpr(d, expr, render), d.render(expr, render), sql), values };
+  return { body: valueCountsSql(d, plan.tables[pos].columns[idx], joinAlias(plan, d, pos, idx), sql), values };
 }
 
 function joinAlias(plan: JoinPlan, d: JoinDialect, pos: number, col: number): string {

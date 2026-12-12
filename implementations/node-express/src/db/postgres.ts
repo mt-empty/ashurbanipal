@@ -86,12 +86,20 @@ export const JOIN_DIALECT: JoinDialect = {
   renderAfterLimit: true,
   numbered: true,
   ilike: "native",
-  textBare: false,
-  // collate "C" makes the minimum and the tie order byte order, whatever the column's collation.
-  valueCounts: (group, rendered, fromWhere) =>
-    `v, n, group_count, total from (select min(${rendered} collate "C") as v, ` +
-    `count(*) as n, count(*) over () as group_count, (sum(count(*)) over ())::int8 as total ` +
-    `${fromWhere} group by ${group}) g order by n desc, g.v collate "C" nulls last limit ${VALUE_COUNTS_LIMIT}`,
+  bareCompare: false,
+  nullTestBare: true,
+  untypedTiesByText: true,
+  keyFirst: false,
+  // collate "C" makes a text tie byte order, whatever the column's collation.
+  valueCounts: (group, textTie, value, fromWhere) => {
+    const tie = textTie === undefined ? group : `${textTie} collate "C"`;
+    return (
+      `${value} as v, n, group_count, total from (select ${group} as k, ${tie} as t, ` +
+      `count(*) as n, count(*) over () as group_count, (sum(count(*)) over ())::int8 as total ` +
+      `${fromWhere} group by ${group} order by count(*) desc, ${tie} nulls last limit ${VALUE_COUNTS_LIMIT}) g ` +
+      `order by n desc, t nulls last`
+    );
+  },
   // (col -> $3::text -> $4::int ->> $5::text): one bind per step; the cast
   // picks the key or index form of the operator, on json and jsonb alike.
   jsonPath: (expr, path, bind) =>
@@ -133,6 +141,20 @@ export function pgTypedCompare(dataType: string): TypedCompare | undefined {
     default:
       return undefined;
   }
+}
+
+/**
+ * The filter comparison for a column (spec/protocol.md §5.4.2): the hardcoded
+ * conversion for a number, float, temporal or time type, else a cast to the
+ * column's catalog type where {@link TYPED_COLUMN_SQL} holds.
+ */
+export function pgColumnCompare(
+  dataType: string,
+  udtSchema: string,
+  udtName: string,
+  typed: boolean,
+): TypedCompare | undefined {
+  return pgTypedCompare(dataType) ?? (typed ? { cast: `${quoteIdent(udtSchema)}.${quoteIdent(udtName)}` } : undefined);
 }
 
 /** `spec/protocol.md` §5.11.2; the mapping is in `docs/adapter-decisions.md` §5.11. */
@@ -210,11 +232,43 @@ function readableColumnsSql(extra: string): string {
    order by a.attnum`;
 }
 
+/**
+ * Whether comparison ops compare the column of `pg_attribute a` / `pg_type t`
+ * in its own type (spec/protocol.md §5.4.2): an enum, citext, or a pg_catalog
+ * range or B-tree-ordered base type (an array's element type counts),
+ * resolved through one domain, and usable by the role, since the cast names
+ * it. The reg* aliases look names up, tsquery and tsvector raise a syntax
+ * error and the statistics types take no input, none of them a class 22
+ * error (docs/adapter-decisions.md).
+ */
+const TYPED_COLUMN_SQL = `coalesce((select (e.typtype = 'e'
+              or (e.typtype = 'b' and e.typname = 'citext')
+              or (e.typnamespace = 'pg_catalog'::regnamespace
+                  and (e.typtype in ('r', 'm')
+                       or (e.typtype = 'b' and e.typname not like 'reg%'
+                           and e.typname not in ('tsquery', 'tsvector', 'pg_node_tree', 'pg_ndistinct',
+                                                 'pg_dependencies', 'pg_mcv_list')
+                           and exists (select 1 from pg_opclass oc
+                                       join pg_am am on am.oid = oc.opcmethod
+                                       where am.amname = 'btree' and oc.opcdefault
+                                         and (oc.opcintype = e.oid
+                                              or exists (select 1 from pg_cast k
+                                                         where k.castsource = e.oid
+                                                           and k.casttarget = oc.opcintype
+                                                           and k.castmethod = 'b')))))))
+             and has_type_privilege(x.oid, 'USAGE')
+             and has_schema_privilege(x.typnamespace, 'USAGE')
+       from pg_type x
+       join pg_type e on e.oid = case when x.typelem <> 0 and x.typlen = -1
+                                      then x.typelem else x.oid end
+      where x.oid = case when t.typtype = 'd' then t.typbasetype else t.oid end), false)`;
+
 const COLUMN_TYPES_SQL = readableColumnsSql("");
 // The default collation (oid 100) is left out: it yields to an explicit one in
 // a comparison, so it never clashes.
 const TABLE_META_COLUMNS_SQL = readableColumnsSql(`,
               coalesce(bt.typtype, t.typtype) = 'e' as is_enum,
+              ${TYPED_COLUMN_SQL} as typed,
               format_type(a.atttypid, a.atttypmod) as full_type,
               col_description(a.attrelid, a.attnum::int) as comment,
               (select case when n.nspname = 'pg_catalog' then co.collname
@@ -428,6 +482,7 @@ export class PostgresSource implements DbSource {
       udt_schema: string;
       udt_name: string;
       is_enum: boolean;
+      typed: boolean;
       full_type: string;
       comment: string | null;
       collation: string | null;
@@ -439,7 +494,7 @@ export class PostgresSource implements DbSource {
         type: r.full_type,
         class: pgColumnClass(r.data_type, r.udt_schema, r.udt_name, r.is_enum),
       };
-      const compare = pgTypedCompare(r.data_type);
+      const compare = pgColumnCompare(r.data_type, r.udt_schema, r.udt_name, r.typed);
       if (compare) col.compare = compare;
       if (r.collation) col.collation = r.collation;
       applyKeys(col, pkColumns, fkColumns);
