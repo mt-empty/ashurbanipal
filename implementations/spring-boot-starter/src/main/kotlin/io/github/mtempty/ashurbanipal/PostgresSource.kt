@@ -29,11 +29,15 @@ internal val PG_DIALECT = JoinDialect(
     castParam = { ph, target -> "$ph::$target" },
     ilike = "native",
     renderAfterLimit = true,
-    // collate "C" makes the minimum and the tie order byte order, whatever the column's collation.
-    valueCounts = { group, rendered, fromWhere ->
-        "v, n, group_count, total from (select min($rendered collate \"C\") as v, " +
+    nullTestBare = true,
+    untypedTiesByText = true,
+    // collate "C" makes a text tie byte order, whatever the column's collation.
+    valueCounts = { group, textTie, value, fromWhere ->
+        val tie = if (textTie == null) group else "$textTie collate \"C\""
+        "$value as v, n, group_count, total from (select $group as k, $tie as t, " +
             "count(*) as n, count(*) over () as group_count, (sum(count(*)) over ())::int8 as total " +
-            "$fromWhere group by $group) g order by n desc, g.v collate \"C\" nulls last limit $VALUE_COUNTS_LIMIT"
+            "$fromWhere group by $group order by count(*) desc, $tie nulls last limit $VALUE_COUNTS_LIMIT) g " +
+            "order by n desc, t nulls last"
     },
     // (col -> ?::text -> ?::int ->> ?::text): one bind per step; the cast picks
     // the key or index form of the operator, on json and jsonb alike.
@@ -63,6 +67,14 @@ internal fun pgTypedCompare(dataType: String): TypedCompare? = when (dataType) {
     "time with time zone" -> TypedCompare(ValueForm.PG_TIME_TZ, "timetz")
     else -> null
 }
+
+/**
+ * The filter comparison for a column (`spec/protocol.md` §5.4.2): the hardcoded
+ * conversion for a number, float, temporal or time type, else a cast to the
+ * column's catalog type where [TYPED_COLUMN_SQL] holds.
+ */
+internal fun pgColumnCompare(dataType: String, udtSchema: String, udtName: String, typed: Boolean): TypedCompare? =
+    pgTypedCompare(dataType) ?: if (typed) TypedCompare(null, "${quoteIdent(udtSchema)}.${quoteIdent(udtName)}") else null
 
 /** `spec/protocol.md` §5.11.2; the mapping is in `docs/adapter-decisions.md` §5.11. */
 internal fun pgColumnClass(dataType: String, udtSchema: String, udtName: String, isEnum: Boolean): ColumnClass =
@@ -128,10 +140,42 @@ private fun readableColumnsSql(extra: String): String =
 
 private val COLUMN_TYPES_SQL = readableColumnsSql("")
 
+/**
+ * Whether comparison ops compare the column of `pg_attribute a` / `pg_type t`
+ * in its own type (`spec/protocol.md` §5.4.2): an enum, citext, or a
+ * pg_catalog range or B-tree-ordered base type (an array's element type
+ * counts), resolved through one domain, and usable by the role, since the cast
+ * names it. The reg* aliases look names up, tsquery and tsvector raise a
+ * syntax error and the statistics types take no input, none of them a class 22
+ * error (`docs/adapter-decisions.md`).
+ */
+private val TYPED_COLUMN_SQL = """coalesce((select (e.typtype = 'e'
+            or (e.typtype = 'b' and e.typname = 'citext')
+            or (e.typnamespace = 'pg_catalog'::regnamespace
+                and (e.typtype in ('r', 'm')
+                     or (e.typtype = 'b' and e.typname not like 'reg%'
+                         and e.typname not in ('tsquery', 'tsvector', 'pg_node_tree', 'pg_ndistinct',
+                                               'pg_dependencies', 'pg_mcv_list')
+                         and exists (select 1 from pg_opclass oc
+                                     join pg_am am on am.oid = oc.opcmethod
+                                     where am.amname = 'btree' and oc.opcdefault
+                                       and (oc.opcintype = e.oid
+                                            or exists (select 1 from pg_cast k
+                                                       where k.castsource = e.oid
+                                                         and k.casttarget = oc.opcintype
+                                                         and k.castmethod = 'b')))))))
+           and has_type_privilege(x.oid, 'USAGE')
+           and has_schema_privilege(x.typnamespace, 'USAGE')
+     from pg_type x
+     join pg_type e on e.oid = case when x.typelem <> 0 and x.typlen = -1
+                                    then x.typelem else x.oid end
+    where x.oid = case when t.typtype = 'd' then t.typbasetype else t.oid end), false)"""
+
 // The default collation (oid 100) is left out: it yields to an explicit one in a
 // comparison, so it never clashes.
 private val TABLE_META_COLUMNS_SQL = readableColumnsSql(
     ", coalesce(bt.typtype, t.typtype) = 'e', " +
+        "$TYPED_COLUMN_SQL, " +
         "format_type(a.atttypid, a.atttypmod), " +
         "col_description(a.attrelid, a.attnum::int), " +
         "(select case when n.nspname = 'pg_catalog' then co.collname " +
@@ -318,6 +362,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
             val udtSchema: String,
             val udtName: String,
             val isEnum: Boolean,
+            val typed: Boolean,
             val fullType: String,
             val comment: String?,
             val collation: String?,
@@ -327,7 +372,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
             RowMapper { rs, _ ->
                 Col(
                     rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4),
-                    rs.getBoolean(5), rs.getString(6), rs.getString(7), rs.getString(8),
+                    rs.getBoolean(5), rs.getBoolean(6), rs.getString(7), rs.getString(8), rs.getString(9),
                 )
             },
             oid,
@@ -338,7 +383,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
                 name = c.name,
                 type = c.fullType,
                 columnClass = pgColumnClass(c.type, c.udtSchema, c.udtName, c.isEnum),
-                compare = pgTypedCompare(c.type),
+                compare = pgColumnCompare(c.type, c.udtSchema, c.udtName, c.typed),
                 collation = c.collation,
                 key = columnKey(c.name, pkColumns, fkColumns),
                 references = fkColumns[c.name],
