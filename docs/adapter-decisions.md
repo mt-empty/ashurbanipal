@@ -75,7 +75,7 @@ settings decide.
 | Backend  | Mechanism | Notes |
 |----------|-----------|-------|
 | Postgres | `column::text` in the select list | Postgres's own cast; independent of the application's locale. `timestamptz` renders in the session `TimeZone` with its offset, so one instant can print as `2026-10-14 01:33:58+00` or `2026-10-14 03:33:58+02`; the offset always lets a client recover the instant. |
-| MySQL    | `CAST(column AS CHAR)` in the select list | Same property, different syntax — MySQL has no `::` operator and no `TEXT` cast target (`CHAR` is the cast target for a text representation). The `type` metadata label is `information_schema.COLUMNS.COLUMN_TYPE` (`tinyint(1)`, `int unsigned`, `enum('a','b')`), so the frontend can tell a `TINYINT(1)` boolean from a number. Geometry and `vector` need their own expression, because MariaDB refuses `CAST` on them (error 4079) and MySQL returns NULL. These are the types: `geometry`, `point`, `linestring`, `polygon`, `multipoint`, `multilinestring`, `multipolygon`, `geometrycollection` (MariaDB) or `geomcollection` (MySQL 8.4), and `vector` (MariaDB 11.7+, MySQL 9). Geometry is `ST_AsWKT(col)`, prefixed `SRID=n;` when `ST_SRID(col)` isn't 0 (EWKT); a vector is `VEC_ToText(col)` on MariaDB and `VECTOR_TO_STRING(col)` on MySQL 9. Each is wrapped in `CAST(… AS CHAR)`, since these functions return `utf8mb3`. MySQL 8.4 reports a geometry collection's `data_type` as `geomcollection`, MariaDB as `geometrycollection`. **Accepted gap:** `TIMESTAMP` renders in the session `time_zone` with no offset (`2026-10-14 01:33:58` under `+00:00`, `03:33:58` under `+02:00`; verified on MySQL 8.4 and MariaDB 11.8), so a client cannot recover the instant from the text. `DATETIME` stores no zone at all. |
+| MySQL    | `CAST(column AS CHAR)` in the select list | Same property, different syntax — MySQL has no `::` operator and no `TEXT` cast target (`CHAR` is the cast target for a text representation). The `type` metadata label is `information_schema.COLUMNS.COLUMN_TYPE` (`tinyint(1)`, `int unsigned`, `enum('a','b')`), so the frontend can tell a `TINYINT(1)` boolean from a number. Geometry and `vector` need their own expression, because MariaDB refuses `CAST` on them (error 4079) and MySQL returns NULL. These are the types: `geometry`, `point`, `linestring`, `polygon`, `multipoint`, `multilinestring`, `multipolygon`, `geometrycollection` (MariaDB) or `geomcollection` (MySQL 8.4), and `vector` (MariaDB 11.7+, MySQL 9). Geometry is `ST_AsWKT(col)`, prefixed `SRID=n;` when `ST_SRID(col)` isn't 0 (EWKT); a vector is `VEC_ToText(col)` on MariaDB and `VECTOR_TO_STRING(col)` on MySQL 9. Each is wrapped in `CAST(… AS CHAR)`, since these functions return `utf8mb3`. `FLOAT` and `DOUBLE` are `CAST(col AS CHAR(257))`: MySQL 8.4 sizes a plain cast as `varchar(22)` and `varchar(12)`, too short for the 17 and 9 digits it prints, and MariaDB 11.8 sizes a `DOUBLE(30,10)` cast as `varchar(30)` for a 32-character value, so a plan that buffers the text (the key-first page below, joined) cuts `-1.7976931348623157e308` to `…e30`. 257 characters hold the longest text either prints, a `DOUBLE(255,30)`'s sign, 255 digits and point (probed). MySQL 8.4 reports a geometry collection's `data_type` as `geomcollection`, MariaDB as `geometrycollection`. **Accepted gap:** `TIMESTAMP` renders in the session `time_zone` with no offset (`2026-10-14 01:33:58` under `+00:00`, `03:33:58` under `+02:00`; verified on MySQL 8.4 and MariaDB 11.8), so a client cannot recover the instant from the text. `DATETIME` stores no zone at all. |
 | SQLite   | `CAST(column AS TEXT)` in the select list | Same property, different syntax — SQLite has no `::` cast operator. SQLite's declared column types can be the empty string (dynamic typing); `sqlite.rs::query_table` falls back to the literal `"unknown"` type-name label rather than emitting `""`. |
 
 Both mechanisms satisfy the same requirement: the cast is server-side SQL,
@@ -89,10 +89,21 @@ and an `OFFSET`, so a cast there runs on every row the scan reads, not just
 the page. On wide `jsonb` or `text` columns that alone can exceed the query
 timeout on a table of 50,000 rows. On Postgres, the data and join routes
 therefore pick the page's rows from raw columns in a subquery, then cast
-those rows outside it and order them again by the same keys. MySQL, MariaDB
-and SQLite keep one statement: the subquery made no difference there
-(measured on MySQL 8.4, MariaDB 11.8 and SQLite 3.40). MySQL and MariaDB
-spend that time reading each wide row in full, cast or not.
+those rows outside it and order them again by the same keys. SQLite keeps
+one statement: the subquery made no difference there (measured on
+SQLite 3.40).
+
+**Key-first pages (MySQL/MariaDB).** MySQL sorts whole rows, wide `text`
+and `json` columns included, so a sort on an unindexed column of 50,000
+wide rows took 4.3 s. A table with a unique key is therefore paged in two
+steps: a derived table selects the key columns and the sort terms, filtered,
+sorted and cut to the page, and the table is joined back on its key to read
+the page's rows (914 ms on the same table, MySQL 8.4). A join page does the
+same with each selected table's key, `LEFT JOIN`ed back. The outer query
+sorts on the derived table's own columns, so MySQL sorts the page's keys
+before reading the rows back. A keyless table or view, or a join with a
+selected keyless table, keeps one statement. MariaDB 11.8 took as long
+either way, since its scan already dominated.
 
 **Undecodable bytes** (spec/protocol.md §5.4.3's `"<undecodable>"`
 sentinel): SQLite is dynamically typed, so `CAST(blob AS TEXT)` passes raw
@@ -142,26 +153,66 @@ either behavior.
 
 ### Typed comparison
 
-Protocol property: a `number`, `float`, `temporal` or `time` column
-compares in its own type for every op but `LIKE`/`ILIKE`, after the value
-passes the §5.4.2 form check (skipped on SQLite); every other column
-compares its text cast, except a MySQL/MariaDB `utf8mb4` `text`-class
-column, which compares bare for every op so its collation decides case
-(`CAST(col AS CHAR)` would ignore case on `_bin` columns). Any other
-character set (`latin1`, `ascii`, `utf8mb3`) keeps the cast: compared bare,
-a value holding a character the column cannot store fails with error 1267,
-where the cast matches nothing (probed on MySQL 8.4 and MariaDB 11.8). Such
-a column therefore ignores case even when its collation is `_bin`
-(accepted gap). `IS [NOT] NULL` follows the same rule. The cast matters there on Postgres: a composite whose fields are all
-NULL (`ROW(NULL, NULL)`) is itself NULL, yet renders as `(,)`, so the grid
-shows it as a value.
-The column is left as it is and the bound value is converted. Each port
-picks the conversion from a fixed table keyed on the catalog type, never
-from request text.
+Protocol property: a comparison op compares the column in its own type
+where §5.4.2 allows it, `LIKE`/`ILIKE` compare text, and a typed value on a
+`number`, `float`, `temporal` or `time` column passes the form check first
+(skipped on SQLite). The column is left as it is and the bound value is
+converted, so an index on the column serves the condition. Each port picks
+the conversion from the catalog, never from request text.
+
+**Postgres, every other ordered type.** The catalog query reports one
+flag per column, `typed`, for the §5.4.2 rule. A domain counts as its base
+type; a domain over a domain does not, since its base is itself a domain
+whose checks a cast would run (`23514`, not a bad-value error). The base
+types are limited to `pg_catalog`'s, plus enums and `citext`, because an
+extension's input function may raise any SQLSTATE (PostGIS `geometry`
+raises `XX000`). Within `pg_catalog`, a default B-tree class of the type's
+own or of a type it is binary-coercible to (`varchar` and `char(n)` use
+`text_ops` and `bpchar_ops`) leaves out what has no ordering (`json`,
+`xml`, `jsonpath`, the geometric types, `aclitem`, `cid`, `xid`,
+`refcursor`, `txid_snapshot`). Four more are left out by name, since
+their input is not a plain parse: the `reg*` OID aliases look names up
+(`42P01`, `42704`, `42883`), `tsquery` and `tsvector` report a syntax
+error (`42601`), and the statistics types (`pg_node_tree`, `pg_ndistinct`,
+`pg_dependencies`, `pg_mcv_list`) accept no input (`0A000`); every other
+`pg_catalog` type fed `zz top`, an empty string, a 26-digit number and
+malformed dates, ranges and hex raised only class 22 (probed on
+Postgres 18). An array value with more than 6 dimensions raises `54000`,
+which maps to 400 too. The flag also needs `has_schema_privilege` and
+`has_type_privilege` `USAGE` on the type, since the cast names it (`42501`
+otherwise). With the flag, the value is cast to `"udt_schema"."udt_name"`,
+spliced from the catalog row through the identifier quoting, with no form
+check: the type's own input function rejects a bad value, which maps to
+400 `invalid_filter`. Quoted, `"bit"` and `"bpchar"` carry no length,
+unlike the bare keywords `bit` and `char` (length 1), so a longer value is
+compared whole rather than truncated (probed). A `citext` column compares
+without case, a `char(n)` column ignores trailing spaces, an enum orders by
+its labels and a `uuid` ignores case, as each type's own operators do. On
+500k rows an indexed `uuid`, `char(n)` or `citext` equality fell from about
+200 ms to under 0.1 ms (EXPLAIN ANALYZE). The column keeps its own
+collation: the cast value carries the type's default collation, which
+yields to the column's. `IS [NOT] NULL` tests the column itself, so
+`ROW(NULL, NULL)`, which renders as `(,)`, is NULL.
+
+**MySQL/MariaDB, bare compare.** A `utf8mb4` `text`-class, `ENUM` or `SET`
+column, and a MariaDB `UUID` column, compare bare for every op but a
+`UUID` column's `LIKE`/`ILIKE`, so the collation decides case
+(`CAST(col AS CHAR)` would ignore case on `_bin` columns and rule out the
+index). MySQL compares an `ENUM` with a string as a string, not by label
+position, so `status < 'cancelled'` follows the collation there, while
+`ORDER BY` follows label position (accepted gap: it is the engine's own
+rule). A value an `ENUM` lacks matches nothing. Any other character set
+(`latin1`, `ascii`, `utf8mb3`) keeps the cast: compared bare, a value
+holding a character the column cannot store fails with error 1267, where
+the cast matches nothing (probed on MySQL 8.4 and MariaDB 11.8). Such a
+column therefore ignores case even when its collation is `_bin` (accepted
+gap). `IS [NOT] NULL` follows the same rule.
+
+**The conversions for `number`, `float`, `temporal` and `time`:**
 
 | Backend | number | float | date / timestamp | time | Notes |
 |---------|--------|-------|------------------|------|-------|
-| Postgres | `$n::numeric`; `$n::int8` for a whole number that fits 64 bits on a `smallint`/`integer`/`bigint` column | `$n::real` or `$n::float8`, matching the column | `$n::date`, `$n::timestamp` or `$n::timestamptz`, matching the column | `$n::time` or `$n::timetz` | Every port's driver binds the value as text or unknown; the explicit cast makes them agree. The float target matches the column because `0.1::real = 0.1::float8` is false. Postgres compares `int = numeric` by converting the column, which rules out its index, so an integer column takes `int8` when the value fits; `int8` compares with every integer width inside the index's operator family. Any other value (`1.5`, `99999999999999999999`) stays `numeric`, so it matches what it should instead of failing. Such a value, or one condition mixing it with whole numbers (`id IN (1, 2.5)`, `id BETWEEN 1 AND 9.5`), compares the whole condition as `numeric`, so the integer index is not used (EXPLAIN on the seed; accepted gap: the results are right, and rewriting such values per op is not worth its edge cases). A `timestamptz` value without an offset is read in the session time zone. Every operation sets `DateStyle` to ISO, since a server default such as `SQL, DMY` renders `31/01/2016`, which no form accepts. The forms also take what Postgres renders beyond the common ones: any number of digits, `NaN` and `±Infinity` for numbers, years above 9999, ` BC` dates and `±infinity` for dates and timestamps, and `24:00` for times (probed). A bad-value error (SQLSTATE `22P02`, `22003`, `22007`, `22008`, `22021`, `22025`, `22P05`) in a filtered query is a 400; any other class-22 error is not the filter's. |
+| Postgres | `$n::numeric`; `$n::int8` for a whole number that fits 64 bits on a `smallint`/`integer`/`bigint` column | `$n::real` or `$n::float8`, matching the column | `$n::date`, `$n::timestamp` or `$n::timestamptz`, matching the column | `$n::time` or `$n::timetz` | Every port's driver binds the value as text or unknown; the explicit cast makes them agree. The float target matches the column because `0.1::real = 0.1::float8` is false. Postgres compares `int = numeric` by converting the column, which rules out its index, so an integer column takes `int8` when the value fits; `int8` compares with every integer width inside the index's operator family. Any other value (`1.5`, `99999999999999999999`) stays `numeric`, so it matches what it should instead of failing. Such a value, or one condition mixing it with whole numbers (`id IN (1, 2.5)`, `id BETWEEN 1 AND 9.5`), compares the whole condition as `numeric`, so the integer index is not used (EXPLAIN on the seed; accepted gap: the results are right, and rewriting such values per op is not worth its edge cases). A `timestamptz` value without an offset is read in the session time zone. Every operation sets `DateStyle` to ISO, since a server default such as `SQL, DMY` renders `31/01/2016`, which no form accepts. The forms also take what Postgres renders beyond the common ones: any number of digits, `NaN` and `±Infinity` for numbers, years above 9999, ` BC` dates and `±infinity` for dates and timestamps, and `24:00` for times (probed). A bad-value error (SQLSTATE `22000`, `22P02`, `22003`, `22007`, `22008`, `22015`, `22021`, `22023`, `22025`, `22P05`, `54000`) in a filtered query is a 400; any other class-22 error is not the filter's. `22000` is a range whose lower bound exceeds its upper, `22015` an interval out of range, `22023` a `bytea` with an odd number of hex digits and `54000` an array value with more than 6 dimensions. |
 | MySQL/MariaDB | `CAST(? AS DECIMAL(65,30))` | `CAST(? AS FLOAT)` or `CAST(? AS DOUBLE)`, matching the column | bound bare | bound bare | `CAST(… AS FLOAT/DOUBLE)` needs MySQL 8.0.17, so the ports require MySQL 8.0.17 or later; MariaDB's supported releases all have it. A bare `DECIMAL` cast is `DECIMAL(10,0)` and rounds `1.75` to `2`. MySQL 8.4 compares a `TIME` column unequal to an equal prepared `CAST(? AS TIME)`, so temporal values are bound bare; both engines then convert the string to the column's own type. A `TINYINT(1)` boolean is a `number` column, so `in_stock = true` is a 400 and `in_stock = 1` matches. Without the form check MySQL reads `'abc'` as `0` and MariaDB returns true for `'2016-13-45'` (probed). The forms also take what MySQL renders beyond the common ones: `TIME` hours up to ±838 (`-01:00:00`, `100:00:00.5`) and the zero date `0000-00-00` (probed: each compares equal to its own cell). MySQL's default `NO_ZERO_DATE` mode rejects a zero-date literal in SQL text (error 1525), which is how the mysql2, pymysql and Connector/J drivers send values, so a `date` or `datetime` condition with a zero-date value compares the column's text instead (`CAST(col AS CHAR)`), in every port. Text order matches date order for these fixed-width values, but a short value no longer matches a longer cell: `datetime_col = '0000-00-00'` misses `0000-00-00 00:00:00`. A float that passes its form can still overflow the cast: MySQL raises error 1690 (SQLSTATE `22003`) for `CAST('1e39' AS FLOAT)`, which maps to a 400; MariaDB returns no rows. A `DECIMAL(65,0)` column can hold more than the form's 35 integer digits (accepted gap). `IS NULL` on a `NOT NULL` date column also matches the zero date `0000-00-00`, which MySQL treats as NULL there (accepted gap). |
 | SQLite | bound bare | bound bare | bound bare | bound bare | Values are not form-checked (`spec/protocol.md` §5.4.2): SQLite does not enforce column types, so a `STRING` column (number affinity) can hold text and a `DATETIME` column epoch integers. Bound bare, the column's affinity converts a value that reads as a number, so `9 < 10` and `1.00 = 1`; any other value stays text and compares as text, so a cell's own text always finds its row. Because SQLite orders every number before every string, `int_col < 'abc'` matches every row with a number (accepted gap). A `CAST(? AS NUMERIC)` would be worse: it turns `'abc'` into `0`. SQLite has no date or time type: such values are stored as text and compare in text order, which is chronological only when every stored value is ISO 8601 in the same shape; `2016-01-01` does not equal a stored `2016-01-01 00:00:00` (accepted gap). Cells are rendered with `CAST(col AS TEXT)`; SQLite before 3.52 renders a `REAL` with 15 significant digits, so a value that needs 16 or 17 does not filter back to its row (accepted gap). Rust bundles SQLite 3.51 through sqlx, which caps `libsqlite3-sys` below 0.38; a port linking an older system SQLite has the same gap. |
 
@@ -494,17 +545,21 @@ operation's transaction, then each table is spliced as `schema.table`.
 
 ## §5.13 — value counts (`/api/tables/value-counts`)
 
-Protocol property: one `GROUP BY` on the column itself, each group's
-`value` the smallest §5.4.3 rendering compared byte by byte, at most 25
-groups by count then value, `null` last, and `group_count` and
-`matching_rows` from windows over the same statement
-(`spec/protocol.md` §5.13).
+Protocol property: one `GROUP BY` on the column itself, at most 25 groups
+by count, then in the column's own order, `null` last, cut before any group
+is rendered, and `group_count` and `matching_rows` from windows over the
+same statement (`spec/protocol.md` §5.13). Every engine groups, orders and
+limits in a subquery (`k`, `n` and the two windows) and renders `g.k`
+outside it, so only the returned groups are cast: on 500k rows a `jsonb`
+column fell from 4.6 s to 1.8 s on Postgres, where `min(text)` per group
+had cast every row. Which of a group's equal values `k` holds is the
+engine's choice.
 
 | Backend  | Mechanism | Notes |
 |----------|-----------|-------|
-| Postgres | `min(col::text collate "C")`; `count(*) over ()` and `sum(count(*)) over ()` cast to `int8`; ordered by `count desc, value collate "C" nulls last`. A `42883` ("could not identify an equality operator") is `ungroupable_column`, mapped only on these routes | `json`, `xml`, `point` and the other geometric types have no equality; `jsonb` groups. An array of such a type (`json[]`) plans, since arrays have `=`, and fails only once there are rows to compare: with rows it is `ungroupable_column`, with none an empty answer (accepted gap). A `42883` from a join's `ON` pair is reported as `ungroupable_column` too (accepted gap, as `unsortable_column` above). `citext` groups ignore case while the filter's text compare does not, so `value` may filter back to fewer rows than `count` (accepted gap). |
-| MySQL/MariaDB | `min(cast(<cell text> as binary))`, where the cell text is the page's own §5.4.3 expression, returned through `cast(… as char)`, so the bytes match the page's own cast in the connection's character set; ordered by `count desc, value is null, value` | Byte order, and no trailing-space padding as `utf8mb4_bin` would add. `GROUP BY` and `MIN` compare whole values, but `ORDER BY` on the binary value compares only the first `max_sort_length` bytes (default 1024): ties between groups whose values share that prefix come back in either order, and at the 25-entry cut either may be kept (probed on MySQL 8.4 and MariaDB 11.8; accepted gap). A text column that is not `utf8mb4` compares its cast, which ignores case even on `_bin` (§5.4.2), so its `value` may filter back to more rows than `count` (accepted gap). The zero date has the §5.4.2 gaps. Groups by the raw column; a `vector` groups by its text, since MySQL 9 restricts what a vector compares with. |
-| SQLite   | `min(cast(col as text) collate binary)`, since a cast keeps the column's own collation (a `NOCASE` column would otherwise compare without case); ordered by `count desc, value is null, value collate binary` | Every storage class groups. In a column with no affinity, integer `1` and text `'1'` are two groups that both render as `1` (accepted gap). A `REAL` that needs 16 or 17 digits does not filter back to its rows (§5.4.2). |
+| Postgres | Ties by the column when §5.4.2 compares it typed, else by `col::text collate "C"` (byte order), since `aclitem`, `cid`, `xid` and composites group but may not order; `sum(count(*)) over ()` cast to `int8`; `nulls last`. A `42883` ("could not identify an equality operator") is `ungroupable_column`, mapped only on these routes | `json`, `xml`, `point` and the other geometric types have no equality; `jsonb` groups. An array of such a type (`json[]`) plans, since arrays have `=`, and fails only once there are rows to compare: with rows it is `ungroupable_column`, with none an empty answer (accepted gap). A `42883` from a join's `ON` pair is reported as `ungroupable_column` too (accepted gap, as `unsortable_column` above). |
+| MySQL/MariaDB | Ties by the column, as `ORDER BY` sorts it (an `ENUM` by label position); `value is null` first so NULL sorts last; `g.k` rendered with the page's own §5.4.3 expression | `ORDER BY` compares only the first `max_sort_length` bytes of a text value (default 1024): ties between groups whose values share that prefix come back in either order, and at the 25-entry cut either may be kept (accepted gap, as the §5.4 sort). A text column that is not `utf8mb4` compares its cast, which ignores case even on `_bin` (§5.4.2), so its `value` may filter back to more rows than `count` (accepted gap). The zero date has the §5.4.2 gaps. Groups by the raw column; a `vector` groups by its text, since MySQL 9 restricts what a vector compares with. |
+| SQLite   | Ties by the column in its own collation, which the subquery's `k` keeps; `value is null` first so NULL sorts last | Every storage class groups. In a column with no affinity, integer `1` and text `'1'` are two groups that both render as `1` (accepted gap). A `REAL` that needs 16 or 17 digits does not filter back to its rows (§5.4.2). |
 
 ## §3 — the viewer's paths, and host routes beside them
 

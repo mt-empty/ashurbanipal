@@ -226,3 +226,19 @@ port sees it; such a refusal carries no version header. The structural
 limits stay. A request that was a 400 for its length now succeeds, so this
 is not additive. It lands under §7's alpha exception, with every port, the
 conformance runner and the bundled UI changed together.
+
+§5.4.2 compares a filter value in the column's own type wherever the engine
+can. On Postgres, a comparison op casts the value to the column's type
+when that type is ordered (an enum, `citext`, or a built-in type with a
+default B-tree class, or an array of these) and the role can use it;
+`IS NULL` tests the column itself.
+On MySQL/MariaDB, `ENUM`, `SET` and MariaDB `UUID` columns compare bare,
+as `utf8mb4` text already did. An index on the column can now serve the
+condition. Results change where the type's rules differ from its text: a
+Postgres enum orders by its declared labels, `char(n)` ignores trailing
+spaces, an uppercase UUID matches, and a value the type cannot read is a
+400 `invalid_filter`. §5.13's ties now follow the column's own order, and
+`value` may be any rendering of a group whose equal values render
+differently, so only the 25 returned groups are rendered. Neither change
+is additive. Both land under §7's alpha exception, with every port, the
+conformance runner and the bundled UI changed together.
