@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
@@ -73,13 +74,14 @@ fn table_page_sql(
     )
 }
 
-// `collate "C"` makes the minimum and the tie order byte order, whatever the column's collation.
-fn value_counts(group: &str, rendered: &str, from_where: &str) -> String {
+// `collate "C"` makes a text tie byte order, whatever the column's collation.
+fn value_counts(group: &str, text_tie: Option<&str>, value: &str, from_where: &str) -> String {
+    let tie = text_tie.map_or_else(|| group.to_string(), |t| format!("{t} collate \"C\""));
     format!(
-        "v, n, group_count, total from (select min({rendered} collate \"C\") as v, \
+        "{value} as v, n, group_count, total from (select {group} as k, {tie} as t, \
          count(*) as n, count(*) over () as group_count, (sum(count(*)) over ())::int8 as total \
-         {from_where} group by {group}) g \
-         order by n desc, g.v collate \"C\" nulls last limit {}",
+         {from_where} group by {group} order by count(*) desc, {tie} nulls last limit {}) g \
+         order by n desc, t nulls last",
         join::VALUE_COUNTS_LIMIT
     )
 }
@@ -90,10 +92,13 @@ const DIALECT: Dialect = Dialect {
     cast_param,
     numbered: true,
     ilike: IlikeStyle::Native,
-    text_bare: false,
+    bare_compare: false,
+    null_test_bare: true,
+    untyped_ties_by_text: true,
     json_path,
     value_counts,
     render_after_limit: true,
+    key_first: false,
 };
 
 /// `pg_class c`'s row estimate, summed over an inheritance parent's
@@ -136,7 +141,7 @@ fn table_kind(relkind: &str) -> TableKind {
 /// `information_schema.columns` leaves out materialized views; the privilege
 /// filter is that view's own.
 macro_rules! readable_columns_sql {
-    ($select:literal) => {
+    ($($select:tt)+) => {
         concat!(
             "select a.attname::text, \
                     case when t.typtype = 'd' then \
@@ -150,7 +155,7 @@ macro_rules! readable_columns_sql {
                     end, \
                     coalesce(nbt.nspname, nt.nspname)::text, \
                     coalesce(bt.typname, t.typname)::text",
-            $select,
+            $($select)+,
             " from pg_attribute a \
               join pg_class c on c.oid = a.attrelid \
               join pg_type t on t.oid = a.atttypid \
@@ -162,6 +167,39 @@ macro_rules! readable_columns_sql {
                      or has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES')) \
               order by a.attnum"
         )
+    };
+}
+
+/// Whether comparison ops compare the column of `pg_attribute a` / `pg_type t`
+/// in its own type (`spec/protocol.md` §5.4.2): an enum, `citext`, or a
+/// `pg_catalog` range or B-tree-ordered base type (an array's element type
+/// counts), resolved through one domain, and usable by the role, since the
+/// cast names it. The `reg*` aliases look names up, `tsquery` and `tsvector`
+/// raise a syntax error and the statistics types take no input, none of them
+/// a class 22 error (`docs/adapter-decisions.md`).
+macro_rules! typed_column_sql {
+    () => {
+        "coalesce((select (e.typtype = 'e' \
+                    or (e.typtype = 'b' and e.typname = 'citext') \
+                    or (e.typnamespace = 'pg_catalog'::regnamespace \
+                        and (e.typtype in ('r', 'm') \
+                             or (e.typtype = 'b' and e.typname not like 'reg%' \
+                                 and e.typname not in ('tsquery', 'tsvector', 'pg_node_tree', 'pg_ndistinct', \
+                                                       'pg_dependencies', 'pg_mcv_list') \
+                                 and exists (select 1 from pg_opclass oc \
+                                             join pg_am am on am.oid = oc.opcmethod \
+                                             where am.amname = 'btree' and oc.opcdefault \
+                                               and (oc.opcintype = e.oid \
+                                                    or exists (select 1 from pg_cast k \
+                                                               where k.castsource = e.oid \
+                                                                 and k.casttarget = oc.opcintype \
+                                                                 and k.castmethod = 'b'))))))) \
+                   and has_type_privilege(x.oid, 'USAGE') \
+                   and has_schema_privilege(x.typnamespace, 'USAGE') \
+             from pg_type x \
+             join pg_type e on e.oid = case when x.typelem <> 0 and x.typlen = -1 \
+                                            then x.typelem else x.oid end \
+            where x.oid = case when t.typtype = 'd' then t.typbasetype else t.oid end), false)"
     };
 }
 
@@ -208,8 +246,30 @@ fn typed_compare(data_type: &str) -> Option<TypedCompare> {
     };
     Some(TypedCompare {
         form: Some(form),
-        cast: Some(cast),
+        cast: Some(Cow::Borrowed(cast)),
         int_cast,
+    })
+}
+
+/// The filter comparison for a column (`spec/protocol.md` §5.4.2): the
+/// hardcoded conversion for a number, float, temporal or time type, else a
+/// cast to the column's catalog type where [`typed_column_sql`] holds.
+fn column_compare(
+    data_type: &str,
+    udt_schema: String,
+    udt_name: String,
+    typed: bool,
+) -> Option<TypedCompare> {
+    typed_compare(data_type).or_else(|| {
+        typed.then(|| TypedCompare {
+            form: None,
+            cast: Some(Cow::Owned(format!(
+                "{}.{}",
+                quote_ident(&Ident::from_catalog(udt_schema)),
+                quote_ident(&Ident::from_catalog(udt_name))
+            ))),
+            int_cast: None,
+        })
     })
 }
 
@@ -546,12 +606,15 @@ impl PgPoolSource {
                 String,
                 String,
                 bool,
+                bool,
                 String,
                 Option<String>,
                 Option<String>,
             ),
-        >(readable_columns_sql!(
-            ", coalesce(bt.typtype, t.typtype) = 'e', \
+        >(readable_columns_sql!(concat!(
+            ", coalesce(bt.typtype, t.typtype) = 'e', ",
+            typed_column_sql!(),
+            ", \
                format_type(a.atttypid, a.atttypmod), \
                col_description(a.attrelid, a.attnum::int), \
                (select case when n.nspname = 'pg_catalog' then co.collname \
@@ -559,7 +622,7 @@ impl PgPoolSource {
                   from pg_collation co \
                   join pg_namespace n on n.oid = co.collnamespace \
                  where co.oid = a.attcollation and a.attcollation not in (0, 100))"
-        ))
+        )))
         .bind(table.oid)
         .fetch_all(&mut **tx)
         .await?;
@@ -576,6 +639,7 @@ impl PgPoolSource {
                     udt_schema,
                     udt_name,
                     is_enum,
+                    typed,
                     type_name,
                     comment,
                     collation,
@@ -584,8 +648,8 @@ impl PgPoolSource {
                         column_key(&name, pk_columns.contains(&name), &fk_columns);
                     ColMeta {
                         render: Render::Cast,
-                        compare: typed_compare(&data_type),
                         class: column_class(&data_type, &udt_schema, &udt_name, is_enum),
+                        compare: column_compare(&data_type, udt_schema, udt_name, typed),
                         collation,
                         comment,
                         key,
@@ -1262,7 +1326,12 @@ mod tests {
                 c["is_enum"].as_bool().unwrap(),
             ),
             render: Render::Cast,
-            compare: typed_compare(s("data_type")),
+            compare: column_compare(
+                s("data_type"),
+                s("udt_schema").to_string(),
+                s("udt_name").to_string(),
+                c["typed"].as_bool().unwrap(),
+            ),
             collation: c
                 .get("collation")
                 .and_then(|v| v.as_str())

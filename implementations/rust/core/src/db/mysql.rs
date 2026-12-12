@@ -47,6 +47,8 @@ fn quote_ident_mysql(ident: &Ident) -> String {
 // rendering in the connection's character set, as a plain cell is.
 fn render(column: &str, render: Render) -> String {
     let text = match render {
+        // 257 characters: a sign, a `DOUBLE(255,30)`'s 255 digits and the point.
+        Render::MysqlFloat => return format!("CAST({column} AS CHAR(257))"),
         Render::Cast => column.to_string(),
         Render::Wkt => format!(
             "CASE WHEN ST_SRID({column}) = 0 THEN ST_AsWKT({column}) \
@@ -68,6 +70,7 @@ fn column_render(data_type: &str, variant: Variant) -> Render {
             Variant::MariaDb => Render::MariadbVector,
             Variant::MySql => Render::MysqlVector,
         },
+        "float" | "double" => Render::MysqlFloat,
         _ => Render::Cast,
     }
 }
@@ -100,16 +103,12 @@ macro_rules! listed_table_type_sql {
     };
 }
 
-// The binary cast makes the minimum and the tie order byte order without
-// `utf8mb4_bin`'s trailing-space padding; the outer cast reads the bytes back
-// in the connection's character set, as the page's own cast does.
-fn value_counts(group: &str, rendered: &str, from_where: &str) -> String {
+fn value_counts(group: &str, _text_tie: Option<&str>, value: &str, from_where: &str) -> String {
     format!(
-        "cast(g.v as char) as v, n, group_count, total from (\
-         select min(cast({rendered} as binary)) as v, count(*) as n, \
+        "{value} as v, n, group_count, total from (select {group} as k, count(*) as n, \
          count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total \
-         {from_where} group by {group}) g \
-         order by n desc, g.v is null, g.v limit {}",
+         {from_where} group by {group} order by count(*) desc, {group} is null, {group} limit {}) g \
+         order by n desc, g.k is null, g.k",
         crate::join::VALUE_COUNTS_LIMIT
     )
 }
@@ -120,11 +119,85 @@ const DIALECT: Dialect = Dialect {
     cast_param,
     numbered: false,
     ilike: IlikeStyle::LoweredLike,
-    text_bare: true,
+    bare_compare: true,
+    null_test_bare: false,
+    untyped_ties_by_text: false,
     json_path,
     value_counts,
     render_after_limit: false,
+    key_first: true,
 };
+
+/// One table page. MySQL sorts whole rows, wide columns included, so a table
+/// with a unique key is cut from its key columns and sort terms, then read
+/// back by key. The page is sorted again on the derived table's own columns:
+/// sorting on the joined table's would send each rendered cell through a
+/// temporary table, which MySQL 8.4 sizes too small for some `DOUBLE`s. The
+/// derived table's alias differs from the table's name, which `order_clause`
+/// qualifies its columns with.
+fn table_page_sql(
+    schema: &Ident,
+    meta: &TableMeta,
+    where_clause: &str,
+    sort: Option<&Ident>,
+    descending: bool,
+) -> String {
+    let (schema, table) = (quote_ident_mysql(schema), quote_ident_mysql(&meta.name));
+    let order_clause = table_order_clause(meta, sort, descending, &DIALECT);
+    if meta.order_keys.is_empty() {
+        let select_list = meta
+            .columns
+            .iter()
+            .map(|c| render(&quote_ident_mysql(&c.name), c.render))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return format!(
+            "{select_list} from {schema}.{table}{where_clause}{order_clause} limit ? offset ?"
+        );
+    }
+    let k = if meta.name.as_str().eq_ignore_ascii_case("k") {
+        "k2"
+    } else {
+        "k"
+    };
+    let keys: Vec<String> = meta
+        .order_keys
+        .iter()
+        .map(|&i| quote_ident_mysql(&meta.columns[i].name))
+        .collect();
+    let terms = join::table_order_exprs(meta, sort, &DIALECT);
+    let select_list = meta
+        .columns
+        .iter()
+        .map(|c| render(&format!("{table}.{}", quote_ident_mysql(&c.name)), c.render))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let inner_list = keys
+        .iter()
+        .enumerate()
+        .map(|(i, c)| format!("{c} as r{i}"))
+        .chain(
+            terms
+                .iter()
+                .enumerate()
+                .map(|(j, t)| format!("{t} as k{j}")),
+        )
+        .collect::<Vec<_>>()
+        .join(", ");
+    let on = keys
+        .iter()
+        .enumerate()
+        .map(|(i, c)| format!("{table}.{c} = {k}.r{i}"))
+        .collect::<Vec<_>>()
+        .join(" and ");
+    let outer_order = join::order_by_clause(sort.map(|_| 0), 0..terms.len(), descending, |j| {
+        format!("{k}.k{j}")
+    });
+    format!(
+        "{select_list} from (select {inner_list} from {schema}.{table}{where_clause}{order_clause} \
+         limit ? offset ?) {k} join {schema}.{table} on {on}{outer_order}"
+    )
+}
 
 /// A column-level check MariaDB adds to every JSON column, matched exactly so a
 /// user's own `json_valid` check on another column doesn't count.
@@ -147,7 +220,7 @@ fn typed_compare(data_type: &str) -> Option<TypedCompare> {
     };
     Some(TypedCompare {
         form: Some(form),
-        cast,
+        cast: cast.map(std::borrow::Cow::Borrowed),
         int_cast: None,
     })
 }
@@ -753,27 +826,12 @@ impl DbSource for MySqlSource {
             None => (String::new(), Vec::new()),
         };
 
-        let select_list = meta
-            .columns
-            .iter()
-            .map(|c| render(&quote_ident_mysql(&c.name), c.render))
-            .collect::<Vec<_>>()
-            .join(", ");
-        // Table-qualified, same reason as postgres.rs/sqlite.rs: an
-        // unqualified `order by` would resolve to the CAST-output column in
-        // select_list, sorting lexicographically instead of by the real
-        // typed value.
-        let order_clause = table_order_clause(&meta, sort, opts.descending, &DIALECT);
-        let columns: Vec<ColumnInfo> = meta.columns.into_iter().map(ColumnInfo::from).collect();
         let sql = timed_select(
             variant,
             timeout,
-            &format!(
-                "{select_list} from {}.{}{where_clause}{order_clause} limit ? offset ?",
-                quote_ident_mysql(&schema),
-                quote_ident_mysql(table)
-            ),
+            &table_page_sql(&schema, &meta, &where_clause, sort, opts.descending),
         );
+        let columns: Vec<ColumnInfo> = meta.columns.into_iter().map(ColumnInfo::from).collect();
 
         // AssertSqlSafe: sql interpolates only schema-validated identifiers
         // and hardcoded operator fragments; all values are bound.
@@ -1934,6 +1992,8 @@ mod tests {
         assert_eq!(column_render("vector", Variant::MariaDb), MariadbVector);
         assert_eq!(column_render("vector", Variant::MySql), MysqlVector);
         assert_eq!(column_render("bit", Variant::MySql), Cast);
+        assert_eq!(column_render("double", Variant::MariaDb), MysqlFloat);
+        assert_eq!(render("`d`", MysqlFloat), "CAST(`d` AS CHAR(257))");
         assert_eq!(
             render("`v`", MariadbVector),
             "CAST(VEC_ToText(`v`) AS CHAR)"
@@ -1974,11 +2034,16 @@ mod tests {
         );
         let (sql, _) = join::build_table_value_counts(&meta, "`t`", "v", &[], &DIALECT).unwrap();
         assert!(
-            sql.contains("group by CAST(VECTOR_TO_STRING(`v`) AS CHAR))"),
+            sql.starts_with("g.k as v,")
+                && sql.contains("group by CAST(VECTOR_TO_STRING(`v`) AS CHAR) order by"),
             "{sql}"
         );
         let (sql, _) = join::build_table_value_counts(&meta, "`t`", "p", &[], &DIALECT).unwrap();
-        assert!(sql.contains("group by `p`)"), "{sql}");
+        assert!(
+            sql.starts_with("CAST(CASE WHEN ST_SRID(g.k) = 0")
+                && sql.contains("group by `p` order by"),
+            "{sql}"
+        );
     }
 
     fn fixture_column(c: &serde_json::Value) -> ColMeta {
@@ -2006,6 +2071,50 @@ mod tests {
             splices_schema: true,
             column: fixture_column,
         }
+    }
+
+    #[test]
+    fn a_keyed_table_page_is_cut_from_its_key() {
+        let engine = fixture_engine();
+        let catalog = super::super::catalog_fixture::catalog(&engine);
+        let tables = super::super::catalog_fixture::tables(&engine, &catalog);
+        let schema = Ident::for_test("ashurbanipal");
+
+        let mut orders = tables["ashurbanipal.orders"].clone();
+        orders.columns.truncate(4);
+        let sort = orders.columns[3].name.clone();
+        assert_eq!(
+            table_page_sql(&schema, &orders, " where (`status` = ?)", Some(&sort), true),
+            "CAST(`orders`.`id` AS CHAR), CAST(`orders`.`user_id` AS CHAR), \
+             CAST(`orders`.`status` AS CHAR), CAST(`orders`.`total_cents` AS CHAR) \
+             from (select `id` as r0, `orders`.`total_cents` as k0, `orders`.`id` as k1 \
+             from `ashurbanipal`.`orders` where (`status` = ?) \
+             order by `orders`.`total_cents` desc, `orders`.`id` desc limit ? offset ?) k \
+             join `ashurbanipal`.`orders` on `orders`.`id` = k.r0 order by k.k0 desc, k.k1 desc"
+        );
+
+        let keyless = &tables["ashurbanipal.keyless"];
+        assert_eq!(
+            table_page_sql(&schema, keyless, "", None, false),
+            "CAST(`order_id` AS CHAR), CAST(`note` AS CHAR) \
+             from `ashurbanipal`.`keyless` limit ? offset ?"
+        );
+
+        let mut k = orders.clone();
+        k.name = Ident::for_test("K");
+        assert!(
+            table_page_sql(&schema, &k, "", None, false)
+                .contains(") k2 join `ashurbanipal`.`K` on `K`.`id` = k2.r0 order by k2.k0 asc"),
+            "a derived table never shares its name with the table"
+        );
+
+        let mut k0 = orders.clone();
+        k0.columns[0].name = Ident::for_test("k0");
+        let sql = table_page_sql(&schema, &k0, "", None, false);
+        assert!(
+            sql.contains("select `k0` as r0, `orders`.`k0` as k0 from"),
+            "a key column named like a sort term gets its own alias: {sql}"
+        );
     }
 
     #[test]

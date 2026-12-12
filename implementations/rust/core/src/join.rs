@@ -5,6 +5,7 @@
 //! from its live catalog, [`plan`] resolves every name against it, and
 //! [`build_select`] emits SQL from catalog names and generated aliases only.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -245,12 +246,14 @@ impl Serialize for ColumnClass {
 
 /// How a filter compares a column in its own type (`spec/protocol.md`
 /// §5.4.2): the form a value must have, and the engine's cast target for the
-/// bound value, from a hardcoded per-engine table (`None` binds it bare).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// bound value, from a hardcoded per-engine table or, on Postgres, the
+/// column's catalog type quoted as identifiers (`None` binds it bare).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypedCompare {
-    /// `None` skips the value check: SQLite does not enforce column types.
+    /// `None` skips the value check: SQLite does not enforce column types,
+    /// and a Postgres type outside the hardcoded table reads the value itself.
     pub form: Option<ValueForm>,
-    pub cast: Option<&'static str>,
+    pub cast: Option<Cow<'static, str>>,
     /// The target for a whole number that fits 64 bits, so an integer
     /// column keeps its index (Postgres compares `int = numeric` by
     /// converting the column).
@@ -259,10 +262,10 @@ pub struct TypedCompare {
 
 impl TypedCompare {
     /// The cast target for one bound value.
-    pub fn cast_for(&self, value: &str) -> Option<&'static str> {
+    pub fn cast_for(&self, value: &str) -> Option<&str> {
         match self.int_cast {
             Some(target) if value.parse::<i64>().is_ok() => Some(target),
-            _ => self.cast,
+            _ => self.cast.as_deref(),
         }
     }
 
@@ -289,6 +292,9 @@ pub enum Render {
     MariadbVector,
     /// MySQL 9 `vector`.
     MysqlVector,
+    /// MySQL `FLOAT`/`DOUBLE`, whose plain cast MySQL sizes too short for
+    /// the 17 digits it prints, so a plan that buffers the text cuts it.
+    MysqlFloat,
 }
 
 impl Render {
@@ -326,12 +332,19 @@ pub struct ColMeta {
 }
 
 impl ColMeta {
-    fn is_utf8mb4_text(&self) -> bool {
-        matches!(self.class, ColumnClass::Text)
-            && self
-                .collation
-                .as_deref()
-                .is_some_and(|c| c.starts_with("utf8mb4"))
+    /// Where [`Dialect::bare_compare`] holds, whether `op` compares the column
+    /// as stored: a `utf8mb4` text, `ENUM` or `SET` column for every op, a
+    /// `UUID` column for all but `LIKE`/`ILIKE` (`spec/protocol.md` §5.4.2).
+    fn compares_bare(&self, op: FilterOp) -> bool {
+        let utf8mb4 = self
+            .collation
+            .as_deref()
+            .is_some_and(|c| c.starts_with("utf8mb4"));
+        match self.class {
+            ColumnClass::Text | ColumnClass::Enum(_) => utf8mb4,
+            ColumnClass::Uuid => !op.is_pattern(),
+            _ => utf8mb4 && self.type_name.starts_with("set("),
+        }
     }
 }
 
@@ -439,12 +452,28 @@ pub fn table_order_clause(
         sort_index,
         meta.order_keys.iter().copied(),
         descending,
-        |i| {
-            let col = &meta.columns[i];
-            let expr = format!("{}.{}", (d.quote)(&meta.name), (d.quote)(&col.name));
-            order_expr(d, expr, col.render)
-        },
+        |i| table_order_expr(meta, i, d),
     )
+}
+
+/// The expressions [`table_order_clause`] orders by, in order.
+#[cfg(feature = "mysql")]
+pub(crate) fn table_order_exprs(
+    meta: &TableMeta,
+    sort: Option<&Ident>,
+    d: &Dialect,
+) -> Vec<String> {
+    let sort_index = sort.and_then(|s| meta.columns.iter().position(|c| &c.name == s));
+    order_terms(sort_index, meta.order_keys.iter().copied())
+        .into_iter()
+        .map(|i| table_order_expr(meta, i, d))
+        .collect()
+}
+
+fn table_order_expr(meta: &TableMeta, i: usize, d: &Dialect) -> String {
+    let col = &meta.columns[i];
+    let expr = format!("{}.{}", (d.quote)(&meta.name), (d.quote)(&col.name));
+    order_expr(d, expr, col.render)
 }
 
 /// ` order by <sort>, <keys…>` with a key equal to `sort` left out, every
@@ -848,19 +877,31 @@ pub struct Dialect {
     /// `$n` placeholders (Postgres) instead of `?`.
     pub numbered: bool,
     pub ilike: IlikeStyle,
-    /// A `utf8mb4` text-class column compares as stored, so its own collation
-    /// decides case; any other charset keeps the cast, since a value it cannot
-    /// store would be a database error (`spec/protocol.md` §5.4.2).
-    pub text_bare: bool,
+    /// Some columns compare as stored ([`ColMeta::compares_bare`]), so their
+    /// own collation decides case; any other charset keeps the cast, since a
+    /// value it cannot store would be a database error (`spec/protocol.md`
+    /// §5.4.2).
+    pub bare_compare: bool,
+    /// `IS [NOT] NULL` tests every column itself, not a text cast.
+    pub null_test_bare: bool,
+    /// A column without a [`TypedCompare`] ties in value counts by its text,
+    /// since its type may have equality but no ordering.
+    pub untyped_ties_by_text: bool,
     pub json_path: JsonPathFn,
-    /// The value-counts statement without its leading `select`, given the
-    /// group column, its text rendering and the `from … [where …]` it groups
-    /// (`spec/protocol.md` §5.13). Columns: the smallest rendering, its
-    /// count, the group count and the row total.
-    pub value_counts: fn(&str, &str, &str) -> String,
+    /// The value-counts statement without its leading `select`
+    /// (`spec/protocol.md` §5.13), given the group expression, the text
+    /// that ties order by instead of the group (if any), the rendering of
+    /// the subquery's group column `g.k`, and the `from … [where …]` it
+    /// groups. Columns: the rendering, its count, the group count and the
+    /// row total.
+    pub value_counts: fn(&str, Option<&str>, &str, &str) -> String,
     /// Postgres renders the select list below a sort, on every row, so the
     /// page is cut from raw columns first and only its rows are rendered.
     pub render_after_limit: bool,
+    /// MySQL sorts whole rows, wide columns included, so the page is cut
+    /// from each table's unique key and the sort terms, and its rows are read
+    /// back by key.
+    pub key_first: bool,
 }
 
 /// Renders the text at a validated `path` inside a JSON column expression;
@@ -902,7 +943,8 @@ fn check_path_column(i: usize, col: &ColMeta, path: Option<&[PathStep]>) -> Resu
 
 /// The column-typed half of the `spec/protocol.md` §5.4.2 value check.
 fn check_typed_values(col: &ColMeta, c: &Condition) -> Result<(), DbError> {
-    let (Some(form), Some(value)) = (col.compare.and_then(|c| c.form), c.value.as_ref()) else {
+    let (Some(form), Some(value)) = (col.compare.as_ref().and_then(|c| c.form), c.value.as_ref())
+    else {
         return Ok(());
     };
     if c.op.is_pattern() || c.path.is_some() {
@@ -954,11 +996,14 @@ fn filter_sql(terms: &[FilterTerm], d: &Dialect, first_param: usize) -> (String,
         let typed = t
             .col
             .compare
+            .as_ref()
             .filter(|c| t.path.is_none() && !t.op.is_pattern() && !c.names_zero_date(items));
+        let null_test = matches!(t.op, FilterOp::IsNull | FilterOp::IsNotNull);
         let lhs = match (t.path, typed) {
             (Some(path), _) => (d.json_path)(&t.expr, path, &mut bind),
             (None, Some(_)) => t.expr.clone(),
-            (None, None) if d.text_bare && t.col.is_utf8mb4_text() => t.expr.clone(),
+            (None, None) if d.null_test_bare && null_test => t.expr.clone(),
+            (None, None) if d.bare_compare && t.col.compares_bare(t.op) => t.expr.clone(),
             (None, None) => (d.render)(&t.expr, t.col.render),
         };
         let mut placeholder = |value: &str| {
@@ -1099,6 +1144,12 @@ pub fn build_select(plan: &Plan, d: &Dialect) -> (String, Vec<String>) {
                 format!("s.k{j}")
             });
         format!("{outer_list} from (select {inner_list} {from_where}{order_clause}{limit}) s{outer_order}")
+    } else if let Some(sql) = d
+        .key_first
+        .then(|| key_first_select(plan, d, &from_where, &order_clause, limit))
+        .flatten()
+    {
+        sql
     } else {
         let select_list = plan
             .selection
@@ -1110,6 +1161,86 @@ pub fn build_select(plan: &Plan, d: &Dialect) -> (String, Vec<String>) {
         format!("{select_list} {from_where}{order_clause}{limit}")
     };
     (sql, values)
+}
+
+/// The page cut from each selected table's unique key and the sort terms,
+/// then each table read back by key and the page sorted again; `None` when a
+/// selected table has no key to read it back by.
+fn key_first_select(
+    plan: &Plan,
+    d: &Dialect,
+    from_where: &str,
+    order_clause: &str,
+    limit: &str,
+) -> Option<String> {
+    let q = d.quote;
+    let mut read_back: Vec<usize> = plan.selection.iter().map(|&(p, _)| p).collect();
+    read_back.sort_unstable();
+    read_back.dedup();
+    if read_back
+        .iter()
+        .any(|&p| plan.tables[p].order_keys.is_empty())
+    {
+        return None;
+    }
+    let keys = join_order_keys(&plan.tables, &plan.ons);
+    let terms = order_terms(plan.sort, keys);
+    let inner_list = read_back
+        .iter()
+        .flat_map(|&p| {
+            plan.tables[p]
+                .order_keys
+                .iter()
+                .enumerate()
+                .map(move |(i, &c)| format!("{} as r{p}_{i}", join_alias(plan, d, p, c)))
+        })
+        .chain(terms.iter().enumerate().map(|(j, &(p, c))| {
+            format!(
+                "{} as k{j}",
+                order_expr(
+                    d,
+                    join_alias(plan, d, p, c),
+                    plan.tables[p].columns[c].render
+                )
+            )
+        }))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let joins = read_back
+        .iter()
+        .map(|&p| {
+            let table = &plan.tables[p];
+            let name = q(&table.name);
+            let item = match &table.schema {
+                Some(s) => format!("{}.{name} t{p}", q(s)),
+                None => format!("{name} t{p}"),
+            };
+            let on = table
+                .order_keys
+                .iter()
+                .enumerate()
+                .map(|(i, &c)| format!("{} = s.r{p}_{i}", join_alias(plan, d, p, c)))
+                .collect::<Vec<_>>()
+                .join(" and ");
+            format!(" left join {item} on {on}")
+        })
+        .collect::<String>();
+    let select_list = plan
+        .selection
+        .iter()
+        .enumerate()
+        .map(|(i, &(p, c))| {
+            let render = plan.tables[p].columns[c].render;
+            format!("{} as c{i}", (d.render)(&join_alias(plan, d, p, c), render))
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let outer_order = order_by_clause(plan.sort.map(|_| 0), 0..terms.len(), plan.descending, |j| {
+        format!("s.k{j}")
+    });
+    Some(format!(
+        "{select_list} from (select {inner_list} {from_where}{order_clause}{limit}) s{joins}{outer_order}"
+    ))
 }
 
 /// Builds `count(*) from …` (no leading `select`, as [`build_select`]) over
@@ -1137,13 +1268,24 @@ pub(crate) fn build_table_value_counts(
     let column = (d.quote)(&col.name);
     let (where_clause, values) = table_where_clause(conditions, table, d, COUNT_FIRST_PARAM)?;
     Ok((
-        (d.value_counts)(
-            &order_expr(d, column.clone(), col.render),
-            &(d.render)(&column, col.render),
-            &format!("from {from}{where_clause}"),
-        ),
+        value_counts_sql(d, col, column, &format!("from {from}{where_clause}")),
         values,
     ))
+}
+
+/// One column's value-counts statement: grouped, ordered and cut on the
+/// column itself, and only the returned groups rendered (`spec/protocol.md`
+/// §5.13.1).
+fn value_counts_sql(d: &Dialect, col: &ColMeta, column: String, from_where: &str) -> String {
+    let text_tie =
+        (d.untyped_ties_by_text && col.compare.is_none()).then(|| (d.render)(&column, col.render));
+    let value = if col.render.orders_by_text() {
+        "g.k".to_string()
+    } else {
+        (d.render)("g.k", col.render)
+    };
+    let group = order_expr(d, column, col.render);
+    (d.value_counts)(&group, text_tie.as_deref(), &value, from_where)
 }
 
 /// Builds the value-counts statement over a join's rows, grouped by
@@ -1158,12 +1300,12 @@ pub fn build_value_counts(
         DbError::BadParameter(format!("column_join: position {pos} is not in the join"))
     })?;
     let idx = column_index(table, column)?;
-    let render = table.columns[idx].render;
     let column = join_alias(plan, d, pos, idx);
-    let rendered = (d.render)(&column, render);
-    let group = order_expr(d, column, render);
     let (from_where, values) = from_where(plan, d, COUNT_FIRST_PARAM);
-    Ok(((d.value_counts)(&group, &rendered, &from_where), values))
+    Ok((
+        value_counts_sql(d, &table.columns[idx], column, &from_where),
+        values,
+    ))
 }
 
 fn join_alias(plan: &Plan, d: &Dialect, pos: usize, col: usize) -> String {
@@ -1347,10 +1489,13 @@ mod tests {
             cast_param: |p, t| format!("{p}::{t}"),
             numbered: true,
             ilike: IlikeStyle::Native,
-            text_bare: false,
+            bare_compare: false,
+            null_test_bare: false,
+            untyped_ties_by_text: false,
             json_path: |_, _, _| unreachable!(),
-            value_counts: |_, _, _| unreachable!(),
+            value_counts: |_, _, _, _| unreachable!(),
             render_after_limit: true,
+            key_first: false,
         };
         let table = TableMeta {
             schema: None,

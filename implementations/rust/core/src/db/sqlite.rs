@@ -302,14 +302,12 @@ fn json_path(
     )
 }
 
-// A cast keeps the column's own collation (`NOCASE`, say), so `collate binary` makes the minimum and the tie order byte order.
-fn value_counts(group: &str, rendered: &str, from_where: &str) -> String {
+fn value_counts(group: &str, _text_tie: Option<&str>, value: &str, from_where: &str) -> String {
     format!(
-        "v, n, group_count, total from (\
-         select min({rendered} collate binary) as v, count(*) as n, \
+        "{value} as v, n, group_count, total from (select {group} as k, count(*) as n, \
          count(*) over () as group_count, sum(count(*)) over () as total \
-         {from_where} group by {group}) g \
-         order by n desc, g.v is null, g.v collate binary limit {}",
+         {from_where} group by {group} order by count(*) desc, {group} is null, {group} limit {}) g \
+         order by n desc, g.k is null, g.k",
         crate::join::VALUE_COUNTS_LIMIT
     )
 }
@@ -320,10 +318,13 @@ const DIALECT: Dialect = Dialect {
     cast_param,
     numbered: false,
     ilike: IlikeStyle::Like,
-    text_bare: false,
+    bare_compare: false,
+    null_test_bare: false,
+    untyped_ties_by_text: false,
     json_path,
     value_counts,
     render_after_limit: false,
+    key_first: false,
 };
 
 async fn table_meta(
