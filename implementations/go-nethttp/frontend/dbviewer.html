@@ -79,6 +79,7 @@
   /* A JSON path's keys in the filter box, and the wash on the member a path filter matched. */
   --filter-key: light-dark(#9a5b13, #e0a96d);
   --json-match-bg: light-dark(#f6e7cf, #4a3820);
+  --mod-hint: light-dark(#2563eb, #6ea8fe);
   /* The scroller's layers, lowest first. #chrome is on top at rest and drops
      to the header's level once the header pins (features/sticky-header.ts),
      where the header wins by coming later: the filter's suggestion list
@@ -97,8 +98,9 @@
 
 /* ==== Layout ==== */
 /* Author-level display rules below would otherwise defeat the hidden
-   attribute's UA-level display:none. */
-[hidden] { display: none !important; }
+   attribute's UA-level display:none. until-found stays the browser's, as
+   display:none would hide it from find. */
+[hidden]:not([hidden="until-found" i]) { display: none !important; }
 body { margin: 0; height: 100vh; font-size: .875rem; }
 /* main is the only scroller: the chrome scrolls away with the page and only
    the table header pins (thead th, top: 0). The stable gutter keeps a classic
@@ -602,7 +604,7 @@ mark.json-match { background: var(--json-match-bg); color: inherit; border-radiu
                  font-size: .75rem; color: var(--text-muted); line-height: 1.5; }
 #siblings-foot p { margin: 0; }
 #siblings-foot p + p { margin-top: .25rem; }
-#siblings-foot kbd { font-family: var(--font-mono); font-size: .7rem; padding: 0 .25rem; border-radius: 4px;
+#siblings-foot kbd, #cell-pop-hint kbd { font-family: var(--font-mono); font-size: .7rem; padding: 0 .25rem; border-radius: 4px;
                      border: 1px solid var(--border-strong); }
 
 /* ==== Pager ==== */
@@ -681,7 +683,7 @@ dialog dl .record-acts:hover { opacity: 1; }
              color: var(--border-strong); transform-origin: 45% 50%; }
 .json-fold::before { content: "▾"; font-size: .65em; }
 .json-node.collapsed > .json-line:first-child .json-fold { transform: rotate(-90deg); }
-.json-node.collapsed > .json-children,
+/* A folded block's children carry hidden="until-found" (lib/json-tree.ts). */
 .json-node.collapsed > .json-line:last-child { display: none; }
 .json-ellipsis { display: none; opacity: .7; }
 .json-node.collapsed .json-ellipsis { display: inline; }
@@ -708,9 +710,9 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
 .cell-nl::after { content: "↵"; color: var(--text-muted); font-family: system-ui, sans-serif; font-size: .8em; }
 
 /* Icon buttons in the top bar. */
-#api-help-btn, #theme-toggle { flex: none; width: 1.75rem; height: 1.75rem; border-radius: 6px; padding: 0;
+#mod-hints-btn, #api-help-btn, #theme-toggle { flex: none; width: 1.75rem; height: 1.75rem; border-radius: 6px; padding: 0;
                 border: none; background: none; color: var(--text-muted); cursor: pointer; font: inherit; line-height: 1; }
-#api-help-btn:hover, #theme-toggle:hover { background: var(--hover); color: inherit; }
+#mod-hints-btn:hover, #api-help-btn:hover, #theme-toggle:hover { background: var(--hover); color: inherit; }
 /* Icon is pure CSS, no JS: it's driven by the same cascade the
    color-scheme rules above use (system prefers-color-scheme by default,
    overridden by an explicit :root[data-theme]), so it always reflects
@@ -737,11 +739,38 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
             inset: auto; top: calc(anchor(bottom) + .3rem); left: anchor(left);
             margin: 0; border: 1px solid var(--border-strong);
             border-radius: 8px; padding: 0; width: max-content;
-            max-width: min(40rem, 90vw);
+            min-width: min(18rem, 90vw); max-width: min(40rem, 90vw);
             box-shadow: 0 4px 16px #0004; }
 #cell-pop pre, #cell-pop .json-tree { margin: 0; padding: .6rem var(--gap-lg); overflow: auto;
                 max-height: 50vh; word-break: break-word; }
 #cell-pop pre { white-space: pre-wrap; }
+/* contain keeps the hint from widening the popup past its value. */
+#cell-pop-hint { margin: 0; padding: .3rem var(--gap-lg); border-top: 1px solid var(--rule);
+                 font-size: .75rem; color: var(--text-muted); contain: inline-size; }
+
+#value-dialog { width: min(70rem, 92vw); max-width: min(70rem, 92vw); }
+#value-dialog .json-tree { margin: 0; padding: var(--gap-lg); overflow: auto;
+                           max-height: var(--dialog-body-max-h); box-sizing: border-box; }
+#value-pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+#value-where { color: var(--text-muted); font-size: .8rem; max-width: 24rem;
+               overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+#mod-hints { display: flex; }
+#mod-hints-btn { anchor-name: --mod-hints-anchor; }
+#mod-hints-btn.mod-word { width: auto; padding: 0 .45rem; font-size: .75rem; font-weight: 600; }
+:root[data-mod-held] #mod-hints-btn { background: var(--active); color: inherit; }
+/* A top-layer popover: #masthead is sticky, so a positioned child could not rise above #chrome. */
+#mod-hints-note { position: fixed; position-anchor: --mod-hints-anchor; inset: auto;
+                  top: calc(anchor(bottom) + .4rem); right: anchor(right); margin: 0;
+                  width: max-content; max-width: 20rem; padding: .45rem .65rem; border-radius: 8px;
+                  border: 1px solid var(--border-strong); box-shadow: 0 4px 16px #0004;
+                  font-size: .8rem; line-height: 1.45; }
+.mod-hints-swatch { display: inline-block; width: 1.4em; height: .9em; vertical-align: -.1em; border-radius: 3px;
+                    outline: 1.5px dashed var(--mod-hint); outline-offset: -2px;
+                    background: color-mix(in srgb, var(--mod-hint) 6%, transparent); }
+:root:has(#mod-hints-note:popover-open) td.expandable, :root[data-mod-held] td.expandable {
+  outline: 1.5px dashed var(--mod-hint); outline-offset: -3px; border-radius: 6px;
+  background-color: color-mix(in srgb, var(--mod-hint) 6%, transparent); }
 
 /* Same shape as #cell-pop, anchored to the header's ▾ button. Separate
    anchor-name (--cv-anchor): both popovers can be open from the same
@@ -1065,6 +1094,7 @@ thead tr.bands + tr th { top: var(--band-h); }
         <div id="siblings" hidden>
           <button id="siblings-btn" type="button" popovertarget="siblings-pop"><span id="siblings-dot" class="dot" aria-hidden="true"></span><span id="siblings-summary"></span></button>
         </div>
+        <span id="mod-hints"><button id="mod-hints-btn" type="button" aria-describedby="mod-hints-note"></button><span id="mod-hints-note" role="tooltip" popover="manual"></span></span>
         <button id="api-help-btn" type="button" aria-label="API reference for AI agents" title="API reference for AI agents — copy and paste to an AI agent">?</button>
         <button id="theme-toggle" type="button" aria-label="toggle light/dark theme" title="toggle light/dark theme"></button>
       </div>
@@ -1140,6 +1170,15 @@ thead tr.bands + tr th { top: var(--band-h); }
     <form method="dialog"><button type="submit" aria-label="close">✕</button></form>
   </div>
   <pre id="payload-pre"></pre>
+</dialog>
+
+<dialog id="value-dialog" closedby="any">
+  <div class="dialog-head">
+    <span class="dialog-head-title"><strong id="value-name"></strong><code id="value-type" class="col-type"></code><button id="value-copy" class="copy" aria-label="copy value" title="copy value"><span class="copy-icon">⧉</span> copy</button><span id="value-where"></span></span>
+    <form method="dialog"><button type="submit" aria-label="close">✕</button></form>
+  </div>
+  <pre id="value-pre"></pre>
+  <div id="value-json" class="json-tree"></div>
 </dialog>
 
 <dialog id="record-dialog" closedby="any">
@@ -1218,7 +1257,7 @@ FROM table [alias]
     <p>“Same view” keeps your table, filter and sort. Other services open on their first table.</p>
   </div>
 </div>
-<div id="cell-pop" popover><pre id="cell-pre"></pre><div id="cell-json" class="json-tree"></div></div>
+<div id="cell-pop" popover><pre id="cell-pre"></pre><div id="cell-json" class="json-tree"></div><p id="cell-pop-hint"></p></div>
 <div id="refby-pop" popover><div id="refby-pop-list"></div></div>
 <div id="cv-pop" popover><div id="cv-pop-list"></div></div>
 <div id="refresh-pop" popover>
@@ -1427,8 +1466,8 @@ function flashIcon(el2, glyph) {
     el2.textContent = rest;
   }, 800);
 }
-async function copyText(text, btn) {
-  const mark = btn.querySelector(".copy-icon") ?? btn;
+async function copyText(text, btn2) {
+  const mark = btn2.querySelector(".copy-icon") ?? btn2;
   let glyph = "\u2713";
   try {
     if (navigator.clipboard) {
@@ -1436,12 +1475,12 @@ async function copyText(text, btn) {
     } else {
       const ta = document.createElement("textarea");
       ta.value = text;
-      (btn.closest("dialog") ?? document.body).appendChild(ta);
-      const focused = document.activeElement;
+      (btn2.closest("dialog") ?? document.body).appendChild(ta);
+      const focused2 = document.activeElement;
       ta.select();
       const copied = document.execCommand("copy");
       ta.remove();
-      if (focused instanceof HTMLElement) focused.focus();
+      if (focused2 instanceof HTMLElement) focused2.focus();
       if (!copied) {
         console.warn("ashurbanipal: copy to clipboard failed (execCommand)");
         glyph = "\u2717";
@@ -3594,12 +3633,12 @@ function buildEmptyJoin(onLeft) {
   const title = el("p");
   title.textContent = "No rows match this join.";
   const why = el("p", "muted-note", "An inner join drops rows without a match. A left join keeps them.");
-  const btn = el("button");
-  btn.type = "button";
-  btn.className = "btn";
-  btn.textContent = "Switch to left join";
-  btn.onclick = onLeft;
-  box.append(title, why, btn);
+  const btn2 = el("button");
+  btn2.type = "button";
+  btn2.className = "btn";
+  btn2.textContent = "Switch to left join";
+  btn2.onclick = onLeft;
+  box.append(title, why, btn2);
   return box;
 }
 
@@ -4660,8 +4699,8 @@ function renderRows(opts, query) {
       name.textContent = o.label;
       row2.appendChild(name);
       if (o.note) {
-        const note = el("span", "dd-note", o.note);
-        row2.appendChild(note);
+        const note2 = el("span", "dd-note", o.note);
+        row2.appendChild(note2);
       }
       if (o.blocked) {
         row2.setAttribute("aria-disabled", "true");
@@ -5077,10 +5116,10 @@ function prefetchOnRest(chip, name) {
   for (const type of ["pointerleave", "pointerdown"]) chip.addEventListener(type, cancel);
 }
 function actionButton(run) {
-  const btn = el("button");
-  btn.type = "button";
-  btn.onclick = run;
-  return btn;
+  const btn2 = el("button");
+  btn2.type = "button";
+  btn2.onclick = run;
+  return btn2;
 }
 function hasJoinChips() {
   return joinEntries.length > 0;
@@ -5136,12 +5175,12 @@ function row(text, detail) {
   return div;
 }
 function section(label2, rows, emptyText) {
-  const wrap2 = el("div", "structure-section");
+  const wrap3 = el("div", "structure-section");
   const heading = el("span", "section-label", label2);
   const list = el("div");
   list.replaceChildren(...rows.length ? rows : [msg(emptyText)]);
-  wrap2.append(heading, list);
-  return wrap2;
+  wrap3.append(heading, list);
+  return wrap3;
 }
 function fkRow(fk) {
   const from = fk.columns.map((c) => c.from).join(", ");
@@ -5386,9 +5425,9 @@ function mountJoinForm(root2, onChange) {
   }
   const changed = (fromMenu = false) => {
     const active = document.activeElement;
-    const focused = fromMenu ? lastDropdownLabel() : root2.contains(active) ? active?.getAttribute("aria-label") : null;
+    const focused2 = fromMenu ? lastDropdownLabel() : root2.contains(active) ? active?.getAttribute("aria-label") : null;
     render8();
-    if (focused) root2.querySelector(`[aria-label="${CSS.escape(focused)}"]`)?.focus();
+    if (focused2) root2.querySelector(`[aria-label="${CSS.escape(focused2)}"]`)?.focus();
     onChange();
   };
   const pickTable = (pos, table) => {
@@ -5464,18 +5503,18 @@ function mountJoinForm(root2, onChange) {
     const leftCol = columnOf(pair.leftJoin, pair.leftColumn);
     const leftOptions = Array.from({ length: pos }, (_, p) => p).flatMap(
       (p) => columnsAt(p).map((c) => {
-        const note = pairNote(c, rightCol);
+        const note2 = pairNote(c, rightCol);
         return {
           value: `${p}|${c.name}`,
           label: `${nameAt(p)}.${c.name}`,
-          note: note ?? truncateType(c.type),
-          blocked: note !== null
+          note: note2 ?? truncateType(c.type),
+          blocked: note2 !== null
         };
       })
     );
     const rightOptions = columnsAt(pos).map((c) => {
-      const note = pairNote(c, leftCol);
-      return { value: c.name, label: c.name, note: note ?? truncateType(c.type), blocked: note !== null };
+      const note2 = pairNote(c, leftCol);
+      return { value: c.name, label: c.name, note: note2 ?? truncateType(c.type), blocked: note2 !== null };
     });
     const parts = [
       el("span", "j-kw", first ? "on" : "and"),
@@ -5644,11 +5683,11 @@ function mountJoinForm(root2, onChange) {
       cards.push(card);
     }
     if (cards.length === 0) return null;
-    const wrap2 = el("div");
+    const wrap3 = el("div");
     const grid = el("div", "j-cols");
     grid.append(...cards);
-    wrap2.append(el("div", "jlab", `Columns \xB7 ${picked} of ${total}`), grid);
-    return wrap2;
+    wrap3.append(el("div", "jlab", `Columns \xB7 ${picked} of ${total}`), grid);
+    return wrap3;
   }
   function render8() {
     const parts = [];
@@ -5891,22 +5930,22 @@ function fkLink(col, raw, row2, meta) {
   return { title: `go to ${fkTarget(fk)} where ${clause}`, target: near(owner, fk.schema, fk.table), clause };
 }
 function eqButton(isNull, onClick) {
-  const btn = el("button", "filter-eq", "=");
-  btn.type = "button";
-  btn.setAttribute("aria-label", isNull ? "filter by null" : "filter by this value");
-  btn.onclick = onClick;
-  return btn;
+  const btn2 = el("button", "filter-eq", "=");
+  btn2.type = "button";
+  btn2.setAttribute("aria-label", isNull ? "filter by null" : "filter by this value");
+  btn2.onclick = onClick;
+  return btn2;
 }
 function copyButton(raw) {
-  const btn = el("button", "copy");
-  btn.type = "button";
-  btn.setAttribute("aria-label", "copy cell value");
-  btn.append(el("span", "copy-icon", "\u29C9"));
-  btn.onclick = (e) => {
+  const btn2 = el("button", "copy");
+  btn2.type = "button";
+  btn2.setAttribute("aria-label", "copy cell value");
+  btn2.append(el("span", "copy-icon", "\u29C9"));
+  btn2.onclick = (e) => {
     e.stopPropagation();
-    copyText(raw, btn);
+    copyText(raw, btn2);
   };
-  return btn;
+  return btn2;
 }
 
 // src/features/suggest-list.ts
@@ -5931,29 +5970,29 @@ function createSuggestList(opts) {
   const render8 = () => {
     list.replaceChildren(
       ...matches.map((suggestion, i) => {
-        const btn = el("button");
-        btn.type = "button";
+        const btn2 = el("button");
+        btn2.type = "button";
         const text = [suggestion.label, suggestion.note, suggestion.key?.label, suggestion.tag].filter(Boolean);
-        btn.title = text.join(" \xB7 ");
-        if (suggestion.key !== void 0) btn.appendChild(keyIcon(suggestion.key));
+        btn2.title = text.join(" \xB7 ");
+        if (suggestion.key !== void 0) btn2.appendChild(keyIcon(suggestion.key));
         const name = el("span", "sg-label", suggestion.label);
-        btn.appendChild(name);
+        btn2.appendChild(name);
         if (suggestion.note || suggestion.tag) {
-          const note = el("span", "sg-note", suggestion.note ?? "");
+          const note2 = el("span", "sg-note", suggestion.note ?? "");
           if (suggestion.tag) {
             const tag = el("span", "sg-tag", suggestion.tag);
-            note.appendChild(tag);
+            note2.appendChild(tag);
           }
-          btn.appendChild(note);
+          btn2.appendChild(note2);
         }
-        if (suggestion.blocked) btn.setAttribute("aria-disabled", "true");
-        btn.className = i === index ? "active" : "";
-        btn.id = `${idPrefix}-${i}`;
-        btn.setAttribute("role", "option");
-        btn.setAttribute("aria-selected", String(i === index));
-        btn.onmousedown = (e) => e.preventDefault();
-        btn.onclick = () => accept(i);
-        return btn;
+        if (suggestion.blocked) btn2.setAttribute("aria-disabled", "true");
+        btn2.className = i === index ? "active" : "";
+        btn2.id = `${idPrefix}-${i}`;
+        btn2.setAttribute("role", "option");
+        btn2.setAttribute("aria-selected", String(i === index));
+        btn2.onmousedown = (e) => e.preventDefault();
+        btn2.onclick = () => accept(i);
+        return btn2;
       })
     );
     list.children[index]?.scrollIntoView({ block: "nearest" });
@@ -6134,13 +6173,13 @@ function mountJoinSql(onChange) {
     const other = (otherTable ? cachedColumns(otherTable) ?? [] : []).find((c) => c.name === ctx.otherSide?.column);
     const starts = startsWith(ctx);
     return columns.filter((c) => starts(c.name)).map((c) => {
-      const note = pairNote(c, other);
+      const note2 = pairNote(c, other);
       return {
         label: c.name,
         insert: `${quoteJoinName(c.name)} `,
-        note: note ?? truncateType(c.type),
-        ...note === null && indexed?.has(c.name) ? { tag: "indexed" } : {},
-        ...note !== null ? { blocked: true } : {}
+        note: note2 ?? truncateType(c.type),
+        ...note2 === null && indexed?.has(c.name) ? { tag: "indexed" } : {},
+        ...note2 !== null ? { blocked: true } : {}
       };
     });
   }
@@ -6686,7 +6725,7 @@ function compareText(doc, node) {
 }
 function keysAt(docs, path) {
   const seen = /* @__PURE__ */ new Map();
-  const note = (step, node) => {
+  const note2 = (step, node) => {
     const kind = node.kind === "string" ? "text" : node.kind;
     const entry = seen.get(step);
     if (!entry) seen.set(step, { step, kind, count: 1 });
@@ -6704,10 +6743,10 @@ function keysAt(docs, path) {
         const { key: key3, node: child } = node.entries[i];
         if (!keys.has(key3)) {
           keys.add(key3);
-          note(key3, child);
+          note2(key3, child);
         }
       }
-    } else if (node?.kind === "array") for (const [i, child] of node.items.entries()) note(i, child);
+    } else if (node?.kind === "array") for (const [i, child] of node.items.entries()) note2(i, child);
   }
   return [...seen.values()].sort((a, b) => b.count - a.count);
 }
@@ -6901,23 +6940,23 @@ function renderList(container, target, entries, row2, dismiss) {
   container.replaceChildren(
     ...entries.map((entry) => {
       const label2 = fkTarget(entry);
-      const btn = el("button");
-      btn.type = "button";
-      btn.className = "refby-entry";
-      btn.textContent = `\u2192 ${label2} (${entry.columns.map((c) => c.from).join(", ")})`;
+      const btn2 = el("button");
+      btn2.type = "button";
+      btn2.className = "refby-entry";
+      btn2.textContent = `\u2192 ${label2} (${entry.columns.map((c) => c.from).join(", ")})`;
       const nullPair = entry.columns.find((c) => row2[c.to] == null);
       if (nullPair) {
-        btn.disabled = true;
-        btn.title = nullPair.to in row2 ? `${nullPair.to} is null in this row \u2014 no filter is expressible` : "this table has no primary key \u2014 no filter is expressible";
+        btn2.disabled = true;
+        btn2.title = nullPair.to in row2 ? `${nullPair.to} is null in this row \u2014 no filter is expressible` : "this table has no primary key \u2014 no filter is expressible";
       } else {
         const clause = drillInClause(entry, row2);
-        btn.title = `go to ${label2} where ${clause}`;
-        btn.onclick = () => {
+        btn2.title = `go to ${label2} where ${clause}`;
+        btn2.onclick = () => {
           dismiss();
           navigateWithSeededFilter(near(target, entry.schema, entry.table), clause);
         };
       }
-      return btn;
+      return btn2;
     })
   );
 }
@@ -7182,16 +7221,16 @@ function commonValueSource(col) {
   return table === null || column === void 0 ? null : { table, column };
 }
 function commonValuesButton(table, column, filterName2, label2, join) {
-  const btn = el("button");
-  btn.type = "button";
-  btn.className = "common-values-btn";
-  btn.setAttribute("aria-label", `common values for ${label2}`);
-  btn.textContent = "\u25BE";
-  btn.onclick = (e) => {
+  const btn2 = el("button");
+  btn2.type = "button";
+  btn2.className = "common-values-btn";
+  btn2.setAttribute("aria-label", `common values for ${label2}`);
+  btn2.textContent = "\u25BE";
+  btn2.onclick = (e) => {
     e.stopPropagation();
     showCommonValues(e, { table, column, filterName: filterName2, label: label2, join });
   };
-  return btn;
+  return btn2;
 }
 async function fetchCommonValues(table, column) {
   const params = tableParams(table, { column });
@@ -7243,8 +7282,8 @@ function suggestPathKeys(ctx) {
     const step = pathStepText(k.step);
     if (step === null) continue;
     const deeper = k.kind === "object" || k.kind === "array";
-    const note = typeof k.step === "number" ? `${k.count} rows` : `${k.kind} \xB7 ${k.count}`;
-    rows.push({ label: String(k.step), insert: deeper ? `${step}->` : step, note, continues: deeper });
+    const note2 = typeof k.step === "number" ? `${k.count} rows` : `${k.kind} \xB7 ${k.count}`;
+    rows.push({ label: String(k.step), insert: deeper ? `${step}->` : step, note: note2, continues: deeper });
   }
   showFilterSuggestions(ctx, rows, heading);
 }
@@ -7312,25 +7351,25 @@ $("cv-pop").addEventListener("toggle", (e) => {
   if (e.newState === "closed") dropValueCounts();
 });
 function valueButton(value, clause) {
-  const btn = el("button");
-  btn.type = "button";
-  btn.className = "cv-value";
+  const btn2 = el("button");
+  btn2.type = "button";
+  btn2.className = "cv-value";
   const text = value === null ? el("span", "cv-text cell-null", "\u2205") : el("span", "cv-text", value);
-  btn.append(text);
-  btn.onclick = () => {
+  btn2.append(text);
+  btn2.onclick = () => {
     $("cv-pop").hidePopover();
     applyFilter(clause);
   };
-  return btn;
+  return btn2;
 }
 function renderCommonValues(values, cv) {
   const list = $("cv-pop-list");
   list.replaceChildren(
     ...values.map((v) => {
-      const btn = valueButton(v.value, filterClause(cv.filterName, "=", v.value));
-      btn.title = v.value;
-      btn.append(el("span", "cv-freq", `${Math.round(v.freq * 100)}%`));
-      return btn;
+      const btn2 = valueButton(v.value, filterClause(cv.filterName, "=", v.value));
+      btn2.title = v.value;
+      btn2.append(el("span", "cv-freq", `${Math.round(v.freq * 100)}%`));
+      return btn2;
     })
   );
   if (values.length > 0 && joinInView())
@@ -7338,11 +7377,11 @@ function renderCommonValues(values, cv) {
   list.append(countButton(cv));
 }
 function countButton(cv) {
-  const btn = el("button", "cv-count", "count values");
-  btn.type = "button";
-  btn.title = "count every value in the rows that match the filter";
-  btn.onclick = () => void showValueCounts(cv);
-  return btn;
+  const btn2 = el("button", "cv-count", "count values");
+  btn2.type = "button";
+  btn2.title = "count every value in the rows that match the filter";
+  btn2.onclick = () => void showValueCounts(cv);
+  return btn2;
 }
 function spinner() {
   const s = el("span", "count-spinner");
@@ -7368,29 +7407,29 @@ function renderValueCounts(counts2, cv, stale) {
     return;
   }
   const rows = counts2.values.map((v) => {
-    const btn = valueButton(v.value, eqClause(cv.filterName, v.value));
-    btn.classList.add("cv-counted");
-    btn.classList.toggle("stale", stale);
+    const btn2 = valueButton(v.value, eqClause(cv.filterName, v.value));
+    btn2.classList.add("cv-counted");
+    btn2.classList.toggle("stale", stale);
     const share = counts2.matching_rows > 0 ? v.count / counts2.matching_rows : 0;
-    btn.style.setProperty("--share", `${(share * 100).toFixed(1)}%`);
-    btn.append(el("span", "cv-freq", numberFormat.format(v.count)));
-    if (!btn.disabled) btn.title = `${v.value ?? "null"} \xB7 ${Math.round(share * 100)}%`;
-    return btn;
+    btn2.style.setProperty("--share", `${(share * 100).toFixed(1)}%`);
+    btn2.append(el("span", "cv-freq", numberFormat.format(v.count)));
+    if (!btn2.disabled) btn2.title = `${v.value ?? "null"} \xB7 ${Math.round(share * 100)}%`;
+    return btn2;
   });
   const foot = counts2.group_count > counts2.values.length ? `top ${counts2.values.length} of ${plural(counts2.group_count, "value", "values")}` : `${plural(counts2.group_count, "value", "values")} \xB7 ${plural(counts2.matching_rows, "row", "rows")}`;
-  const note = el("p", "cv-note", foot);
+  const note2 = el("p", "cv-note", foot);
   if (stale) {
-    note.classList.add("stale");
-    note.title = "counted before the last refresh; rows may have changed since";
-    note.append(againButton("count again", cv));
+    note2.classList.add("stale");
+    note2.title = "counted before the last refresh; rows may have changed since";
+    note2.append(againButton("count again", cv));
   }
-  list.replaceChildren(...rows, note);
+  list.replaceChildren(...rows, note2);
 }
 onValueCountsStale(() => {
   if (countsShown === null || !$("cv-pop").matches(":popover-open")) return;
-  const focused = $("cv-pop").contains(document.activeElement);
+  const focused2 = $("cv-pop").contains(document.activeElement);
   renderValueCounts(countsShown.counts, countsShown.cv, true);
-  if (focused) $("cv-pop-list").querySelector(".cv-again")?.focus();
+  if (focused2) $("cv-pop-list").querySelector(".cv-again")?.focus();
 });
 async function showValueCounts(cv) {
   const list = $("cv-pop-list");
@@ -7680,12 +7719,12 @@ function listRow(newTab) {
   a.append(ref.dot, ref.name, ref.note, ref.state);
   return ref;
 }
-function paintRow(ref, { sibling: s, note }, newTab) {
+function paintRow(ref, { sibling: s, note: note2 }, newTab) {
   ref.a.href = s.base_url;
   ref.name.textContent = s.name;
   ref.name.title = s.name;
-  ref.note.textContent = note ?? "";
-  ref.note.hidden = note === void 0;
+  ref.note.textContent = note2 ?? "";
+  ref.note.hidden = note2 === void 0;
   ref.dot.className = dotClass(s.healthy);
   ref.dot.setAttribute("aria-label", s.healthy === null ? "not checked" : s.healthy ? "healthy" : "unhealthy");
   ref.state.textContent = `${health(s.healthy)}${newTab ? " \u2197" : ""}`;
@@ -7805,6 +7844,14 @@ function opensWithStoredSort() {
   return state.sort === null && navType !== "reload" && navType !== "back_forward";
 }
 
+// src/core/platform.ts
+var platform = navigator.userAgentData?.platform || navigator.platform;
+var isMac = /mac|iphone|ipad/i.test(platform);
+var modKeyLabel = isMac ? "\u2318" : "Ctrl";
+function hasModKey(e) {
+  return isMac ? e.metaKey : e.ctrlKey;
+}
+
 // src/lib/json-text.ts
 function recordJson(fields) {
   if (fields.length === 0) return "{}";
@@ -7918,11 +7965,6 @@ function renderNode(node, prefix, comma, path, opts) {
   fold.className = "json-fold";
   fold.setAttribute("aria-expanded", "true");
   fold.setAttribute("aria-label", "collapse");
-  fold.onclick = () => {
-    const collapsed = treeNode.classList.toggle("collapsed");
-    fold.setAttribute("aria-expanded", String(!collapsed));
-    fold.setAttribute("aria-label", collapsed ? "expand" : "collapse");
-  };
   const openLine = document.createElement("div");
   openLine.className = "json-line";
   const openBrace = document.createElement("span");
@@ -7940,6 +7982,15 @@ function renderNode(node, prefix, comma, path, opts) {
     const step = entry.key ?? i;
     children.append(renderNode(entry.node, childPrefix, i < node.entries.length - 1, [...path, step], opts));
   });
+  const setCollapsed = (collapsed) => {
+    treeNode.classList.toggle("collapsed", collapsed);
+    if (collapsed) children.setAttribute("hidden", "until-found");
+    else children.removeAttribute("hidden");
+    fold.setAttribute("aria-expanded", String(!collapsed));
+    fold.setAttribute("aria-label", collapsed ? "expand" : "collapse");
+  };
+  fold.onclick = () => setCollapsed(!treeNode.classList.contains("collapsed"));
+  children.addEventListener("beforematch", () => setCollapsed(false));
   const closeLine = document.createElement("div");
   closeLine.className = "json-line";
   const closeBrace = document.createElement("span");
@@ -7976,7 +8027,7 @@ function jsonTreeOf(col, raw, leafActions) {
   if (!doc) throw new SyntaxError("not JSON the tree can draw");
   return renderJsonTree(foldDoc(doc), { leafActions, isMatched: matchedPath(col, doc) });
 }
-function jsonLeafActions(col, filterName2, wrap2) {
+function jsonLeafActions(col, filterName2, wrap3) {
   if (col.class !== "json") return void 0;
   return (path, value, scalar) => {
     if (path.length === 0) return [];
@@ -7986,7 +8037,7 @@ function jsonLeafActions(col, filterName2, wrap2) {
     if (clause !== null) {
       const eq = eqButton(
         value === null,
-        wrap2(() => applyFilter(clause))
+        wrap3(() => applyFilter(clause))
       );
       eq.title = clause;
       eq.setAttribute("aria-label", `filter by ${clause}`);
@@ -8014,12 +8065,12 @@ function fieldValue(col, raw, row2, { def, meta, act }) {
     dd.appendChild(value);
     return dd;
   }
-  const btn = el("button", "fk-cell record-link");
-  btn.type = "button";
-  btn.title = link.title;
-  btn.appendChild(value);
-  btn.onclick = act(() => navigateWithSeededFilter(link.target, link.clause));
-  dd.appendChild(btn);
+  const btn2 = el("button", "fk-cell record-link");
+  btn2.type = "button";
+  btn2.title = link.title;
+  btn2.appendChild(value);
+  btn2.onclick = act(() => navigateWithSeededFilter(link.target, link.clause));
+  dd.appendChild(btn2);
   return dd;
 }
 function nullValue() {
@@ -8060,8 +8111,8 @@ function buildRecordEntries(columns, row2, ctx) {
       dt.append(name, typeChip(col));
       const raw = row2[col.name];
       const dd = raw == null ? nullValue() : fieldValue(col, raw, row2, ctx);
-      const note = fieldNote(col, meta?.compositeFkOf.get(col.name));
-      if (note) dd.appendChild(el("span", "record-note", note));
+      const note2 = fieldNote(col, meta?.compositeFkOf.get(col.name));
+      if (note2) dd.appendChild(el("span", "record-note", note2));
       const field = [keyIcon(key3), dt, dd, fieldActions(col, raw, ctx)];
       for (const part of field) part.dataset.col = col.name;
       nodes.push(...field);
@@ -8120,11 +8171,11 @@ function openRecordView(columns, rows, index, def) {
     const row2 = rows[i];
     $("record-dl").replaceChildren(...buildRecordEntries(columns, row2, ctx));
     $("record-pos").textContent = `${i + 1} of ${rows.length}`;
-    const focused = document.activeElement;
+    const focused2 = document.activeElement;
     prev.disabled = i === 0;
     next.disabled = i === rows.length - 1;
-    if (focused === next && next.disabled) prev.focus();
-    if (focused === prev && prev.disabled) next.focus();
+    if (focused2 === next && next.disabled) prev.focus();
+    if (focused2 === prev && prev.disabled) next.focus();
     prev.onclick = () => show(i - 1);
     next.onclick = () => show(i + 1);
     if (table !== null) {
@@ -8249,9 +8300,9 @@ async function runCount() {
   keepFocus(hadFocus);
   setStatus("counting rows\u2026");
   const settled = (next) => {
-    const focused = $("row-count").contains(document.activeElement);
+    const focused2 = $("row-count").contains(document.activeElement);
     setPhase(next);
-    keepFocus(focused);
+    keepFocus(focused2);
   };
   try {
     const { count: n } = await api(await countPath(req), { signal: abort.signal });
@@ -8298,6 +8349,49 @@ again.addEventListener("click", () => void runCount());
 filterInput2.addEventListener("input", () => {
   if (!dropIfEdited() && phase === "idle") render7();
 });
+
+// src/features/value-dialog.ts
+function fillValue(pre, tree, text, col, close) {
+  let isJson = rendersAsJson(col, text);
+  if (isJson) {
+    try {
+      const wrap3 = (run) => () => {
+        close();
+        run();
+      };
+      tree.replaceChildren(jsonTreeOf(col, text, jsonLeafActions(col, filterColumn(col), wrap3)));
+    } catch (err) {
+      isJson = false;
+      warnBadJsonCell(col, err);
+    }
+  }
+  pre.hidden = isJson;
+  tree.hidden = !isJson;
+  if (!isJson) pre.textContent = text;
+}
+var dialog3 = () => $("value-dialog");
+function openValueDialog(text, col, where) {
+  $("cell-pop").hidePopover();
+  $("value-name").textContent = displayName(col);
+  const type = $("value-type");
+  type.textContent = col.type;
+  type.title = col.type;
+  $("value-where").textContent = where;
+  $("value-where").hidden = where === "";
+  const copy = $("value-copy");
+  copy.onclick = () => copyText(text, copy);
+  fillValue($("value-pre"), $("value-json"), text, col, () => dialog3().close());
+  dialog3().showModal();
+}
+var kbd = (key3) => el("kbd", void 0, key3);
+$("cell-pop-hint").append(
+  kbd(modKeyLabel),
+  "-click the cell to open it in a window, where ",
+  kbd(modKeyLabel),
+  " ",
+  kbd("F"),
+  " searches only this value"
+);
 
 // src/features/grid.ts
 var columnsInView2 = [];
@@ -8379,27 +8473,19 @@ function renderEmptyState(columnCount) {
   $("tbody").replaceChildren(emptyRow);
 }
 var cellTemplate = $("cell-template");
+var jsonCells = /* @__PURE__ */ new WeakSet();
 var rowActionTemplate = $("row-action-template");
 function showCellPop(e, text, col, row2) {
-  let isJson = rendersAsJson(col, text);
-  if (isJson) {
-    try {
-      const close = (run) => () => {
-        $("cell-pop").hidePopover();
-        run();
-      };
-      $("cell-json").replaceChildren(jsonTreeOf(col, text, jsonLeafActions(col, filterColumn(col), close)));
-    } catch (err) {
-      isJson = false;
-      warnBadJsonCell(col, err);
-    }
-  }
-  $("cell-pre").hidden = isJson;
-  $("cell-json").hidden = !isJson;
-  if (!isJson) $("cell-pre").textContent = text;
+  fillValue($("cell-pre"), $("cell-json"), text, col, () => $("cell-pop").hidePopover());
   const cell = e.currentTarget;
   anchorPopover($("cell-pop"), "--cell-anchor", cell, sameRowCell(row2, cell));
   $("cell-pop").showPopover();
+}
+function rowLabel(row2) {
+  const table = tableInView();
+  if (!table) return "";
+  const pk = columnsInView2.filter((c) => c.key === "pk");
+  return pk.length === 1 ? `${table.table} \xB7 row ${row2[pk[0].name] ?? ""}` : table.table;
 }
 function washedJson(col, raw) {
   const spans = raw.trim() === raw ? matchSpans(col, raw) : [];
@@ -8441,12 +8527,12 @@ function buildCell(col, row2, { hidden, meta }, changed = false) {
     return td;
   }
   const cellText = qs(td, ".cell-text");
-  const btn = qs(td, ".copy");
+  const btn2 = qs(td, ".copy");
   const filterBtn = qs(td, ".filter-eq");
   cellText.appendChild(col.class === "json" ? washedJson(col, raw) : formatCellValue(col, raw));
-  btn.onclick = (e) => {
+  btn2.onclick = (e) => {
     e.stopPropagation();
-    copyText(raw, btn);
+    copyText(raw, btn2);
   };
   const eq = eqClause(filterColumn(col), raw);
   filterBtn.onclick = (e) => {
@@ -8465,12 +8551,21 @@ function buildCell(col, row2, { hidden, meta }, changed = false) {
     cellText.onclick = (e) => openReferencedByPopover(e, row2);
   } else {
     const jsonAtRender = rendersAsJson(col, raw);
+    const opens = () => jsonAtRender || cellText.scrollWidth > cellText.clientWidth;
     cellText.onclick = (e) => {
-      if (jsonAtRender || cellText.scrollWidth > cellText.clientWidth) {
-        showCellPop(e, raw, col, row2);
-      }
+      if (!opens()) return;
+      if (hasModKey(e)) openValueDialog(raw, col, rowLabel(row2));
+      else showCellPop(e, raw, col, row2);
     };
-    if (jsonAtRender) td.classList.add("expandable");
+    cellText.onkeydown = (e) => {
+      if (e.key !== "Enter" || !hasModKey(e) || !opens()) return;
+      e.preventDefault();
+      openValueDialog(raw, col, rowLabel(row2));
+    };
+    if (jsonAtRender) {
+      td.classList.add("expandable");
+      jsonCells.add(td);
+    }
   }
   return td;
 }
@@ -8543,14 +8638,14 @@ function columnGroups(columns) {
   return tableGroups(columns, viewInGrid.def).map((g) => ({ label: g.label, band: g.index, columns: g.columns }));
 }
 function groupButton(action, label2, names) {
-  const btn = el("button", "cols-action", action);
-  btn.type = "button";
-  btn.setAttribute("aria-label", `${action === "all" ? "show" : "hide"} all ${label2} columns`);
-  btn.onclick = () => {
+  const btn2 = el("button", "cols-action", action);
+  btn2.type = "button";
+  btn2.setAttribute("aria-label", `${action === "all" ? "show" : "hide"} all ${label2} columns`);
+  btn2.onclick = () => {
     const rest = hiddenColumns().filter((n) => !names.has(n));
     setHidden(action === "all" ? rest : [...rest, ...names]);
   };
-  return btn;
+  return btn2;
 }
 function buildMenuItem(col, key3) {
   const label2 = el("label");
@@ -8627,11 +8722,13 @@ function renderRows2(data, { newRowKeys, changedCells, pkNames } = { pkNames: []
       return tr;
     })
   );
-  requestAnimationFrame(() => {
-    for (const el2 of tbody.querySelectorAll(".cell-text:not(.fk-cell):not(.pk-cell)")) {
-      if (el2.scrollWidth > el2.clientWidth) el2.closest("td")?.classList.add("expandable");
-    }
-  });
+  requestAnimationFrame(markOverflowCells);
+}
+function markOverflowCells() {
+  for (const el2 of $("tbody").querySelectorAll(".cell-text:not(.fk-cell):not(.pk-cell)")) {
+    const td = el2.closest("td");
+    if (td && !jsonCells.has(td)) td.classList.toggle("expandable", el2.scrollWidth > el2.clientWidth);
+  }
 }
 var paged = null;
 function writePageLabel() {
@@ -8903,6 +9000,39 @@ $("theme-toggle").onclick = () => {
   writeStored(THEME_KEY, next);
 };
 
+// src/features/mod-hints.ts
+var wrap2 = $("mod-hints");
+var btn = $("mod-hints-btn");
+var note = $("mod-hints-note");
+btn.textContent = modKeyLabel;
+btn.classList.toggle("mod-word", !isMac);
+btn.setAttribute("aria-label", `show where ${modKeyLabel}-click does more`);
+note.append(`${modKeyLabel}-click a `, el("span", "mod-hints-swatch"), " cell to open its value in a window.");
+var hovered = false;
+var focused = false;
+function sync() {
+  const show = hovered || focused;
+  if (show === note.matches(":popover-open")) return;
+  if (show) markOverflowCells();
+  note.togglePopover(show);
+}
+wrap2.addEventListener("pointerenter", () => {
+  hovered = true;
+  sync();
+});
+wrap2.addEventListener("pointerleave", () => {
+  hovered = false;
+  sync();
+});
+btn.addEventListener("focus", () => {
+  focused = btn.matches(":focus-visible");
+  sync();
+});
+btn.addEventListener("blur", () => {
+  focused = false;
+  sync();
+});
+
 // src/bootstrap/main.ts
 initState();
 prefetchStartup();
@@ -8927,15 +9057,15 @@ $("next").onclick = () => {
   loadData2({ resetScroll: false, askNextPage: true, reason: "page" });
 };
 $("refresh").onclick = () => {
-  const btn = $("refresh");
+  const btn2 = $("refresh");
   clearStructureCache();
   clearCommonValueCache();
   clearReferencedByCache();
   expireTableMeta();
   clearJoinCatalog();
   resetColumnWidths();
-  btn.classList.add("spinning");
-  setTimeout(() => btn.classList.remove("spinning"), 500);
+  btn2.classList.add("spinning");
+  setTimeout(() => btn2.classList.remove("spinning"), 500);
   loadData2({ resetScroll: false, highlightNew: true, reason: "refresh" });
 };
 loadSources().then(loadSchemas).then((current2) => {
