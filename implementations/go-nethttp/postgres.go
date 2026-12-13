@@ -56,19 +56,44 @@ func init() {
 	})
 }
 
+// pgTablePageSQL renders one table page. Postgres renders the select list
+// below a sort, on every row, so the page is cut from raw columns and only
+// its rows are cast. The subquery takes the relation's name, so orderClause's
+// table-qualified names resolve inside and outside it; an unqualified name
+// would resolve to the text-cast output column and sort as text.
+func pgTablePageSQL(schema string, meta tableMeta, whereClause, orderClause string) string {
+	rendered := make([]string, len(meta.columns))
+	raw := make([]string, len(meta.columns))
+	for i, col := range meta.columns {
+		raw[i] = quoteIdent(col.name)
+		rendered[i] = pgJoinDialect.render(raw[i], col.render)
+	}
+	table := quoteIdent(meta.name)
+	return fmt.Sprintf("select %s from (select %s from %s.%s%s%s limit $1 offset $2) %s%s",
+		strings.Join(rendered, ", "), strings.Join(raw, ", "), quoteIdent(schema), table,
+		whereClause, orderClause, table, orderClause)
+}
+
 var pgJoinDialect = joinDialect{
-	quote:     quoteIdent,
-	render:    func(c string, _ cellRender) string { return c + "::text" },
-	castParam: func(p, target string) string { return p + "::" + target },
-	numbered:  true,
-	ilike:     ilikeNative,
-	jsonPath:  pgJSONPath,
-	// collate "C" makes the minimum and the tie order byte order, whatever the column's collation.
-	valueCounts: func(group, rendered, fromWhere string) string {
-		return fmt.Sprintf(`v, n, group_count, total from (select min(%[2]s collate "C") as v, `+
+	quote:        quoteIdent,
+	render:       func(c string, _ cellRender) string { return c + "::text" },
+	castParam:    func(p, target string) string { return p + "::" + target },
+	numbered:     true,
+	ilike:        ilikeNative,
+	jsonPath:     pgJSONPath,
+	page:         pageRenderAfterLimit,
+	nullTestBare: true,
+	// collate "C" makes a text tie byte order, whatever the column's collation.
+	valueCounts: func(group, textTie, value, fromWhere string) string {
+		tie := group
+		if textTie != "" {
+			tie = textTie + ` collate "C"`
+		}
+		return fmt.Sprintf(`%[3]s as v, n, group_count, total from (select %[1]s as k, %[2]s as t, `+
 			`count(*) as n, count(*) over () as group_count, (sum(count(*)) over ())::int8 as total `+
-			`%[3]s group by %[1]s) g order by n desc, g.v collate "C" nulls last limit %[4]d`,
-			group, rendered, fromWhere, valueCountsLimit)
+			`%[4]s group by %[1]s order by count(*) desc, %[2]s nulls last limit %[5]d) g `+
+			`order by n desc, t nulls last`,
+			group, tie, value, fromWhere, valueCountsLimit)
 	},
 }
 
@@ -118,6 +143,19 @@ func pgTypedCompare(dataType string) *typedCompare {
 		return &typedCompare{form: formPgTimeTz, cast: "timetz"}
 	}
 	return nil
+}
+
+// pgColumnCompare is the filter comparison for a column (spec/protocol.md
+// §5.4.2): the hardcoded conversion for a number, float, temporal or time
+// type, else a cast to the column's catalog type where pgTypedColumnSQL holds.
+func pgColumnCompare(dataType, udtSchema, udtName string, typed bool) *typedCompare {
+	if c := pgTypedCompare(dataType); c != nil {
+		return c
+	}
+	if !typed {
+		return nil
+	}
+	return &typedCompare{cast: quoteIdent(udtSchema) + "." + quoteIdent(udtName)}
 }
 
 // pgColumnClass maps information_schema types to spec/protocol.md §5.11.2
@@ -239,12 +277,41 @@ func pgReadableColumnsSQL(extra string) string {
 	 order by a.attnum`
 }
 
+// pgTypedColumnSQL reports whether comparison ops compare the column of
+// pg_attribute a / pg_type t in its own type (spec/protocol.md §5.4.2): an
+// enum, citext, or a pg_catalog range or B-tree-ordered base type (an array's
+// element type counts), resolved through one domain, and usable by the role,
+// since the cast names it. The reg* aliases look names up, tsquery and
+// tsvector raise a syntax error and the statistics types take no input, none
+// of them a class 22 error (docs/adapter-decisions.md).
+const pgTypedColumnSQL = `coalesce((select (e.typtype = 'e'
+	            or (e.typtype = 'b' and e.typname = 'citext')
+	            or (e.typnamespace = 'pg_catalog'::regnamespace
+	                and (e.typtype in ('r', 'm')
+	                     or (e.typtype = 'b' and e.typname not like 'reg%'
+	                         and e.typname not in ('tsquery', 'tsvector', 'pg_node_tree', 'pg_ndistinct',
+	                                               'pg_dependencies', 'pg_mcv_list')
+	                         and (exists (select 1 from pg_opclass oc
+	                                      join pg_am am on am.oid = oc.opcmethod
+	                                      where am.amname = 'btree' and oc.opcdefault and oc.opcintype = e.oid)
+	                              or exists (select 1 from pg_cast k
+	                                         join pg_opclass oc on oc.opcintype = k.casttarget and oc.opcdefault
+	                                         join pg_am am on am.oid = oc.opcmethod and am.amname = 'btree'
+	                                         where k.castsource = e.oid and k.castmethod = 'b'))))))
+	           and has_type_privilege(x.oid, 'USAGE')
+	           and has_schema_privilege(x.typnamespace, 'USAGE')
+	     from pg_type x
+	     join pg_type e on e.oid = case when x.typelem <> 0 and x.typlen = -1
+	                                    then x.typelem else x.oid end
+	    where x.oid = case when t.typtype = 'd' then t.typbasetype else t.oid end), false)`
+
 var (
 	pgColumnTypesSQL = pgReadableColumnsSQL("")
 	// The default collation (oid 100) is left out: it yields to an explicit
 	// one in a comparison, so it never clashes.
 	pgTableMetaColumnsSQL = pgReadableColumnsSQL(`,
 		        coalesce(bt.typtype, t.typtype) = 'e',
+		        ` + pgTypedColumnSQL + `,
 		        format_type(a.atttypid, a.atttypmod),
 		        col_description(a.attrelid, a.attnum::int),
 		        (select case when n.nspname = 'pg_catalog' then co.collname
@@ -385,15 +452,15 @@ func (c *PostgresSource) tableMeta(ctx context.Context, tx queryer, schema, tabl
 	meta := tableMeta{schema: schema, name: table}
 	for rows.Next() {
 		var name, dataType, udtSchema, udtName, fullType string
-		var isEnum bool
+		var isEnum, typed bool
 		var comment, collation sql.NullString
-		if err := rows.Scan(&name, &dataType, &udtSchema, &udtName, &isEnum, &fullType, &comment, &collation); err != nil {
+		if err := rows.Scan(&name, &dataType, &udtSchema, &udtName, &isEnum, &typed, &fullType, &comment, &collation); err != nil {
 			rows.Close()
 			return tableMeta{}, err
 		}
 		col := colMeta{
 			name: name, typeName: fullType, class: pgColumnClass(dataType, udtSchema, udtName, isEnum),
-			compare: pgTypedCompare(dataType), comment: comment.String,
+			compare: pgColumnCompare(dataType, udtSchema, udtName, typed), comment: comment.String,
 		}
 		if collation.Valid {
 			col.collation = &collation.String
@@ -884,17 +951,6 @@ func (c *PostgresSource) QueryTable(ctx context.Context, schema *string, table s
 		}
 	}
 
-	selectParts := make([]string, len(meta.columns))
-	for i, col := range meta.columns {
-		selectParts[i] = pgJoinDialect.render(quoteIdent(col.name), col.render)
-	}
-	selectList := strings.Join(selectParts, ", ")
-
-	// Table-qualified (by relation name, not schema — a FROM item's
-	// correlation name is its own relation name regardless of whether
-	// FROM itself is schema-qualified): an unqualified `order by "col"`
-	// would resolve to the ::text-cast output column in selectList,
-	// sorting lexicographically instead of by the real typed value.
 	orderClause := tableOrderClause(meta, sort, opts.Descending, pgJoinDialect)
 
 	// Identifiers spliced here are schema-validated (realSchema via
@@ -902,8 +958,7 @@ func (c *PostgresSource) QueryTable(ctx context.Context, schema *string, table s
 	// columns via tableMeta, sort via the requireExact check above, filter columns via
 	// tableWhereClause's own allow-list check); every value is a bound $N
 	// parameter.
-	query := fmt.Sprintf("select %s from %s.%s%s%s limit $1 offset $2",
-		selectList, quoteIdent(realSchema), quoteIdent(table), whereClause, orderClause)
+	query := pgTablePageSQL(realSchema, meta, whereClause, orderClause)
 
 	args := make([]interface{}, 0, 2+len(filterValues))
 	args = append(args, opts.Limit, opts.Offset)

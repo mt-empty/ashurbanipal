@@ -65,6 +65,8 @@ private data class FkCandidate(val columnName: String, val refSchema: String?, v
 // rendering in the connection's character set, as a plain cell is.
 internal fun mysqlRender(c: String, render: CellRender): String {
     val text = when (render) {
+        // 257 characters: a sign, a DOUBLE(255,30)'s 255 digits and the point.
+        CellRender.MYSQL_FLOAT -> return "CAST($c AS CHAR(257))"
         CellRender.CAST -> c
         CellRender.WKT -> "CASE WHEN ST_SRID($c) = 0 THEN ST_AsWKT($c) " +
             "ELSE CONCAT('SRID=', ST_SRID($c), ';', ST_AsWKT($c)) END"
@@ -85,8 +87,29 @@ internal fun mysqlColumnRender(dataType: String, variant: Variant): CellRender {
     return when {
         dt in GEOMETRY_TYPES -> CellRender.WKT
         dt == "vector" -> if (variant == Variant.MARIADB) CellRender.MARIADB_VECTOR else CellRender.MYSQL_VECTOR
+        dt == "float" || dt == "double" -> CellRender.MYSQL_FLOAT
         else -> CellRender.CAST
     }
+}
+
+/**
+ * One table page (no leading `select`, so it can be wrapped in the timeout
+ * hint). MySQL sorts whole rows, wide columns included, so a table with a
+ * unique key is cut from its key columns and sort terms, then read back by key
+ * as `t`; the outer sort orders only the page's sort terms.
+ */
+internal fun mysqlTablePageSql(schema: String, meta: TableMeta, whereClause: String, sort: String?, descending: Boolean): String {
+    val from = "${quoteIdentMysql(schema)}.${quoteIdentMysql(meta.name)}"
+    val orderClause = tableOrderClause(meta, sort, descending, MYSQL_DIALECT)
+    fun selectList(table: String) = meta.columns.joinToString(", ") { mysqlRender("$table${quoteIdentMysql(it.name)}", it.render) }
+    if (meta.orderKeys.isEmpty()) return "${selectList("")} from $from$whereClause$orderClause limit ? offset ?"
+    val terms = tableOrderExprs(meta, sort, MYSQL_DIALECT)
+    val keys = meta.orderKeys.map { quoteIdentMysql(meta.columns[it].name) }
+    val inner = keys.mapIndexed { i, key -> "$key as r$i" } + terms.mapIndexed { j, t -> "$t as k$j" }
+    val on = keys.mapIndexed { i, key -> "t.$key = s.r$i" }.joinToString(" and ")
+    val resort = resortClause(sort != null, terms.size, descending) { "s.k$it" }
+    return "${selectList("t.")} from (select ${inner.joinToString(", ")} from $from$whereClause$orderClause limit ? offset ?) " +
+        "s join $from t on $on$resort"
 }
 
 internal val MYSQL_DIALECT = JoinDialect(
@@ -94,15 +117,13 @@ internal val MYSQL_DIALECT = JoinDialect(
     render = ::mysqlRender,
     castParam = { ph, target -> "CAST($ph AS $target)" },
     ilike = "lowered-like",
-    textBare = true,
-    // The binary cast makes the minimum and the tie order byte order without
-    // utf8mb4_bin's trailing-space padding; the outer cast reads the bytes back
-    // in the connection's character set, as the page's own cast does.
-    valueCounts = { group, rendered, fromWhere ->
-        "cast(g.v as char) as v, n, group_count, total from (" +
-            "select min(cast($rendered as binary)) as v, count(*) as n, " +
+    bareCompare = true,
+    page = PageShape.KEY_FIRST,
+    valueCounts = { group, _, value, fromWhere ->
+        "$value as v, n, group_count, total from (select $group as k, count(*) as n, " +
             "count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total " +
-            "$fromWhere group by $group) g order by n desc, g.v is null, g.v limit $VALUE_COUNTS_LIMIT"
+            "$fromWhere group by $group order by count(*) desc, $group is null, $group limit $VALUE_COUNTS_LIMIT) g " +
+            "order by n desc, g.k is null, g.k"
     },
     // Only JSON_EXTRACT takes a bound path; the CASE maps a JSON null to SQL
     // NULL, with CONVERT for MariaDB's collation check. Left uncast so the
@@ -543,14 +564,7 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
 
         val whereClause = opts.filter?.let { tableWhereClause(it, meta, MYSQL_DIALECT) } ?: WhereClause("", emptyList())
 
-        val selectList = meta.columns.joinToString(", ") { mysqlRender(quoteIdentMysql(it.name), it.render) }
-        val orderClause = tableOrderClause(meta, sort, opts.descending, MYSQL_DIALECT)
-        val sql = timedSelect(
-            variant,
-            queryTimeoutSecs,
-            "$selectList from ${quoteIdentMysql(realSchema)}.${quoteIdentMysql(realTable)}" +
-                "${whereClause.sql}$orderClause limit ? offset ?",
-        )
+        val sql = timedSelect(variant, queryTimeoutSecs, mysqlTablePageSql(realSchema, meta, whereClause.sql, sort, opts.descending))
 
         val bindArgs = mutableListOf<Any?>()
         bindArgs.addAll(whereClause.values)

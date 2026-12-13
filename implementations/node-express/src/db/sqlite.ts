@@ -224,16 +224,16 @@ export const JOIN_DIALECT: JoinDialect = {
   quote: quoteIdent,
   render: (expr) => `CAST(${expr} AS TEXT)`,
   castParam: (p, target) => `CAST(${p} AS ${target})`,
+  page: "plain",
   numbered: false,
   ilike: "like",
-  textBare: false,
-  // A cast keeps the column's own collation (NOCASE, say), so collate binary
-  // makes the minimum and the tie order byte order.
-  valueCounts: (group, rendered, fromWhere) =>
-    `v, n, group_count, total from (` +
-    `select min(${rendered} collate binary) as v, count(*) as n, ` +
+  bareCompare: false,
+  nullTestBare: false,
+  valueCounts: (group, _textTie, value, fromWhere) =>
+    `${value} as v, n, group_count, total from (select ${group} as k, count(*) as n, ` +
     `count(*) over () as group_count, sum(count(*)) over () as total ` +
-    `${fromWhere} group by ${group}) g order by n desc, g.v is null, g.v collate binary limit ${VALUE_COUNTS_LIMIT}`,
+    `${fromWhere} group by ${group} order by count(*) desc, ${group} is null, ${group} limit ${VALUE_COUNTS_LIMIT}) g ` +
+    `order by n desc, g.k is null, g.k`,
   // SQLite does not enforce a declared JSON type and json_extract raises on a
   // cell that is not JSON, hence json_valid. json_extract returns 1/0 for
   // booleans and an INTEGER for a number, hence the json_type branch and the CAST.

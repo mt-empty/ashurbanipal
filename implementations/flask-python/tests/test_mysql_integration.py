@@ -393,9 +393,9 @@ def test_a_vector_sorts_and_groups_by_its_text() -> None:
     )
     assert table_order_clause(meta, "p", False, _JOIN_DIALECT) == " order by `t`.`p` asc"
     body, _ = build_table_value_counts(meta, "`t`", "v", [], _JOIN_DIALECT)
-    assert "group by CAST(VECTOR_TO_STRING(`v`) AS CHAR))" in body
+    assert body.startswith("g.k as v,") and "group by CAST(VECTOR_TO_STRING(`v`) AS CHAR) order by" in body
     body, _ = build_table_value_counts(meta, "`t`", "p", [], _JOIN_DIALECT)
-    assert "group by `p`)" in body
+    assert "group by `p` order by" in body
 
 
 def test_percent_signs_in_names_reach_sql_as_literal_text(seeded) -> None:

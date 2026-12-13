@@ -23,6 +23,7 @@ use crate::backend::{Backend, TrailingLikeEscape, TypedValueCheck};
 use crate::common::TestServer;
 
 const BUILDER_FIXTURES: &str = include_str!("../../spec/fixtures/filter-builder-tests.json");
+const CATALOGS: &str = include_str!("../../spec/fixtures/catalogs.json");
 
 /// GETs `/tables/data?table=...&filter=...` and returns the raw response.
 pub(crate) async fn fetch(srv: &TestServer, table: &str, filter: &str) -> reqwest::Response {
@@ -80,7 +81,8 @@ const TYPED_CLASSES: [&str; 4] = ["number", "float", "temporal", "time"];
 /// Every builder-fixture case over HTTP, on this engine: a case it builds is
 /// a 200, a case it rejects (structurally, for an unknown column, or for a
 /// value that does not fit a typed column) is a 400, and a case with no
-/// expectation for it is skipped. One server for the whole sweep.
+/// expectation for it, or on a table the seed lacks, is skipped. One server
+/// for the whole sweep.
 #[tokio::test]
 async fn builder_fixture_cases_over_http() {
     let srv = TestServer::spawn().await;
@@ -88,8 +90,18 @@ async fn builder_fixture_cases_over_http() {
     let cases = file["cases"].as_array().unwrap();
     assert!(!cases.is_empty());
     let engine = Backend::current().fixture_name();
+    let catalog: serde_json::Value = serde_json::from_str(CATALOGS).unwrap();
+    let catalog = &catalog["catalogs"][engine];
     for case in cases {
         let name = case["name"].as_str().unwrap();
+        let table = format!(
+            "{}.{}",
+            catalog["default_schema"].as_str().unwrap(),
+            case["table"].as_str().unwrap()
+        );
+        if catalog["tables"][&table]["synthetic"] == true {
+            continue;
+        }
         let rejected = match (case.get("expect_error"), case.get("expect")) {
             (Some(kind), None) => kind.as_str(),
             (None, Some(expect)) => match expect.get(engine) {
@@ -341,8 +353,8 @@ async fn total_approx_is_unaffected_by_filter() {
 async fn injection_value_stays_a_bind_param() {
     let srv = TestServer::spawn().await;
     let ast =
-        serde_json::json!([{"column": "status", "op": "=", "value": "'; DROP TABLE users; --"}]);
-    let body = assert_ast_accepted(&srv, "injection", "orders", ast).await;
+        serde_json::json!([{"column": "email", "op": "=", "value": "'; DROP TABLE users; --"}]);
+    let body = assert_ast_accepted(&srv, "injection", "users", ast).await;
     assert!(body["rows"].as_array().unwrap().is_empty());
     let users_still_exist = fetch(&srv, "users", "").await;
     assert_status(
@@ -567,6 +579,81 @@ async fn a_value_that_does_not_fit_a_typed_column_is_invalid_filter() {
             assert_status(&resp, 200, &ast.to_string());
         }
     }
+}
+
+/// On Postgres a column compares in its own type (spec/protocol.md §5.4.2):
+/// a `uuid` matches its uppercase spelling, which its text does not, and a
+/// value the type cannot read is `invalid_filter`.
+#[tokio::test]
+async fn a_postgres_uuid_compares_as_a_uuid() {
+    let srv = TestServer::spawn().await;
+    if Backend::current() != Backend::Postgres {
+        return;
+    }
+    let all = ids(&srv, "users", &serde_json::Value::Null).await;
+    let id = all.first().expect("the seed has users");
+    let upper = serde_json::json!([{"column": "id", "op": "=", "value": id.to_uppercase()}]);
+    assert_exact(
+        ids(&srv, "users", &upper).await,
+        vec![id.clone()],
+        "an uppercase uuid finds its row",
+    );
+    let ast = serde_json::json!([{"column": "id", "op": "IN", "value": [id, "not-a-uuid"]}]);
+    assert_problem_code(
+        fetch(&srv, "users", &ast.to_string()).await,
+        400,
+        "invalid_filter",
+        "a value no uuid can be",
+    )
+    .await;
+    // Postgres reads at most 6 array dimensions and raises 54000 past that.
+    let ast = serde_json::json!([{"column": "tags", "op": "=", "value": "{{{{{{{a}}}}}}}"}]);
+    assert_problem_code(
+        fetch(&srv, "orders", &ast.to_string()).await,
+        400,
+        "invalid_filter",
+        "an array value with 7 dimensions",
+    )
+    .await;
+}
+
+/// On Postgres an enum orders by its declared labels, as `ORDER BY` does:
+/// `orders.status` is `('pending', 'completed', 'cancelled', 'refunded')`, so
+/// `< 'cancelled'` holds `pending` and `completed`, though both sort after
+/// `cancelled` as text. A label the enum lacks is `invalid_filter`.
+#[tokio::test]
+async fn a_postgres_enum_compares_in_declared_order() {
+    let srv = TestServer::spawn().await;
+    if Backend::current() != Backend::Postgres {
+        return;
+    }
+    let mut below = ids(
+        &srv,
+        "orders",
+        &serde_json::json!([{"column": "status", "op": "<", "value": "cancelled"}]),
+    )
+    .await;
+    let mut listed = ids(
+        &srv,
+        "orders",
+        &serde_json::json!([{"column": "status", "op": "IN", "value": ["pending", "completed"]}]),
+    )
+    .await;
+    below.sort();
+    listed.sort();
+    assert!(
+        !below.is_empty(),
+        "the seed has pending or completed orders"
+    );
+    assert_exact(below, listed, "status < 'cancelled' in declared order");
+    let ast = serde_json::json!([{"column": "status", "op": "=", "value": "angry"}]);
+    assert_problem_code(
+        fetch(&srv, "orders", &ast.to_string()).await,
+        400,
+        "invalid_filter",
+        "a label the enum lacks",
+    )
+    .await;
 }
 
 /// A pattern ending in the escape character is a bad filter value where the

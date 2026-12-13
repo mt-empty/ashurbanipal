@@ -1,8 +1,13 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { mysqlColumnClass, JOIN_DIALECT as mysqlDialect, mysqlTypedCompare } from "../src/db/mysql.js";
-import { pgColumnClass, JOIN_DIALECT as pgDialect, pgTypedCompare } from "../src/db/postgres.js";
+import {
+  mysqlColumnClass,
+  mysqlColumnRender,
+  JOIN_DIALECT as mysqlDialect,
+  mysqlTypedCompare,
+} from "../src/db/mysql.js";
+import { pgColumnClass, pgColumnCompare, JOIN_DIALECT as pgDialect } from "../src/db/postgres.js";
 import { sqliteColumnClass, JOIN_DIALECT as sqliteDialect, sqliteTypedCompare } from "../src/db/sqlite.js";
 import { type ColMeta, type JoinDialect, type TableMeta, tieBreakKeys } from "../src/join.js";
 
@@ -37,6 +42,10 @@ export interface Engine {
 
 const str = (c: CatalogColumn, key: string): string => String(c[key] ?? "");
 
+function withRender(render: ColMeta["render"]): Pick<ColMeta, "render"> {
+  return render === undefined ? {} : { render };
+}
+
 function withOptional(col: ColMeta, compare: ColMeta["compare"], collation: unknown): ColMeta {
   if (compare) col.compare = compare;
   if (typeof collation === "string") col.collation = collation;
@@ -55,7 +64,7 @@ export const engines: Engine[] = [
           type: str(c, "type"),
           class: pgColumnClass(str(c, "data_type"), str(c, "udt_schema"), str(c, "udt_name"), c.is_enum === true),
         },
-        pgTypedCompare(str(c, "data_type")),
+        pgColumnCompare(str(c, "data_type"), str(c, "udt_schema"), str(c, "udt_name"), c.typed === true),
         c.collation,
       ),
   },
@@ -69,6 +78,7 @@ export const engines: Engine[] = [
           name: str(c, "name"),
           type: str(c, "column_type"),
           class: mysqlColumnClass(str(c, "data_type"), str(c, "column_type")),
+          ...withRender(mysqlColumnRender(str(c, "data_type"), false)),
         },
         mysqlTypedCompare(str(c, "data_type")),
         c.collation,

@@ -130,10 +130,11 @@ def _select_errors(table: str, sort: str | None, filtered: bool) -> Iterator[Non
         if sort is None:
             raise
         raise Unsortable(sort) from exc
-    except psycopg.DataError as exc:
-        # psycopg's str dumper rejects a NUL byte client-side, with no SQLSTATE
-        # (docs/adapter-decisions.md §5.4.2).
-        if not filtered or exc.sqlstate not in (None, *BAD_VALUE_SQLSTATES):
+    except psycopg.Error as exc:
+        # psycopg's str dumper rejects a NUL byte client-side, as a DataError
+        # with no SQLSTATE (docs/adapter-decisions.md §5.4.2).
+        client_side = exc.sqlstate is None and isinstance(exc, psycopg.DataError)
+        if not filtered or not (client_side or exc.sqlstate in BAD_VALUE_SQLSTATES):
             raise
         raise FilterParseError(f"value invalid for this backend: {exc}") from exc
 
@@ -143,6 +144,32 @@ def _quote_ident(ident: str) -> str:
     return quote_ident(ident).replace("%", "%%")
 
 
+def table_page_sql(schema: str, meta: TableMeta, where_clause: str, order_clause: str) -> str:
+    """One table page. Postgres renders the select list below a sort, on every
+    row, so the page is cut from raw columns and only its rows are cast. The
+    subquery takes the relation's name, so `order_clause`'s table-qualified
+    names resolve inside and outside it; an unqualified name would resolve to
+    the text-cast output column and sort as text."""
+    raw = [_quote_ident(c.name) for c in meta.columns]
+    table = _quote_ident(meta.name)
+    return (
+        f"select {', '.join(f'{c}::text' for c in raw)} from (select {', '.join(raw)} "
+        f"from {_quote_ident(schema)}.{table}{where_clause}{order_clause} limit %s offset %s) "
+        f"{table}{order_clause}"
+    )
+
+
+def _value_counts(group: str, text_tie: str | None, value: str, from_where: str) -> str:
+    # collate "C" makes a text tie byte order, whatever the column's collation.
+    tie = group if text_tie is None else f'{text_tie} collate "C"'
+    return (
+        f"{value} as v, n, group_count, total from (select {group} as k, {tie} as t, "
+        f"count(*) as n, count(*) over () as group_count, (sum(count(*)) over ())::int8 as total "
+        f"{from_where} group by {group} order by count(*) desc, {tie} nulls last limit {VALUE_COUNTS_LIMIT}) g "
+        f"order by n desc, t nulls last"
+    )
+
+
 _JOIN_DIALECT = Dialect(
     quote=_quote_ident,
     render=lambda expr, _render: f"{expr}::text",
@@ -150,12 +177,9 @@ _JOIN_DIALECT = Dialect(
     placeholder="%s",
     ilike="native",
     json_path=_json_path,
-    # collate "C" makes the minimum and the tie order byte order, whatever the column's collation.
-    value_counts=lambda group, rendered, from_where: (
-        f'v, n, group_count, total from (select min({rendered} collate "C") as v, '
-        f"count(*) as n, count(*) over () as group_count, (sum(count(*)) over ())::int8 as total "
-        f'{from_where} group by {group}) g order by n desc, g.v collate "C" nulls last limit {VALUE_COUNTS_LIMIT}'
-    ),
+    page="render-after-limit",
+    null_test_bare=True,
+    value_counts=_value_counts,
 )
 
 # The relations GET /api/tables lists, and so the allow-list every route checks
@@ -206,10 +230,40 @@ def _readable_columns_sql(extra: str) -> str:
 
 
 _COLUMN_TYPES_SQL = _readable_columns_sql("")
+
+# Whether comparison ops compare the column of pg_attribute a / pg_type t in
+# its own type (spec/protocol.md §5.4.2): an enum, citext, or a pg_catalog
+# range or B-tree-ordered base type (an array's element type counts), resolved
+# through one domain, and usable by the role, since the cast names it. The reg*
+# aliases look names up, tsquery and tsvector raise a syntax error and the
+# statistics types take no input, none of them a class 22 error
+# (docs/adapter-decisions.md).
+_TYPED_COLUMN_SQL = """coalesce((select (e.typtype = 'e'
+            or (e.typtype = 'b' and e.typname = 'citext')
+            or (e.typnamespace = 'pg_catalog'::regnamespace
+                and (e.typtype in ('r', 'm')
+                     or (e.typtype = 'b' and e.typname not like 'reg%%'
+                         and e.typname not in ('tsquery', 'tsvector', 'pg_node_tree', 'pg_ndistinct',
+                                               'pg_dependencies', 'pg_mcv_list')
+                         and (exists (select 1 from pg_opclass oc
+                                      join pg_am am on am.oid = oc.opcmethod
+                                      where am.amname = 'btree' and oc.opcdefault and oc.opcintype = e.oid)
+                              or exists (select 1 from pg_cast k
+                                         join pg_opclass oc on oc.opcintype = k.casttarget and oc.opcdefault
+                                         join pg_am am on am.oid = oc.opcmethod and am.amname = 'btree'
+                                         where k.castsource = e.oid and k.castmethod = 'b'))))))
+           and has_type_privilege(x.oid, 'USAGE')
+           and has_schema_privilege(x.typnamespace, 'USAGE')
+     from pg_type x
+     join pg_type e on e.oid = case when x.typelem <> 0 and x.typlen = -1
+                                    then x.typelem else x.oid end
+    where x.oid = case when t.typtype = 'd' then t.typbasetype else t.oid end), false)"""
+
 # The default collation (oid 100) is left out: it yields to an explicit one in a
 # comparison, so it never clashes.
 _TABLE_META_COLUMNS_SQL = _readable_columns_sql(
     ", coalesce(bt.typtype, t.typtype) = 'e', "
+    f"{_TYPED_COLUMN_SQL}, "
     "format_type(a.atttypid, a.atttypmod), "
     "col_description(a.attrelid, a.attnum::int), "
     "(select case when n.nspname = 'pg_catalog' then co.collname "
@@ -254,6 +308,15 @@ _PG_TYPED: dict[str, TypedCompare] = {
     "time without time zone": TypedCompare("pg-time", "time"),
     "time with time zone": TypedCompare("pg-timetz", "timetz"),
 }
+
+
+def column_compare(data_type: str, udt_schema: str, udt_name: str, typed: bool) -> TypedCompare | None:
+    """The filter comparison for a column (`spec/protocol.md` §5.4.2): the
+    hardcoded conversion for a number, float, temporal or time type, else a
+    cast to the column's catalog type where `_TYPED_COLUMN_SQL` holds."""
+    if (compare := typed_compare(data_type)) is not None:
+        return compare
+    return TypedCompare(None, f"{_quote_ident(udt_schema)}.{_quote_ident(udt_name)}") if typed else None
 
 
 def column_class(data_type: str, udt_schema: str, udt_name: str, is_enum: bool) -> ColumnClass:
@@ -462,12 +525,8 @@ class PgSource(DbSource):
 
             where_clause, filter_values = table_where_clause(opts.filter or [], meta, _JOIN_DIALECT)
 
-            select_list = ", ".join(f"{_quote_ident(c.name)}::text" for c in columns)
             order_clause = table_order_clause(meta, sort, opts.descending, _JOIN_DIALECT)
-            query = (
-                f"select {select_list} from {_quote_ident(resolved_schema)}.{_quote_ident(table)}"
-                f"{where_clause}{order_clause} limit %s offset %s"
-            )
+            query = table_page_sql(resolved_schema, meta, where_clause, order_clause)
             with _select_errors(table, sort, bool(filter_values)):
                 cur.execute(query, (*filter_values, opts.limit, opts.offset))
             pg_rows = cur.fetchall()
@@ -499,13 +558,13 @@ class PgSource(DbSource):
                 name=name,
                 type_name=full_type,
                 column_class=column_class(data_type, udt_schema, udt_name, is_enum),
-                compare=typed_compare(data_type),
+                compare=column_compare(data_type, udt_schema, udt_name, typed),
                 key=column_key(name, pk_columns, fk_columns),
                 references=fk_columns.get(name),
                 collation=collation,
                 comment=comment,
             )
-            for name, data_type, udt_schema, udt_name, is_enum, full_type, comment, collation in column_rows
+            for name, data_type, udt_schema, udt_name, is_enum, typed, full_type, comment, collation in column_rows
         ]
         return TableMeta(
             schema=schema,

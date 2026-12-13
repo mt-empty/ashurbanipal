@@ -37,7 +37,9 @@ from ..join import (
     group_unique_keys,
     json_path_string,
     plan_join,
+    resort_clause,
     table_order_clause,
+    table_order_exprs,
     table_schemas,
     table_where_clause,
     tie_break_keys,
@@ -150,6 +152,9 @@ def _render(column: str, render: CellRender) -> str:
     # ST_AsWKT and VEC_ToText return utf8mb3; the outer cast reads every
     # rendering in the connection's character set, as a plain cell is.
     match render:
+        case CellRender.MYSQL_FLOAT:
+            # 257 characters: a sign, a DOUBLE(255,30)'s 255 digits and the point.
+            return f"CAST({column} AS CHAR(257))"
         case CellRender.CAST:
             text = column
         case CellRender.WKT:
@@ -190,6 +195,8 @@ def column_render(data_type: str, mariadb: bool) -> CellRender:
         return CellRender.WKT
     if dt == "vector":
         return CellRender.MARIADB_VECTOR if mariadb else CellRender.MYSQL_VECTOR
+    if dt in ("float", "double"):
+        return CellRender.MYSQL_FLOAT
     return CellRender.CAST
 
 
@@ -199,18 +206,40 @@ _JOIN_DIALECT = Dialect(
     cast_param=lambda ph, target: f"CAST({ph} AS {target})",
     placeholder="%s",
     ilike="lowered-like",
-    text_bare=True,
+    bare_compare=True,
+    page="key-first",
     json_path=_json_path,
-    # The binary cast makes the minimum and the tie order byte order without
-    # utf8mb4_bin's trailing-space padding; the outer cast reads the bytes back
-    # in the connection's character set, as the page's own cast does.
-    value_counts=lambda group, rendered, from_where: (
-        f"cast(g.v as char) as v, n, group_count, total from ("
-        f"select min(cast({rendered} as binary)) as v, count(*) as n, "
+    value_counts=lambda group, _text_tie, value, from_where: (
+        f"{value} as v, n, group_count, total from (select {group} as k, count(*) as n, "
         f"count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total "
-        f"{from_where} group by {group}) g order by n desc, g.v is null, g.v limit {VALUE_COUNTS_LIMIT}"
+        f"{from_where} group by {group} order by count(*) desc, {group} is null, {group} "
+        f"limit {VALUE_COUNTS_LIMIT}) g order by n desc, g.k is null, g.k"
     ),
 )
+
+
+def table_page_sql(schema: str, meta: TableMeta, where_clause: str, sort: str | None, descending: bool) -> str:
+    """One table page (no leading select, so it can be wrapped in the timeout
+    hint). MySQL sorts whole rows, wide columns included, so a table with a
+    unique key is cut from its key columns and sort terms, then read back by
+    key as `t`; the outer sort orders only the page's sort terms."""
+    from_ = f"{_quote_ident(schema)}.{_quote_ident(meta.name)}"
+    order_clause = table_order_clause(meta, sort, descending, _JOIN_DIALECT)
+
+    def select_list(table: str) -> str:
+        return ", ".join(_render(f"{table}{_quote_ident(c.name)}", c.render) for c in meta.columns)
+
+    if not meta.order_keys:
+        return f"{select_list('')} from {from_}{where_clause}{order_clause} limit %s offset %s"
+    terms = table_order_exprs(meta, sort, _JOIN_DIALECT)
+    keys = [_quote_ident(meta.columns[i].name) for i in meta.order_keys]
+    inner = [f"{key} as r{i}" for i, key in enumerate(keys)] + [f"{t} as k{j}" for j, t in enumerate(terms)]
+    on = " and ".join(f"t.{key} = s.r{i}" for i, key in enumerate(keys))
+    resort = resort_clause("s.", len(terms), sort is not None, descending)
+    return (
+        f"{select_list('t.')} from (select {', '.join(inner)} from {from_}{where_clause}{order_clause} "
+        f"limit %s offset %s) s join {from_} t on {on}{resort}"
+    )
 
 
 # The errors MySQL reports with SQLSTATE 22003, 22007 or 22008; pymysql
@@ -493,13 +522,8 @@ class MySqlSource(DbSource):
 
                 where_clause, filter_values = table_where_clause(opts.filter or [], meta, _JOIN_DIALECT)
 
-                select_list = ", ".join(_render(_quote_ident(c.name), c.render) for c in meta.columns)
-                order_clause = table_order_clause(meta, sort, opts.descending, _JOIN_DIALECT)
                 sql = _timed_select(
-                    variant,
-                    timeout,
-                    f"{select_list} from {_quote_ident(resolved_schema)}.{_quote_ident(table)}"
-                    f"{where_clause}{order_clause} limit %s offset %s",
+                    variant, timeout, table_page_sql(resolved_schema, meta, where_clause, sort, opts.descending)
                 )
                 conn.use_unicode = False
                 try:

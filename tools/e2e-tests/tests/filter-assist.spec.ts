@@ -77,12 +77,12 @@ test("Tab accepts the first suggestion", async ({ page }) => {
 
 test("Enter submits what is typed even while a value list is open", async ({ page }) => {
   await gotoApp(page);
-  await selectTable(page, "orders");
-  await page.locator("#filter").fill("status = comp");
+  await selectTable(page, "events");
+  await page.locator("#filter").fill("event_type = purch");
   await expect(suggestions(page)).toHaveCount(1);
   await page.locator("#filter").press("Enter");
   await waitForIdle(page);
-  expect(urlParam(page, "filter")).toBe("status = comp");
+  expect(urlParam(page, "filter")).toBe("event_type = purch");
   await expect(page.locator("#filter-suggest")).toBeHidden();
 });
 

@@ -58,14 +58,12 @@ var sqliteJoinDialect = joinDialect{
 	numbered:  false,
 	ilike:     ilikeLike,
 	jsonPath:  sqliteJSONPath,
-	// A cast keeps the column's own collation (NOCASE, say), so collate binary
-	// makes the minimum and the tie order byte order.
-	valueCounts: func(group, rendered, fromWhere string) string {
-		return fmt.Sprintf(`v, n, group_count, total from (`+
-			`select min(%[2]s collate binary) as v, count(*) as n, `+
+	valueCounts: func(group, _, value, fromWhere string) string {
+		return fmt.Sprintf(`%[2]s as v, n, group_count, total from (select %[1]s as k, count(*) as n, `+
 			`count(*) over () as group_count, sum(count(*)) over () as total `+
-			`%[3]s group by %[1]s) g order by n desc, g.v is null, g.v collate binary limit %[4]d`,
-			group, rendered, fromWhere, valueCountsLimit)
+			`%[3]s group by %[1]s order by count(*) desc, %[1]s is null, %[1]s limit %[4]d) g `+
+			`order by n desc, g.k is null, g.k`,
+			group, value, fromWhere, valueCountsLimit)
 	},
 }
 

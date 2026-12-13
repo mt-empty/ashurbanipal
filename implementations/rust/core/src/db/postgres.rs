@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
@@ -13,7 +14,7 @@ use super::{
 use crate::filter::ValueForm;
 use crate::join::{
     self, table_order_clause, tie_break_keys, ColMeta, ColumnClass, Dialect, IlikeStyle, JoinData,
-    JoinOpts, JoinSpec, Render, TableMeta, TypedCompare, UniqueKey,
+    JoinOpts, JoinSpec, PageShape, Render, TableMeta, TypedCompare, UniqueKey,
 };
 
 /// A table `readable_table_oid_in_tx` found, named as the catalog spells it.
@@ -51,13 +52,36 @@ fn json_path(
     out
 }
 
-// `collate "C"` makes the minimum and the tie order byte order, whatever the column's collation.
-fn value_counts(group: &str, rendered: &str, from_where: &str) -> String {
+/// One table page. Postgres renders the select list below a sort, on every
+/// row, so the page is cut from raw columns and only its rows are cast. The
+/// subquery takes the relation's name, so `order_clause`'s table-qualified
+/// names resolve inside and outside it; an unqualified name would resolve to
+/// the text-cast output column and sort as text.
+fn table_page_sql(
+    schema: &Ident,
+    meta: &TableMeta,
+    where_clause: &str,
+    order_clause: &str,
+) -> String {
+    let list =
+        |f: &dyn Fn(&ColMeta) -> String| meta.columns.iter().map(f).collect::<Vec<_>>().join(", ");
+    let (schema, table) = (quote_ident(schema), quote_ident(&meta.name));
     format!(
-        "v, n, group_count, total from (select min({rendered} collate \"C\") as v, \
+        "select {} from (select {} from {schema}.{table}{where_clause}{order_clause} \
+         limit $1 offset $2) {table}{order_clause}",
+        list(&|c| render(&quote_ident(&c.name), c.render)),
+        list(&|c| quote_ident(&c.name)),
+    )
+}
+
+// `collate "C"` makes a text tie byte order, whatever the column's collation.
+fn value_counts(group: &str, text_tie: Option<&str>, value: &str, from_where: &str) -> String {
+    let tie = text_tie.map_or_else(|| group.to_string(), |t| format!("{t} collate \"C\""));
+    format!(
+        "{value} as v, n, group_count, total from (select {group} as k, {tie} as t, \
          count(*) as n, count(*) over () as group_count, (sum(count(*)) over ())::int8 as total \
-         {from_where} group by {group}) g \
-         order by n desc, g.v collate \"C\" nulls last limit {}",
+         {from_where} group by {group} order by count(*) desc, {tie} nulls last limit {}) g \
+         order by n desc, t nulls last",
         join::VALUE_COUNTS_LIMIT
     )
 }
@@ -68,9 +92,11 @@ const DIALECT: Dialect = Dialect {
     cast_param,
     numbered: true,
     ilike: IlikeStyle::Native,
-    text_bare: false,
+    bare_compare: false,
+    null_test_bare: true,
     json_path,
     value_counts,
+    page: PageShape::RenderAfterLimit,
 };
 
 /// `pg_class c`'s row estimate, summed over an inheritance parent's
@@ -113,7 +139,7 @@ fn table_kind(relkind: &str) -> TableKind {
 /// `information_schema.columns` leaves out materialized views; the privilege
 /// filter is that view's own.
 macro_rules! readable_columns_sql {
-    ($select:literal) => {
+    ($($select:tt)+) => {
         concat!(
             "select a.attname::text, \
                     case when t.typtype = 'd' then \
@@ -127,7 +153,7 @@ macro_rules! readable_columns_sql {
                     end, \
                     coalesce(nbt.nspname, nt.nspname)::text, \
                     coalesce(bt.typname, t.typname)::text",
-            $select,
+            $($select)+,
             " from pg_attribute a \
               join pg_class c on c.oid = a.attrelid \
               join pg_type t on t.oid = a.atttypid \
@@ -139,6 +165,38 @@ macro_rules! readable_columns_sql {
                      or has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES')) \
               order by a.attnum"
         )
+    };
+}
+
+/// Whether comparison ops compare the column of `pg_attribute a` / `pg_type t`
+/// in its own type (`spec/protocol.md` §5.4.2): an enum, `citext`, or a
+/// `pg_catalog` range or B-tree-ordered base type (an array's element type
+/// counts), resolved through one domain, and usable by the role, since the
+/// cast names it. The `reg*` aliases look names up, `tsquery` and `tsvector`
+/// raise a syntax error and the statistics types take no input, none of them
+/// a class 22 error (`docs/adapter-decisions.md`).
+macro_rules! typed_column_sql {
+    () => {
+        "coalesce((select (e.typtype = 'e' \
+                    or (e.typtype = 'b' and e.typname = 'citext') \
+                    or (e.typnamespace = 'pg_catalog'::regnamespace \
+                        and (e.typtype in ('r', 'm') \
+                             or (e.typtype = 'b' and e.typname not like 'reg%' \
+                                 and e.typname not in ('tsquery', 'tsvector', 'pg_node_tree', 'pg_ndistinct', \
+                                                       'pg_dependencies', 'pg_mcv_list') \
+                                 and (exists (select 1 from pg_opclass oc \
+                                              join pg_am am on am.oid = oc.opcmethod \
+                                              where am.amname = 'btree' and oc.opcdefault and oc.opcintype = e.oid) \
+                                      or exists (select 1 from pg_cast k \
+                                                 join pg_opclass oc on oc.opcintype = k.casttarget and oc.opcdefault \
+                                                 join pg_am am on am.oid = oc.opcmethod and am.amname = 'btree' \
+                                                 where k.castsource = e.oid and k.castmethod = 'b')))))) \
+                   and has_type_privilege(x.oid, 'USAGE') \
+                   and has_schema_privilege(x.typnamespace, 'USAGE') \
+             from pg_type x \
+             join pg_type e on e.oid = case when x.typelem <> 0 and x.typlen = -1 \
+                                            then x.typelem else x.oid end \
+            where x.oid = case when t.typtype = 'd' then t.typbasetype else t.oid end), false)"
     };
 }
 
@@ -185,8 +243,30 @@ fn typed_compare(data_type: &str) -> Option<TypedCompare> {
     };
     Some(TypedCompare {
         form: Some(form),
-        cast: Some(cast),
+        cast: Some(Cow::Borrowed(cast)),
         int_cast,
+    })
+}
+
+/// The filter comparison for a column (`spec/protocol.md` §5.4.2): the
+/// hardcoded conversion for a number, float, temporal or time type, else a
+/// cast to the column's catalog type where [`typed_column_sql`] holds.
+fn column_compare(
+    data_type: &str,
+    udt_schema: String,
+    udt_name: String,
+    typed: bool,
+) -> Option<TypedCompare> {
+    typed_compare(data_type).or_else(|| {
+        typed.then(|| TypedCompare {
+            form: None,
+            cast: Some(Cow::Owned(format!(
+                "{}.{}",
+                quote_ident(&Ident::from_catalog(udt_schema)),
+                quote_ident(&Ident::from_catalog(udt_name))
+            ))),
+            int_cast: None,
+        })
     })
 }
 
@@ -523,12 +603,15 @@ impl PgPoolSource {
                 String,
                 String,
                 bool,
+                bool,
                 String,
                 Option<String>,
                 Option<String>,
             ),
-        >(readable_columns_sql!(
-            ", coalesce(bt.typtype, t.typtype) = 'e', \
+        >(readable_columns_sql!(concat!(
+            ", coalesce(bt.typtype, t.typtype) = 'e', ",
+            typed_column_sql!(),
+            ", \
                format_type(a.atttypid, a.atttypmod), \
                col_description(a.attrelid, a.attnum::int), \
                (select case when n.nspname = 'pg_catalog' then co.collname \
@@ -536,7 +619,7 @@ impl PgPoolSource {
                   from pg_collation co \
                   join pg_namespace n on n.oid = co.collnamespace \
                  where co.oid = a.attcollation and a.attcollation not in (0, 100))"
-        ))
+        )))
         .bind(table.oid)
         .fetch_all(&mut **tx)
         .await?;
@@ -553,6 +636,7 @@ impl PgPoolSource {
                     udt_schema,
                     udt_name,
                     is_enum,
+                    typed,
                     type_name,
                     comment,
                     collation,
@@ -561,8 +645,8 @@ impl PgPoolSource {
                         column_key(&name, pk_columns.contains(&name), &fk_columns);
                     ColMeta {
                         render: Render::Cast,
-                        compare: typed_compare(&data_type),
                         class: column_class(&data_type, &udt_schema, &udt_name, is_enum),
+                        compare: column_compare(&data_type, udt_schema, udt_name, typed),
                         collation,
                         comment,
                         key,
@@ -851,24 +935,9 @@ impl DbSource for PgPoolSource {
             None => (String::new(), Vec::new()),
         };
 
-        let select_list = meta
-            .columns
-            .iter()
-            .map(|c| render(&quote_ident(&c.name), c.render))
-            .collect::<Vec<_>>()
-            .join(", ");
-        // Table-qualified (by relation name, not schema — a FROM item's
-        // correlation name is its own relation name regardless of whether
-        // FROM itself is schema-qualified): an unqualified `order by "col"`
-        // would resolve to the `::text`-cast output column in select_list,
-        // sorting lexicographically instead of by the real typed value.
         let order_clause = table_order_clause(&meta, sort, opts.descending, &DIALECT);
+        let sql = table_page_sql(&schema, &meta, &where_clause, &order_clause);
         let columns: Vec<ColumnInfo> = meta.columns.into_iter().map(ColumnInfo::from).collect();
-        let sql = format!(
-            "select {select_list} from {}.{}{where_clause}{order_clause} limit $1 offset $2",
-            quote_ident(&schema),
-            quote_ident(&found.name)
-        );
 
         // AssertSqlSafe: sql interpolates only schema-validated identifiers
         // and hardcoded operator fragments; all values are bound.
@@ -1254,7 +1323,12 @@ mod tests {
                 c["is_enum"].as_bool().unwrap(),
             ),
             render: Render::Cast,
-            compare: typed_compare(s("data_type")),
+            compare: column_compare(
+                s("data_type"),
+                s("udt_schema").to_string(),
+                s("udt_name").to_string(),
+                c["typed"].as_bool().unwrap(),
+            ),
             collation: c
                 .get("collation")
                 .and_then(|v| v.as_str())
@@ -1272,6 +1346,36 @@ mod tests {
             splices_schema: true,
             column: fixture_column,
         }
+    }
+
+    #[test]
+    fn a_table_page_casts_only_the_rows_it_returns() {
+        let engine = fixture_engine();
+        let catalog = super::super::catalog_fixture::catalog(&engine);
+        let tables = super::super::catalog_fixture::tables(&engine, &catalog);
+        let schema = Ident::for_test("public");
+
+        let mut orders = tables["public.orders"].clone();
+        orders.columns.truncate(4);
+        let sort = orders.columns[3].name.clone();
+        let order = table_order_clause(&orders, Some(&sort), true, &DIALECT);
+        assert_eq!(
+            table_page_sql(&schema, &orders, " where (\"status\"::text = $3)", &order),
+            "select \"id\"::text, \"user_id\"::text, \"status\"::text, \"total_cents\"::text \
+             from (select \"id\", \"user_id\", \"status\", \"total_cents\" \
+             from \"public\".\"orders\" where (\"status\"::text = $3) \
+             order by \"orders\".\"total_cents\" desc, \"orders\".\"id\" desc \
+             limit $1 offset $2) \"orders\" \
+             order by \"orders\".\"total_cents\" desc, \"orders\".\"id\" desc"
+        );
+
+        let keyless = &tables["public.keyless"];
+        let order = table_order_clause(keyless, None, false, &DIALECT);
+        assert_eq!(
+            table_page_sql(&schema, keyless, "", &order),
+            "select \"order_id\"::text, \"note\"::text from (select \"order_id\", \"note\" \
+             from \"public\".\"keyless\" limit $1 offset $2) \"keyless\""
+        );
     }
 
     #[test]

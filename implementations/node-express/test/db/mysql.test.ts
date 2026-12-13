@@ -369,8 +369,8 @@ describe("a MySQL vector column", () => {
     );
     expect(tableOrderClause(meta, "p", false, JOIN_DIALECT)).toBe(" order by `t`.`p` asc");
     expect(buildTableValueCounts(meta, "`t`", "v", [], JOIN_DIALECT).body).toContain(
-      "group by CAST(VECTOR_TO_STRING(`v`) AS CHAR))",
+      "group by CAST(VECTOR_TO_STRING(`v`) AS CHAR) order by",
     );
-    expect(buildTableValueCounts(meta, "`t`", "p", [], JOIN_DIALECT).body).toContain("group by `p`)");
+    expect(buildTableValueCounts(meta, "`t`", "p", [], JOIN_DIALECT).body).toContain("group by `p` order by");
   });
 });

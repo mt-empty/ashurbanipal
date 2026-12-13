@@ -166,14 +166,11 @@ _JOIN_DIALECT = Dialect(
     placeholder="?",
     ilike="like",
     json_path=_json_path,
-    # A cast keeps the column's own collation (NOCASE, say), so collate binary
-    # makes the minimum and the tie order byte order.
-    value_counts=lambda group, rendered, from_where: (
-        f"v, n, group_count, total from ("
-        f"select min({rendered} collate binary) as v, count(*) as n, "
+    value_counts=lambda group, _text_tie, value, from_where: (
+        f"{value} as v, n, group_count, total from (select {group} as k, count(*) as n, "
         f"count(*) over () as group_count, sum(count(*)) over () as total "
-        f"{from_where} group by {group}) g "
-        f"order by n desc, g.v is null, g.v collate binary limit {VALUE_COUNTS_LIMIT}"
+        f"{from_where} group by {group} order by count(*) desc, {group} is null, {group} "
+        f"limit {VALUE_COUNTS_LIMIT}) g order by n desc, g.k is null, g.k"
     ),
 )
 

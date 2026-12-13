@@ -196,8 +196,9 @@ private fun pgTimestamp(v: String, time: Regex): Boolean = PG_INFINITY_RE.matche
 /** MySQL/MariaDB SQLSTATEs that name a bad value, which in a filtered query is the filter's (`spec/protocol.md` §5.4.2). */
 internal val MYSQL_BAD_VALUE_SQLSTATES = setOf("22003", "22007", "22008", "22021", "22025")
 
-/** The same standard codes plus Postgres's own `22P` ones. */
-internal val POSTGRES_BAD_VALUE_SQLSTATES = MYSQL_BAD_VALUE_SQLSTATES + setOf("22P02", "22P05")
+/** The same standard codes plus those Postgres raises; 54000 is an array value with more than 6 dimensions. */
+internal val POSTGRES_BAD_VALUE_SQLSTATES =
+    MYSQL_BAD_VALUE_SQLSTATES + setOf("22000", "22015", "22023", "22P02", "22P05", "54000")
 
 data class WhereClause(val sql: String, val values: List<String>)
 

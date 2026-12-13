@@ -90,17 +90,68 @@ fn assert_shape(c: &Counts, what: &str) {
         "{what}: every group has a row"
     );
     for pair in c.values.windows(2) {
-        let ((a, an), (b, bn)) = (&pair[0], &pair[1]);
+        let (an, bn) = (pair[0].1, pair[1].1);
         assert!(an >= bn, "{what}: largest count first: {pair:?}");
+    }
+}
+
+/// Each distinct value of `table.column`, in the order a §5.4 `sort` on the
+/// column returns it.
+async fn sort_order(srv: &TestServer, table: &str, column: &str) -> Vec<String> {
+    let mut order: Vec<String> = Vec::new();
+    let mut offset = 0;
+    loop {
+        let query = [
+            ("table", table.to_string()),
+            ("sort", column.to_string()),
+            ("limit", "100".to_string()),
+            ("offset", offset.to_string()),
+        ];
+        let resp = get(srv, "/api/tables/data", &query).await;
+        assert_status(&resp, 200, &format!("{table} sorted by {column}"));
+        let body: Value = resp.json().await.unwrap();
+        let rows = body["rows"].as_array().unwrap();
+        for row in rows {
+            if let Some(v) = row[column].as_str() {
+                if !order.iter().any(|o| o == v) {
+                    order.push(v.to_string());
+                }
+            }
+        }
+        if rows.len() < 100 {
+            return order;
+        }
+        offset += rows.len();
+    }
+}
+
+/// Tied counts come in the column's own order, the one a §5.4 `sort` on the
+/// column gives, with `null` last.
+async fn assert_ties_in_sort_order(
+    srv: &TestServer,
+    table: &str,
+    column: &str,
+    c: &Counts,
+    what: &str,
+) {
+    let order = sort_order(srv, table, column).await;
+    let rank = |v: &str| {
+        order
+            .iter()
+            .position(|o| o == v)
+            .unwrap_or_else(|| panic!("{what}: {v:?} is not a value of {table}.{column}"))
+    };
+    for pair in c.values.windows(2) {
+        let ((a, an), (b, bn)) = (&pair[0], &pair[1]);
         if an == bn {
             let in_order = match (a, b) {
-                (Some(a), Some(b)) => a.as_bytes() < b.as_bytes(),
+                (Some(a), Some(b)) => rank(a) < rank(b),
                 (Some(_), None) => true,
                 (None, _) => false,
             };
             assert!(
                 in_order,
-                "{what}: ties by value byte by byte, null last: {pair:?}"
+                "{what}: ties in the column's own order, null last: {pair:?}"
             );
         }
     }
@@ -159,6 +210,7 @@ async fn table_value_counts_match_the_rows_they_filter_back_to() {
         let what = format!("{table}.{column} filter {filter:?}");
         let c = table_value_counts(&srv, table, column, filter).await;
         assert_shape(&c, &what);
+        assert_ties_in_sort_order(&srv, table, column, &c, &what).await;
         let base = (!filter.is_empty()).then(|| Value::Array(filter.to_vec()));
         assert_exact(
             c.matching_rows,
@@ -300,17 +352,19 @@ async fn join_value_counts_match_the_rows_they_filter_back_to() {
     let on_orders = [json!({"join": 1, "column": "status", "op": "=", "value": status})];
     let users_orders = users_orders();
     let three = three_tables();
-    let cases: [(&Value, &str, Option<usize>, &[Value]); 5] = [
-        (&users_orders, "id", None, &[]),
-        (&users_orders, "status", Some(1), &[]),
-        (&users_orders, "id", Some(0), &on_orders),
-        (&three, "status", None, &[]),
-        (&three, "age", Some(1), &[]),
+    // The last field names the table at `column_join`, for the tie order.
+    let cases: [(&Value, &str, Option<usize>, &[Value], &str); 5] = [
+        (&users_orders, "id", None, &[], "users"),
+        (&users_orders, "status", Some(1), &[], "orders"),
+        (&users_orders, "id", Some(0), &on_orders, "users"),
+        (&three, "status", None, &[], "orders"),
+        (&three, "age", Some(1), &[], "users"),
     ];
-    for (join, column, column_join, filter) in cases {
+    for (join, column, column_join, filter, table) in cases {
         let what = format!("{column}@{column_join:?} filter {filter:?} in {join}");
         let c = join_value_counts(&srv, join, column, column_join, filter).await;
         assert_shape(&c, &what);
+        assert_ties_in_sort_order(&srv, table, column, &c, &what).await;
         let extra: Vec<(&str, String)> = if filter.is_empty() {
             vec![]
         } else {

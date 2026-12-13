@@ -18,7 +18,7 @@ var frontendFS embed.FS
 // re-verified on every build (init, here), not just recorded once at
 // vendoring time. It pins the sha256 of this repo's canonical
 // frontend/dbviewer.html — there is no separately published frontend artifact.
-const pinnedFrontendSHA256 = "2c1e0ab8c242d907338e58478748e9ca54d76f6fa98f2be60406e495139a4836"
+const pinnedFrontendSHA256 = "cfa5edee5e8253ac04f4c2f6b33aa4694e4180edbedf3aa7f4280fbf7e563078"
 
 var dbviewerHTML = mustLoadFrontend()
 
