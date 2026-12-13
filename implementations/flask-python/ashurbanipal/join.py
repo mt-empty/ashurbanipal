@@ -12,7 +12,7 @@ import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, TypeGuard, assert_never
+from typing import Any, Literal, TypeGuard, assert_never
 
 from .db import (
     OP_SQL,
@@ -413,20 +413,24 @@ def _order_expr(d: Dialect, expr: str, render: CellRender) -> str:
 def table_order_clause(meta: TableMeta, sort: str | None, descending: bool, d: Dialect) -> str:
     """A single-table query's order by, every column qualified by the table name so it
     never resolves to a text-cast output column."""
-    sort_index = None if sort is None else meta.index(sort)
-
-    return order_by_clause(sort_index, meta.order_keys, descending, lambda i: _table_order_expr(meta, i, d))
+    exprs = table_order_exprs(meta, sort, d)
+    return order_by_clause(None if sort is None else 0, range(len(exprs)), descending, lambda j: exprs[j])
 
 
 def table_order_exprs(meta: TableMeta, sort: str | None, d: Dialect) -> list[str]:
-    """The expressions `table_order_clause` orders by, in order."""
+    """The expressions `table_order_clause` orders by, in order: `sort`, then
+    each tie-break key column other than it."""
     sort_index = None if sort is None else meta.index(sort)
-    return [_table_order_expr(meta, i, d) for i in _order_terms(sort_index, meta.order_keys)]
+    return [
+        _order_expr(d, f"{d.quote(meta.name)}.{d.quote(meta.columns[i].name)}", meta.columns[i].render)
+        for i in _order_terms(sort_index, meta.order_keys)
+    ]
 
 
-def _table_order_expr(meta: TableMeta, i: int, d: Dialect) -> str:
-    col = meta.columns[i]
-    return _order_expr(d, f"{d.quote(meta.name)}.{d.quote(col.name)}", col.render)
+def resort_clause(prefix: str, n: int, sorted_: bool, descending: bool) -> str:
+    """` order by {prefix}k0, …` over `n` derived sort-term columns, the first
+    being the sort when `sorted_`; the order `order_by_clause` gave the terms."""
+    return order_by_clause(0 if sorted_ else None, range(n), descending, lambda j: f"{prefix}k{j}")
 
 
 def unknown_join_table(err: DbError, table: str) -> DbError:
@@ -651,10 +655,11 @@ class Dialect:
     # placeholder, and the values it binds in placeholder order.
     json_path: Callable[[str, tuple[PathStep, ...], str], tuple[str, list[str]]]
     # The value-counts statement without its leading select (spec/protocol.md
-    # §5.13), given the group expression, the text that ties order by instead
-    # of the group (None for none), the rendering of the subquery's group
-    # column g.k, and the "from … [where …]" it groups. Columns: the
-    # rendering, its count, the group count and the row total.
+    # §5.13), given the group expression, the text of a column without a
+    # TypedCompare (whose type may have equality but no ordering), the
+    # rendering of the subquery's group column g.k, and the "from … [where …]"
+    # it groups. Columns: the rendering, its count, the group count and the
+    # row total.
     value_counts: Callable[[str, str | None, str, str], str]
     # Some columns compare as stored (ColMeta.compares_bare), so their own
     # collation decides case; any other charset keeps the cast, since a value
@@ -662,15 +667,13 @@ class Dialect:
     bare_compare: bool = False
     # IS [NOT] NULL tests every column itself, not a text cast.
     null_test_bare: bool = False
-    # A column without a TypedCompare ties in value counts by its text, since
-    # its type may have equality but no ordering.
-    untyped_ties_by_text: bool = False
-    # Postgres renders the select list below a sort, on every row, so the page
-    # is cut from raw columns first and only its rows are rendered.
-    render_after_limit: bool = False
-    # MySQL sorts whole rows, wide columns included, so the page is cut from
-    # each table's unique key and the sort terms, and its rows are read back by key.
-    key_first: bool = False
+    # How a page is cut: "plain" renders, sorts and cuts in one select;
+    # "render-after-limit" (Postgres, which renders the select list below a
+    # sort, on every row) cuts the page from raw columns first and renders
+    # only its rows; "key-first" (MySQL, which sorts whole rows, wide columns
+    # included) cuts it from each table's unique key and the sort terms, and
+    # reads its rows back by key.
+    page: Literal["plain", "render-after-limit", "key-first"] = "plain"
 
 
 def json_path_string(path: tuple[PathStep, ...]) -> str:
@@ -801,71 +804,70 @@ def table_where_clause(conditions: list[Condition], table: TableMeta, d: Dialect
 def build_select(plan: JoinPlan, d: Dialect) -> tuple[str, list[str]]:
     """Renders `<select list> from … limit … offset …` (no leading `select`,
     so MySQL can wrap it in its timeout hint) and the filter values in
-    placeholder order. Bind the values first, then limit, then offset. With
-    `render_after_limit` the page is a subquery `s` of raw columns `c<n>` and
-    order terms `k<n>`, rendered and sorted again outside it.
+    placeholder order. Bind the values first, then limit, then offset. A page
+    cut before it is rendered is a subquery `s` of order terms `k<n>`, sorted
+    again outside it (`Dialect.page`).
     """
-
-    def alias(pos: int, col: int) -> str:
-        return _join_alias(plan, d, pos, col)
-
-    def render(key: tuple[int, int], expr: str) -> str:
-        return d.render(expr, plan.tables[key[0]].columns[key[1]].render)
-
-    def order_key(key: tuple[int, int]) -> str:
-        return _order_expr(d, alias(*key), plan.tables[key[0]].columns[key[1]].render)
-
     limit = f" limit {d.placeholder} offset {d.placeholder}"
     from_where, values = _join_from_where(plan, d)
     keys = join_order_keys(plan.tables, plan.ons)
-    order_clause = order_by_clause(plan.sort, keys, plan.descending, order_key)
-    if not d.render_after_limit:
-        key_first = _key_first_select(plan, d, from_where, order_clause, limit) if d.key_first else None
-        if key_first is not None:
-            return key_first, values
-        select_list = ", ".join(f"{render(k, alias(*k))} as c{i}" for i, k in enumerate(plan.selection))
-        return f"{select_list} {from_where}{order_clause}{limit}", values
+    order_clause = order_by_clause(plan.sort, keys, plan.descending, lambda t: _plan_order_expr(plan, d, t))
     terms = _order_terms(plan.sort, keys)
-    inner = [f"{alias(*k)} as c{i}" for i, k in enumerate(plan.selection)]
-    inner += [f"{order_key(t)} as k{j}" for j, t in enumerate(terms)]
-    outer = ", ".join(f"{render(k, f's.c{i}')} as c{i}" for i, k in enumerate(plan.selection))
-    outer_order = order_by_clause(
-        None if plan.sort is None else 0, range(len(terms)), plan.descending, lambda j: f"s.k{j}"
+    if d.page == "render-after-limit":
+        inner = [f"{_join_alias(plan, d, *k)} as c{i}" for i, k in enumerate(plan.selection)] + _term_list(
+            plan, d, terms
+        )
+        resort = resort_clause("s.", len(terms), plan.sort is not None, plan.descending)
+        page = f"(select {', '.join(inner)} {from_where}{order_clause}{limit}) s"
+        return f"{_select_list(plan, d, 's')} from {page}{resort}", values
+    if d.page == "key-first" and (sql := _key_first_select(plan, d, terms, from_where, order_clause, limit)):
+        return sql, values
+    return f"{_select_list(plan, d)} {from_where}{order_clause}{limit}", values
+
+
+def _select_list(plan: JoinPlan, d: Dialect, subquery: str | None = None) -> str:
+    """The rendered selection, `… as c<i>`: from the joined tables, or from
+    the subquery that selected each raw column as `c<i>`."""
+
+    def expr(i: int, p: int, c: int) -> str:
+        return _join_alias(plan, d, p, c) if subquery is None else f"{subquery}.c{i}"
+
+    return ", ".join(
+        f"{d.render(expr(i, p, c), plan.tables[p].columns[c].render)} as c{i}"
+        for i, (p, c) in enumerate(plan.selection)
     )
-    return f"{outer} from (select {', '.join(inner)} {from_where}{order_clause}{limit}) s{outer_order}", values
 
 
-def _key_first_select(plan: JoinPlan, d: Dialect, from_where: str, order_clause: str, limit: str) -> str | None:
+def _term_list(plan: JoinPlan, d: Dialect, terms: list[tuple[int, int]]) -> list[str]:
+    """Each order term as `… as k<j>`."""
+    return [f"{_plan_order_expr(plan, d, t)} as k{j}" for j, t in enumerate(terms)]
+
+
+def _plan_order_expr(plan: JoinPlan, d: Dialect, key: tuple[int, int]) -> str:
+    return _order_expr(d, _join_alias(plan, d, *key), plan.tables[key[0]].columns[key[1]].render)
+
+
+def _key_first_select(
+    plan: JoinPlan, d: Dialect, terms: list[tuple[int, int]], from_where: str, order_clause: str, limit: str
+) -> str | None:
     """The page cut from each selected table's unique key and the sort terms,
-    then each table read back by key and the page sorted again on the derived
-    table's own columns; None when a selected table has no key to read it back by."""
+    then each table read back by key and the page sorted again; None when a
+    selected table has no key to read it back by."""
     read_back = sorted({pos for pos, _ in plan.selection})
     if any(not plan.tables[pos].order_keys for pos in read_back):
         return None
-    terms = _order_terms(plan.sort, join_order_keys(plan.tables, plan.ons))
     inner: list[str] = []
     joins = ""
     for pos in read_back:
-        t = plan.tables[pos]
         on = []
-        for i, c in enumerate(t.order_keys):
+        for i, c in enumerate(plan.tables[pos].order_keys):
             inner.append(f"{_join_alias(plan, d, pos, c)} as r{pos}_{i}")
             on.append(f"{_join_alias(plan, d, pos, c)} = s.r{pos}_{i}")
-        name = d.quote(t.name)
-        item = f"{d.quote(t.schema)}.{name} t{pos}" if t.schema is not None else f"{name} t{pos}"
-        joins += f" left join {item} on {' and '.join(on)}"
-    for j, (pos, c) in enumerate(terms):
-        inner.append(f"{_order_expr(d, _join_alias(plan, d, pos, c), plan.tables[pos].columns[c].render)} as k{j}")
-    select_list = ", ".join(
-        f"{d.render(_join_alias(plan, d, pos, c), plan.tables[pos].columns[c].render)} as c{i}"
-        for i, (pos, c) in enumerate(plan.selection)
-    )
-    outer_order = order_by_clause(
-        None if plan.sort is None else 0, range(len(terms)), plan.descending, lambda j: f"s.k{j}"
-    )
-    return (
-        f"{select_list} from (select {', '.join(inner)} {from_where}{order_clause}{limit}) s{joins}{outer_order}"
-    )
+        joins += f" left join {_from_item(plan, d, pos)} on {' and '.join(on)}"
+    inner += _term_list(plan, d, terms)
+    resort = resort_clause("s.", len(terms), plan.sort is not None, plan.descending)
+    page = f"(select {', '.join(inner)} {from_where}{order_clause}{limit}) s"
+    return f"{_select_list(plan, d)} from {page}{joins}{resort}"
 
 
 def build_count(plan: JoinPlan, d: Dialect) -> tuple[str, list[str]]:
@@ -894,7 +896,7 @@ def build_table_value_counts(
 def _value_counts_sql(d: Dialect, col: ColMeta, expr: str, from_where: str) -> str:
     """One column's value-counts statement: grouped, ordered and cut on the
     column itself, and only the returned groups rendered (`spec/protocol.md` §5.13.1)."""
-    text_tie = d.render(expr, col.render) if d.untyped_ties_by_text and col.compare is None else None
+    text_tie = d.render(expr, col.render) if col.compare is None else None
     value = "g.k" if col.render.orders_by_text else d.render("g.k", col.render)
     return d.value_counts(_order_expr(d, expr, col.render), text_tie, value, from_where)
 
@@ -913,6 +915,13 @@ def _join_alias(plan: JoinPlan, d: Dialect, pos: int, col: int) -> str:
     return f"t{pos}.{d.quote(plan.tables[pos].columns[col].name)}"
 
 
+def _from_item(plan: JoinPlan, d: Dialect, pos: int) -> str:
+    """The table at `pos` as a from item, aliased `t<pos>`."""
+    t = plan.tables[pos]
+    name = d.quote(t.name)
+    return f"{d.quote(t.schema)}.{name} t{pos}" if t.schema is not None else f"{name} t{pos}"
+
+
 def _join_from_where(plan: JoinPlan, d: Dialect) -> tuple[str, list[str]]:
     """`from … [join … on …]… [where …]`, shared by the page and the count."""
 
@@ -920,9 +929,7 @@ def _join_from_where(plan: JoinPlan, d: Dialect) -> tuple[str, list[str]]:
         return _join_alias(plan, d, pos, col)
 
     def from_item(pos: int) -> str:
-        t = plan.tables[pos]
-        name = d.quote(t.name)
-        return f"{d.quote(t.schema)}.{name} t{pos}" if t.schema is not None else f"{name} t{pos}"
+        return _from_item(plan, d, pos)
 
     sql = f"from {from_item(0)}"
     for i, is_left in enumerate(plan.left):

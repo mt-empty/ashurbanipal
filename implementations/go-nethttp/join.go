@@ -524,17 +524,14 @@ func groupUniqueKeys(parts []keyPart) []uniqueKey {
 // tableOrderClause renders a single-table query's order by, every column
 // qualified by the table name so it never resolves to a text-cast output column.
 func tableOrderClause(meta tableMeta, sort *string, descending bool, d joinDialect) string {
-	var sortIndex *int
-	if sort != nil {
-		if i := slices.IndexFunc(meta.columns, func(c colMeta) bool { return c.name == *sort }); i >= 0 {
-			sortIndex = &i
-		}
-	}
-	return orderByClause(sortIndex, meta.orderKeys, descending, func(i int) string { return tableOrderExpr(meta, i, d) })
+	sorted, exprs := tableOrderTerms(meta, sort, d)
+	return resortClause(sorted, len(exprs), descending, func(j int) string { return exprs[j] })
 }
 
-// tableOrderExprs is the expressions tableOrderClause orders by, in order.
-func tableOrderExprs(meta tableMeta, sort *string, d joinDialect) []string {
+// tableOrderTerms is the expressions tableOrderClause orders by, in order,
+// and whether the first is the sort column: sort, then each tie-break key
+// column other than it.
+func tableOrderTerms(meta tableMeta, sort *string, d joinDialect) (bool, []string) {
 	var sortIndex *int
 	if sort != nil {
 		if i := slices.IndexFunc(meta.columns, func(c colMeta) bool { return c.name == *sort }); i >= 0 {
@@ -544,14 +541,29 @@ func tableOrderExprs(meta tableMeta, sort *string, d joinDialect) []string {
 	terms := orderTerms(sortIndex, meta.orderKeys)
 	exprs := make([]string, len(terms))
 	for j, i := range terms {
-		exprs[j] = tableOrderExpr(meta, i, d)
+		c := meta.columns[i]
+		exprs[j] = orderExpr(d, d.quote(meta.name)+"."+d.quote(c.name), c.render)
 	}
-	return exprs
+	return sortIndex != nil, exprs
 }
 
-func tableOrderExpr(meta tableMeta, i int, d joinDialect) string {
-	c := meta.columns[i]
-	return orderExpr(d, d.quote(meta.name)+"."+d.quote(c.name), c.render)
+// resortClause renders " order by" over n terms in the order orderByClause
+// gave them, the first being the sort when sorted; term renders each.
+func resortClause(sorted bool, n int, descending bool, term func(int) string) string {
+	indexes := make([]int, n)
+	for j := range indexes {
+		indexes[j] = j
+	}
+	var first *int
+	if sorted && n > 0 {
+		first = &indexes[0]
+	}
+	return orderByClause(first, indexes, descending, term)
+}
+
+// derivedTerm renders column k<j> of the derived table alias.
+func derivedTerm(alias string) func(int) string {
+	return func(j int) string { return fmt.Sprintf("%s.k%d", alias, j) }
 }
 
 func betterKey(a *uniqueKey, aLen int, b *uniqueKey, bLen int) bool {
@@ -868,27 +880,34 @@ type joinDialect struct {
 	bareCompare bool
 	// nullTestBare: IS [NOT] NULL tests every column itself, not a text cast.
 	nullTestBare bool
-	// untypedTiesByText: a column without a typedCompare ties in value counts
-	// by its text, since its type may have equality but no ordering.
-	untypedTiesByText bool
 	// jsonPath renders the text at a validated path inside a JSON column;
 	// bind records each value and returns its placeholder.
 	jsonPath func(expr string, path []PathStep, bind func(string) string) string
 	// valueCounts renders the value-counts statement without its leading
 	// select (spec/protocol.md §5.13), given the group expression, the text
-	// that ties order by instead of the group ("" for none), the rendering of
-	// the subquery's group column g.k, and the "from … [where …]" it groups.
-	// Columns: the rendering, its count, the group count and the row total.
+	// of a column without a typedCompare, whose type may have equality but no
+	// ordering ("" for a typed column), the rendering of the subquery's group
+	// column g.k, and the "from … [where …]" it groups. Columns: the
+	// rendering, its count, the group count and the row total.
 	valueCounts func(group, textTie, value, fromWhere string) string
-	// renderAfterLimit: Postgres renders the select list below a sort, on
+	page        pageShape
+}
+
+// pageShape is how a page is cut and rendered.
+type pageShape int
+
+const (
+	// pagePlain renders, sorts and cuts in one select.
+	pagePlain pageShape = iota
+	// pageRenderAfterLimit: Postgres renders the select list below a sort, on
 	// every row, so the page is cut from raw columns first and only its rows
 	// are rendered.
-	renderAfterLimit bool
-	// keyFirst: MySQL sorts whole rows, wide columns included, so the page is
-	// cut from each table's unique key and the sort terms, and its rows are
+	pageRenderAfterLimit
+	// pageKeyFirst: MySQL sorts whole rows, wide columns included, so the page
+	// is cut from each table's unique key and the sort terms, and its rows are
 	// read back by key.
-	keyFirst bool
-}
+	pageKeyFirst
+)
 
 // jsonPathString is $."key"[0]… for MySQL and SQLite, bound as one
 // parameter; safe unescaped only because checkPath refuses ", \ and control
@@ -1075,60 +1094,66 @@ func tableWhereClause(conditions []Condition, table tableMeta, d joinDialect, fi
 // buildJoinSelect renders "<select list> from … limit … offset …" (no
 // leading select, so MySQL can wrap it in its timeout hint) and the filter
 // values in placeholder order. Numbered dialects reserve $1/$2 for limit and
-// offset; others bind filter values first, then limit, then offset. With
-// renderAfterLimit the page is a subquery s of raw columns c<n> and order
-// terms k<n>, rendered and sorted again outside it.
+// offset; others bind filter values first, then limit, then offset. A page
+// cut before it is rendered is a subquery s of order terms k<n>, sorted again
+// outside it (pageShape).
 func buildJoinSelect(p *joinPlan, d joinDialect) (string, []string) {
-	alias := func(pos, col int) string { return joinAlias(p, d, pos, col) }
-	render := func(s [2]int, expr string) string { return d.render(expr, p.tables[s[0]].columns[s[1]].render) }
-	orderKey := func(k [2]int) string {
-		return orderExpr(d, alias(k[0], k[1]), p.tables[k[0]].columns[k[1]].render)
-	}
 	limit := " limit ? offset ?"
 	if d.numbered {
 		limit = " limit $1 offset $2"
 	}
 	fromWhere, values := joinFromWhere(p, d, pageFirstParam)
 	keys := joinOrderKeys(p.tables, p.ons)
-	orderClause := orderByClause(p.sort, keys, p.descending, orderKey)
-	if !d.renderAfterLimit {
-		if d.keyFirst {
-			if sql, ok := keyFirstSelect(p, d, fromWhere, orderClause, limit); ok {
-				return sql, values
-			}
-		}
-		parts := make([]string, len(p.selection))
-		for i, s := range p.selection {
-			parts[i] = fmt.Sprintf("%s as c%d", render(s, alias(s[0], s[1])), i)
-		}
-		return strings.Join(parts, ", ") + " " + fromWhere + orderClause + limit, values
-	}
+	orderClause := orderByClause(p.sort, keys, p.descending, func(k [2]int) string { return planOrderExpr(p, d, k) })
 	terms := orderTerms(p.sort, keys)
-	inner := make([]string, 0, len(p.selection)+len(terms))
-	outer := make([]string, len(p.selection))
+	switch d.page {
+	case pageRenderAfterLimit:
+		inner := make([]string, 0, len(p.selection)+len(terms))
+		for i, s := range p.selection {
+			inner = append(inner, fmt.Sprintf("%s as c%d", joinAlias(p, d, s[0], s[1]), i))
+		}
+		inner = append(inner, termList(p, d, terms)...)
+		return fmt.Sprintf("%s from (select %s %s%s%s) s%s", selectList(p, d, "s"), strings.Join(inner, ", "),
+			fromWhere, orderClause, limit, resortClause(p.sort != nil, len(terms), p.descending, derivedTerm("s"))), values
+	case pageKeyFirst:
+		if sql, ok := keyFirstSelect(p, d, terms, fromWhere, orderClause, limit); ok {
+			return sql, values
+		}
+	}
+	return selectList(p, d, "") + " " + fromWhere + orderClause + limit, values
+}
+
+// selectList renders the selection as "… as c<i>": from the joined tables,
+// or from the subquery that selected each raw column as c<i>.
+func selectList(p *joinPlan, d joinDialect, subquery string) string {
+	parts := make([]string, len(p.selection))
 	for i, s := range p.selection {
-		inner = append(inner, fmt.Sprintf("%s as c%d", alias(s[0], s[1]), i))
-		outer[i] = fmt.Sprintf("%s as c%d", render(s, fmt.Sprintf("s.c%d", i)), i)
+		expr := joinAlias(p, d, s[0], s[1])
+		if subquery != "" {
+			expr = fmt.Sprintf("%s.c%d", subquery, i)
+		}
+		parts[i] = fmt.Sprintf("%s as c%d", d.render(expr, p.tables[s[0]].columns[s[1]].render), i)
 	}
-	indexes := make([]int, len(terms))
+	return strings.Join(parts, ", ")
+}
+
+// termList renders each order term as "… as k<j>".
+func termList(p *joinPlan, d joinDialect, terms [][2]int) []string {
+	out := make([]string, len(terms))
 	for j, t := range terms {
-		inner = append(inner, fmt.Sprintf("%s as k%d", orderKey(t), j))
-		indexes[j] = j
+		out[j] = fmt.Sprintf("%s as k%d", planOrderExpr(p, d, t), j)
 	}
-	var first *int
-	if p.sort != nil {
-		first = &indexes[0]
-	}
-	outerOrder := orderByClause(first, indexes, p.descending, func(j int) string { return fmt.Sprintf("s.k%d", j) })
-	return fmt.Sprintf("%s from (select %s %s%s%s) s%s",
-		strings.Join(outer, ", "), strings.Join(inner, ", "), fromWhere, orderClause, limit, outerOrder), values
+	return out
+}
+
+func planOrderExpr(p *joinPlan, d joinDialect, k [2]int) string {
+	return orderExpr(d, joinAlias(p, d, k[0], k[1]), p.tables[k[0]].columns[k[1]].render)
 }
 
 // keyFirstSelect is the page cut from each selected table's unique key and
-// the sort terms, then each table read back by key and the page sorted again
-// on the derived table's own columns; ok is false when a selected table has
-// no key to read it back by.
-func keyFirstSelect(p *joinPlan, d joinDialect, fromWhere, orderClause, limit string) (string, bool) {
+// the sort terms, then each table read back by key and the page sorted again;
+// ok is false when a selected table has no key to read it back by.
+func keyFirstSelect(p *joinPlan, d joinDialect, terms [][2]int, fromWhere, orderClause, limit string) (string, bool) {
 	var readBack []int
 	for _, s := range p.selection {
 		if !slices.Contains(readBack, s[0]) {
@@ -1141,38 +1166,21 @@ func keyFirstSelect(p *joinPlan, d joinDialect, fromWhere, orderClause, limit st
 			return "", false
 		}
 	}
-	terms := orderTerms(p.sort, joinOrderKeys(p.tables, p.ons))
 	var inner []string
 	var joins strings.Builder
 	for _, pos := range readBack {
-		t := p.tables[pos]
-		on := make([]string, len(t.orderKeys))
-		for i, c := range t.orderKeys {
+		keys := p.tables[pos].orderKeys
+		on := make([]string, len(keys))
+		for i, c := range keys {
 			inner = append(inner, fmt.Sprintf("%s as r%d_%d", joinAlias(p, d, pos, c), pos, i))
 			on[i] = fmt.Sprintf("%s = s.r%d_%d", joinAlias(p, d, pos, c), pos, i)
 		}
-		item := fmt.Sprintf("%s t%d", d.quote(t.name), pos)
-		if t.schema != "" {
-			item = fmt.Sprintf("%s.%s t%d", d.quote(t.schema), d.quote(t.name), pos)
-		}
-		joins.WriteString(fmt.Sprintf(" left join %s on %s", item, strings.Join(on, " and ")))
+		joins.WriteString(fmt.Sprintf(" left join %s on %s", fromItem(p, d, pos), strings.Join(on, " and ")))
 	}
-	indexes := make([]int, len(terms))
-	for j, k := range terms {
-		inner = append(inner, fmt.Sprintf("%s as k%d", orderExpr(d, joinAlias(p, d, k[0], k[1]), p.tables[k[0]].columns[k[1]].render), j))
-		indexes[j] = j
-	}
-	list := make([]string, len(p.selection))
-	for i, s := range p.selection {
-		list[i] = fmt.Sprintf("%s as c%d", d.render(joinAlias(p, d, s[0], s[1]), p.tables[s[0]].columns[s[1]].render), i)
-	}
-	var first *int
-	if p.sort != nil {
-		first = &indexes[0]
-	}
-	outerOrder := orderByClause(first, indexes, p.descending, func(j int) string { return fmt.Sprintf("s.k%d", j) })
-	return fmt.Sprintf("%s from (select %s %s%s%s) s%s%s",
-		strings.Join(list, ", "), strings.Join(inner, ", "), fromWhere, orderClause, limit, joins.String(), outerOrder), true
+	inner = append(inner, termList(p, d, terms)...)
+	return fmt.Sprintf("%s from (select %s %s%s%s) s%s%s", selectList(p, d, ""), strings.Join(inner, ", "),
+		fromWhere, orderClause, limit, joins.String(),
+		resortClause(p.sort != nil, len(terms), p.descending, derivedTerm("s"))), true
 }
 
 // buildJoinCount renders "count(*) from …" (no leading select, as
@@ -1208,7 +1216,7 @@ func buildTableValueCounts(table tableMeta, from, column string, conditions []Co
 // (spec/protocol.md §5.13.1).
 func valueCountsSQL(d joinDialect, col colMeta, expr, fromWhere string) string {
 	textTie := ""
-	if d.untypedTiesByText && col.compare == nil {
+	if col.compare == nil {
 		textTie = d.render(expr, col.render)
 	}
 	value := "g.k"
@@ -1236,20 +1244,21 @@ func joinAlias(p *joinPlan, d joinDialect, pos, col int) string {
 	return fmt.Sprintf("t%d.%s", pos, d.quote(p.tables[pos].columns[col].name))
 }
 
+// fromItem renders the table at pos as a from item, aliased t<pos>.
+func fromItem(p *joinPlan, d joinDialect, pos int) string {
+	t := p.tables[pos]
+	if t.schema != "" {
+		return fmt.Sprintf("%s.%s t%d", d.quote(t.schema), d.quote(t.name), pos)
+	}
+	return fmt.Sprintf("%s t%d", d.quote(t.name), pos)
+}
+
 // joinFromWhere renders "from … [join … on …]… [where …]", shared by the
 // page and the count.
 func joinFromWhere(p *joinPlan, d joinDialect, firstParam int) (string, []string) {
 	alias := func(pos, col int) string { return joinAlias(p, d, pos, col) }
-	fromItem := func(pos int) string {
-		t := p.tables[pos]
-		name := d.quote(t.name)
-		if t.schema != "" {
-			return fmt.Sprintf("%s.%s t%d", d.quote(t.schema), name, pos)
-		}
-		return fmt.Sprintf("%s t%d", name, pos)
-	}
 	var sb strings.Builder
-	sb.WriteString("from " + fromItem(0))
+	sb.WriteString("from " + fromItem(p, d, 0))
 	for i, left := range p.left {
 		position := i + 1
 		kind := "inner join"
@@ -1261,7 +1270,7 @@ func joinFromWhere(p *joinPlan, d joinDialect, firstParam int) (string, []string
 			// Right column first: SQLite compares with the left operand's collation, which key pruning (joinOrderKeys) relies on.
 			conds[k] = fmt.Sprintf("%s = %s", alias(position, on.rightCol), alias(on.leftPos, on.leftCol))
 		}
-		sb.WriteString(fmt.Sprintf(" %s %s on %s", kind, fromItem(position), strings.Join(conds, " and ")))
+		sb.WriteString(fmt.Sprintf(" %s %s on %s", kind, fromItem(p, d, position), strings.Join(conds, " and ")))
 	}
 
 	terms := make([]filterTerm, len(p.filter))

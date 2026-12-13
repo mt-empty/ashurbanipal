@@ -14,7 +14,8 @@ use super::{
 use crate::filter::ValueForm;
 use crate::join::{
     self, group_unique_keys, table_order_clause, tie_break_keys, ColMeta, ColumnClass, Dialect,
-    IlikeStyle, JoinData, JoinOpts, JoinSpec, KeyPart, Render, TableMeta, TypedCompare, UniqueKey,
+    IlikeStyle, JoinData, JoinOpts, JoinSpec, KeyPart, PageShape, Render, TableMeta, TypedCompare,
+    UniqueKey,
 };
 
 /// Selects fork-specific query timeout syntax (`spec/protocol.md` §6).
@@ -121,20 +122,14 @@ const DIALECT: Dialect = Dialect {
     ilike: IlikeStyle::LoweredLike,
     bare_compare: true,
     null_test_bare: false,
-    untyped_ties_by_text: false,
     json_path,
     value_counts,
-    render_after_limit: false,
-    key_first: true,
+    page: PageShape::KeyFirst,
 };
 
 /// One table page. MySQL sorts whole rows, wide columns included, so a table
 /// with a unique key is cut from its key columns and sort terms, then read
-/// back by key. The page is sorted again on the derived table's own columns:
-/// sorting on the joined table's would send each rendered cell through a
-/// temporary table, which MySQL 8.4 sizes too small for some `DOUBLE`s. The
-/// derived table's alias differs from the table's name, which `order_clause`
-/// qualifies its columns with.
+/// back by key as `t`; the outer sort orders only the page's sort terms.
 fn table_page_sql(
     schema: &Ident,
     meta: &TableMeta,
@@ -142,36 +137,31 @@ fn table_page_sql(
     sort: Option<&Ident>,
     descending: bool,
 ) -> String {
-    let (schema, table) = (quote_ident_mysql(schema), quote_ident_mysql(&meta.name));
+    let from = format!(
+        "{}.{}",
+        quote_ident_mysql(schema),
+        quote_ident_mysql(&meta.name)
+    );
     let order_clause = table_order_clause(meta, sort, descending, &DIALECT);
-    if meta.order_keys.is_empty() {
-        let select_list = meta
-            .columns
+    let select_list = |table: &str| {
+        meta.columns
             .iter()
-            .map(|c| render(&quote_ident_mysql(&c.name), c.render))
+            .map(|c| render(&format!("{table}{}", quote_ident_mysql(&c.name)), c.render))
             .collect::<Vec<_>>()
-            .join(", ");
+            .join(", ")
+    };
+    if meta.order_keys.is_empty() {
         return format!(
-            "{select_list} from {schema}.{table}{where_clause}{order_clause} limit ? offset ?"
+            "{} from {from}{where_clause}{order_clause} limit ? offset ?",
+            select_list("")
         );
     }
-    let k = if meta.name.as_str().eq_ignore_ascii_case("k") {
-        "k2"
-    } else {
-        "k"
-    };
     let keys: Vec<String> = meta
         .order_keys
         .iter()
         .map(|&i| quote_ident_mysql(&meta.columns[i].name))
         .collect();
-    let terms = join::table_order_exprs(meta, sort, &DIALECT);
-    let select_list = meta
-        .columns
-        .iter()
-        .map(|c| render(&format!("{table}.{}", quote_ident_mysql(&c.name)), c.render))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let (sorted, terms) = join::table_order_terms(meta, sort, &DIALECT);
     let inner_list = keys
         .iter()
         .enumerate()
@@ -187,15 +177,14 @@ fn table_page_sql(
     let on = keys
         .iter()
         .enumerate()
-        .map(|(i, c)| format!("{table}.{c} = {k}.r{i}"))
+        .map(|(i, c)| format!("t.{c} = s.r{i}"))
         .collect::<Vec<_>>()
         .join(" and ");
-    let outer_order = join::order_by_clause(sort.map(|_| 0), 0..terms.len(), descending, |j| {
-        format!("{k}.k{j}")
-    });
     format!(
-        "{select_list} from (select {inner_list} from {schema}.{table}{where_clause}{order_clause} \
-         limit ? offset ?) {k} join {schema}.{table} on {on}{outer_order}"
+        "{} from (select {inner_list} from {from}{where_clause}{order_clause} limit ? offset ?) s \
+         join {from} t on {on}{}",
+        select_list("t."),
+        join::resort_clause("s.", terms.len(), sorted, descending)
     )
 }
 
@@ -2085,12 +2074,12 @@ mod tests {
         let sort = orders.columns[3].name.clone();
         assert_eq!(
             table_page_sql(&schema, &orders, " where (`status` = ?)", Some(&sort), true),
-            "CAST(`orders`.`id` AS CHAR), CAST(`orders`.`user_id` AS CHAR), \
-             CAST(`orders`.`status` AS CHAR), CAST(`orders`.`total_cents` AS CHAR) \
+            "CAST(t.`id` AS CHAR), CAST(t.`user_id` AS CHAR), \
+             CAST(t.`status` AS CHAR), CAST(t.`total_cents` AS CHAR) \
              from (select `id` as r0, `orders`.`total_cents` as k0, `orders`.`id` as k1 \
              from `ashurbanipal`.`orders` where (`status` = ?) \
-             order by `orders`.`total_cents` desc, `orders`.`id` desc limit ? offset ?) k \
-             join `ashurbanipal`.`orders` on `orders`.`id` = k.r0 order by k.k0 desc, k.k1 desc"
+             order by `orders`.`total_cents` desc, `orders`.`id` desc limit ? offset ?) s \
+             join `ashurbanipal`.`orders` t on t.`id` = s.r0 order by s.k0 desc, s.k1 desc"
         );
 
         let keyless = &tables["ashurbanipal.keyless"];
@@ -2098,14 +2087,6 @@ mod tests {
             table_page_sql(&schema, keyless, "", None, false),
             "CAST(`order_id` AS CHAR), CAST(`note` AS CHAR) \
              from `ashurbanipal`.`keyless` limit ? offset ?"
-        );
-
-        let mut k = orders.clone();
-        k.name = Ident::for_test("K");
-        assert!(
-            table_page_sql(&schema, &k, "", None, false)
-                .contains(") k2 join `ashurbanipal`.`K` on `K`.`id` = k2.r0 order by k2.k0 asc"),
-            "a derived table never shares its name with the table"
         );
 
         let mut k0 = orders.clone();

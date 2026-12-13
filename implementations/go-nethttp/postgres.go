@@ -75,15 +75,14 @@ func pgTablePageSQL(schema string, meta tableMeta, whereClause, orderClause stri
 }
 
 var pgJoinDialect = joinDialect{
-	quote:             quoteIdent,
-	render:            func(c string, _ cellRender) string { return c + "::text" },
-	castParam:         func(p, target string) string { return p + "::" + target },
-	numbered:          true,
-	ilike:             ilikeNative,
-	jsonPath:          pgJSONPath,
-	renderAfterLimit:  true,
-	nullTestBare:      true,
-	untypedTiesByText: true,
+	quote:        quoteIdent,
+	render:       func(c string, _ cellRender) string { return c + "::text" },
+	castParam:    func(p, target string) string { return p + "::" + target },
+	numbered:     true,
+	ilike:        ilikeNative,
+	jsonPath:     pgJSONPath,
+	page:         pageRenderAfterLimit,
+	nullTestBare: true,
 	// collate "C" makes a text tie byte order, whatever the column's collation.
 	valueCounts: func(group, textTie, value, fromWhere string) string {
 		tie := group
@@ -292,14 +291,13 @@ const pgTypedColumnSQL = `coalesce((select (e.typtype = 'e'
 	                     or (e.typtype = 'b' and e.typname not like 'reg%'
 	                         and e.typname not in ('tsquery', 'tsvector', 'pg_node_tree', 'pg_ndistinct',
 	                                               'pg_dependencies', 'pg_mcv_list')
-	                         and exists (select 1 from pg_opclass oc
-	                                     join pg_am am on am.oid = oc.opcmethod
-	                                     where am.amname = 'btree' and oc.opcdefault
-	                                       and (oc.opcintype = e.oid
-	                                            or exists (select 1 from pg_cast k
-	                                                       where k.castsource = e.oid
-	                                                         and k.casttarget = oc.opcintype
-	                                                         and k.castmethod = 'b')))))))
+	                         and (exists (select 1 from pg_opclass oc
+	                                      join pg_am am on am.oid = oc.opcmethod
+	                                      where am.amname = 'btree' and oc.opcdefault and oc.opcintype = e.oid)
+	                              or exists (select 1 from pg_cast k
+	                                         join pg_opclass oc on oc.opcintype = k.casttarget and oc.opcdefault
+	                                         join pg_am am on am.oid = oc.opcmethod and am.amname = 'btree'
+	                                         where k.castsource = e.oid and k.castmethod = 'b'))))))
 	           and has_type_privilege(x.oid, 'USAGE')
 	           and has_schema_privilege(x.typnamespace, 'USAGE')
 	     from pg_type x

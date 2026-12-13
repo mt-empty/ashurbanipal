@@ -14,7 +14,7 @@ use super::{
 use crate::filter::ValueForm;
 use crate::join::{
     self, table_order_clause, tie_break_keys, ColMeta, ColumnClass, Dialect, IlikeStyle, JoinData,
-    JoinOpts, JoinSpec, Render, TableMeta, TypedCompare, UniqueKey,
+    JoinOpts, JoinSpec, PageShape, Render, TableMeta, TypedCompare, UniqueKey,
 };
 
 /// A table `readable_table_oid_in_tx` found, named as the catalog spells it.
@@ -94,11 +94,9 @@ const DIALECT: Dialect = Dialect {
     ilike: IlikeStyle::Native,
     bare_compare: false,
     null_test_bare: true,
-    untyped_ties_by_text: true,
     json_path,
     value_counts,
-    render_after_limit: true,
-    key_first: false,
+    page: PageShape::RenderAfterLimit,
 };
 
 /// `pg_class c`'s row estimate, summed over an inheritance parent's
@@ -186,14 +184,13 @@ macro_rules! typed_column_sql {
                              or (e.typtype = 'b' and e.typname not like 'reg%' \
                                  and e.typname not in ('tsquery', 'tsvector', 'pg_node_tree', 'pg_ndistinct', \
                                                        'pg_dependencies', 'pg_mcv_list') \
-                                 and exists (select 1 from pg_opclass oc \
-                                             join pg_am am on am.oid = oc.opcmethod \
-                                             where am.amname = 'btree' and oc.opcdefault \
-                                               and (oc.opcintype = e.oid \
-                                                    or exists (select 1 from pg_cast k \
-                                                               where k.castsource = e.oid \
-                                                                 and k.casttarget = oc.opcintype \
-                                                                 and k.castmethod = 'b'))))))) \
+                                 and (exists (select 1 from pg_opclass oc \
+                                              join pg_am am on am.oid = oc.opcmethod \
+                                              where am.amname = 'btree' and oc.opcdefault and oc.opcintype = e.oid) \
+                                      or exists (select 1 from pg_cast k \
+                                                 join pg_opclass oc on oc.opcintype = k.casttarget and oc.opcdefault \
+                                                 join pg_am am on am.oid = oc.opcmethod and am.amname = 'btree' \
+                                                 where k.castsource = e.oid and k.castmethod = 'b')))))) \
                    and has_type_privilege(x.oid, 'USAGE') \
                    and has_schema_privilege(x.typnamespace, 'USAGE') \
              from pg_type x \

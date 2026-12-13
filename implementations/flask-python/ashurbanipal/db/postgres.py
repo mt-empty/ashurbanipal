@@ -130,11 +130,11 @@ def _select_errors(table: str, sort: str | None, filtered: bool) -> Iterator[Non
         if sort is None:
             raise
         raise Unsortable(sort) from exc
-    except (psycopg.DataError, psycopg.errors.ProgramLimitExceeded) as exc:
-        # psycopg's str dumper rejects a NUL byte client-side, with no SQLSTATE
-        # (docs/adapter-decisions.md §5.4.2). 54000, an array value with more
-        # than 6 dimensions, is not a DataError.
-        if not filtered or exc.sqlstate not in (None, *BAD_VALUE_SQLSTATES):
+    except psycopg.Error as exc:
+        # psycopg's str dumper rejects a NUL byte client-side, as a DataError
+        # with no SQLSTATE (docs/adapter-decisions.md §5.4.2).
+        client_side = exc.sqlstate is None and isinstance(exc, psycopg.DataError)
+        if not filtered or not (client_side or exc.sqlstate in BAD_VALUE_SQLSTATES):
             raise
         raise FilterParseError(f"value invalid for this backend: {exc}") from exc
 
@@ -177,10 +177,9 @@ _JOIN_DIALECT = Dialect(
     placeholder="%s",
     ilike="native",
     json_path=_json_path,
-    render_after_limit=True,
+    page="render-after-limit",
     null_test_bare=True,
-    untyped_ties_by_text=True,
-    value_counts=lambda group, text_tie, value, from_where: _value_counts(group, text_tie, value, from_where),
+    value_counts=_value_counts,
 )
 
 # The relations GET /api/tables lists, and so the allow-list every route checks
@@ -231,30 +230,28 @@ def _readable_columns_sql(extra: str) -> str:
 
 
 _COLUMN_TYPES_SQL = _readable_columns_sql("")
-# The default collation (oid 100) is left out: it yields to an explicit one in a
-# comparison, so it never clashes.
+
 # Whether comparison ops compare the column of pg_attribute a / pg_type t in
 # its own type (spec/protocol.md §5.4.2): an enum, citext, or a pg_catalog
 # range or B-tree-ordered base type (an array's element type counts), resolved
 # through one domain, and usable by the role, since the cast names it. The reg*
 # aliases look names up, tsquery and tsvector raise a syntax error and the
 # statistics types take no input, none of them a class 22 error
-# (docs/adapter-decisions.md). No % in it: psycopg reads % as a placeholder.
+# (docs/adapter-decisions.md).
 _TYPED_COLUMN_SQL = """coalesce((select (e.typtype = 'e'
             or (e.typtype = 'b' and e.typname = 'citext')
             or (e.typnamespace = 'pg_catalog'::regnamespace
                 and (e.typtype in ('r', 'm')
-                     or (e.typtype = 'b' and left(e.typname, 3) <> 'reg'
+                     or (e.typtype = 'b' and e.typname not like 'reg%%'
                          and e.typname not in ('tsquery', 'tsvector', 'pg_node_tree', 'pg_ndistinct',
                                                'pg_dependencies', 'pg_mcv_list')
-                         and exists (select 1 from pg_opclass oc
-                                     join pg_am am on am.oid = oc.opcmethod
-                                     where am.amname = 'btree' and oc.opcdefault
-                                       and (oc.opcintype = e.oid
-                                            or exists (select 1 from pg_cast k
-                                                       where k.castsource = e.oid
-                                                         and k.casttarget = oc.opcintype
-                                                         and k.castmethod = 'b')))))))
+                         and (exists (select 1 from pg_opclass oc
+                                      join pg_am am on am.oid = oc.opcmethod
+                                      where am.amname = 'btree' and oc.opcdefault and oc.opcintype = e.oid)
+                              or exists (select 1 from pg_cast k
+                                         join pg_opclass oc on oc.opcintype = k.casttarget and oc.opcdefault
+                                         join pg_am am on am.oid = oc.opcmethod and am.amname = 'btree'
+                                         where k.castsource = e.oid and k.castmethod = 'b'))))))
            and has_type_privilege(x.oid, 'USAGE')
            and has_schema_privilege(x.typnamespace, 'USAGE')
      from pg_type x
@@ -262,6 +259,8 @@ _TYPED_COLUMN_SQL = """coalesce((select (e.typtype = 'e'
                                     then x.typelem else x.oid end
     where x.oid = case when t.typtype = 'd' then t.typbasetype else t.oid end), false)"""
 
+# The default collation (oid 100) is left out: it yields to an explicit one in a
+# comparison, so it never clashes.
 _TABLE_META_COLUMNS_SQL = _readable_columns_sql(
     ", coalesce(bt.typtype, t.typtype) = 'e', "
     f"{_TYPED_COLUMN_SQL}, "

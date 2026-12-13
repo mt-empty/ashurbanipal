@@ -11,7 +11,8 @@ use super::{
 };
 use crate::join::{
     self, group_unique_keys, table_order_clause, tie_break_keys, ColMeta, ColumnClass, Dialect,
-    IlikeStyle, JoinData, JoinOpts, JoinSpec, KeyPart, Render, TableMeta, TypedCompare, UniqueKey,
+    IlikeStyle, JoinData, JoinOpts, JoinSpec, KeyPart, PageShape, Render, TableMeta, TypedCompare,
+    UniqueKey,
 };
 
 /// SQLite's only schema for a single database file.
@@ -320,11 +321,9 @@ const DIALECT: Dialect = Dialect {
     ilike: IlikeStyle::Like,
     bare_compare: false,
     null_test_bare: false,
-    untyped_ties_by_text: false,
     json_path,
     value_counts,
-    render_after_limit: false,
-    key_first: false,
+    page: PageShape::Plain,
 };
 
 async fn table_meta(

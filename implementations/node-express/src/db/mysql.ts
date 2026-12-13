@@ -23,13 +23,13 @@ import {
   joinRows,
   joinTableRefs,
   jsonPathString,
-  orderByClause,
   PAGE_FIRST_PARAM,
   planJoin,
+  resortClause,
   type TableMeta,
   type TypedCompare,
   tableOrderClause,
-  tableOrderExprs,
+  tableOrderTerms,
   tableSchemas,
   tableWhereClause,
   tieBreakKeys,
@@ -124,11 +124,8 @@ export function mysqlColumnRender(dataType: string, mariadb: boolean): CellRende
  * One table page (no leading `select`, so it can be wrapped in the timeout
  * hint), each cell aliased to its column name for rowToJson. MySQL sorts
  * whole rows, wide columns included, so a table with a unique key is cut from
- * its key columns and sort terms, then read back by key. The page is sorted
- * again on the derived table's own columns: sorting on the joined table's
- * would send each rendered cell through a buffer MySQL sizes too small for
- * some DOUBLEs. The derived table's alias differs from the table's name,
- * which the order clause qualifies its columns with.
+ * its key columns and sort terms, then read back by key as `t`; the outer
+ * sort orders only the page's sort terms.
  */
 export function mysqlTablePageSql(
   schema: string,
@@ -140,30 +137,21 @@ export function mysqlTablePageSql(
   const from = `${quoteIdentMysql(schema)}.${quoteIdentMysql(meta.name)}`;
   // Qualified source columns, so ORDER BY keeps their native type.
   const orderClause = tableOrderClause(meta, sort, descending, JOIN_DIALECT);
-  if (meta.orderKeys.length === 0) {
-    const list = meta.columns
-      .map((c) => `${mysqlRender(quoteIdentMysql(c.name), c.render)} AS ${quoteIdentMysql(c.name)}`)
+  const selectList = (table: string): string =>
+    meta.columns
+      .map((c) => `${mysqlRender(`${table}${quoteIdentMysql(c.name)}`, c.render)} AS ${quoteIdentMysql(c.name)}`)
       .join(", ");
-    return `${list} from ${from}${whereClause}${orderClause} limit ? offset ?`;
+  if (meta.orderKeys.length === 0) {
+    return `${selectList("")} from ${from}${whereClause}${orderClause} limit ? offset ?`;
   }
-  const table = quoteIdentMysql(meta.name);
-  const k = meta.name.toLowerCase() === "k" ? "k2" : "k";
-  const list = meta.columns
-    .map((c) => `${mysqlRender(`${table}.${quoteIdentMysql(c.name)}`, c.render)} AS ${quoteIdentMysql(c.name)}`)
-    .join(", ");
-  const terms = tableOrderExprs(meta, sort, JOIN_DIALECT);
+  const { sorted, exprs: terms } = tableOrderTerms(meta, sort, JOIN_DIALECT);
   const keys = meta.orderKeys.map((idx) => quoteIdentMysql(meta.columns[idx].name));
   const inner = keys.map((key, i) => `${key} as r${i}`).concat(terms.map((t, j) => `${t} as k${j}`));
-  const on = keys.map((key, i) => `${table}.${key} = ${k}.r${i}`).join(" and ");
-  const outerOrder = orderByClause(
-    sort === undefined ? undefined : 0,
-    terms.map((_, j) => j),
-    descending,
-    (j) => `${k}.k${j}`,
-  );
+  const on = keys.map((key, i) => `t.${key} = s.r${i}`).join(" and ");
+  const resort = resortClause(sorted, terms.length, descending, (j) => `s.k${j}`);
   return (
-    `${list} from (select ${inner.join(", ")} from ${from}${whereClause}${orderClause} limit ? offset ?) ` +
-    `${k} join ${from} on ${on}${outerOrder}`
+    `${selectList("t.")} from (select ${inner.join(", ")} from ${from}${whereClause}${orderClause} limit ? offset ?) ` +
+    `s join ${from} t on ${on}${resort}`
   );
 }
 
@@ -171,13 +159,11 @@ export const JOIN_DIALECT: JoinDialect = {
   quote: quoteIdentMysql,
   render: mysqlRender,
   castParam: (p, target) => `CAST(${p} AS ${target})`,
-  renderAfterLimit: false,
+  page: "key-first",
   numbered: false,
   ilike: "lowered-like",
   bareCompare: true,
   nullTestBare: false,
-  untypedTiesByText: false,
-  keyFirst: true,
   valueCounts: (group, _textTie, value, fromWhere) =>
     `${value} as v, n, group_count, total from (select ${group} as k, count(*) as n, ` +
     `count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total ` +

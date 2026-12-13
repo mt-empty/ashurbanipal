@@ -73,7 +73,7 @@ var mysqlJoinDialect = joinDialect{
 	numbered:    false,
 	ilike:       ilikeLoweredLike,
 	bareCompare: true,
-	keyFirst:    true,
+	page:        pageKeyFirst,
 	jsonPath:    mysqlJSONPath,
 	valueCounts: func(group, _, value, fromWhere string) string {
 		return fmt.Sprintf(`%[2]s as v, n, group_count, total from (select %[1]s as k, count(*) as n, `+
@@ -827,61 +827,45 @@ func (c *MySQLSource) TableCounts(ctx context.Context, schema *string) ([]CountE
 	return out, tx.Commit()
 }
 
-// mapSelectDeniedMySQL maps residual error 1142 to NotAllowed: MySQL has no
-// SELECT privilege gate (`spec/protocol.md` §2). So is a view that no longer
-// resolves (1356) or whose definer is gone (1449, reported as 1045 to a role
-// without SET_USER_ID). A bad value in a filtered query (a cast out of range)
-
 // mysqlTablePageSQL renders one table page (no leading select, so it can be
 // wrapped in the timeout hint). MySQL sorts whole rows, wide columns
-// included, so a table with a unique key is cut from its key columns and
-// sort terms, then read back by key. The page is sorted again on the derived
-// table's own columns: sorting on the joined table's would send each rendered
-// cell through a buffer MySQL sizes too small for some DOUBLEs. The derived
-// table's alias differs from the table's name, which the order clause
-// qualifies its columns with.
+// included, so a table with a unique key is cut from its key columns and sort
+// terms, then read back by key as t; the outer sort orders only the page's
+// sort terms.
 func mysqlTablePageSQL(schema string, meta tableMeta, whereClause string, sort *string, descending bool) string {
 	d := mysqlJoinDialect
-	qSchema, table := quoteIdentMySQL(schema), quoteIdentMySQL(meta.name)
+	from := quoteIdentMySQL(schema) + "." + quoteIdentMySQL(meta.name)
 	orderClause := tableOrderClause(meta, sort, descending, d)
-	if len(meta.orderKeys) == 0 {
+	selectList := func(table string) string {
 		parts := make([]string, len(meta.columns))
 		for i, col := range meta.columns {
-			parts[i] = mysqlRender(quoteIdentMySQL(col.name), col.render)
+			parts[i] = mysqlRender(table+quoteIdentMySQL(col.name), col.render)
 		}
-		return fmt.Sprintf("%s from %s.%s%s%s limit ? offset ?", strings.Join(parts, ", "), qSchema, table, whereClause, orderClause)
+		return strings.Join(parts, ", ")
 	}
-	k := "k"
-	if strings.EqualFold(meta.name, "k") {
-		k = "k2"
+	if len(meta.orderKeys) == 0 {
+		return fmt.Sprintf("%s from %s%s%s limit ? offset ?", selectList(""), from, whereClause, orderClause)
 	}
-	list := make([]string, len(meta.columns))
-	for i, col := range meta.columns {
-		list[i] = mysqlRender(table+"."+quoteIdentMySQL(col.name), col.render)
-	}
-	terms := tableOrderExprs(meta, sort, d)
+	sorted, terms := tableOrderTerms(meta, sort, d)
 	inner := make([]string, 0, len(meta.orderKeys)+len(terms))
 	on := make([]string, len(meta.orderKeys))
 	for i, idx := range meta.orderKeys {
 		key := quoteIdentMySQL(meta.columns[idx].name)
 		inner = append(inner, fmt.Sprintf("%s as r%d", key, i))
-		on[i] = fmt.Sprintf("%s.%s = %s.r%d", table, key, k, i)
+		on[i] = fmt.Sprintf("t.%s = s.r%d", key, i)
 	}
-	indexes := make([]int, len(terms))
 	for j, t := range terms {
 		inner = append(inner, fmt.Sprintf("%s as k%d", t, j))
-		indexes[j] = j
 	}
-	var first *int
-	if sort != nil {
-		first = &indexes[0]
-	}
-	outerOrder := orderByClause(first, indexes, descending, func(j int) string { return fmt.Sprintf("%s.k%d", k, j) })
-	return fmt.Sprintf("%s from (select %s from %s.%s%s%s limit ? offset ?) %s join %s.%s on %s%s",
-		strings.Join(list, ", "), strings.Join(inner, ", "), qSchema, table, whereClause, orderClause,
-		k, qSchema, table, strings.Join(on, " and "), outerOrder)
+	return fmt.Sprintf("%s from (select %s from %s%s%s limit ? offset ?) s join %s t on %s%s",
+		selectList("t."), strings.Join(inner, ", "), from, whereClause, orderClause,
+		from, strings.Join(on, " and "), resortClause(sorted, len(terms), descending, derivedTerm("s")))
 }
 
+// mapSelectDeniedMySQL maps residual error 1142 to NotAllowed: MySQL has no
+// SELECT privilege gate (`spec/protocol.md` §2). So is a view that no longer
+// resolves (1356) or whose definer is gone (1449, reported as 1045 to a role
+// without SET_USER_ID). A bad value in a filtered query (a cast out of range)
 // is a FilterError.
 func mapSelectDeniedMySQL(err error, table string, filtered bool) error {
 	var myErr *mysql.MySQLError

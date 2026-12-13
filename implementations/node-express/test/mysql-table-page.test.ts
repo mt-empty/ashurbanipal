@@ -16,12 +16,12 @@ describe("mysqlTablePageSql", () => {
 
   it("cuts a keyed table's page from its key", () => {
     expect(mysqlTablePageSql("ashurbanipal", orders, " where (`status` = ?)", "total_cents", true)).toBe(
-      "CAST(`orders`.`id` AS CHAR) AS `id`, CAST(`orders`.`user_id` AS CHAR) AS `user_id`, " +
-        "CAST(`orders`.`status` AS CHAR) AS `status`, CAST(`orders`.`total_cents` AS CHAR) AS `total_cents` " +
+      "CAST(t.`id` AS CHAR) AS `id`, CAST(t.`user_id` AS CHAR) AS `user_id`, " +
+        "CAST(t.`status` AS CHAR) AS `status`, CAST(t.`total_cents` AS CHAR) AS `total_cents` " +
         "from (select `id` as r0, `orders`.`total_cents` as k0, `orders`.`id` as k1 " +
         "from `ashurbanipal`.`orders` where (`status` = ?) " +
-        "order by `orders`.`total_cents` desc, `orders`.`id` desc limit ? offset ?) k " +
-        "join `ashurbanipal`.`orders` on `orders`.`id` = k.r0 order by k.k0 desc, k.k1 desc",
+        "order by `orders`.`total_cents` desc, `orders`.`id` desc limit ? offset ?) s " +
+        "join `ashurbanipal`.`orders` t on t.`id` = s.r0 order by s.k0 desc, s.k1 desc",
     );
   });
 
@@ -32,10 +32,7 @@ describe("mysqlTablePageSql", () => {
     );
   });
 
-  it("never names the derived table like the table or a key column like a sort term", () => {
-    expect(mysqlTablePageSql("ashurbanipal", { ...orders, name: "K" }, "", undefined, false)).toContain(
-      ") k2 join `ashurbanipal`.`K` on `K`.`id` = k2.r0 order by k2.k0 asc",
-    );
+  it("gives a key column named like a sort term its own alias", () => {
     const k0 = { ...orders, columns: orders.columns.map((c, i) => (i === 0 ? { ...c, name: "k0" } : c)) };
     expect(mysqlTablePageSql("ashurbanipal", k0, "", undefined, false)).toContain(
       "select `k0` as r0, `orders`.`k0` as k0 from",

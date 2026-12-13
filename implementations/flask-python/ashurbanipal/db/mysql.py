@@ -36,8 +36,8 @@ from ..join import (
     enum_class,
     group_unique_keys,
     json_path_string,
-    order_by_clause,
     plan_join,
+    resort_clause,
     table_order_clause,
     table_order_exprs,
     table_schemas,
@@ -207,7 +207,7 @@ _JOIN_DIALECT = Dialect(
     placeholder="%s",
     ilike="lowered-like",
     bare_compare=True,
-    key_first=True,
+    page="key-first",
     json_path=_json_path,
     value_counts=lambda group, _text_tie, value, from_where: (
         f"{value} as v, n, group_count, total from (select {group} as k, count(*) as n, "
@@ -222,28 +222,23 @@ def table_page_sql(schema: str, meta: TableMeta, where_clause: str, sort: str | 
     """One table page (no leading select, so it can be wrapped in the timeout
     hint). MySQL sorts whole rows, wide columns included, so a table with a
     unique key is cut from its key columns and sort terms, then read back by
-    key. The page is sorted again on the derived table's own columns: sorting
-    on the joined table's would send each rendered cell through a buffer MySQL
-    sizes too small for some DOUBLEs. The derived table's alias differs from
-    the table's name, which the order clause qualifies its columns with."""
+    key as `t`; the outer sort orders only the page's sort terms."""
     from_ = f"{_quote_ident(schema)}.{_quote_ident(meta.name)}"
     order_clause = table_order_clause(meta, sort, descending, _JOIN_DIALECT)
+
+    def select_list(table: str) -> str:
+        return ", ".join(_render(f"{table}{_quote_ident(c.name)}", c.render) for c in meta.columns)
+
     if not meta.order_keys:
-        select_list = ", ".join(_render(_quote_ident(c.name), c.render) for c in meta.columns)
-        return f"{select_list} from {from_}{where_clause}{order_clause} limit %s offset %s"
-    table = _quote_ident(meta.name)
-    k = "k2" if meta.name.lower() == "k" else "k"
-    select_list = ", ".join(_render(f"{table}.{_quote_ident(c.name)}", c.render) for c in meta.columns)
+        return f"{select_list('')} from {from_}{where_clause}{order_clause} limit %s offset %s"
     terms = table_order_exprs(meta, sort, _JOIN_DIALECT)
     keys = [_quote_ident(meta.columns[i].name) for i in meta.order_keys]
     inner = [f"{key} as r{i}" for i, key in enumerate(keys)] + [f"{t} as k{j}" for j, t in enumerate(terms)]
-    on = " and ".join(f"{table}.{key} = {k}.r{i}" for i, key in enumerate(keys))
-    outer_order = order_by_clause(
-        None if sort is None else 0, range(len(terms)), descending, lambda j: f"{k}.k{j}"
-    )
+    on = " and ".join(f"t.{key} = s.r{i}" for i, key in enumerate(keys))
+    resort = resort_clause("s.", len(terms), sort is not None, descending)
     return (
-        f"{select_list} from (select {', '.join(inner)} from {from_}{where_clause}{order_clause} "
-        f"limit %s offset %s) {k} join {from_} on {on}{outer_order}"
+        f"{select_list('t.')} from (select {', '.join(inner)} from {from_}{where_clause}{order_clause} "
+        f"limit %s offset %s) s join {from_} t on {on}{resort}"
     )
 
 

@@ -95,29 +95,21 @@ internal fun mysqlColumnRender(dataType: String, variant: Variant): CellRender {
 /**
  * One table page (no leading `select`, so it can be wrapped in the timeout
  * hint). MySQL sorts whole rows, wide columns included, so a table with a
- * unique key is cut from its key columns and sort terms, then read back by key.
- * The page is sorted again on the derived table's own columns: sorting on the
- * joined table's would send each rendered cell through a buffer MySQL sizes too
- * small for some DOUBLEs. The derived table's alias differs from the table's
- * name, which the order clause qualifies its columns with.
+ * unique key is cut from its key columns and sort terms, then read back by key
+ * as `t`; the outer sort orders only the page's sort terms.
  */
 internal fun mysqlTablePageSql(schema: String, meta: TableMeta, whereClause: String, sort: String?, descending: Boolean): String {
     val from = "${quoteIdentMysql(schema)}.${quoteIdentMysql(meta.name)}"
     val orderClause = tableOrderClause(meta, sort, descending, MYSQL_DIALECT)
-    if (meta.orderKeys.isEmpty()) {
-        val selectList = meta.columns.joinToString(", ") { mysqlRender(quoteIdentMysql(it.name), it.render) }
-        return "$selectList from $from$whereClause$orderClause limit ? offset ?"
-    }
-    val table = quoteIdentMysql(meta.name)
-    val k = if (meta.name.equals("k", ignoreCase = true)) "k2" else "k"
-    val selectList = meta.columns.joinToString(", ") { mysqlRender("$table.${quoteIdentMysql(it.name)}", it.render) }
+    fun selectList(table: String) = meta.columns.joinToString(", ") { mysqlRender("$table${quoteIdentMysql(it.name)}", it.render) }
+    if (meta.orderKeys.isEmpty()) return "${selectList("")} from $from$whereClause$orderClause limit ? offset ?"
     val terms = tableOrderExprs(meta, sort, MYSQL_DIALECT)
     val keys = meta.orderKeys.map { quoteIdentMysql(meta.columns[it].name) }
     val inner = keys.mapIndexed { i, key -> "$key as r$i" } + terms.mapIndexed { j, t -> "$t as k$j" }
-    val on = keys.mapIndexed { i, key -> "$table.$key = $k.r$i" }.joinToString(" and ")
-    val outerOrder = orderByClause(sort?.let { 0 }, terms.indices.toList(), descending) { "$k.k$it" }
-    return "$selectList from (select ${inner.joinToString(", ")} from $from$whereClause$orderClause limit ? offset ?) " +
-        "$k join $from on $on$outerOrder"
+    val on = keys.mapIndexed { i, key -> "t.$key = s.r$i" }.joinToString(" and ")
+    val resort = resortClause(sort != null, terms.size, descending) { "s.k$it" }
+    return "${selectList("t.")} from (select ${inner.joinToString(", ")} from $from$whereClause$orderClause limit ? offset ?) " +
+        "s join $from t on $on$resort"
 }
 
 internal val MYSQL_DIALECT = JoinDialect(
@@ -126,7 +118,7 @@ internal val MYSQL_DIALECT = JoinDialect(
     castParam = { ph, target -> "CAST($ph AS $target)" },
     ilike = "lowered-like",
     bareCompare = true,
-    keyFirst = true,
+    page = PageShape.KEY_FIRST,
     valueCounts = { group, _, value, fromWhere ->
         "$value as v, n, group_count, total from (select $group as k, count(*) as n, " +
             "count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total " +

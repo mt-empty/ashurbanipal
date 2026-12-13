@@ -83,13 +83,11 @@ export const JOIN_DIALECT: JoinDialect = {
   quote: quoteIdent,
   render: (expr) => `${expr}::text`,
   castParam: (p, target) => `${p}::${target}`,
-  renderAfterLimit: true,
+  page: "render-after-limit",
   numbered: true,
   ilike: "native",
   bareCompare: false,
   nullTestBare: true,
-  untypedTiesByText: true,
-  keyFirst: false,
   // collate "C" makes a text tie byte order, whatever the column's collation.
   valueCounts: (group, textTie, value, fromWhere) => {
     const tie = textTie === undefined ? group : `${textTie} collate "C"`;
@@ -248,14 +246,13 @@ const TYPED_COLUMN_SQL = `coalesce((select (e.typtype = 'e'
                        or (e.typtype = 'b' and e.typname not like 'reg%'
                            and e.typname not in ('tsquery', 'tsvector', 'pg_node_tree', 'pg_ndistinct',
                                                  'pg_dependencies', 'pg_mcv_list')
-                           and exists (select 1 from pg_opclass oc
-                                       join pg_am am on am.oid = oc.opcmethod
-                                       where am.amname = 'btree' and oc.opcdefault
-                                         and (oc.opcintype = e.oid
-                                              or exists (select 1 from pg_cast k
-                                                         where k.castsource = e.oid
-                                                           and k.casttarget = oc.opcintype
-                                                           and k.castmethod = 'b')))))))
+                           and (exists (select 1 from pg_opclass oc
+                                        join pg_am am on am.oid = oc.opcmethod
+                                        where am.amname = 'btree' and oc.opcdefault and oc.opcintype = e.oid)
+                                or exists (select 1 from pg_cast k
+                                           join pg_opclass oc on oc.opcintype = k.casttarget and oc.opcdefault
+                                           join pg_am am on am.oid = oc.opcmethod and am.amname = 'btree'
+                                           where k.castsource = e.oid and k.castmethod = 'b'))))))
              and has_type_privilege(x.oid, 'USAGE')
              and has_schema_privilege(x.typnamespace, 'USAGE')
        from pg_type x

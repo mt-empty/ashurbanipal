@@ -224,13 +224,11 @@ export const JOIN_DIALECT: JoinDialect = {
   quote: quoteIdent,
   render: (expr) => `CAST(${expr} AS TEXT)`,
   castParam: (p, target) => `CAST(${p} AS ${target})`,
-  renderAfterLimit: false,
+  page: "plain",
   numbered: false,
   ilike: "like",
   bareCompare: false,
   nullTestBare: false,
-  untypedTiesByText: false,
-  keyFirst: false,
   valueCounts: (group, _textTie, value, fromWhere) =>
     `${value} as v, n, group_count, total from (select ${group} as k, count(*) as n, ` +
     `count(*) over () as group_count, sum(count(*)) over () as total ` +

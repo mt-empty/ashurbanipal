@@ -382,19 +382,36 @@ export function tableOrderClause(
   descending: boolean,
   d: JoinDialect,
 ): string {
-  const i = sort === undefined ? -1 : meta.columns.findIndex((c) => c.name === sort);
-  return orderByClause(i < 0 ? undefined : i, meta.orderKeys, descending, (k) => tableOrderExpr(meta, k, d));
+  const { sorted, exprs } = tableOrderTerms(meta, sort, d);
+  return resortClause(sorted, exprs.length, descending, (j) => exprs[j]);
 }
 
-/** The expressions {@link tableOrderClause} orders by, in order. */
-export function tableOrderExprs(meta: TableMeta, sort: string | undefined, d: JoinDialect): string[] {
+/**
+ * The expressions {@link tableOrderClause} orders by, in order, and whether
+ * the first is the sort column: `sort`, then each tie-break key column other than it.
+ */
+export function tableOrderTerms(
+  meta: TableMeta,
+  sort: string | undefined,
+  d: JoinDialect,
+): { sorted: boolean; exprs: string[] } {
   const i = sort === undefined ? -1 : meta.columns.findIndex((c) => c.name === sort);
-  return orderTerms(i < 0 ? undefined : i, meta.orderKeys, (a, b) => a === b).map((k) => tableOrderExpr(meta, k, d));
+  const sortIndex = i < 0 ? undefined : i;
+  const exprs = orderTerms(sortIndex, meta.orderKeys, (a, b) => a === b).map((k) => {
+    const col = meta.columns[k];
+    return orderExpr(d, `${d.quote(meta.name)}.${d.quote(col.name)}`, col.render);
+  });
+  return { sorted: sortIndex !== undefined, exprs };
 }
 
-function tableOrderExpr(meta: TableMeta, k: number, d: JoinDialect): string {
-  const col = meta.columns[k];
-  return orderExpr(d, `${d.quote(meta.name)}.${d.quote(col.name)}`, col.render);
+/** ` order by` over `n` terms in the order {@link orderByClause} gave them, the first being the sort when `sorted`. */
+export function resortClause(sorted: boolean, n: number, descending: boolean, term: (j: number) => string): string {
+  return orderByClause(
+    sorted && n > 0 ? 0 : undefined,
+    Array.from({ length: n }, (_, j) => j),
+    descending,
+    term,
+  );
 }
 
 /**
@@ -593,29 +610,28 @@ export interface JoinDialect {
   bareCompare: boolean;
   /** `IS [NOT] NULL` tests every column itself, not a text cast. */
   nullTestBare: boolean;
-  /** A column without a {@link TypedCompare} ties in value counts by its text, since its type may have equality but no ordering. */
-  untypedTiesByText: boolean;
   /** The text at a validated path inside a JSON column; `bind` records each value and returns its placeholder. */
   jsonPath(expr: string, path: PathStep[], bind: (value: string) => string): string;
   /**
    * The value-counts statement without its leading `select`
-   * (spec/protocol.md §5.13), given the group expression, the text that ties
-   * order by instead of the group (undefined for none), the rendering of the
-   * subquery's group column `g.k`, and the `from … [where …]` it groups.
+   * (spec/protocol.md §5.13), given the group expression, the text of a
+   * column without a {@link TypedCompare}, whose type may have equality but no
+   * ordering (undefined for a typed column), the rendering of the subquery's
+   * group column `g.k`, and the `from … [where …]` it groups.
    * Columns: `v` the rendering, `n` its count, `group_count`, `total`.
    */
   valueCounts(group: string, textTie: string | undefined, value: string, fromWhere: string): string;
-  /**
-   * Postgres renders the select list below a sort, on every row, so the page
-   * is cut from raw columns first and only its rows are rendered.
-   */
-  renderAfterLimit: boolean;
-  /**
-   * MySQL sorts whole rows, wide columns included, so the page is cut from
-   * each table's unique key and the sort terms, and its rows are read back by key.
-   */
-  keyFirst: boolean;
+  page: PageShape;
 }
+
+/**
+ * How a page is cut and rendered: `plain` in one select; `render-after-limit`
+ * (Postgres renders the select list below a sort, on every row) cuts it from
+ * raw columns first and renders only its rows; `key-first` (MySQL sorts whole
+ * rows, wide columns included) cuts it from each table's unique key and the
+ * sort terms, and reads its rows back by key.
+ */
+export type PageShape = "plain" | "render-after-limit" | "key-first";
 
 /**
  * `$."key"[0]…` for MySQL and SQLite, bound as one parameter; safe unescaped
@@ -764,81 +780,79 @@ export function joinOrderKeys(tables: TableMeta[], ons: [number, number, number]
  * Renders `<select list> from … limit … offset …` (no leading `select`, so
  * MySQL can wrap it in its timeout hint) and the filter values in
  * placeholder order. Numbered dialects reserve $1/$2 for limit and offset;
- * others bind filter values first, then limit, then offset. With
- * `renderAfterLimit` the page is a subquery `s` of raw columns `c<n>` and
- * order terms `k<n>`, rendered and sorted again outside it.
+ * others bind filter values first, then limit, then offset. A page cut
+ * before it is rendered is a subquery `s` of order terms `k<n>`, sorted again
+ * outside it ({@link PageShape}).
  */
 export function buildJoinSelect(plan: JoinPlan, d: JoinDialect): { body: string; values: string[] } {
-  const alias = (pos: number, col: number): string => joinAlias(plan, d, pos, col);
-  const render = ([p, c]: [number, number], expr: string): string => d.render(expr, plan.tables[p].columns[c].render);
-  const orderKey = ([p, c]: [number, number]): string => orderExpr(d, alias(p, c), plan.tables[p].columns[c].render);
   const same = (a: [number, number], b: [number, number]): boolean => a[0] === b[0] && a[1] === b[1];
   const limit = d.numbered ? " limit $1 offset $2" : " limit ? offset ?";
   const { sql: fromWhere, values } = joinFromWhere(plan, d, PAGE_FIRST_PARAM);
   const keys = joinOrderKeys(plan.tables, plan.ons);
-  const orderClause = orderByClause(plan.sort, keys, plan.descending, orderKey, same);
-  if (!d.renderAfterLimit) {
-    const keyFirst = d.keyFirst ? keyFirstSelect(plan, d, fromWhere, orderClause, limit) : undefined;
-    if (keyFirst !== undefined) return { body: keyFirst, values };
-    const selectList = plan.selection.map((s, i) => `${render(s, alias(s[0], s[1]))} as c${i}`).join(", ");
-    return { body: `${selectList} ${fromWhere}${orderClause}${limit}`, values };
-  }
+  const orderClause = orderByClause(plan.sort, keys, plan.descending, (t) => planOrderExpr(plan, d, t), same);
   const terms = orderTerms(plan.sort, keys, same);
-  const inner = plan.selection
-    .map(([p, c], i) => `${alias(p, c)} as c${i}`)
-    .concat(terms.map((t, j) => `${orderKey(t)} as k${j}`))
+  const resort = resortClause(plan.sort !== undefined, terms.length, plan.descending, (j) => `s.k${j}`);
+  if (d.page === "render-after-limit") {
+    const inner = plan.selection
+      .map(([p, c], i) => `${joinAlias(plan, d, p, c)} as c${i}`)
+      .concat(termList(plan, d, terms));
+    return {
+      body: `${selectList(plan, d, "s")} from (select ${inner.join(", ")} ${fromWhere}${orderClause}${limit}) s${resort}`,
+      values,
+    };
+  }
+  if (d.page === "key-first") {
+    const body = keyFirstSelect(plan, d, terms, `${fromWhere}${orderClause}${limit}`, resort);
+    if (body !== undefined) return { body, values };
+  }
+  return { body: `${selectList(plan, d)} ${fromWhere}${orderClause}${limit}`, values };
+}
+
+/** The rendered selection, `… as c<i>`: from the joined tables, or from the subquery that selected each raw column as `c<i>`. */
+function selectList(plan: JoinPlan, d: JoinDialect, subquery?: string): string {
+  return plan.selection
+    .map(([p, c], i) => {
+      const expr = subquery === undefined ? joinAlias(plan, d, p, c) : `${subquery}.c${i}`;
+      return `${d.render(expr, plan.tables[p].columns[c].render)} as c${i}`;
+    })
     .join(", ");
-  const outer = plan.selection.map((s, i) => `${render(s, `s.c${i}`)} as c${i}`).join(", ");
-  const outerOrder = orderByClause(
-    plan.sort === undefined ? undefined : 0,
-    terms.map((_, j) => j),
-    plan.descending,
-    (j) => `s.k${j}`,
-  );
-  return { body: `${outer} from (select ${inner} ${fromWhere}${orderClause}${limit}) s${outerOrder}`, values };
+}
+
+/** Each order term as `… as k<j>`. */
+function termList(plan: JoinPlan, d: JoinDialect, terms: [number, number][]): string[] {
+  return terms.map((t, j) => `${planOrderExpr(plan, d, t)} as k${j}`);
+}
+
+function planOrderExpr(plan: JoinPlan, d: JoinDialect, [p, c]: [number, number]): string {
+  return orderExpr(d, joinAlias(plan, d, p, c), plan.tables[p].columns[c].render);
 }
 
 /**
  * The page cut from each selected table's unique key and the sort terms, then
- * each table read back by key and the page sorted again on the derived
- * table's own columns; undefined when a selected table has no key to read it
- * back by.
+ * each table read back by key and the page sorted again by `resort`;
+ * undefined when a selected table has no key to read it back by. `page` is
+ * the inner query's from, where, order and limit.
  */
 function keyFirstSelect(
   plan: JoinPlan,
   d: JoinDialect,
-  fromWhere: string,
-  orderClause: string,
-  limit: string,
+  terms: [number, number][],
+  page: string,
+  resort: string,
 ): string | undefined {
   const readBack = [...new Set(plan.selection.map(([p]) => p))].sort((a, b) => a - b);
   if (readBack.some((p) => plan.tables[p].orderKeys.length === 0)) return undefined;
-  const same = (a: [number, number], b: [number, number]): boolean => a[0] === b[0] && a[1] === b[1];
-  const terms = orderTerms(plan.sort, joinOrderKeys(plan.tables, plan.ons), same);
   const inner: string[] = [];
   let joins = "";
   for (const p of readBack) {
-    const t = plan.tables[p];
-    const on = t.orderKeys.map((c, i) => {
+    const on = plan.tables[p].orderKeys.map((c, i) => {
       inner.push(`${joinAlias(plan, d, p, c)} as r${p}_${i}`);
       return `${joinAlias(plan, d, p, c)} = s.r${p}_${i}`;
     });
-    const item = t.schema !== undefined ? `${d.quote(t.schema)}.${d.quote(t.name)} t${p}` : `${d.quote(t.name)} t${p}`;
-    joins += ` left join ${item} on ${on.join(" and ")}`;
+    joins += ` left join ${fromItem(plan, d, p)} on ${on.join(" and ")}`;
   }
-  for (const [j, [p, c]] of terms.entries()) {
-    inner.push(`${orderExpr(d, joinAlias(plan, d, p, c), plan.tables[p].columns[c].render)} as k${j}`);
-  }
-  const list = plan.selection
-    .map(([p, c], i) => `${d.render(joinAlias(plan, d, p, c), plan.tables[p].columns[c].render)} as c${i}`)
-    .join(", ");
-  const outerOrder = orderByClause(
-    plan.sort === undefined ? undefined : 0,
-    terms.map((_, j) => j),
-    plan.descending,
-    (j) => `s.k${j}`,
-  );
-  return `${list} from (select ${inner.join(", ")} ${fromWhere}${orderClause}${limit}) s${joins}${outerOrder}`;
+  inner.push(...termList(plan, d, terms));
+  return `${selectList(plan, d)} from (select ${inner.join(", ")} ${page}) s${joins}${resort}`;
 }
 
 /**
@@ -881,7 +895,7 @@ export function buildTableValueCounts(
  * column itself, and only the returned groups rendered (spec/protocol.md §5.13.1).
  */
 function valueCountsSql(d: JoinDialect, col: ColMeta, expr: string, fromWhere: string): string {
-  const textTie = d.untypedTiesByText && col.compare === undefined ? d.render(expr, col.render) : undefined;
+  const textTie = col.compare === undefined ? d.render(expr, col.render) : undefined;
   const value = ordersByText(col.render) ? "g.k" : d.render("g.k", col.render);
   return d.valueCounts(orderExpr(d, expr, col.render), textTie, value, fromWhere);
 }
@@ -905,20 +919,21 @@ function joinAlias(plan: JoinPlan, d: JoinDialect, pos: number, col: number): st
   return `t${pos}.${d.quote(plan.tables[pos].columns[col].name)}`;
 }
 
+/** The table at `pos` as a from item, aliased `t<pos>`. */
+function fromItem(plan: JoinPlan, d: JoinDialect, pos: number): string {
+  const { schema, name } = plan.tables[pos];
+  return schema !== undefined ? `${d.quote(schema)}.${d.quote(name)} t${pos}` : `${d.quote(name)} t${pos}`;
+}
+
 /** `from … [join … on …]… [where …]`, shared by the page and the count. */
 function joinFromWhere(plan: JoinPlan, d: JoinDialect, firstParam: number): { sql: string; values: string[] } {
   const alias = (pos: number, col: number): string => joinAlias(plan, d, pos, col);
-  const fromItem = (pos: number): string => {
-    const { schema, name } = plan.tables[pos];
-    return schema !== undefined ? `${d.quote(schema)}.${d.quote(name)} t${pos}` : `${d.quote(name)} t${pos}`;
-  };
-
-  let sql = `from ${fromItem(0)}`;
+  let sql = `from ${fromItem(plan, d, 0)}`;
   plan.left.forEach((isLeft, i) => {
     const position = i + 1;
     // Right column first: SQLite compares with the left operand's collation, which key pruning (joinOrderKeys) relies on.
     const on = plan.ons[i].map(([lp, lc, rc]) => `${alias(position, rc)} = ${alias(lp, lc)}`).join(" and ");
-    sql += ` ${isLeft ? "left join" : "inner join"} ${fromItem(position)} on ${on}`;
+    sql += ` ${isLeft ? "left join" : "inner join"} ${fromItem(plan, d, position)} on ${on}`;
   });
 
   const { clause, values } = filterSql(

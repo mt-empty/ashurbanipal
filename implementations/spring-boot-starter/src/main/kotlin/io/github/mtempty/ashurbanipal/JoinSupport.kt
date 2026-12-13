@@ -351,17 +351,21 @@ internal fun orderExpr(d: JoinDialect, expr: String, render: CellRender): String
  * A single-table query's order by, every column qualified by the table name so
  * it never resolves to a text-cast output column.
  */
-internal fun tableOrderClause(meta: TableMeta, sort: String?, descending: Boolean, d: JoinDialect): String =
-    orderByClause(sort?.let(meta::index), meta.orderKeys, descending) { tableOrderExpr(meta, it, d) }
-
-/** The expressions [tableOrderClause] orders by, in order. */
-internal fun tableOrderExprs(meta: TableMeta, sort: String?, d: JoinDialect): List<String> =
-    orderTerms(sort?.let(meta::index), meta.orderKeys).map { tableOrderExpr(meta, it, d) }
-
-private fun tableOrderExpr(meta: TableMeta, i: Int, d: JoinDialect): String {
-    val col = meta.columns[i]
-    return orderExpr(d, "${d.quote(meta.name)}.${d.quote(col.name)}", col.render)
+internal fun tableOrderClause(meta: TableMeta, sort: String?, descending: Boolean, d: JoinDialect): String {
+    val exprs = tableOrderExprs(meta, sort, d)
+    return resortClause(sort != null, exprs.size, descending) { exprs[it] }
 }
+
+/** The expressions [tableOrderClause] orders by, in order: [sort], then each tie-break key column other than it. */
+internal fun tableOrderExprs(meta: TableMeta, sort: String?, d: JoinDialect): List<String> =
+    orderTerms(sort?.let(meta::index), meta.orderKeys).map {
+        val col = meta.columns[it]
+        orderExpr(d, "${d.quote(meta.name)}.${d.quote(col.name)}", col.render)
+    }
+
+/** ` order by` over [n] terms in the order [orderByClause] gave them, the first being the sort when [sorted]. */
+internal fun resortClause(sorted: Boolean, n: Int, descending: Boolean, term: (Int) -> String): String =
+    orderByClause(if (sorted && n > 0) 0 else null, (0 until n).toList(), descending, term)
 
 /**
  * ` order by <sort>, <keys…>` with a key equal to [sort] left out, every term in
@@ -526,9 +530,10 @@ internal class JoinDialect(
     val jsonPath: (String, List<Any>) -> Pair<String, List<String>>,
     /**
      * The value-counts statement without its leading `select` (`spec/protocol.md`
-     * §5.13), given the group expression, the text that ties order by instead of
-     * the group (null for none), the rendering of the subquery's group column
-     * `g.k`, and the `from … [where …]` it groups.
+     * §5.13), given the group expression, the text of a column without a
+     * [TypedCompare], whose type may have equality but no ordering (null for a
+     * typed column), the rendering of the subquery's group column `g.k`, and the
+     * `from … [where …]` it groups.
      * Columns: the rendering, its count, the group count and the row total.
      */
     val valueCounts: (group: String, textTie: String?, value: String, fromWhere: String) -> String,
@@ -536,13 +541,20 @@ internal class JoinDialect(
     val bareCompare: Boolean = false,
     /** `IS [NOT] NULL` tests every column itself, not a text cast. */
     val nullTestBare: Boolean = false,
-    /** A column without a [TypedCompare] ties in value counts by its text, since its type may have equality but no ordering. */
-    val untypedTiesByText: Boolean = false,
-    /** Postgres renders the select list below a sort, on every row, so the page is cut from raw columns first and only its rows are rendered. */
-    val renderAfterLimit: Boolean = false,
-    /** MySQL sorts whole rows, wide columns included, so the page is cut from each table's unique key and the sort terms, and its rows are read back by key. */
-    val keyFirst: Boolean = false,
+    val page: PageShape = PageShape.PLAIN,
 )
+
+/** How a page is cut and rendered. */
+internal enum class PageShape {
+    /** Rendered, sorted and cut in one select. */
+    PLAIN,
+
+    /** Postgres renders the select list below a sort, on every row, so the page is cut from raw columns first and only its rows are rendered. */
+    RENDER_AFTER_LIMIT,
+
+    /** MySQL sorts whole rows, wide columns included, so the page is cut from each table's unique key and the sort terms, and its rows are read back by key. */
+    KEY_FIRST,
+}
 
 /**
  * `$."key"[0]…` for MySQL and SQLite, bound as one parameter; safe unescaped
@@ -655,59 +667,63 @@ internal fun joinOrderKeys(tables: List<TableMeta>, ons: List<List<Triple<Int, I
 /**
  * Renders `<select list> from … limit ? offset ?` (no leading `select`, so
  * MySQL can wrap it in its timeout hint) and the filter values in
- * placeholder order. Bind the values first, then limit, then offset. With
- * [JoinDialect.renderAfterLimit] the page is a subquery `s` of raw columns
- * `c<n>` and order terms `k<n>`, rendered and sorted again outside it.
+ * placeholder order. Bind the values first, then limit, then offset. A page
+ * cut before it is rendered is a subquery `s` of order terms `k<n>`, sorted
+ * again outside it ([PageShape]).
  */
 internal fun buildJoinSelect(plan: JoinPlan, d: JoinDialect): Pair<String, List<String>> {
-    fun alias(pos: Int, col: Int) = joinAlias(plan, d, pos, col)
-    fun render(key: Pair<Int, Int>, expr: String) = d.render(expr, plan.tables[key.first].columns[key.second].render)
-    fun orderKey(key: Pair<Int, Int>) =
-        orderExpr(d, alias(key.first, key.second), plan.tables[key.first].columns[key.second].render)
     val limit = " limit ? offset ?"
     val (fromWhere, values) = joinFromWhere(plan, d)
     val keys = joinOrderKeys(plan.tables, plan.ons)
-    val orderClause = orderByClause(plan.sort, keys, plan.descending, ::orderKey)
-    if (!d.renderAfterLimit) {
-        if (d.keyFirst) keyFirstSelect(plan, d, fromWhere, orderClause, limit)?.let { return it to values }
-        val selectList = plan.selection.mapIndexed { i, k -> "${render(k, alias(k.first, k.second))} as c$i" }
-            .joinToString(", ")
-        return "$selectList $fromWhere$orderClause$limit" to values
-    }
+    val orderClause = orderByClause(plan.sort, keys, plan.descending) { planOrderExpr(plan, d, it) }
     val terms = orderTerms(plan.sort, keys)
-    val inner = plan.selection.mapIndexed { i, (p, c) -> "${alias(p, c)} as c$i" } +
-        terms.mapIndexed { j, t -> "${orderKey(t)} as k$j" }
-    val outer = plan.selection.mapIndexed { i, k -> "${render(k, "s.c$i")} as c$i" }.joinToString(", ")
-    val outerOrder = orderByClause(plan.sort?.let { 0 }, terms.indices.toList(), plan.descending) { "s.k$it" }
-    return "$outer from (select ${inner.joinToString(", ")} $fromWhere$orderClause$limit) s$outerOrder" to values
+    val resort = resortClause(plan.sort != null, terms.size, plan.descending) { "s.k$it" }
+    val page = "$fromWhere$orderClause$limit"
+    val body = when (d.page) {
+        PageShape.RENDER_AFTER_LIMIT -> {
+            val inner = plan.selection.mapIndexed { i, (p, c) -> "${joinAlias(plan, d, p, c)} as c$i" } + termList(plan, d, terms)
+            "${selectList(plan, d, "s")} from (select ${inner.joinToString(", ")} $page) s$resort"
+        }
+        PageShape.KEY_FIRST -> keyFirstSelect(plan, d, terms, page, resort)
+        PageShape.PLAIN -> null
+    } ?: "${selectList(plan, d)} $page"
+    return body to values
 }
+
+/** The rendered selection, `… as c<i>`: from the joined tables, or from the [subquery] that selected each raw column as `c<i>`. */
+private fun selectList(plan: JoinPlan, d: JoinDialect, subquery: String? = null): String =
+    plan.selection.mapIndexed { i, (p, c) ->
+        val expr = if (subquery == null) joinAlias(plan, d, p, c) else "$subquery.c$i"
+        "${d.render(expr, plan.tables[p].columns[c].render)} as c$i"
+    }.joinToString(", ")
+
+/** Each order term as `… as k<j>`. */
+private fun termList(plan: JoinPlan, d: JoinDialect, terms: List<Pair<Int, Int>>): List<String> =
+    terms.mapIndexed { j, t -> "${planOrderExpr(plan, d, t)} as k$j" }
+
+private fun planOrderExpr(plan: JoinPlan, d: JoinDialect, key: Pair<Int, Int>): String =
+    orderExpr(d, joinAlias(plan, d, key.first, key.second), plan.tables[key.first].columns[key.second].render)
 
 /**
  * The page cut from each selected table's unique key and the sort terms, then
- * each table read back by key and the page sorted again on the derived table's
- * own columns; null when a selected table has no key to read it back by.
+ * each table read back by key and the page sorted again by [resort]; null when
+ * a selected table has no key to read it back by. [page] is the inner query's
+ * from, where, order and limit.
  */
-private fun keyFirstSelect(plan: JoinPlan, d: JoinDialect, fromWhere: String, orderClause: String, limit: String): String? {
+private fun keyFirstSelect(plan: JoinPlan, d: JoinDialect, terms: List<Pair<Int, Int>>, page: String, resort: String): String? {
     val readBack = plan.selection.map { it.first }.distinct().sorted()
     if (readBack.any { plan.tables[it].orderKeys.isEmpty() }) return null
-    val terms = orderTerms(plan.sort, joinOrderKeys(plan.tables, plan.ons))
     val inner = mutableListOf<String>()
     val joins = StringBuilder()
     for (pos in readBack) {
-        val t = plan.tables[pos]
-        val on = t.orderKeys.mapIndexed { i, c ->
+        val on = plan.tables[pos].orderKeys.mapIndexed { i, c ->
             inner += "${joinAlias(plan, d, pos, c)} as r${pos}_$i"
             "${joinAlias(plan, d, pos, c)} = s.r${pos}_$i"
         }
-        val item = if (t.schema != null) "${d.quote(t.schema)}.${d.quote(t.name)} t$pos" else "${d.quote(t.name)} t$pos"
-        joins.append(" left join $item on ${on.joinToString(" and ")}")
+        joins.append(" left join ${fromItem(plan, d, pos)} on ${on.joinToString(" and ")}")
     }
-    terms.forEachIndexed { j, (p, c) -> inner += "${orderExpr(d, joinAlias(plan, d, p, c), plan.tables[p].columns[c].render)} as k$j" }
-    val selectList = plan.selection.mapIndexed { i, (p, c) ->
-        "${d.render(joinAlias(plan, d, p, c), plan.tables[p].columns[c].render)} as c$i"
-    }.joinToString(", ")
-    val outerOrder = orderByClause(plan.sort?.let { 0 }, terms.indices.toList(), plan.descending) { "s.k$it" }
-    return "$selectList from (select ${inner.joinToString(", ")} $fromWhere$orderClause$limit) s$joins$outerOrder"
+    inner += termList(plan, d, terms)
+    return "${selectList(plan, d)} from (select ${inner.joinToString(", ")} $page) s$joins$resort"
 }
 
 /**
@@ -745,7 +761,7 @@ internal fun buildTableValueCounts(
  * itself, and only the returned groups rendered (`spec/protocol.md` §5.13.1).
  */
 private fun valueCountsSql(d: JoinDialect, col: ColMeta, expr: String, fromWhere: String): String {
-    val textTie = if (d.untypedTiesByText && col.compare == null) d.render(expr, col.render) else null
+    val textTie = if (col.compare == null) d.render(expr, col.render) else null
     val value = if (col.render.ordersByText) "g.k" else d.render("g.k", col.render)
     return d.valueCounts(orderExpr(d, expr, col.render), textTie, value, fromWhere)
 }
@@ -761,14 +777,17 @@ internal fun buildJoinValueCounts(plan: JoinPlan, d: JoinDialect, pos: Int, colu
 private fun joinAlias(plan: JoinPlan, d: JoinDialect, pos: Int, col: Int) =
     "t$pos.${d.quote(plan.tables[pos].columns[col].name)}"
 
+/** The table at [pos] as a from item, aliased `t<pos>`. */
+private fun fromItem(plan: JoinPlan, d: JoinDialect, pos: Int): String {
+    val t = plan.tables[pos]
+    val name = d.quote(t.name)
+    return if (t.schema != null) "${d.quote(t.schema)}.$name t$pos" else "$name t$pos"
+}
+
 /** `from … [join … on …]… [where …]`, shared by the page and the count. */
 private fun joinFromWhere(plan: JoinPlan, d: JoinDialect): Pair<String, List<String>> {
     fun alias(pos: Int, col: Int) = joinAlias(plan, d, pos, col)
-    fun fromItem(pos: Int): String {
-        val t = plan.tables[pos]
-        val name = d.quote(t.name)
-        return if (t.schema != null) "${d.quote(t.schema)}.$name t$pos" else "$name t$pos"
-    }
+    fun fromItem(pos: Int) = fromItem(plan, d, pos)
 
     val sql = StringBuilder("from ${fromItem(0)}")
     plan.left.forEachIndexed { i, isLeft ->

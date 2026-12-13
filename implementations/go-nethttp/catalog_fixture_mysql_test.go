@@ -35,12 +35,12 @@ func TestMySQLKeyedTablePageIsCutFromItsKey(t *testing.T) {
 	orders.columns = orders.columns[:4]
 	sort := orders.columns[3].name
 	got := mysqlTablePageSQL("ashurbanipal", orders, " where (`status` = ?)", &sort, true)
-	want := "CAST(`orders`.`id` AS CHAR), CAST(`orders`.`user_id` AS CHAR), " +
-		"CAST(`orders`.`status` AS CHAR), CAST(`orders`.`total_cents` AS CHAR) " +
+	want := "CAST(t.`id` AS CHAR), CAST(t.`user_id` AS CHAR), " +
+		"CAST(t.`status` AS CHAR), CAST(t.`total_cents` AS CHAR) " +
 		"from (select `id` as r0, `orders`.`total_cents` as k0, `orders`.`id` as k1 " +
 		"from `ashurbanipal`.`orders` where (`status` = ?) " +
-		"order by `orders`.`total_cents` desc, `orders`.`id` desc limit ? offset ?) k " +
-		"join `ashurbanipal`.`orders` on `orders`.`id` = k.r0 order by k.k0 desc, k.k1 desc"
+		"order by `orders`.`total_cents` desc, `orders`.`id` desc limit ? offset ?) s " +
+		"join `ashurbanipal`.`orders` t on t.`id` = s.r0 order by s.k0 desc, s.k1 desc"
 	if got != want {
 		t.Errorf("keyed page:\n got  %s\n want %s", got, want)
 	}
@@ -50,12 +50,6 @@ func TestMySQLKeyedTablePageIsCutFromItsKey(t *testing.T) {
 	want = "CAST(`order_id` AS CHAR), CAST(`note` AS CHAR) from `ashurbanipal`.`keyless` limit ? offset ?"
 	if got != want {
 		t.Errorf("keyless page:\n got  %s\n want %s", got, want)
-	}
-
-	k := orders
-	k.name = "K"
-	if got := mysqlTablePageSQL("ashurbanipal", k, "", nil, false); !strings.Contains(got, ") k2 join `ashurbanipal`.`K` on `K`.`id` = k2.r0 order by k2.k0 asc") {
-		t.Errorf("a derived table never shares its name with the table: %s", got)
 	}
 
 	k0 := orders
