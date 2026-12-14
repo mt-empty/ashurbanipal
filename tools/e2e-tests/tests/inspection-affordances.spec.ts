@@ -73,6 +73,18 @@ test("cell preview popover pretty-prints a large nested jsonb value and light-di
   await expect(page.locator("#cell-pop")).toBeHidden();
 });
 
+test("the value window's copy button copies the value", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "payments");
+  await applyFilter(page, "status = failed");
+  const cell = page.locator("#tbody tr").first().locator('td[data-col="gateway_response"] .cell-text');
+  const raw = await cell.textContent();
+  await cell.click({ modifiers: ["ControlOrMeta"] });
+  await page.locator("#value-copy").click();
+  const clipboard = await page.evaluate(() => navigator.clipboard.readText());
+  expect(JSON.parse(clipboard)).toEqual(JSON.parse(raw ?? ""));
+});
+
 test("per-cell copy button copies the cell's value to the clipboard", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "orders");

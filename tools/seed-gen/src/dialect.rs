@@ -219,7 +219,14 @@ impl Dialect {
             (Engine::Mysql, Text) if keyed => "varchar(255)",
             (Engine::Mysql, Text) => "text",
             (Engine::Mysql, Varchar(n)) => return format!("varchar({n})"),
-            (Engine::Mysql, Enum(_)) => "varchar(20)",
+            (Engine::Mysql, Enum(name)) => {
+                let (_, labels) = crate::model::ENUMS
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .unwrap_or_else(|| panic!("enum {name} is not in model::ENUMS"));
+                let labels: Vec<String> = labels.iter().map(|l| format!("'{l}'")).collect();
+                return format!("enum({})", labels.join(","));
+            }
             (Engine::Mysql, Jsonb | Json | TextArray) => "json",
             (Engine::Mysql, Inet) => "varchar(45)",
             (Engine::Mysql, Bytea) => "longblob",

@@ -618,6 +618,7 @@ pub(crate) const CATALOG_TIMEOUT_SECS: u32 = 5;
 
 /// Maps a bad-value SQLSTATE to a filter error when the query bound filter
 /// values; only then is the bad value the filter's (`spec/protocol.md` §5.4.2).
+/// `54000` is a Postgres array value with more than 6 dimensions.
 pub(crate) fn filter_value_error(
     db: &dyn sqlx::error::DatabaseError,
     filtered: bool,
@@ -628,7 +629,17 @@ pub(crate) fn filter_value_error(
     let code = db.code()?;
     matches!(
         code.as_ref(),
-        "22P02" | "22003" | "22007" | "22008" | "22021" | "22025" | "22P05"
+        "22000"
+            | "22P02"
+            | "22003"
+            | "22007"
+            | "22008"
+            | "22015"
+            | "22021"
+            | "22023"
+            | "22025"
+            | "22P05"
+            | "54000"
     )
     .then(|| DbError::FilterParse(format!("value invalid for this backend: {}", db.message())))
 }

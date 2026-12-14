@@ -11,6 +11,9 @@ pub struct Config {
     /// `name` or `name:port` entries; empty turns the check off
     /// (`spec/protocol.md` §3.1).
     pub allowed_hosts: Vec<String>,
+    /// Sends the UI page uncompressed whatever `Accept-Encoding` says
+    /// (`spec/protocol.md` §5.1).
+    pub disable_page_compression: bool,
 }
 
 /// This instance's own name and label. Labels are opaque host strings: echoed,
@@ -168,6 +171,7 @@ mod tests {
     #[test]
     fn disabled_by_default() {
         assert!(!Config::default().is_enabled());
+        assert!(!Config::default().disable_page_compression);
     }
 
     #[test]
@@ -188,6 +192,7 @@ mod tests {
         let config = Config::from_toml(
             r#"
             enabled = true
+            disable_page_compression = true
 
             [limits]
             default_page_size = 25
@@ -202,6 +207,7 @@ mod tests {
         )
         .unwrap();
         assert!(config.is_enabled());
+        assert!(config.disable_page_compression);
         assert_eq!(config.limits.max_page_size, 50);
         assert_eq!(config.siblings.len(), 1);
     }

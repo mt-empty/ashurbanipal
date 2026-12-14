@@ -163,7 +163,7 @@ Messages for `WHERE` and `ORDER` say to use the filter bar and the header
 sort; `RIGHT` says to use `LEFT` with the tables swapped.
 
 Server rejections (type mismatch, unknown names the page's catalog did not
-have, the byte bound, a timeout) arrive as HTTP 400 or 500 per
+have, a timeout) arrive as HTTP 400 or 500 per
 `spec/protocol.md` §2 and §5.11.5 and are shown in the overlay.
 
 ## 5. Test table

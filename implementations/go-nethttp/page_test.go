@@ -1,6 +1,34 @@
 package ashurbanipal
 
-import "testing"
+import (
+	"bytes"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+func TestPageIsSentUncompressedWhenCompressionIsOff(t *testing.T) {
+	handler := Router(
+		Config{Enabled: true, DisablePageCompression: true},
+		[]NamedSource{{Name: "primary", Source: nil}},
+	)
+	req := httptest.NewRequest(http.MethodGet, "/__ashurbanipal", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("got %d, want 200", rec.Code)
+	}
+	if got := rec.Header().Get("Content-Encoding"); got != "" {
+		t.Errorf("Content-Encoding: got %q, want none", got)
+	}
+	if got := rec.Header().Get("Vary"); got != "" {
+		t.Errorf("Vary: got %q, want none", got)
+	}
+	if !bytes.Equal(rec.Body.Bytes(), dbviewerHTML) {
+		t.Error("the body is not the uncompressed page")
+	}
+}
 
 func TestAcceptsGzip(t *testing.T) {
 	cases := []struct {

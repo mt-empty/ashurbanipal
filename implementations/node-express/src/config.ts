@@ -52,6 +52,8 @@ export interface Config {
   siblings?: Sibling[];
   /** `name` or `name:port` entries; absent or empty turns the Host check off (spec/protocol.md §3.1). */
   allowedHosts?: string[];
+  /** Sends the UI page uncompressed whatever `Accept-Encoding` says (`spec/protocol.md` §5.1). Only a real `true` turns compression off. */
+  disablePageCompression?: boolean;
 }
 
 export function isEnabled(config: Config): boolean {

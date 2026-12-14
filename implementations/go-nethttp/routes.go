@@ -93,7 +93,7 @@ func Router(cfg Config, sources []NamedSource) http.Handler {
 	base := cfg.basePath()
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET "+base, serveHTML)
+	mux.HandleFunc("GET "+base, pageHandler(cfg.DisablePageCompression))
 	mux.Handle("GET "+base+"/api/sources", withAPIHeaders(listSourcesHandler(sources)))
 	mux.Handle("GET "+base+"/api/schemas", withAPIHeaders(listSchemasHandler(sources)))
 	mux.Handle("GET "+base+"/api/tables", withAPIHeaders(listTablesHandler(sources)))
@@ -168,7 +168,7 @@ func listSourcesHandler(sources []NamedSource) http.HandlerFunc {
 // withAPIHeaders stamps every API response, success or error
 // (spec/protocol.md §2/§7), with the protocol version header and nosniff,
 // which stops a browser from rendering echoed request text as HTML. The
-// HTML route (serveHTML) is wired directly, without this wrapper, since
+// HTML route (pageHandler) is wired directly, without this wrapper, since
 // §5.1 carries neither.
 func withAPIHeaders(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -178,15 +178,21 @@ func withAPIHeaders(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func serveHTML(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Add("Vary", "Accept-Encoding")
-	if acceptsGzip(r.Header.Values("Accept-Encoding")) {
-		w.Header().Set("Content-Encoding", "gzip")
-		_, _ = w.Write(dbviewerHTMLGzip)
-		return
+func pageHandler(disableCompression bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if disableCompression {
+			_, _ = w.Write(dbviewerHTML)
+			return
+		}
+		w.Header().Add("Vary", "Accept-Encoding")
+		if acceptsGzip(r.Header.Values("Accept-Encoding")) {
+			w.Header().Set("Content-Encoding", "gzip")
+			_, _ = w.Write(dbviewerHTMLGzip)
+			return
+		}
+		_, _ = w.Write(dbviewerHTML)
 	}
-	_, _ = w.Write(dbviewerHTML)
 }
 
 // acceptsGzip reads Accept-Encoding per RFC 9110 §12.5.3: an explicit gzip

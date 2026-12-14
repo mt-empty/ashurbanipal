@@ -65,6 +65,7 @@ Out of scope for this runner — see [Explicitly out of scope](#explicitly-out-o
 | `P5.1-SERVE-HTML` | Serves `dbviewer.html` as `text/html` | `html_and_siblings::root_serves_the_embedded_dbviewer_html` |
 | `P5.1-UNMODIFIED-ARTIFACT` | Frontend artifact unmodified (mount-agnostic API base) | `html_and_siblings::dbviewer_html_does_not_hardcode_the_api_base` |
 | `P5.1-GZIP` | `Accept-Encoding: gzip` gets the page compressed, with `Content-Encoding` and `Vary: Accept-Encoding`; it decodes to the uncompressed page byte for byte | `html_and_siblings::page_is_gzipped_when_accepted_and_decodes_to_the_same_bytes` |
+| `P5.1-GZIP-OFF` | With the host's page-compression switch off, `Accept-Encoding: gzip` gets the page uncompressed | not exercised by the shared suite (its servers run with defaults): each port's own test, `the_page_is_sent_uncompressed_when_compression_is_off` (Rust) and the equivalents in Go, Node, Flask and Spring |
 | `P5.1-NO-GZIP-UNLESS-ACCEPTED` | `Accept-Encoding` is read with q values: a header naming gzip with q > 0 gets a compressed page; one that refuses it (`gzip;q=0`) never gets gzip; none, or `identity`, gets the page uncompressed | `html_and_siblings::page_is_gzipped_when_accepted_and_decodes_to_the_same_bytes` (absent case), `html_and_siblings::page_encoding_follows_accept_encoding_q_values` |
 
 ## §5.2 `GET /api/tables`
@@ -125,10 +126,10 @@ Out of scope for this runner — see [Explicitly out of scope](#explicitly-out-o
 | `P5.4.2-NOT-DEFAULT` | `not` optional, defaults false | `filter_dsl::not_negates_a_condition` |
 | `P5.4.2-VALUE-PRESENCE` | `value` present/absent per op | `filter_dsl::builder_fixture_cases_over_http` (`missing_value`, `unexpected_value`); positive case: `filter_dsl::is_null_and_is_not_null_partition_rows` |
 | `P5.4.2-MAX-CONDITIONS` | At most 10 conditions | `filter_dsl::builder_fixture_cases_over_http` (`too_many_conditions`) |
-| `P5.4.2-OVERSIZE-BOUND` | Oversize filter (>8192 bytes decoded) → 400, never truncated | `filter_dsl::builder_fixture_cases_over_http` (`oversize`) |
+| `P5.4.2-NO-LENGTH-BOUND` | A filter over 8192 decoded bytes is not refused for its length | `filter_dsl::a_filter_over_8192_bytes_is_not_refused_for_length` |
 | `P5.4.2-EMPTY-ARRAY` | Empty array ≡ absent filter | `filter_dsl::empty_param_and_empty_array_mean_no_filter` |
 | `P5.4.2-DSL-TEXT-REJECTED` | DSL text in `filter` is rejected (no server-side grammar) | `filter_dsl::dsl_text_in_filter_param_is_rejected` |
-| `P5.4.2-DEEP-NESTING` | Nesting deep enough to overflow a recursive decoder, under the byte bound → 400 `invalid_filter` | `filter_dsl::deeply_nested_filter_is_rejected` |
+| `P5.4.2-DEEP-NESTING` | Nesting deep enough to overflow a recursive decoder (8000 levels) → 400 `invalid_filter` | `filter_dsl::deeply_nested_filter_is_rejected` |
 | `P5.4.2-NO-5XX` | Malformed `filter` or `join` input the rules don't name (a lone UTF-16 surrogate, a repeated key) → 200 or 400, never 5xx | `filter_dsl::unnamed_malformed_filter_is_not_a_server_error`, `join::unnamed_malformed_join_is_not_a_server_error` |
 | `P5.4.2-COLUMN-VALIDATED` | Column validated against real columns; unknown → 400 | `filter_dsl::unknown_column_rejection_is_a_400`, `filter_dsl::builder_fixture_cases_over_http` (`unknown_column`) |
 | `P5.4.2-OP-HARDCODED-MAP` | `op` mapped through hardcoded table, never client text | `filter_dsl::equality_filter_narrows_rows` (`=` maps correctly), `filter_dsl::injection_value_stays_a_bind_param` (proxy: an operator escape attempt can only be inert if the mapping is hardcoded) |
@@ -137,6 +138,7 @@ Out of scope for this runner — see [Explicitly out of scope](#explicitly-out-o
 | `P5.4.2-AND-OR-PRECEDENCE` | `AND` binds tighter than `OR` | `filter_dsl::and_binds_tighter_than_or` |
 | `P5.4.2-CONTRADICTORY-LEGAL` | Contradictory conditions are legal, return zero rows | `filter_dsl::contradictory_conditions_return_zero_rows_not_error` |
 | `P5.4.2-TYPED-COMPARE` | A `number`/`float`/`temporal`/`time` column compares in its own type for every op but `LIKE`/`ILIKE` | `filter_dsl::number_columns_compare_numerically`, `filter_dsl::typed_equality_ignores_scale`, `filter_dsl::temporal_ranges` |
+| `P5.4.2-TYPED-POSTGRES` | On Postgres every other comparable column compares in its own type too: a `uuid` matches its uppercase spelling, an enum orders by its declared labels, and a value the type cannot read → 400 `invalid_filter` | `filter_dsl::a_postgres_uuid_compares_as_a_uuid`, `filter_dsl::a_postgres_enum_compares_in_declared_order`; the SQL each engine builds is in `filter-builder-tests.json` |
 | `P5.4.2-CELL-ROUND-TRIP` | A typed cell's own text, offset included where the type renders one, passes the form check and filters back to its row | `filter_dsl::a_typed_cells_own_text_filters_back_to_its_row` |
 | `P5.4.2-VALUE-FORM` | A value that does not fit a typed column's form → 400 `invalid_filter`; SQLite skips the check (200) | `filter_dsl::a_value_that_does_not_fit_a_typed_column_is_invalid_filter`, `filter_dsl::builder_fixture_cases_over_http` (`invalid_value`) |
 | `P5.4.2-BAD-VALUE-SQLSTATE` | An engine's bad-value error in a filtered query (a Postgres `LIKE` pattern ending in `\`, SQLSTATE `22025`) → 400 `invalid_filter`, never 5xx | `filter_dsl::a_like_pattern_ending_in_an_escape_is_not_a_server_error` |
@@ -269,7 +271,7 @@ Out of scope for this runner — see [Explicitly out of scope](#explicitly-out-o
 | `P5.11-CROSS-SCHEMA-REJECT` | An own `schema` not on §5.7's list (including injection-shaped and wrong-typed values), or one that does not hold the table, → 400 `invalid_join`, never `unknown_schema` | `join::unknown_or_malformed_own_schemas_are_rejected` |
 | `P5.11-NAMES-EXACT` | Tables and columns in `join`, `columns`, `sort` and `filter` matched exactly; injection-shaped input → 400, never reaches SQL; `invalid_join` for names in `join`, `unknown_column` for `sort` and `filter` | `join::unknown_and_malicious_names_are_rejected` |
 | `P5.11-JOIN-STRUCTURE` | Forward/self `on` position, pair count, join type, operator key, empty or duplicate `columns`, more than 4 tables, malformed `join` (including deep nesting and keys in another case) → 400 `invalid_join`; absent `join` → `invalid_parameter` | `join::invalid_join_structures_are_rejected`, `join::malformed_join_values_are_rejected`, `join::join_keys_are_matched_exactly`, `join::missing_join_is_an_invalid_parameter` |
-| `P5.11-JOIN-BOUND` | An oversize `join` is a 400 `invalid_join`, never truncated | `join::oversize_join_is_rejected` |
+| `P5.11-NO-LENGTH-BOUND` | A `join` over 8192 decoded bytes is not refused for its length | `join::a_join_over_8192_bytes_is_not_refused_for_length` |
 | `P5.11-COMPATIBILITY` | A pair across column classes, or a column of class `float`, `json`, `array` or `other`, → 400 `invalid_join` | `join::incompatible_column_pairs_are_rejected` |
 | `P5.4-UNSORTABLE` | A `sort` on a column whose type has no ordering → 400 `unsortable_column`, on both §5.4 and §5.11 | not exercised by the shared suite (only `page_hits.detail` is `json`, and only on Postgres): each port's own port-local Postgres tests, `join_postgres::sorting_an_unorderable_column_is_a_client_error` (Rust) and the equivalents in Go, Node, Flask and Spring |
 | `P5.11-COLLATION` | Two `text` columns reporting different `collation` values → 400 `invalid_join` | not exercised by the shared suite (the seed has no explicit collations): each port's own port-local tests, `join_postgres::text_columns_with_clashing_collations_do_not_join` (Rust) and the equivalents in Go, Node, Flask and Spring, plus each port's MySQL collation unit test |
@@ -297,7 +299,7 @@ Out of scope for this runner — see [Explicitly out of scope](#explicitly-out-o
 
 | ID | Requirement | Test |
 |---|---|---|
-| `P5.13-TABLE-COUNTS` | Only `values`, `group_count` and `matching_rows`; at most 25 entries, largest count first, ties by value byte by byte, `null` last; the groups sum to `matching_rows` when all are returned; `matching_rows` equals §5.12.1's count; with and without a filter, on a column with `NULL`s and one with more than 25 values | `value_counts::table_value_counts_match_the_rows_they_filter_back_to` |
+| `P5.13-TABLE-COUNTS` | Only `values`, `group_count` and `matching_rows`; at most 25 entries, largest count first, ties in the order a §5.4 `sort` on the column gives, `null` last; the groups sum to `matching_rows` when all are returned; `matching_rows` equals §5.12.1's count; with and without a filter, on a column with `NULL`s and one with more than 25 values | `value_counts::table_value_counts_match_the_rows_they_filter_back_to` |
 | `P5.13-ROUND-TRIP` | Each `value`, as an `=` filter (`IS NULL` for `null`) beside the request's filter, matches exactly its `count` | `value_counts::table_value_counts_match_the_rows_they_filter_back_to`, `value_counts::join_value_counts_match_the_rows_they_filter_back_to` |
 | `P5.13-TABLE-EMPTY` | No matching rows → `values: []`, `group_count: 0`, `matching_rows: 0` | `value_counts::no_matching_rows_is_no_groups` |
 | `P5.13-TABLE-ERRORS` | Unknown `column` → 400 `unknown_column`; missing `column` → 400; a type with no equality → 400 `ungroupable_column` (Postgres seed); a bad table or filter gets the same 400 code as §5.4 | `value_counts::table_value_counts_reject_bad_requests` |

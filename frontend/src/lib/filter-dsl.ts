@@ -7,7 +7,6 @@ import type { FilterCondition, FilterOp, PathStep } from "../core/types.js";
 // no recursive descent — so pathological input can't grow the call stack
 // (filter-dsl.md A9). Error positions are UTF-8 byte offsets into the
 // input, same convention the DSL-era backend parser reported.
-const FILTER_MAX_DSL_BYTES = 1024;
 const FILTER_MAX_CONDITIONS = 10;
 // spec/protocol.md §5.4.2: the server refuses anything past these, so the parser does too.
 const PATH_MAX_STEPS = 8;
@@ -15,12 +14,6 @@ const PATH_MAX_KEY_BYTES = 255;
 const PATH_MAX_INDEX = 2 ** 31 - 1;
 
 const utf8 = new TextEncoder();
-
-// UTF-8 takes 1 to 3 bytes per UTF-16 code unit, so only the middle band needs the encode.
-export function filterTooLong(text: string): boolean {
-  if (text.length > FILTER_MAX_DSL_BYTES) return true;
-  return text.length * 3 > FILTER_MAX_DSL_BYTES && utf8.encode(text).length > FILTER_MAX_DSL_BYTES;
-}
 
 // The one place that decides what counts as a reserved word: the parser
 // rejects it bare, and quoteFilterValue quotes it so a value spelled like
@@ -67,8 +60,6 @@ export function parseFilterDsl(input: string, aliases?: readonly string[]): Filt
     const position = new TextEncoder().encode(input.slice(0, index)).length;
     return new FilterDslError(message, position, index);
   };
-  if (filterTooLong(input)) throw err(`filter too long (max ${FILTER_MAX_DSL_BYTES} bytes)`, 0);
-
   let pos = 0;
   // Peeks return the full code point (length 2 for astral chars) so
   // surrogate pairs are never split mid-character while advancing.
@@ -408,13 +399,9 @@ export function filterClause(column: string, op: FilterOp, value?: string): stri
   return value === undefined ? `${column} ${op}` : `${column} ${op} ${quoteFilterValue(value)}`;
 }
 
-// What an `=` button writes for this value (IS NULL for null), or null when it
-// would pass the limit. The click replaces the whole filter, so the clause alone must fit.
-export function eqClause(column: string, raw: string | null): string | null {
-  if (raw == null) return filterClause(column, "IS NULL");
-  if (filterTooLong(raw)) return null;
-  const clause = filterClause(column, "=", raw);
-  return filterTooLong(clause) ? null : clause;
+// What an `=` button writes for this value (IS NULL for null).
+export function eqClause(column: string, raw: string | null): string {
+  return raw == null ? filterClause(column, "IS NULL") : filterClause(column, "=", raw);
 }
 
 // A column with its path as the box writes it: a bare name, digits for an

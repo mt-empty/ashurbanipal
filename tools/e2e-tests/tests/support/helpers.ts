@@ -31,8 +31,11 @@ export async function waitForIdle(page: Page) {
 }
 
 /** Opens the app (on another server when `baseUrl` is given) and waits for
- * its start-up to settle, failed or not, so a test's first action can't race it. */
+ * its start-up to settle, failed or not, so a test's first action can't race it.
+ * `query` is a view fragment, `#table=…`. */
 export async function gotoApp(page: Page, query = "", baseUrl = "") {
+  // A fragment-only step on the same page is no load at all; start cold.
+  if (query.startsWith("#")) await page.goto("about:blank");
   await page.goto(baseUrl + APP_PATH + query);
   await waitForFirstLoad(page);
 }
@@ -89,9 +92,14 @@ export async function selectTable(page: Page, table: string) {
   await waitForTable(page, table);
 }
 
-/** Reads one query param from the page's current URL. */
+/** The view params the page keeps in its URL fragment. */
+export function pageParams(page: Page): URLSearchParams {
+  return new URLSearchParams(new URL(page.url()).hash.slice(1));
+}
+
+/** Reads one view param from the page's current URL. */
 export function urlParam(page: Page, name: string): string | null {
-  return new URL(page.url()).searchParams.get(name);
+  return pageParams(page).get(name);
 }
 
 /** Types a filter clause into #filter and submits it with Enter. */
@@ -182,13 +190,20 @@ export async function holdRequests(
   return release;
 }
 
-/** A route.fulfill() payload for an RFC 9457 error, with the members spec/openapi.yaml's ProblemDetails requires. */
+/** A route.fulfill() payload for an RFC 9457 error, with the members spec/openapi.yaml's ProblemDetails requires.
+ * It carries the protocol header: without it the UI reads the error as the host's server refusing the request. */
 export function problem(status: number, title: string, code: string) {
   return {
     status,
     contentType: "application/problem+json",
+    headers: { "x-ashurbanipal-protocol": "1" },
     body: JSON.stringify({ type: "about:blank", title, status, code }),
   };
+}
+
+/** A route.fulfill() payload for a refusal by the host's server: no protocol header, the server's own page. */
+export function hostRefusal(status: number, body = "") {
+  return { status, contentType: "text/html", body };
 }
 
 export function uiState(page: Page) {

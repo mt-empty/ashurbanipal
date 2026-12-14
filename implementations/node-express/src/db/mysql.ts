@@ -1,6 +1,6 @@
 import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise";
 import { assertSafeTimeoutMs, mapSelectDeniedMysql, NotAllowedError } from "../errors.js";
-import type { Condition } from "../filter.js";
+import { type Condition, opIsPattern } from "../filter.js";
 import {
   BadJoinError,
   buildJoinCount,
@@ -23,11 +23,10 @@ import {
   joinRows,
   joinTableRefs,
   jsonPathString,
-  PAGE_FIRST_PARAM,
   planJoin,
+  planTable,
   type TableMeta,
   type TypedCompare,
-  tableOrderClause,
   tableSchemas,
   tableWhereClause,
   tieBreakKeys,
@@ -52,7 +51,6 @@ import {
   type QueryOpts,
   type ReferencedByEntry,
   requireExact,
-  rowToJson,
   type SchemaListing,
   type Structure,
   sameName,
@@ -84,6 +82,8 @@ export function quoteIdentMysql(ident: string): string {
 // ST_AsWKT and VEC_ToText return utf8mb3; the outer cast reads every
 // rendering in the connection's character set, as a plain cell is.
 export function mysqlRender(c: string, render?: CellRender): string {
+  // 257 characters: a sign, a DOUBLE(255,30)'s 255 digits and the point.
+  if (render === "mysql-float") return `CAST(${c} AS CHAR(257))`;
   const text =
     render === "wkt"
       ? `CASE WHEN ST_SRID(${c}) = 0 THEN ST_AsWKT(${c}) ELSE CONCAT('SRID=', ST_SRID(${c}), ';', ST_AsWKT(${c})) END`
@@ -112,24 +112,42 @@ export function mysqlColumnRender(dataType: string, mariadb: boolean): CellRende
   const dt = dataType.toLowerCase();
   if (GEOMETRY_TYPES.has(dt)) return "wkt";
   if (dt === "vector") return mariadb ? "mariadb-vector" : "mysql-vector";
+  if (dt === "float" || dt === "double") return "mysql-float";
   return undefined;
+}
+
+/**
+ * A `utf8mb4` text, ENUM or SET column compares as stored for every op, so its
+ * own collation decides case, and a UUID column for all but LIKE/ILIKE. Any
+ * other charset keeps the text cast, since a value it cannot store would be a
+ * database error (spec/protocol.md §5.4.2).
+ */
+function mysqlComparesBare(col: ColMeta, op: string): boolean {
+  const utf8mb4 = col.collation?.startsWith("utf8mb4") ?? false;
+  switch (col.class.kind) {
+    case "text":
+    case "enum":
+      return utf8mb4;
+    case "uuid":
+      return !opIsPattern(op);
+    default:
+      return utf8mb4 && col.type.startsWith("set(");
+  }
 }
 
 export const JOIN_DIALECT: JoinDialect = {
   quote: quoteIdentMysql,
   render: mysqlRender,
   castParam: (p, target) => `CAST(${p} AS ${target})`,
+  page: "key-first",
   numbered: false,
   ilike: "lowered-like",
-  textBare: true,
-  // The binary cast makes the minimum and the tie order byte order without
-  // utf8mb4_bin's trailing-space padding; the outer cast reads the bytes back
-  // in the connection's character set, as the page's own cast does.
-  valueCounts: (group, rendered, fromWhere) =>
-    `cast(g.v as char) as v, n, group_count, total from (` +
-    `select min(cast(${rendered} as binary)) as v, count(*) as n, ` +
+  comparesBare: mysqlComparesBare,
+  valueCounts: (group, _textTie, value, fromWhere) =>
+    `${value} as v, n, group_count, total from (select ${group} as k, count(*) as n, ` +
     `count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total ` +
-    `${fromWhere} group by ${group}) g order by n desc, g.v is null, g.v limit ${VALUE_COUNTS_LIMIT}`,
+    `${fromWhere} group by ${group} order by count(*) desc, ${group} is null, ${group} limit ${VALUE_COUNTS_LIMIT}) g ` +
+    `order by n desc, g.k is null, g.k`,
   // Only JSON_EXTRACT takes a bound path; the CASE maps a JSON null to SQL
   // NULL, with CONVERT for MariaDB's collation check. Left uncast so the
   // utf8mb4_bin text compares case-sensitively.
@@ -678,33 +696,19 @@ export class MySqlSource implements DbSource {
       // names are the live catalog's, so they also serve as the allow-list.
       const meta = await this.tableMeta(conn, variant, realSchema, realTable, timeoutMs);
       const columns: ColumnInfo[] = meta.columns.map(columnInfo);
-      const columnNames = columns.map((c) => c.name);
-      const sort = opts.sort === undefined ? undefined : requireExact(columnNames, opts.sort, "column");
+      const plan = planTable(meta, opts);
 
-      const { where: whereClause, values: filterValues } = tableWhereClause(
-        opts.filter,
-        meta,
-        JOIN_DIALECT,
-        PAGE_FIRST_PARAM,
-      );
-
-      // Alias CAST results to the column names expected by cellToJson.
-      const selectList = meta.columns
-        .map((c) => `${mysqlRender(quoteIdentMysql(c.name), c.render)} AS ${quoteIdentMysql(c.name)}`)
-        .join(", ");
-      // Qualify the source column so ORDER BY keeps its native type.
-      const orderClause = tableOrderClause(meta, sort, opts.descending, JOIN_DIALECT);
-      const dataSql = timedSelect(
-        variant,
-        timeoutMs,
-        `${selectList} from ${quoteIdentMysql(realSchema)}.${quoteIdentMysql(realTable)}${whereClause}${orderClause} limit ? offset ?`,
-      );
-      const dataRows = await queryRows(conn, dataSql, [...filterValues, opts.limit, opts.offset]).catch(
-        (err: unknown) => {
-          throw mapSelectDeniedMysql(err, realTable, filterValues.length > 0);
-        },
-      );
-      const outRows = dataRows.map((row: Record<string, unknown>) => rowToJson(row, columnNames));
+      // The statement is built from catalog names and generated aliases
+      // only; every value is a bound ? parameter.
+      const { body, values: filterValues } = buildJoinSelect(plan, JOIN_DIALECT);
+      const dataRows = await queryRows(conn, timedSelect(variant, timeoutMs, body), [
+        ...filterValues,
+        opts.limit,
+        opts.offset,
+      ]).catch((err: unknown) => {
+        throw mapSelectDeniedMysql(err, realTable, filterValues.length > 0);
+      });
+      const outRows = joinRows(plan, dataRows, opts.limit, cellToJson).rows;
 
       const totalSql = timedSelect(
         variant,

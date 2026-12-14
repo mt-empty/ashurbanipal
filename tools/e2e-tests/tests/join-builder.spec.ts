@@ -338,10 +338,10 @@ test("an unsaved join gets a dashed chip with Save…, and its URL reproduces it
   await page.keyboard.press("Escape");
 
   const url = page.url();
-  expect(new URL(url).searchParams.get("join")).toBe(ORDERS_USERS_CANONICAL);
+  expect(urlParam(page, "join")).toBe(ORDERS_USERS_CANONICAL);
   await expect(page.locator("#copy-menu-btn")).toBeEnabled();
   await gotoApp(page);
-  await gotoApp(page, new URL(url).search);
+  await gotoApp(page, new URL(url).hash);
   await expect(page.locator("th.band")).toHaveText(["orders o", "users u"]);
 });
 
@@ -493,7 +493,7 @@ test("the form suggests the foreign key pair for a table browsed earlier", async
 test("saving the join in view keeps its filter, sort and page", async ({ page }) => {
   await gotoJoin(page, ORDERS_USERS);
   let response = nextJoinResponse(page);
-  await page.locator("#filter").fill("o.id > 1");
+  await page.locator("#filter").fill("o.total_cents > 1");
   await page.locator("#filter").press("Enter");
   await response;
   await waitForIdle(page);
@@ -513,7 +513,7 @@ test("saving the join in view keeps its filter, sort and page", async ({ page })
   const params = new URL(saved.url()).searchParams;
   expect(params.get("offset")).toBe("5");
   expect(params.get("sort")).toBe("id");
-  await expect(page.locator("#filter")).toHaveValue("o.id > 1");
+  await expect(page.locator("#filter")).toHaveValue("o.total_cents > 1");
   await expandTableChips(page);
   await expect(page.locator("#tables li.join-chip.saved")).toHaveText("⋈ kept view");
 });
@@ -522,7 +522,7 @@ test("showing a join again from the form keeps its written column order and its 
   const text = "SELECT u.full_name, o.id\nFROM orders o\nLEFT JOIN users u ON o.user_id = u.id";
   await gotoJoin(page, text);
   const response = nextJoinResponse(page);
-  await page.locator("#filter").fill("o.id > 1");
+  await page.locator("#filter").fill("o.total_cents > 1");
   await page.locator("#filter").press("Enter");
   await response;
   await waitForIdle(page);
@@ -537,5 +537,5 @@ test("showing a join again from the form keeps its written column order and its 
     ],
   });
   expect(urlParam(page, "join")).toBe(text);
-  await expect(page.locator("#filter")).toHaveValue("o.id > 1");
+  await expect(page.locator("#filter")).toHaveValue("o.total_cents > 1");
 });

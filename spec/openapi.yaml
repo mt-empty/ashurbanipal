@@ -164,8 +164,9 @@ paths:
             spec/filter-dsl.md). `logic` is absent on the first element and
             required on every subsequent one; `value` is present iff `op`
             is not IS NULL / IS NOT NULL, and is an array for IN and
-            BETWEEN; at most 10 conditions; the encoded size is bounded
-            (see spec/protocol.md §5.4.2). An empty array means no filter.
+            BETWEEN; at most 10 conditions; no length bound (the host's
+            server bounds the request, spec/protocol.md §5.4.2). An empty
+            array means no filter.
             Structural violations, unknown columns, and a value that does
             not fit a typed column yield 400.
           content:
@@ -415,8 +416,8 @@ paths:
           description: >
             URL-encoded JSON object (spec/protocol.md §5.11.1). Tables are
             referenced by position: 0 is the base table, 1..n the entries
-            of `joins`. At most 4 tables, 1 to 3 `on` pairs per join, and
-            the encoded size is bounded. Unknown names (including a
+            of `joins`. At most 4 tables and 1 to 3 `on` pairs per join; no
+            length bound. Unknown names (including a
             table's own `schema`), an incompatible column pair, or a
             malformed object yield 400 `invalid_join`.
           content:
@@ -1075,7 +1076,7 @@ components:
           type: array
           maxItems: 25
           description: >
-            Largest count first; ties by value compared byte by byte, null
+            Largest count first; ties in the column's own order, null
             last (spec/protocol.md §5.13.1).
           items:
             type: object
@@ -1085,8 +1086,8 @@ components:
               value:
                 type: ["string", "null"]
                 description: >
-                  The smallest §5.4.3 rendering in the group, or null for
-                  the group of NULLs.
+                  The §5.4.3 rendering of one of the group's values, or
+                  null for the group of NULLs.
               count:
                 type: integer
                 format: int64
@@ -1407,12 +1408,14 @@ components:
             Absent for IS NULL / IS NOT NULL. An array of 1-1000 strings
             for IN, exactly two strings (inclusive bounds) for BETWEEN,
             and a string for every other op. Always bound as a query
-            parameter. A number, float, temporal or time column compares
-            in its own type (except LIKE / ILIKE), after the value is
-            checked against that class's form; every other column
-            compares as text, except that a MySQL/MariaDB utf8mb4 text
-            column compares bare, so its collation decides case
-            (spec/protocol.md §5.4.2).
+            parameter. Comparison ops compare the column in its own
+            type where the engine can: on Postgres every ordered type,
+            on MySQL/MariaDB and SQLite a number, float, temporal or time
+            column, whose value is first checked against that class's
+            form. A MySQL/MariaDB utf8mb4 text, ENUM or SET column, and a
+            MariaDB UUID column, compare bare, so the collation decides
+            case. LIKE / ILIKE, and the remaining columns, compare as
+            text (spec/protocol.md §5.4.2).
       # Listed after `properties` so the op enum above stays the first one
       # tools/check-frontend-api-reference.sh finds. No maxItems on IN's
       # 1000-item cap: a generator would build a URL that the HTTP layer

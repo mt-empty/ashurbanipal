@@ -12,8 +12,7 @@ const input = $<HTMLInputElement>("filter");
 const wrap = $("filter-wrap");
 const textEl = $("filter-hl-text");
 
-// The parser rejects longer text outright (FILTER_MAX_DSL_BYTES), so there is
-// nothing to colour, and one span per token of a huge paste would blow the stack.
+// One span per token of a huge paste would blow the stack, so longer text stays plain.
 const MAX_HIGHLIGHT_CHARS = 1024;
 
 function render(): void {

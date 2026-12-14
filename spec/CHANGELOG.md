@@ -35,6 +35,10 @@ still the artifact byte for byte. Additive — a request without
 `Accept-Encoding` gets the same uncompressed page as before — so v1
 stands.
 
+Configuration offers a switch that turns §5.1's page compression off; it is
+on by default. Host configuration only — a host that leaves it alone sends
+the same responses as before — so v1 stands.
+
 `/api/siblings` (§5.6) gains an optional `instance` object and an optional
 `label` on each sibling, both host-configured opaque strings. The sibling
 matching `instance` is reported healthy without a health check. Additive —
@@ -218,3 +222,27 @@ labels, help text and the dialect of SQL text the user copies, plus
 whether a §5.3 row estimate can exist, as before. A client must not use
 `engine` or a column's `type` spelling to decide what a request accepts
 or returns. No server sends anything different, so v1 stands.
+
+§5.4.2 and §5.11.1 drop the 8192-byte bounds on `filter` and `join`: a
+server must not refuse either for its length. The host's HTTP server, and
+any proxy in front of it, already bounds the request, and refuses before a
+port sees it; such a refusal carries no version header. The structural
+limits stay. A request that was a 400 for its length now succeeds, so this
+is not additive. It lands under §7's alpha exception, with every port, the
+conformance runner and the bundled UI changed together.
+
+§5.4.2 compares a filter value in the column's own type wherever the engine
+can. On Postgres, a comparison op casts the value to the column's type
+when that type is ordered (an enum, `citext`, or a built-in type with a
+default B-tree class, or an array of these) and the role can use it;
+`IS NULL` tests the column itself.
+On MySQL/MariaDB, `ENUM`, `SET` and MariaDB `UUID` columns compare bare,
+as `utf8mb4` text already did. An index on the column can now serve the
+condition. Results change where the type's rules differ from its text: a
+Postgres enum orders by its declared labels, `char(n)` ignores trailing
+spaces, an uppercase UUID matches, and a value the type cannot read is a
+400 `invalid_filter`. §5.13's ties now follow the column's own order, and
+`value` may be any rendering of a group whose equal values render
+differently, so only the 25 returned groups are rendered. Neither change
+is additive. Both land under §7's alpha exception, with every port, the
+conformance runner and the bundled UI changed together.

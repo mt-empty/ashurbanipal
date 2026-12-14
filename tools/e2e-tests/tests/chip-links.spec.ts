@@ -50,9 +50,10 @@ test("a table chip links to its table in the current schema", async ({ page }) =
   await gotoApp(page);
   const href = await hrefOf(page.locator('#tables [data-table="users"]'));
   expect(href.pathname).toBe(APP_PATH);
-  expect(href.searchParams.get("table")).toBe("users");
-  expect(href.searchParams.get("schema")).toBe(await page.locator("#schema-select").inputValue());
-  expect(href.searchParams.has("filter")).toBe(false);
+  const view = new URLSearchParams(href.hash.slice(1));
+  expect(view.get("table")).toBe("users");
+  expect(view.get("schema")).toBe(await page.locator("#schema-select").inputValue());
+  expect(view.has("filter")).toBe(false);
 });
 
 test("a plain click and Enter switch the table without reloading the page", async ({ page }) => {
@@ -97,8 +98,9 @@ test("an inactive saved-join chip links to its join; the one in view stays an ed
   await expandTableChips(page);
   const link = page.locator("#tables li.join-chip.saved > a", { hasText: "kept" });
   const href = await hrefOf(link);
-  expect(href.searchParams.get("table")).toBe("orders");
-  expect(href.searchParams.get("join")).toBe(ORDERS_USERS_CANONICAL);
+  const view = new URLSearchParams(href.hash.slice(1));
+  expect(view.get("table")).toBe("orders");
+  expect(view.get("join")).toBe(ORDERS_USERS_CANONICAL);
 
   const tab = await openInNewTab(page, link, { modifiers: ["ControlOrMeta"] }, "orders o ⟕ users u");
   await expect(tab.locator("th.band")).toHaveText(["orders o", "users u"]);

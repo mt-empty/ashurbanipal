@@ -1,5 +1,6 @@
 import { tryParseFilterDsl } from "../lib/filter-dsl.js";
 import { countsNeverEstimated } from "../lib/format.js";
+import { HOST_REFUSED } from "../lib/host-refusal.js";
 import { dropScopeSchema } from "../lib/join-def.js";
 import { effectiveName, parseJoin, printJoin } from "../lib/join-dsl.js";
 import { collectRowChanges, type RowChanges } from "../lib/row-diff.js";
@@ -682,7 +683,7 @@ export function dropOneStaleInput(code: string | undefined): boolean {
   }
   return false;
 }
-const NOT_THE_INPUTS = new Set(["query_timeout", "invalid_join", "not_readable"]);
+const NOT_THE_INPUTS = new Set(["query_timeout", "invalid_join", "not_readable", HOST_REFUSED]);
 
 // The same ladder's sort step for a request not yet in view: its stored sort
 // is forgotten and the request retried without it.

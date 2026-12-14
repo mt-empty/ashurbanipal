@@ -218,11 +218,11 @@ test("a join that times out is asked once and keeps a shared link's filter", asy
     requests++;
     return route.fulfill(problem(500, "query timed out", "query_timeout"));
   });
-  await gotoApp(page, `${joinQuery(ORDERS_USERS)}&filter=${encodeURIComponent("o.id > 1")}`);
+  await gotoApp(page, `${joinQuery(ORDERS_USERS)}&filter=${encodeURIComponent("o.total_cents > 1")}`);
   await expect(page.locator("#join-notice")).toBeVisible();
   await waitForIdle(page);
   expect(requests).toBe(1);
-  await expect(page.locator("#filter")).toHaveValue("o.id > 1");
+  await expect(page.locator("#filter")).toHaveValue("o.total_cents > 1");
 });
 
 test("cancelling a join the server refuses goes back to the table in view", async ({ page }) => {

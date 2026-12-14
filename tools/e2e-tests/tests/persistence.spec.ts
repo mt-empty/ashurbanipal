@@ -18,7 +18,7 @@ test("a URL query param wins over a conflicting localStorage value", async ({ pa
   await selectTable(page, "products");
   await page.locator('th[data-col="price"]').click({ position: { x: 6, y: 6 } }); // localStorage: products, price asc
 
-  await gotoApp(page, "?table=users&sort=email&order=desc");
+  await gotoApp(page, "#table=users&sort=email&order=desc");
   await page.locator("#current").getByText("users", { exact: true }).waitFor();
   await expect(page.locator('th[data-col="email"]')).toHaveAttribute("aria-sort", "descending");
 });
@@ -52,7 +52,7 @@ test("the applied filter persists to the URL, never localStorage", async ({ page
 const statusCells = (page: import("@playwright/test").Page) => page.locator('#tbody td[data-col="status"] .cell-text');
 
 test("a malformed filter URL param resets to no filter with a note", async ({ page }) => {
-  await gotoApp(page, `?table=orders&filter=${encodeURIComponent("status = 'unterminated")}`);
+  await gotoApp(page, `#table=orders&filter=${encodeURIComponent("status = 'unterminated")}`);
   await page.locator("#current").getByText("orders", { exact: true }).waitFor();
   await expect(page.locator("#error")).toBeEmpty();
   await expect(page.locator("#filter")).toHaveValue("");
@@ -61,7 +61,7 @@ test("a malformed filter URL param resets to no filter with a note", async ({ pa
 });
 
 test("a filter URL param restores the filtered view on load", async ({ page }) => {
-  await gotoApp(page, `?table=orders&filter=${encodeURIComponent("status = completed")}`);
+  await gotoApp(page, `#table=orders&filter=${encodeURIComponent("status = completed")}`);
   await page.locator("#current").getByText("orders", { exact: true }).waitFor();
   await expect(page.locator("#filter")).toHaveValue("status = completed");
   await expect

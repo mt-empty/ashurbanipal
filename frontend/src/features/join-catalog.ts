@@ -3,7 +3,7 @@ import { refFor, refInScope, schemaRefFor, state } from "../core/state.js";
 import type { Column, JoinDef, SchemaRef, TableListEntry, TableRef, ViewData } from "../core/types.js";
 import { listCount } from "../lib/format.js";
 import { tablesToExpand, toWire } from "../lib/join-def.js";
-import { JOIN_MAX_BYTES, type JoinCatalog } from "../lib/join-dsl.js";
+import type { JoinCatalog } from "../lib/join-dsl.js";
 import { refKey, scopeQuery, tableParams } from "../lib/table-ref.js";
 import { tableStructure } from "./structure.js";
 import { listedTableNames, readTableCounts, tableChipCount } from "./table-chips.js";
@@ -182,9 +182,5 @@ export async function joinWire(def: JoinDef): Promise<string> {
       );
     }),
   );
-  const wire = JSON.stringify(toWire(def, (position) => names.get(position) ?? []));
-  // The server rejects a longer `join` (spec/protocol.md §5.11.1); say why before sending.
-  if (new TextEncoder().encode(wire).length > JOIN_MAX_BYTES)
-    throw new ApiError("This join lists too many columns. Untick some columns or remove a table.", "invalid_join");
-  return wire;
+  return JSON.stringify(toWire(def, (position) => names.get(position) ?? []));
 }

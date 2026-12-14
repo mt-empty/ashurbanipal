@@ -1,3 +1,4 @@
+import { HOST_REFUSED, hostRefusalMessage, requestTargetBytes } from "../lib/host-refusal.js";
 import { mountOfPath } from "../lib/mount-key.js";
 
 // Derived from the page's own URL, not hardcoded, so the UI works behind
@@ -25,7 +26,8 @@ export function onProtocolSkew(cb: (message: string) => void): void {
 }
 
 function checkProtocolVersion(resp: Response): void {
-  if (protocolChecked) return;
+  // An error without our header came from the host's server or a proxy, not the port.
+  if (protocolChecked || (!resp.ok && !resp.headers.has("x-ashurbanipal-protocol"))) return;
   protocolChecked = true;
   const got = resp.headers.get("x-ashurbanipal-protocol");
   if (got === PROTOCOL_VERSION) return;
@@ -49,7 +51,10 @@ export class ApiError extends Error {
   }
 }
 
-async function errorFromResponse(resp: Response): Promise<ApiError> {
+async function errorFromResponse(resp: Response, sent: string): Promise<ApiError> {
+  if (!resp.headers.has("x-ashurbanipal-protocol")) {
+    return new ApiError(hostRefusalMessage(resp.status, requestTargetBytes(sent)), HOST_REFUSED);
+  }
   // An unrecognized/absent `code` still yields a usable message — clients
   // MUST treat it as a generic error of the given status (spec/protocol.md §2).
   try {
@@ -75,6 +80,8 @@ interface Prefetched {
   route: string;
   params: URLSearchParams;
   key: string;
+  // The URL fetched, kept because nameStartupDefault can rewrite params afterwards.
+  sent: string;
   response: Promise<Response>;
   expires: number;
 }
@@ -104,10 +111,11 @@ export function prefetch(path: string, kind: PrefetchKind, ttlMs = Number.POSITI
   const [route, params] = splitPath(path);
   const key = keyOf(route, params);
   if (prefetched.some((p) => p.key === key)) return;
-  const response = fetch(API + path);
+  const sent = API + path;
+  const response = fetch(sent);
   // A failed request surfaces when an api() call takes it, and only then.
   response.catch(() => {});
-  prefetched.push({ kind, route, params, key, response, expires: now + ttlMs });
+  prefetched.push({ kind, route, params, key, sent, response, expires: now + ttlMs });
 }
 
 export function clearPrefetched(kind: PrefetchKind): void {
@@ -133,23 +141,31 @@ export function nameStartupDefault(
   }
 }
 
-function takePrefetched(path: string): Promise<Response | undefined> | undefined {
+interface Taken {
+  resp: Response;
+  sent: string;
+}
+
+function takePrefetched(path: string): Promise<Taken | undefined> | undefined {
   dropExpired();
   const key = keyOf(...splitPath(path));
   const found = prefetched.find((p) => p.key === key);
   if (!found) return undefined;
   prefetched = prefetched.filter((p) => p !== found);
-  if (found.kind === "boot") return found.response;
+  const { sent } = found;
+  if (found.kind === "boot") return found.response.then((resp) => ({ resp, sent }));
   // A hover or next page failed some seconds ago; the user's own action asks again.
   return found.response.then(
-    (r) => (r.status >= 500 ? undefined : r),
+    (resp) => (resp.status >= 500 ? undefined : { resp, sent }),
     () => undefined,
   );
 }
 
 export async function api<T = unknown>(path: string, init?: RequestInit): Promise<T> {
-  const resp = (!init && (await takePrefetched(path))) || (await fetch(API + path, init));
+  const taken = init ? undefined : await takePrefetched(path);
+  const sent = taken?.sent ?? API + path;
+  const resp = taken?.resp ?? (await fetch(sent, init));
   if (splitPath(path)[0] === "/tables") checkProtocolVersion(resp);
-  if (!resp.ok) throw await errorFromResponse(resp);
+  if (!resp.ok) throw await errorFromResponse(resp, sent);
   return resp.json();
 }
