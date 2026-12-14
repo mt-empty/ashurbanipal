@@ -186,8 +186,9 @@ class JoinSupportTest {
                 ColMeta("p", "point", ColumnClass.OTHER, render = CellRender.WKT),
             ),
         )
-        assertEquals(" order by CAST(VECTOR_TO_STRING(`t`.`v`) AS CHAR) asc", tableOrderClause(meta, "v", false, MYSQL_DIALECT))
-        assertEquals(" order by `t`.`p` asc", tableOrderClause(meta, "p", false, MYSQL_DIALECT))
+        fun page(sort: String) = buildJoinSelect(planTable(meta, QueryOpts(50, 0, sort, false, null)), MYSQL_DIALECT).first
+        assertTrue(page("v").endsWith(" order by CAST(VECTOR_TO_STRING(t0.`v`) AS CHAR) asc limit ? offset ?"), page("v"))
+        assertTrue(page("p").endsWith(" order by t0.`p` asc limit ? offset ?"), page("p"))
         val (vector, _) = buildTableValueCounts(meta, "`t`", "v", null, MYSQL_DIALECT)
         assertTrue(vector.startsWith("g.k as v,") && vector.contains("group by CAST(VECTOR_TO_STRING(`v`) AS CHAR) order by"), vector)
         val (point, _) = buildTableValueCounts(meta, "`t`", "p", null, MYSQL_DIALECT)

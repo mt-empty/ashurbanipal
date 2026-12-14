@@ -1,6 +1,6 @@
 import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise";
 import { assertSafeTimeoutMs, mapSelectDeniedMysql, NotAllowedError } from "../errors.js";
-import type { Condition } from "../filter.js";
+import { type Condition, opIsPattern } from "../filter.js";
 import {
   BadJoinError,
   buildJoinCount,
@@ -23,13 +23,10 @@ import {
   joinRows,
   joinTableRefs,
   jsonPathString,
-  PAGE_FIRST_PARAM,
   planJoin,
-  resortClause,
+  planTable,
   type TableMeta,
   type TypedCompare,
-  tableOrderClause,
-  tableOrderTerms,
   tableSchemas,
   tableWhereClause,
   tieBreakKeys,
@@ -54,7 +51,6 @@ import {
   type QueryOpts,
   type ReferencedByEntry,
   requireExact,
-  rowToJson,
   type SchemaListing,
   type Structure,
   sameName,
@@ -121,38 +117,22 @@ export function mysqlColumnRender(dataType: string, mariadb: boolean): CellRende
 }
 
 /**
- * One table page (no leading `select`, so it can be wrapped in the timeout
- * hint), each cell aliased to its column name for rowToJson. MySQL sorts
- * whole rows, wide columns included, so a table with a unique key is cut from
- * its key columns and sort terms, then read back by key as `t`; the outer
- * sort orders only the page's sort terms.
+ * A `utf8mb4` text, ENUM or SET column compares as stored for every op, so its
+ * own collation decides case, and a UUID column for all but LIKE/ILIKE. Any
+ * other charset keeps the text cast, since a value it cannot store would be a
+ * database error (spec/protocol.md §5.4.2).
  */
-export function mysqlTablePageSql(
-  schema: string,
-  meta: TableMeta,
-  whereClause: string,
-  sort: string | undefined,
-  descending: boolean,
-): string {
-  const from = `${quoteIdentMysql(schema)}.${quoteIdentMysql(meta.name)}`;
-  // Qualified source columns, so ORDER BY keeps their native type.
-  const orderClause = tableOrderClause(meta, sort, descending, JOIN_DIALECT);
-  const selectList = (table: string): string =>
-    meta.columns
-      .map((c) => `${mysqlRender(`${table}${quoteIdentMysql(c.name)}`, c.render)} AS ${quoteIdentMysql(c.name)}`)
-      .join(", ");
-  if (meta.orderKeys.length === 0) {
-    return `${selectList("")} from ${from}${whereClause}${orderClause} limit ? offset ?`;
+function mysqlComparesBare(col: ColMeta, op: string): boolean {
+  const utf8mb4 = col.collation?.startsWith("utf8mb4") ?? false;
+  switch (col.class.kind) {
+    case "text":
+    case "enum":
+      return utf8mb4;
+    case "uuid":
+      return !opIsPattern(op);
+    default:
+      return utf8mb4 && col.type.startsWith("set(");
   }
-  const { sorted, exprs: terms } = tableOrderTerms(meta, sort, JOIN_DIALECT);
-  const keys = meta.orderKeys.map((idx) => quoteIdentMysql(meta.columns[idx].name));
-  const inner = keys.map((key, i) => `${key} as r${i}`).concat(terms.map((t, j) => `${t} as k${j}`));
-  const on = keys.map((key, i) => `t.${key} = s.r${i}`).join(" and ");
-  const resort = resortClause(sorted, terms.length, descending, (j) => `s.k${j}`);
-  return (
-    `${selectList("t.")} from (select ${inner.join(", ")} from ${from}${whereClause}${orderClause} limit ? offset ?) ` +
-    `s join ${from} t on ${on}${resort}`
-  );
 }
 
 export const JOIN_DIALECT: JoinDialect = {
@@ -162,8 +142,7 @@ export const JOIN_DIALECT: JoinDialect = {
   page: "key-first",
   numbered: false,
   ilike: "lowered-like",
-  bareCompare: true,
-  nullTestBare: false,
+  comparesBare: mysqlComparesBare,
   valueCounts: (group, _textTie, value, fromWhere) =>
     `${value} as v, n, group_count, total from (select ${group} as k, count(*) as n, ` +
     `count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total ` +
@@ -717,27 +696,19 @@ export class MySqlSource implements DbSource {
       // names are the live catalog's, so they also serve as the allow-list.
       const meta = await this.tableMeta(conn, variant, realSchema, realTable, timeoutMs);
       const columns: ColumnInfo[] = meta.columns.map(columnInfo);
-      const columnNames = columns.map((c) => c.name);
-      const sort = opts.sort === undefined ? undefined : requireExact(columnNames, opts.sort, "column");
+      const plan = planTable(meta, opts);
 
-      const { where: whereClause, values: filterValues } = tableWhereClause(
-        opts.filter,
-        meta,
-        JOIN_DIALECT,
-        PAGE_FIRST_PARAM,
-      );
-
-      const dataSql = timedSelect(
-        variant,
-        timeoutMs,
-        mysqlTablePageSql(realSchema, meta, whereClause, sort, opts.descending),
-      );
-      const dataRows = await queryRows(conn, dataSql, [...filterValues, opts.limit, opts.offset]).catch(
-        (err: unknown) => {
-          throw mapSelectDeniedMysql(err, realTable, filterValues.length > 0);
-        },
-      );
-      const outRows = dataRows.map((row: Record<string, unknown>) => rowToJson(row, columnNames));
+      // The statement is built from catalog names and generated aliases
+      // only; every value is a bound ? parameter.
+      const { body, values: filterValues } = buildJoinSelect(plan, JOIN_DIALECT);
+      const dataRows = await queryRows(conn, timedSelect(variant, timeoutMs, body), [
+        ...filterValues,
+        opts.limit,
+        opts.offset,
+      ]).catch((err: unknown) => {
+        throw mapSelectDeniedMysql(err, realTable, filterValues.length > 0);
+      });
+      const outRows = joinRows(plan, dataRows, opts.limit, cellToJson).rows;
 
       const totalSql = timedSelect(
         variant,

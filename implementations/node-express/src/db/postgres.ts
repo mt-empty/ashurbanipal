@@ -20,11 +20,10 @@ import {
   joinColumnInfos,
   joinRows,
   joinTableRefs,
-  PAGE_FIRST_PARAM,
   planJoin,
+  planTable,
   type TableMeta,
   type TypedCompare,
-  tableOrderClause,
   tableSchemas,
   tableWhereClause,
   tieBreakKeys,
@@ -49,8 +48,6 @@ import {
   type QueryOpts,
   quoteIdent,
   type ReferencedByEntry,
-  requireExact,
-  rowToJson,
   type SchemaListing,
   type Structure,
   sameName,
@@ -63,22 +60,6 @@ import {
   valueCountsFromRows,
 } from "./types.js";
 
-/**
- * One table page. Postgres renders the select list below a sort, on every
- * row, so the page is cut from raw columns and only its rows are cast. The
- * subquery takes the relation's name, so `orderClause`'s table-qualified
- * names resolve inside and outside it; an unqualified name would resolve to
- * the text-cast output column and sort as text.
- */
-export function tablePageSql(schema: string, meta: TableMeta, whereClause: string, orderClause: string): string {
-  const raw = meta.columns.map((col) => quoteIdent(col.name));
-  const table = quoteIdent(meta.name);
-  return (
-    `select ${raw.map((c) => `${c}::text`).join(", ")} from (select ${raw.join(", ")} ` +
-    `from ${quoteIdent(schema)}.${table}${whereClause}${orderClause} limit $1 offset $2) ${table}${orderClause}`
-  );
-}
-
 export const JOIN_DIALECT: JoinDialect = {
   quote: quoteIdent,
   render: (expr) => `${expr}::text`,
@@ -86,8 +67,9 @@ export const JOIN_DIALECT: JoinDialect = {
   page: "render-after-limit",
   numbered: true,
   ilike: "native",
-  bareCompare: false,
-  nullTestBare: true,
+  // IS [NOT] NULL tests the column itself, so a row type whose fields are all
+  // NULL (text "(,)") is NULL; every other untyped op compares the text.
+  comparesBare: (_col, op) => op === "IS NULL" || op === "IS NOT NULL",
   // collate "C" makes a text tie byte order, whatever the column's collation.
   valueCounts: (group, textTie, value, fromWhere) => {
     const tie = textTie === undefined ? group : `${textTie} collate "C"`;
@@ -144,7 +126,7 @@ export function pgTypedCompare(dataType: string): TypedCompare | undefined {
 /**
  * The filter comparison for a column (spec/protocol.md §5.4.2): the hardcoded
  * conversion for a number, float, temporal or time type, else a cast to the
- * column's catalog type where {@link TYPED_COLUMN_SQL} holds.
+ * column's catalog type where {@link pgComparesInOwnType} holds.
  */
 export function pgColumnCompare(
   dataType: string,
@@ -199,80 +181,163 @@ function tableKind(relkind: string): TableKind {
 }
 
 /**
- * Each column of the relation $1 (an OID) the role can see, in table order:
- * column_name, then data_type, udt_schema and udt_name spelled as
- * information_schema.columns spells them, then `extra`'s columns over
- * pg_attribute a. Read from pg_attribute because information_schema.columns
- * leaves out materialized views; the privilege filter is that view's own.
+ * Each column of the relation $1 (an OID) the role can see, in table order,
+ * as plain catalog facts ({@link PgColumnType} decides what they mean). Read
+ * from pg_attribute because information_schema.columns leaves out
+ * materialized views; the privilege filter is that view's own. The default
+ * collation (oid 100) is left out: it yields to an explicit one in a
+ * comparison, so it never clashes.
  */
-function readableColumnsSql(extra: string): string {
-  return `select a.attname::text as column_name,
-          case when t.typtype = 'd' then
-            case when bt.typelem <> 0 and bt.typlen = -1 then 'ARRAY'
-                 when nbt.nspname = 'pg_catalog' then format_type(t.typbasetype, null)
-                 else 'USER-DEFINED' end
-          else
-            case when t.typelem <> 0 and t.typlen = -1 then 'ARRAY'
-                 when nt.nspname = 'pg_catalog' then format_type(a.atttypid, null)
-                 else 'USER-DEFINED' end
-          end as data_type,
-          coalesce(nbt.nspname, nt.nspname)::text as udt_schema,
-          coalesce(bt.typname, t.typname)::text as udt_name${extra}
+const READABLE_COLUMNS_SQL = `select a.attname::text as name,
+          x.typtype::text as base_kind, x.typname::text as base_name, nx.nspname::text as base_schema,
+          x.typelem <> 0 and x.typlen = -1 as is_array,
+          format_type(x.oid, null) as sql_name,
+          e.typtype::text as element_kind, e.typname::text as element_name, ne.nspname::text as element_schema,
+          exists (select 1 from pg_opclass oc
+                  join pg_am am on am.oid = oc.opcmethod
+                  where am.amname = 'btree' and oc.opcdefault and oc.opcintype = e.oid)
+            or exists (select 1 from pg_cast k
+                       join pg_opclass oc on oc.opcintype = k.casttarget and oc.opcdefault
+                       join pg_am am on am.oid = oc.opcmethod and am.amname = 'btree'
+                       where k.castsource = e.oid and k.castmethod = 'b') as element_ordered,
+          has_type_privilege(x.oid, 'USAGE') and has_schema_privilege(x.typnamespace, 'USAGE') as usable,
+          format_type(a.atttypid, a.atttypmod) as type_name,
+          col_description(a.attrelid, a.attnum::int) as comment,
+          (select case when n.nspname = 'pg_catalog' then co.collname
+                       else n.nspname || '.' || co.collname end
+             from pg_collation co
+             join pg_namespace n on n.oid = co.collnamespace
+            where co.oid = a.attcollation and a.attcollation not in (0, 100)) as collation
    from pg_attribute a
    join pg_class c on c.oid = a.attrelid
    join pg_type t on t.oid = a.atttypid
-   join pg_namespace nt on nt.oid = t.typnamespace
-   left join (pg_type bt join pg_namespace nbt on nbt.oid = bt.typnamespace)
-          on t.typtype = 'd' and t.typbasetype = bt.oid
+   join pg_type x on x.oid = case when t.typtype = 'd' then t.typbasetype else t.oid end
+   join pg_namespace nx on nx.oid = x.typnamespace
+   join pg_type e on e.oid = case when x.typelem <> 0 and x.typlen = -1 then x.typelem else x.oid end
+   join pg_namespace ne on ne.oid = e.typnamespace
    where a.attrelid = $1 and a.attnum > 0 and not a.attisdropped
      and (pg_has_role(c.relowner, 'USAGE')
           or has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))
    order by a.attnum`;
+
+/** One row of {@link READABLE_COLUMNS_SQL}. */
+interface ColumnRow {
+  name: string;
+  base_kind: string;
+  base_name: string;
+  base_schema: string;
+  is_array: boolean;
+  sql_name: string;
+  element_kind: string;
+  element_name: string;
+  element_schema: string;
+  element_ordered: boolean;
+  usable: boolean;
+  type_name: string;
+  comment: string | null;
+  collation: string | null;
 }
 
 /**
- * Whether comparison ops compare the column of `pg_attribute a` / `pg_type t`
- * in its own type (spec/protocol.md §5.4.2): an enum, citext, or a pg_catalog
- * range or B-tree-ordered base type (an array's element type counts),
- * resolved through one domain, and usable by the role, since the cast names
- * it. The reg* aliases look names up, tsquery and tsvector raise a syntax
- * error and the statistics types take no input, none of them a class 22
- * error (docs/adapter-decisions.md).
+ * A `pg_type` row's kind, name and schema. `kind` is `pg_type.typtype`: `b`
+ * base, `d` domain, `e` enum, `r` range, `m` multirange, `c` composite, `p`
+ * pseudo.
  */
-const TYPED_COLUMN_SQL = `coalesce((select (e.typtype = 'e'
-              or (e.typtype = 'b' and e.typname = 'citext')
-              or (e.typnamespace = 'pg_catalog'::regnamespace
-                  and (e.typtype in ('r', 'm')
-                       or (e.typtype = 'b' and e.typname not like 'reg%'
-                           and e.typname not in ('tsquery', 'tsvector', 'pg_node_tree', 'pg_ndistinct',
-                                                 'pg_dependencies', 'pg_mcv_list')
-                           and (exists (select 1 from pg_opclass oc
-                                        join pg_am am on am.oid = oc.opcmethod
-                                        where am.amname = 'btree' and oc.opcdefault and oc.opcintype = e.oid)
-                                or exists (select 1 from pg_cast k
-                                           join pg_opclass oc on oc.opcintype = k.casttarget and oc.opcdefault
-                                           join pg_am am on am.oid = oc.opcmethod and am.amname = 'btree'
-                                           where k.castsource = e.oid and k.castmethod = 'b'))))))
-             and has_type_privilege(x.oid, 'USAGE')
-             and has_schema_privilege(x.typnamespace, 'USAGE')
-       from pg_type x
-       join pg_type e on e.oid = case when x.typelem <> 0 and x.typlen = -1
-                                      then x.typelem else x.oid end
-      where x.oid = case when t.typtype = 'd' then t.typbasetype else t.oid end), false)`;
+export interface PgType {
+  kind: string;
+  name: string;
+  schema: string;
+}
 
-const COLUMN_TYPES_SQL = readableColumnsSql("");
-// The default collation (oid 100) is left out: it yields to an explicit one in
-// a comparison, so it never clashes.
-const TABLE_META_COLUMNS_SQL = readableColumnsSql(`,
-              coalesce(bt.typtype, t.typtype) = 'e' as is_enum,
-              ${TYPED_COLUMN_SQL} as typed,
-              format_type(a.atttypid, a.atttypmod) as full_type,
-              col_description(a.attrelid, a.attnum::int) as comment,
-              (select case when n.nspname = 'pg_catalog' then co.collname
-                           else n.nspname || '.' || co.collname end
-                 from pg_collation co
-                 join pg_namespace n on n.oid = co.collnamespace
-                where co.oid = a.attcollation and a.attcollation not in (0, 100)) as collation`);
+/** A column's type as the catalog reports it, resolved through one domain. */
+export interface PgColumnType {
+  /** The column's type, or its domain's base type. */
+  base: PgType;
+  isArray: boolean;
+  /** `format_type(base, null)`: `integer`, `timestamp with time zone`. */
+  sqlName: string;
+  /** `base`, or its element type when `base` is an array. */
+  element: PgType;
+  /** `element` has a default B-tree class, of its own or of a type it is binary-coercible to. */
+  elementOrdered: boolean;
+  /** The role may name `base` in a cast: `USAGE` on the type and its schema. */
+  usable: boolean;
+}
+
+/**
+ * `pg_catalog` types whose input is not a plain parse, so a bad value raises
+ * no class 22 error (docs/adapter-decisions.md, typed comparison).
+ */
+const NO_PLAIN_INPUT = ["tsquery", "tsvector", "pg_node_tree", "pg_ndistinct", "pg_dependencies", "pg_mcv_list"];
+
+/** `information_schema.columns.data_type`: `ARRAY`, a `pg_catalog` type's SQL name, or `USER-DEFINED`. */
+export function pgDataType(t: PgColumnType): string {
+  if (t.isArray) return "ARRAY";
+  return t.base.schema === "pg_catalog" ? t.sqlName : "USER-DEFINED";
+}
+
+/**
+ * Whether comparison ops compare the column in its own type
+ * (spec/protocol.md §5.4.2): an enum, citext, or a pg_catalog range or
+ * B-tree-ordered base type, an array's element type counting. The reg*
+ * aliases look names up (docs/adapter-decisions.md).
+ */
+export function pgComparesInOwnType(t: PgColumnType): boolean {
+  const e = t.element;
+  const inPgCatalog = e.schema === "pg_catalog";
+  let ownType = false;
+  if (e.kind === "e") ownType = true;
+  else if (e.kind === "b" && e.name === "citext") ownType = true;
+  else if (e.kind === "r" || e.kind === "m") ownType = inPgCatalog;
+  else if (e.kind === "b")
+    ownType = inPgCatalog && t.elementOrdered && !e.name.startsWith("reg") && !NO_PLAIN_INPUT.includes(e.name);
+  return ownType && t.usable;
+}
+
+function columnType(r: ColumnRow): PgColumnType {
+  return {
+    base: { kind: r.base_kind, name: r.base_name, schema: r.base_schema },
+    isArray: r.is_array,
+    sqlName: r.sql_name,
+    element: { kind: r.element_kind, name: r.element_name, schema: r.element_schema },
+    elementOrdered: r.element_ordered,
+    usable: r.usable,
+  };
+}
+
+/**
+ * Each key column of every valid unique index of the relation $1, INCLUDE
+ * columns left out, with the facts {@link keyPartUsable} needs; an expression
+ * part has no column. pg_index has no privilege filter, unlike
+ * information_schema, so a role with only SELECT still sees the key. None for
+ * an inheritance parent that is not partitioned (docs/adapter-decisions.md,
+ * inheritance parents).
+ */
+const UNIQUE_KEY_PARTS_SQL = `select c.relname::text as index, i.indisprimary as primary, i.indpred is not null as partial,
+          a.attname::text as column, coalesce(a.attnotnull, false) as not_null,
+          coalesce(i.indcollation[k.n::int - 1] = a.attcollation, false) as own_collation
+   from pg_index i
+   join pg_class c on c.oid = i.indexrelid
+   cross join lateral unnest(i.indkey::int2[]) with ordinality k(attnum, n)
+   left join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum
+   where i.indrelid = $1 and i.indisunique and i.indisvalid and k.n <= i.indnkeyatts
+     and not exists (select 1 from pg_inherits inh join pg_class parent on parent.oid = inh.inhparent where inh.inhparent = i.indrelid and parent.relkind <> 'p')
+   order by c.relname, k.n`;
+
+/**
+ * Whether a key column can break ties: a plain column of an index that is not
+ * partial, and for a unique index other than the primary key, NOT NULL and in
+ * its column's own collation, so the key is unique under the order by.
+ */
+export function keyPartUsable(
+  primary: boolean,
+  partial: boolean,
+  isColumn: boolean,
+  notNull: boolean,
+  ownCollation: boolean,
+): boolean {
+  return isColumn && !partial && (primary || (notNull && ownCollation));
+}
 
 /**
  * `pg_class c`'s row estimate, summed over an inheritance parent's descendants
@@ -373,10 +438,10 @@ export class PostgresSource implements DbSource {
 
   // The data_type of column, which must exactly match a readable column of the table `oid`.
   private async columnType(client: PoolClient, oid: number, column: string): Promise<string> {
-    const { rows } = await client.query<{ column_name: string; data_type: string }>(COLUMN_TYPES_SQL, [oid]);
-    const match = rows.find((r) => r.column_name === column);
+    const { rows } = await client.query<ColumnRow>(READABLE_COLUMNS_SQL, [oid]);
+    const match = rows.find((r) => r.name === column);
     if (match === undefined) throw new NotAllowedError(`column "${column}"`, "column");
-    return match.data_type;
+    return pgDataType(columnType(match));
   }
 
   // pg_constraint has no privilege filter, so a role that doesn't own the
@@ -473,25 +538,17 @@ export class PostgresSource implements DbSource {
 
   // Column metadata of a table already cleared by readableTableOid, which supplies `oid`.
   private async tableMeta(client: PoolClient, schema: string, table: string, oid: number): Promise<TableMeta> {
-    const { rows } = await client.query<{
-      column_name: string;
-      data_type: string;
-      udt_schema: string;
-      udt_name: string;
-      is_enum: boolean;
-      typed: boolean;
-      full_type: string;
-      comment: string | null;
-      collation: string | null;
-    }>(TABLE_META_COLUMNS_SQL, [oid]);
+    const { rows } = await client.query<ColumnRow>(READABLE_COLUMNS_SQL, [oid]);
     const { pkColumns, fkColumns } = await this.keyMetadata(client, schema, oid);
     const columns = rows.map((r): ColMeta => {
+      const t = columnType(r);
+      const dataType = pgDataType(t);
       const col: ColMeta = {
-        name: r.column_name,
-        type: r.full_type,
-        class: pgColumnClass(r.data_type, r.udt_schema, r.udt_name, r.is_enum),
+        name: r.name,
+        type: r.type_name,
+        class: pgColumnClass(dataType, t.base.schema, t.base.name, t.base.kind === "e"),
       };
-      const compare = pgColumnCompare(r.data_type, r.udt_schema, r.udt_name, r.typed);
+      const compare = pgColumnCompare(dataType, t.base.schema, t.base.name, pgComparesInOwnType(t));
       if (compare) col.compare = compare;
       if (r.collation) col.collation = r.collation;
       applyKeys(col, pkColumns, fkColumns);
@@ -502,27 +559,24 @@ export class PostgresSource implements DbSource {
     return { schema, name: table, columns, orderKeys };
   }
 
-  // The primary key and every unique index that can break ties: plain key
-  // columns (INCLUDE columns left out), not partial, all NOT NULL, and each in
-  // its column's own collation, so the key is unique under the order by.
-  // pg_index has no privilege filter, unlike information_schema, so a role
-  // with only SELECT still sees the key. None for an inheritance parent that
-  // is not partitioned (docs/adapter-decisions.md, inheritance parents).
+  // The primary key and every unique index that can break ties.
   private async uniqueKeys(client: PoolClient, oid: number): Promise<UniqueKey[]> {
-    const { rows } = await client.query<{ index: string; primary: boolean; column: string; usable: boolean }>(
-      `select c.relname as index, i.indisprimary as primary, a.attname as column,
-              a.attnotnull and i.indcollation[k.n::int - 1] = a.attcollation as usable
-       from pg_index i
-       join pg_class c on c.oid = i.indexrelid
-       cross join lateral unnest(i.indkey::int2[]) with ordinality k(attnum, n)
-       join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum
-       where i.indrelid = $1 and i.indisunique and i.indisvalid
-         and i.indpred is null and i.indexprs is null and k.n <= i.indnkeyatts
-         and not exists (select 1 from pg_inherits inh join pg_class parent on parent.oid = inh.inhparent where inh.inhparent = i.indrelid and parent.relkind <> 'p')
-       order by c.relname, k.n`,
-      [oid],
+    const { rows } = await client.query<{
+      index: string;
+      primary: boolean;
+      partial: boolean;
+      column: string | null;
+      not_null: boolean;
+      own_collation: boolean;
+    }>(UNIQUE_KEY_PARTS_SQL, [oid]);
+    return groupUniqueKeys(
+      rows.map((r) => ({
+        index: r.index,
+        primary: r.primary,
+        column: r.column ?? "",
+        usable: keyPartUsable(r.primary, r.partial, r.column !== null, r.not_null, r.own_collation),
+      })),
     );
-    return groupUniqueKeys(rows.map((r) => ({ ...r, usable: r.primary || r.usable })));
   }
 
   /** Resolves the request's schema and every table of `spec` on `client`, then plans the join (spec/protocol.md §5.11.5). */
@@ -644,31 +698,17 @@ export class PostgresSource implements DbSource {
       // names are the live catalog's, so they also serve as the allow-list.
       const meta = await this.tableMeta(client, realSchema, table, oid);
       const columns: ColumnInfo[] = meta.columns.map(columnInfo);
-      const columnNames = columns.map((c) => c.name);
+      const plan = planTable(meta, opts);
 
-      const sort = opts.sort === undefined ? undefined : requireExact(columnNames, opts.sort, "column");
-
-      const { where: whereClause, values: filterValues } = tableWhereClause(
-        opts.filter,
-        meta,
-        JOIN_DIALECT,
-        PAGE_FIRST_PARAM,
-      );
-
-      const orderClause = tableOrderClause(meta, sort, opts.descending, JOIN_DIALECT);
-
-      // Identifiers spliced here are schema-validated (realSchema via
-      // resolveSchema, table via readableTableOid's exact relname match,
-      // columns via tableMeta, sort via the check above, filter columns via
-      // tableWhereClause's own allow-list check); every value is a bound
-      // $N parameter.
-      const query = tablePageSql(realSchema, meta, whereClause, orderClause);
-      const args: unknown[] = [opts.limit, opts.offset, ...filterValues];
-
-      const { rows: dataRows } = await client.query(query, args).catch((err: unknown) => {
-        throw mapSelectDenied(err, table, opts.sort, filterValues.length > 0);
-      });
-      const outRows = dataRows.map((row: Record<string, unknown>) => rowToJson(row, columnNames));
+      // The statement is built from catalog names and generated aliases
+      // only; every value is a bound $N parameter.
+      const { body, values: filterValues } = buildJoinSelect(plan, JOIN_DIALECT);
+      const { rows: dataRows } = await client
+        .query(`select ${body}`, [opts.limit, opts.offset, ...filterValues])
+        .catch((err: unknown) => {
+          throw mapSelectDenied(err, table, opts.sort, filterValues.length > 0);
+        });
+      const outRows = joinRows(plan, dataRows as Record<string, unknown>[], opts.limit, cellToJson).rows;
 
       const { rows: countRows } = await client.query<{ reltuples: string }>(
         `select (${APPROX_ROWS_SQL})::text as reltuples from pg_class c

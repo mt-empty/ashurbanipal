@@ -289,20 +289,6 @@ data class ColMeta(
     val compare: TypedCompare? = null,
     val render: CellRender = CellRender.CAST,
 ) {
-    /**
-     * Where [JoinDialect.bareCompare] holds, whether [op] compares the column as
-     * stored: a `utf8mb4` text, ENUM or SET column for every op, a UUID column
-     * for all but LIKE/ILIKE (`spec/protocol.md` §5.4.2).
-     */
-    fun comparesBare(op: String): Boolean {
-        val utf8mb4 = collation?.startsWith("utf8mb4") == true
-        return when (columnClass.kind) {
-            "text", "enum" -> utf8mb4
-            "uuid" -> op !in PATTERN_OPS
-            else -> utf8mb4 && type.startsWith("set(")
-        }
-    }
-
     /** The §5.4.1 shape of this column. */
     fun columnInfo() = ColumnInfo(
         name, type, columnClass.kind, key, references, comment,
@@ -346,22 +332,6 @@ fun groupUniqueKeys(parts: List<KeyPart>): List<UniqueKey> {
 /** The expression a column sorts and groups by. */
 internal fun orderExpr(d: JoinDialect, expr: String, render: CellRender): String =
     if (render.ordersByText) d.render(expr, render) else expr
-
-/**
- * A single-table query's order by, every column qualified by the table name so
- * it never resolves to a text-cast output column.
- */
-internal fun tableOrderClause(meta: TableMeta, sort: String?, descending: Boolean, d: JoinDialect): String {
-    val exprs = tableOrderExprs(meta, sort, d)
-    return resortClause(sort != null, exprs.size, descending) { exprs[it] }
-}
-
-/** The expressions [tableOrderClause] orders by, in order: [sort], then each tie-break key column other than it. */
-internal fun tableOrderExprs(meta: TableMeta, sort: String?, d: JoinDialect): List<String> =
-    orderTerms(sort?.let(meta::index), meta.orderKeys).map {
-        val col = meta.columns[it]
-        orderExpr(d, "${d.quote(meta.name)}.${d.quote(col.name)}", col.render)
-    }
 
 /** ` order by` over [n] terms in the order [orderByClause] gave them, the first being the sort when [sorted]. */
 internal fun resortClause(sorted: Boolean, n: Int, descending: Boolean, term: (Int) -> String): String =
@@ -501,7 +471,10 @@ fun planJoin(spec: JoinSpec, tables: List<TableMeta>, opts: JoinOpts): JoinPlan 
     val filter = (opts.filter ?: emptyList()).mapIndexed { i, cond ->
         val pos = cond.join ?: 0
         if (pos < 0 || pos >= tables.size) throw FilterException("condition $i: join position $pos is not in the join")
+        // Defends the SQL boundary when a caller bypasses FilterValidator.parse.
+        if (cond.op !in VALID_OPS) throw FilterException("condition $i has invalid op ${cond.op}")
         checkValueShape(cond, i)
+        if (i > 0 && cond.logic == null) throw FilterException("condition $i is missing logic")
         val col = tables[pos].index(cond.column)
         val path = checkPathColumn(i, tables[pos].columns[col], cond)
         checkTypedValues(tables[pos].columns[col], cond)
@@ -516,6 +489,14 @@ fun planJoin(spec: JoinSpec, tables: List<TableMeta>, opts: JoinOpts): JoinPlan 
     }
     return JoinPlan(tables, spec.joins.map { it.left }, ons, selection, labels, filter, sort, opts.descending)
 }
+
+/** Plans a table page as a join of one table, so [buildJoinSelect] cuts and renders both pages. */
+internal fun planTable(meta: TableMeta, opts: QueryOpts): JoinPlan =
+    planJoin(
+        JoinSpec(meta.name, emptyList()),
+        listOf(meta),
+        JoinOpts(opts.limit, opts.offset, opts.sort, null, opts.descending, opts.filter),
+    )
 
 /** How a source spells the pieces that differ between engines. */
 internal class JoinDialect(
@@ -537,10 +518,8 @@ internal class JoinDialect(
      * Columns: the rendering, its count, the group count and the row total.
      */
     val valueCounts: (group: String, textTie: String?, value: String, fromWhere: String) -> String,
-    /** Some columns compare as stored ([ColMeta.comparesBare]), so their own collation decides case; any other charset keeps the cast, since a value it cannot store would be a database error (spec/protocol.md §5.4.2). */
-    val bareCompare: Boolean = false,
-    /** `IS [NOT] NULL` tests every column itself, not a text cast. */
-    val nullTestBare: Boolean = false,
+    /** Whether a condition without a typed comparison or a JSON path compares the column as stored rather than its text. */
+    val comparesBare: (ColMeta, String) -> Boolean = { _, _ -> false },
     val page: PageShape = PageShape.PLAIN,
 )
 
@@ -599,8 +578,7 @@ private fun filterSql(terms: List<FilterTerm>, d: JoinDialect): Pair<String, Lis
         val lhs = when {
             t.path != null -> d.jsonPath(t.expr, t.path).let { (sql, pathValues) -> values.addAll(pathValues); sql }
             typed != null -> t.expr
-            d.nullTestBare && cond.op in OPS_WITHOUT_VALUE -> t.expr
-            d.bareCompare && t.col.comparesBare(cond.op) -> t.expr
+            d.comparesBare(t.col, cond.op) -> t.expr
             else -> d.render(t.expr, t.col.render)
         }
         val inner = when (cond.op) {

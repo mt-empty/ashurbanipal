@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 import pymysql
 from pymysql.cursors import Cursor
 
-from ..filter import PathStep
+from ..filter import PATTERN_OPS, PathStep
 from ..join import (
     BINARY,
     JSON,
@@ -37,9 +37,7 @@ from ..join import (
     group_unique_keys,
     json_path_string,
     plan_join,
-    resort_clause,
-    table_order_clause,
-    table_order_exprs,
+    plan_table,
     table_schemas,
     table_where_clause,
     tie_break_keys,
@@ -200,13 +198,28 @@ def column_render(data_type: str, mariadb: bool) -> CellRender:
     return CellRender.CAST
 
 
+def _compares_bare(col: ColMeta, op: str) -> bool:
+    """A utf8mb4 text, ENUM or SET column compares as stored for every op, so
+    its own collation decides case, and a UUID column for all but LIKE/ILIKE.
+    Any other charset keeps the text cast, since a value it cannot store would
+    be a database error (`spec/protocol.md` §5.4.2)."""
+    utf8mb4 = (col.collation or "").startswith("utf8mb4")
+    match col.column_class.kind:
+        case "text" | "enum":
+            return utf8mb4
+        case "uuid":
+            return op not in PATTERN_OPS
+        case _:
+            return utf8mb4 and col.type_name.startswith("set(")
+
+
 _JOIN_DIALECT = Dialect(
     quote=_quote_ident,
     render=_render,
     cast_param=lambda ph, target: f"CAST({ph} AS {target})",
     placeholder="%s",
     ilike="lowered-like",
-    bare_compare=True,
+    compares_bare=_compares_bare,
     page="key-first",
     json_path=_json_path,
     value_counts=lambda group, _text_tie, value, from_where: (
@@ -216,30 +229,6 @@ _JOIN_DIALECT = Dialect(
         f"limit {VALUE_COUNTS_LIMIT}) g order by n desc, g.k is null, g.k"
     ),
 )
-
-
-def table_page_sql(schema: str, meta: TableMeta, where_clause: str, sort: str | None, descending: bool) -> str:
-    """One table page (no leading select, so it can be wrapped in the timeout
-    hint). MySQL sorts whole rows, wide columns included, so a table with a
-    unique key is cut from its key columns and sort terms, then read back by
-    key as `t`; the outer sort orders only the page's sort terms."""
-    from_ = f"{_quote_ident(schema)}.{_quote_ident(meta.name)}"
-    order_clause = table_order_clause(meta, sort, descending, _JOIN_DIALECT)
-
-    def select_list(table: str) -> str:
-        return ", ".join(_render(f"{table}{_quote_ident(c.name)}", c.render) for c in meta.columns)
-
-    if not meta.order_keys:
-        return f"{select_list('')} from {from_}{where_clause}{order_clause} limit %s offset %s"
-    terms = table_order_exprs(meta, sort, _JOIN_DIALECT)
-    keys = [_quote_ident(meta.columns[i].name) for i in meta.order_keys]
-    inner = [f"{key} as r{i}" for i, key in enumerate(keys)] + [f"{t} as k{j}" for j, t in enumerate(terms)]
-    on = " and ".join(f"t.{key} = s.r{i}" for i, key in enumerate(keys))
-    resort = resort_clause("s.", len(terms), sort is not None, descending)
-    return (
-        f"{select_list('t.')} from (select {', '.join(inner)} from {from_}{where_clause}{order_clause} "
-        f"limit %s offset %s) s join {from_} t on {on}{resort}"
-    )
 
 
 # The errors MySQL reports with SQLSTATE 22003, 22007 or 22008; pymysql
@@ -513,18 +502,11 @@ class MySqlSource(DbSource):
                 # names are the live catalog's, so they also serve as the allow-list.
                 meta = self._table_meta(cur, variant, resolved_schema, table, timeout)
                 columns = [c.column_info() for c in meta.columns]
-                column_names = [c.name for c in columns]
-                sort = None
-                if opts.sort is not None:
-                    if opts.sort not in column_names:
-                        raise NotAllowed(f"column {opts.sort!r}", kind=NotAllowedKind.COLUMN)
-                    sort = opts.sort
-
-                where_clause, filter_values = table_where_clause(opts.filter or [], meta, _JOIN_DIALECT)
-
-                sql = _timed_select(
-                    variant, timeout, table_page_sql(resolved_schema, meta, where_clause, sort, opts.descending)
-                )
+                plan = plan_table(meta, opts)
+                # The statement is built from catalog names and generated
+                # aliases only; every value is a bound parameter.
+                body, filter_values = build_select(plan, _JOIN_DIALECT)
+                sql = _timed_select(variant, timeout, body)
                 conn.use_unicode = False
                 try:
                     with _select_errors(table, bool(filter_values)):

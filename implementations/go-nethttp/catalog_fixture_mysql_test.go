@@ -34,20 +34,19 @@ func TestMySQLKeyedTablePageIsCutFromItsKey(t *testing.T) {
 	orders := tables["ashurbanipal.orders"]
 	orders.columns = orders.columns[:4]
 	sort := orders.columns[3].name
-	got := mysqlTablePageSQL("ashurbanipal", orders, " where (`status` = ?)", &sort, true)
-	want := "CAST(t.`id` AS CHAR), CAST(t.`user_id` AS CHAR), " +
-		"CAST(t.`status` AS CHAR), CAST(t.`total_cents` AS CHAR) " +
-		"from (select `id` as r0, `orders`.`total_cents` as k0, `orders`.`id` as k1 " +
-		"from `ashurbanipal`.`orders` where (`status` = ?) " +
-		"order by `orders`.`total_cents` desc, `orders`.`id` desc limit ? offset ?) s " +
-		"join `ashurbanipal`.`orders` t on t.`id` = s.r0 order by s.k0 desc, s.k1 desc"
+	got := tablePageSQL(t, orders, QueryOpts{Sort: &sort, Descending: true}, mysqlJoinDialect)
+	want := "CAST(t0.`id` AS CHAR) as c0, CAST(t0.`user_id` AS CHAR) as c1, " +
+		"CAST(t0.`status` AS CHAR) as c2, CAST(t0.`total_cents` AS CHAR) as c3 " +
+		"from (select t0.`id` as r0_0, t0.`total_cents` as k0, t0.`id` as k1 " +
+		"from `ashurbanipal`.`orders` t0 " +
+		"order by t0.`total_cents` desc, t0.`id` desc limit ? offset ?) s " +
+		"left join `ashurbanipal`.`orders` t0 on t0.`id` = s.r0_0 order by s.k0 desc, s.k1 desc"
 	if got != want {
 		t.Errorf("keyed page:\n got  %s\n want %s", got, want)
 	}
 
-	keyless := tables["ashurbanipal.keyless"]
-	got = mysqlTablePageSQL("ashurbanipal", keyless, "", nil, false)
-	want = "CAST(`order_id` AS CHAR), CAST(`note` AS CHAR) from `ashurbanipal`.`keyless` limit ? offset ?"
+	got = tablePageSQL(t, tables["ashurbanipal.keyless"], QueryOpts{}, mysqlJoinDialect)
+	want = "CAST(t0.`order_id` AS CHAR) as c0, CAST(t0.`note` AS CHAR) as c1 from `ashurbanipal`.`keyless` t0 limit ? offset ?"
 	if got != want {
 		t.Errorf("keyless page:\n got  %s\n want %s", got, want)
 	}
@@ -55,7 +54,7 @@ func TestMySQLKeyedTablePageIsCutFromItsKey(t *testing.T) {
 	k0 := orders
 	k0.columns = append([]colMeta(nil), orders.columns...)
 	k0.columns[0].name = "k0"
-	if got := mysqlTablePageSQL("ashurbanipal", k0, "", nil, false); !strings.Contains(got, "select `k0` as r0, `orders`.`k0` as k0 from") {
+	if got := tablePageSQL(t, k0, QueryOpts{}, mysqlJoinDialect); !strings.Contains(got, "select t0.`k0` as r0_0, t0.`k0` as k0 from") {
 		t.Errorf("a key column named like a sort term gets its own alias: %s", got)
 	}
 }

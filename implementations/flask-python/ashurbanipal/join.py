@@ -24,6 +24,7 @@ from .db import (
     KeyKind,
     NotAllowed,
     NotAllowedKind,
+    QueryOpts,
     concat_columns,
     merge_runs,
     same_name,
@@ -307,19 +308,6 @@ class ColMeta:
     comment: str | None = None
     render: CellRender = CellRender.CAST
 
-    def compares_bare(self, op: str) -> bool:
-        """Where `Dialect.bare_compare` holds, whether `op` compares the column
-        as stored: a utf8mb4 text, ENUM or SET column for every op, a UUID
-        column for all but LIKE/ILIKE (`spec/protocol.md` §5.4.2)."""
-        utf8mb4 = (self.collation or "").startswith("utf8mb4")
-        match self.column_class.kind:
-            case "text" | "enum":
-                return utf8mb4
-            case "uuid":
-                return op not in PATTERN_OPS
-            case _:
-                return utf8mb4 and self.type_name.startswith("set(")
-
     def column_info(self) -> ColumnInfo:
         """The §5.4.1 shape of this column."""
         return ColumnInfo(
@@ -408,23 +396,6 @@ class TableMeta:
 def _order_expr(d: Dialect, expr: str, render: CellRender) -> str:
     """The expression a column sorts and groups by."""
     return d.render(expr, render) if render.orders_by_text else expr
-
-
-def table_order_clause(meta: TableMeta, sort: str | None, descending: bool, d: Dialect) -> str:
-    """A single-table query's order by, every column qualified by the table name so it
-    never resolves to a text-cast output column."""
-    exprs = table_order_exprs(meta, sort, d)
-    return order_by_clause(None if sort is None else 0, range(len(exprs)), descending, lambda j: exprs[j])
-
-
-def table_order_exprs(meta: TableMeta, sort: str | None, d: Dialect) -> list[str]:
-    """The expressions `table_order_clause` orders by, in order: `sort`, then
-    each tie-break key column other than it."""
-    sort_index = None if sort is None else meta.index(sort)
-    return [
-        _order_expr(d, f"{d.quote(meta.name)}.{d.quote(meta.columns[i].name)}", meta.columns[i].render)
-        for i in _order_terms(sort_index, meta.order_keys)
-    ]
 
 
 def resort_clause(prefix: str, n: int, sorted_: bool, descending: bool) -> str:
@@ -614,6 +585,8 @@ def plan_join(spec: JoinSpec, tables: list[TableMeta], opts: JoinOpts) -> JoinPl
         pos = cond.join if cond.join is not None else 0
         if pos < 0 or pos >= len(tables):
             raise _FilterParseError(f"condition {i}: join position {pos} is not in the join")
+        if i > 0 and cond.logic not in ("AND", "OR"):
+            raise _FilterParseError(f"condition {i} is missing logic")
         col = tables[pos].index(cond.column)
         _check_path_column(i, tables[pos].columns[col], cond)
         _check_typed_values(tables[pos].columns[col], cond)
@@ -640,6 +613,23 @@ def plan_join(spec: JoinSpec, tables: list[TableMeta], opts: JoinOpts) -> JoinPl
     )
 
 
+def plan_table(meta: TableMeta, opts: QueryOpts) -> JoinPlan:
+    """Plans a table page as a join of one table, so `build_select` cuts
+    and renders both pages."""
+    return plan_join(
+        JoinSpec(table=meta.name, joins=()),
+        [meta],
+        JoinOpts(
+            limit=opts.limit,
+            offset=opts.offset,
+            timeout_secs=opts.timeout_secs,
+            sort=opts.sort,
+            descending=opts.descending,
+            filter=opts.filter,
+        ),
+    )
+
+
 @dataclass(frozen=True)
 class Dialect:
     """How a backend spells the pieces that differ between engines."""
@@ -661,12 +651,9 @@ class Dialect:
     # it groups. Columns: the rendering, its count, the group count and the
     # row total.
     value_counts: Callable[[str, str | None, str, str], str]
-    # Some columns compare as stored (ColMeta.compares_bare), so their own
-    # collation decides case; any other charset keeps the cast, since a value
-    # it cannot store would be a database error (spec/protocol.md §5.4.2).
-    bare_compare: bool = False
-    # IS [NOT] NULL tests every column itself, not a text cast.
-    null_test_bare: bool = False
+    # Whether a condition without a typed comparison or a JSON path compares
+    # the column as stored rather than its text.
+    compares_bare: Callable[[ColMeta, str], bool] = lambda _col, _op: False
     # How a page is cut: "plain" renders, sorts and cuts in one select;
     # "render-after-limit" (Postgres, which renders the select list below a
     # sort, on every row) cuts the page from raw columns first and renders
@@ -755,11 +742,7 @@ def _filter_sql(terms: list[tuple[Condition, str, ColMeta]], d: Dialect) -> tupl
             lhs, path_values = d.json_path(expr, cond.path, d.placeholder)
             values.extend(path_values)
         else:
-            bare = (
-                typed is not None
-                or (d.null_test_bare and isinstance(cond, NullCheck))
-                or (d.bare_compare and col.compares_bare(cond.op))
-            )
+            bare = typed is not None or d.compares_bare(col, cond.op)
             lhs = expr if bare else d.render(expr, col.render)
         if isinstance(cond, NullCheck):
             inner = f"{lhs} {OP_SQL[cond.op]}"

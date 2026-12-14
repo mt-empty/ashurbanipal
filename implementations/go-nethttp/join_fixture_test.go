@@ -144,23 +144,31 @@ func TestPgTablePageCastsOnlyTheRowsItReturns(t *testing.T) {
 	orders := tables["public.orders"]
 	orders.columns = orders.columns[:4]
 	sort := orders.columns[3].name
-	order := tableOrderClause(orders, &sort, true, pgJoinDialect)
-	got := pgTablePageSQL("public", orders, ` where ("status"::text = $3)`, order)
-	want := `select "id"::text, "user_id"::text, "status"::text, "total_cents"::text ` +
-		`from (select "id", "user_id", "status", "total_cents" ` +
-		`from "public"."orders" where ("status"::text = $3) ` +
-		`order by "orders"."total_cents" desc, "orders"."id" desc ` +
-		`limit $1 offset $2) "orders" ` +
-		`order by "orders"."total_cents" desc, "orders"."id" desc`
+	got := tablePageSQL(t, orders, QueryOpts{Sort: &sort, Descending: true}, pgJoinDialect)
+	want := `s.c0::text as c0, s.c1::text as c1, s.c2::text as c2, s.c3::text as c3 ` +
+		`from (select t0."id" as c0, t0."user_id" as c1, t0."status" as c2, t0."total_cents" as c3, ` +
+		`t0."total_cents" as k0, t0."id" as k1 from "public"."orders" t0 ` +
+		`order by t0."total_cents" desc, t0."id" desc limit $1 offset $2) s ` +
+		`order by s.k0 desc, s.k1 desc`
 	if got != want {
 		t.Errorf("orders page:\n got %s\nwant %s", got, want)
 	}
 
-	keyless := tables["public.keyless"]
-	got = pgTablePageSQL("public", keyless, "", tableOrderClause(keyless, nil, false, pgJoinDialect))
-	want = `select "order_id"::text, "note"::text from (select "order_id", "note" ` +
-		`from "public"."keyless" limit $1 offset $2) "keyless"`
+	got = tablePageSQL(t, tables["public.keyless"], QueryOpts{}, pgJoinDialect)
+	want = `s.c0::text as c0, s.c1::text as c1 from (select t0."order_id" as c0, t0."note" as c1 ` +
+		`from "public"."keyless" t0 limit $1 offset $2) s`
 	if got != want {
 		t.Errorf("keyless page:\n got %s\nwant %s", got, want)
 	}
+}
+
+// tablePageSQL is the table page statement for meta, without its leading select.
+func tablePageSQL(t *testing.T, meta tableMeta, opts QueryOpts, d joinDialect) string {
+	t.Helper()
+	plan, err := planTable(meta, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := buildJoinSelect(plan, d)
+	return body
 }
