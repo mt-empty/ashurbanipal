@@ -25,6 +25,8 @@ function limitedUrl(baseUrl: string): string {
   url.username = USER;
   url.password = PASSWORD;
   url.pathname = `/${SCHEMA}`;
+  // The limited user uses caching_sha2_password; the test DB is plain TCP, so the RSA key must be fetched.
+  url.searchParams.set("allowPublicKeyRetrieval", "true");
   return url.toString();
 }
 
