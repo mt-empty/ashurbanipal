@@ -3,3 +3,6 @@ allowBuilds:
   sqlite3: true
 minimumReleaseAgeExclude:
   - tsx@4.23.5
+# sqlite3 6.0.1 and node-gyp 12 still ask for tar 7, which has GHSA-343g-5v7x-x325 and GHSA-5qxq-cgm8-6j7r.
+overrides:
+  tar: ^8.0.2
