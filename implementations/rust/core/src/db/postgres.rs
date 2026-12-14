@@ -13,8 +13,9 @@ use super::{
 };
 use crate::filter::ValueForm;
 use crate::join::{
-    self, table_order_clause, tie_break_keys, ColMeta, ColumnClass, Dialect, IlikeStyle, JoinData,
-    JoinOpts, JoinSpec, PageShape, Render, TableMeta, TypedCompare, UniqueKey,
+    self, group_unique_keys, table_order_clause, tie_break_keys, ColMeta, ColumnClass, Dialect,
+    IlikeStyle, JoinData, JoinOpts, JoinSpec, KeyPart, PageShape, Render, TableMeta, TypedCompare,
+    UniqueKey,
 };
 
 /// A table `readable_table_oid_in_tx` found, named as the catalog spells it.
@@ -132,72 +133,199 @@ fn table_kind(relkind: &str) -> TableKind {
     }
 }
 
-/// Each column of the relation `$1` (an OID) the role can see, in table
-/// order: name, then `data_type`, `udt_schema` and `udt_name` spelled as
-/// `information_schema.columns` spells them, then `$select`'s columns over
-/// `pg_attribute a`. Read from `pg_attribute` because
-/// `information_schema.columns` leaves out materialized views; the privilege
-/// filter is that view's own.
-macro_rules! readable_columns_sql {
-    ($($select:tt)+) => {
-        concat!(
-            "select a.attname::text, \
-                    case when t.typtype = 'd' then \
-                      case when bt.typelem <> 0 and bt.typlen = -1 then 'ARRAY' \
-                           when nbt.nspname = 'pg_catalog' then format_type(t.typbasetype, null) \
-                           else 'USER-DEFINED' end \
-                    else \
-                      case when t.typelem <> 0 and t.typlen = -1 then 'ARRAY' \
-                           when nt.nspname = 'pg_catalog' then format_type(a.atttypid, null) \
-                           else 'USER-DEFINED' end \
-                    end, \
-                    coalesce(nbt.nspname, nt.nspname)::text, \
-                    coalesce(bt.typname, t.typname)::text",
-            $($select)+,
-            " from pg_attribute a \
-              join pg_class c on c.oid = a.attrelid \
-              join pg_type t on t.oid = a.atttypid \
-              join pg_namespace nt on nt.oid = t.typnamespace \
-              left join (pg_type bt join pg_namespace nbt on nbt.oid = bt.typnamespace) \
-                     on t.typtype = 'd' and t.typbasetype = bt.oid \
-              where a.attrelid = $1 and a.attnum > 0 and not a.attisdropped \
-                and (pg_has_role(c.relowner, 'USAGE') \
-                     or has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES')) \
-              order by a.attnum"
-        )
-    };
+/// Each column of the relation `$1` (an OID) the role can see, in table order,
+/// with the facts [`ColumnType`] reads. `x` is the column's type, or a
+/// domain's base type; `e` is `x`, or its element type when `x` is an array.
+/// Read from `pg_attribute` because `information_schema.columns` leaves out
+/// materialized views; the privilege filter is that view's own. The default
+/// collation (oid 100) is left out: it yields to an explicit one in a
+/// comparison, so it never clashes.
+const READABLE_COLUMNS_SQL: &str = "\
+select a.attname::text,
+       x.typtype::text, x.typname::text, nx.nspname::text,
+       x.typelem <> 0 and x.typlen = -1,
+       format_type(x.oid, null),
+       e.typtype::text, e.typname::text, ne.nspname::text,
+       exists (select 1 from pg_opclass oc
+               join pg_am am on am.oid = oc.opcmethod
+               where am.amname = 'btree' and oc.opcdefault and oc.opcintype = e.oid)
+         or exists (select 1 from pg_cast k
+                    join pg_opclass oc on oc.opcintype = k.casttarget and oc.opcdefault
+                    join pg_am am on am.oid = oc.opcmethod and am.amname = 'btree'
+                    where k.castsource = e.oid and k.castmethod = 'b'),
+       has_type_privilege(x.oid, 'USAGE') and has_schema_privilege(x.typnamespace, 'USAGE'),
+       format_type(a.atttypid, a.atttypmod),
+       col_description(a.attrelid, a.attnum::int),
+       (select case when n.nspname = 'pg_catalog' then co.collname
+                    else n.nspname || '.' || co.collname end
+          from pg_collation co
+          join pg_namespace n on n.oid = co.collnamespace
+         where co.oid = a.attcollation and a.attcollation not in (0, 100))
+from pg_attribute a
+join pg_class c on c.oid = a.attrelid
+join pg_type t on t.oid = a.atttypid
+join pg_type x on x.oid = case when t.typtype = 'd' then t.typbasetype else t.oid end
+join pg_namespace nx on nx.oid = x.typnamespace
+join pg_type e on e.oid = case when x.typelem <> 0 and x.typlen = -1 then x.typelem else x.oid end
+join pg_namespace ne on ne.oid = e.typnamespace
+where a.attrelid = $1 and a.attnum > 0 and not a.attisdropped
+  and (pg_has_role(c.relowner, 'USAGE')
+       or has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))
+order by a.attnum";
+
+/// One row of [`READABLE_COLUMNS_SQL`].
+type ColumnRow = (
+    String,
+    String,
+    String,
+    String,
+    bool,
+    String,
+    String,
+    String,
+    String,
+    bool,
+    bool,
+    String,
+    Option<String>,
+    Option<String>,
+);
+
+/// A `pg_type` row's kind, name and schema.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PgType {
+    /// `pg_type.typtype`: `b` base, `d` domain, `e` enum, `r` range,
+    /// `m` multirange, `c` composite, `p` pseudo.
+    kind: String,
+    name: String,
+    schema: String,
 }
 
-/// Whether comparison ops compare the column of `pg_attribute a` / `pg_type t`
-/// in its own type (`spec/protocol.md` §5.4.2): an enum, `citext`, or a
-/// `pg_catalog` range or B-tree-ordered base type (an array's element type
-/// counts), resolved through one domain, and usable by the role, since the
-/// cast names it. The `reg*` aliases look names up, `tsquery` and `tsvector`
-/// raise a syntax error and the statistics types take no input, none of them
-/// a class 22 error (`docs/adapter-decisions.md`).
-macro_rules! typed_column_sql {
-    () => {
-        "coalesce((select (e.typtype = 'e' \
-                    or (e.typtype = 'b' and e.typname = 'citext') \
-                    or (e.typnamespace = 'pg_catalog'::regnamespace \
-                        and (e.typtype in ('r', 'm') \
-                             or (e.typtype = 'b' and e.typname not like 'reg%' \
-                                 and e.typname not in ('tsquery', 'tsvector', 'pg_node_tree', 'pg_ndistinct', \
-                                                       'pg_dependencies', 'pg_mcv_list') \
-                                 and (exists (select 1 from pg_opclass oc \
-                                              join pg_am am on am.oid = oc.opcmethod \
-                                              where am.amname = 'btree' and oc.opcdefault and oc.opcintype = e.oid) \
-                                      or exists (select 1 from pg_cast k \
-                                                 join pg_opclass oc on oc.opcintype = k.casttarget and oc.opcdefault \
-                                                 join pg_am am on am.oid = oc.opcmethod and am.amname = 'btree' \
-                                                 where k.castsource = e.oid and k.castmethod = 'b')))))) \
-                   and has_type_privilege(x.oid, 'USAGE') \
-                   and has_schema_privilege(x.typnamespace, 'USAGE') \
-             from pg_type x \
-             join pg_type e on e.oid = case when x.typelem <> 0 and x.typlen = -1 \
-                                            then x.typelem else x.oid end \
-            where x.oid = case when t.typtype = 'd' then t.typbasetype else t.oid end), false)"
-    };
+impl PgType {
+    fn in_pg_catalog(&self) -> bool {
+        self.schema == "pg_catalog"
+    }
+}
+
+/// A column's type as the catalog reports it, resolved through one domain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ColumnType {
+    /// The column's type, or its domain's base type.
+    base: PgType,
+    is_array: bool,
+    /// `format_type(base, null)`: `integer`, `timestamp with time zone`.
+    sql_name: String,
+    /// `base`, or its element type when `base` is an array.
+    element: PgType,
+    /// `element` has a default B-tree class, of its own or of a type it is
+    /// binary-coercible to.
+    element_ordered: bool,
+    /// The role may name `base` in a cast: `USAGE` on the type and its schema.
+    usable: bool,
+}
+
+/// `pg_catalog` types whose input is not a plain parse, so a bad value
+/// raises no class 22 error (`docs/adapter-decisions.md`, typed comparison).
+const NO_PLAIN_INPUT: [&str; 6] = [
+    "tsquery",
+    "tsvector",
+    "pg_node_tree",
+    "pg_ndistinct",
+    "pg_dependencies",
+    "pg_mcv_list",
+];
+
+impl ColumnType {
+    /// `information_schema.columns.data_type`: `ARRAY`, a `pg_catalog`
+    /// type's SQL name, or `USER-DEFINED`.
+    fn data_type(&self) -> &str {
+        if self.is_array {
+            "ARRAY"
+        } else if self.base.in_pg_catalog() {
+            &self.sql_name
+        } else {
+            "USER-DEFINED"
+        }
+    }
+
+    fn is_enum(&self) -> bool {
+        self.base.kind == "e"
+    }
+
+    /// Whether comparison ops compare the column in its own type
+    /// (`spec/protocol.md` §5.4.2): an enum, `citext`, or a `pg_catalog` range
+    /// or B-tree-ordered base type, an array's element type counting. The
+    /// `reg*` aliases look names up (`docs/adapter-decisions.md`).
+    fn compares_in_own_type(&self) -> bool {
+        let e = &self.element;
+        let own_type = match e.kind.as_str() {
+            "e" => true,
+            "b" if e.name == "citext" => true,
+            "r" | "m" => e.in_pg_catalog(),
+            "b" => {
+                e.in_pg_catalog()
+                    && self.element_ordered
+                    && !e.name.starts_with("reg")
+                    && !NO_PLAIN_INPUT.contains(&e.name.as_str())
+            }
+            _ => false,
+        };
+        own_type && self.usable
+    }
+}
+
+/// One readable column of a relation.
+struct PgColumn {
+    name: String,
+    ty: ColumnType,
+    /// `format_type(type, typmod)`: `character varying(255)`.
+    type_name: String,
+    comment: Option<String>,
+    collation: Option<String>,
+}
+
+impl From<ColumnRow> for PgColumn {
+    fn from(
+        (
+            name,
+            base_kind,
+            base_name,
+            base_schema,
+            is_array,
+            sql_name,
+            element_kind,
+            element_name,
+            element_schema,
+            element_ordered,
+            usable,
+            type_name,
+            comment,
+            collation,
+        ): ColumnRow,
+    ) -> Self {
+        PgColumn {
+            name,
+            ty: ColumnType {
+                base: PgType {
+                    kind: base_kind,
+                    name: base_name,
+                    schema: base_schema,
+                },
+                is_array,
+                sql_name,
+                element: PgType {
+                    kind: element_kind,
+                    name: element_name,
+                    schema: element_schema,
+                },
+                element_ordered,
+                usable,
+            },
+            type_name,
+            comment,
+            collation,
+        }
+    }
 }
 
 /// True when the table `oid` (an SQL expression) has inheritance children.
@@ -250,7 +378,8 @@ fn typed_compare(data_type: &str) -> Option<TypedCompare> {
 
 /// The filter comparison for a column (`spec/protocol.md` §5.4.2): the
 /// hardcoded conversion for a number, float, temporal or time type, else a
-/// cast to the column's catalog type where [`typed_column_sql`] holds.
+/// cast to the column's catalog type where
+/// [`ColumnType::compares_in_own_type`] holds.
 fn column_compare(
     data_type: &str,
     udt_schema: String,
@@ -572,19 +701,16 @@ impl PgPoolSource {
     }
 
     /// Each readable column's name and `data_type`, in table order.
-    async fn column_types_in_tx(
+    async fn readable_columns_in_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         table: i32,
-    ) -> Result<Vec<(String, String)>, DbError> {
-        let rows = sqlx::query_as::<_, (String, String, String, String)>(readable_columns_sql!(""))
+    ) -> Result<Vec<PgColumn>, DbError> {
+        let rows = sqlx::query_as::<_, ColumnRow>(READABLE_COLUMNS_SQL)
             .bind(table)
             .fetch_all(&mut **tx)
             .await?;
-        Ok(rows
-            .into_iter()
-            .map(|(name, data_type, _, _)| (name, data_type))
-            .collect())
+        Ok(rows.into_iter().map(PgColumn::from).collect())
     }
 
     async fn table_meta_in_tx(
@@ -593,69 +719,39 @@ impl PgPoolSource {
         schema: &Ident,
         table: &ReadableTable,
     ) -> Result<TableMeta, DbError> {
-        // The default collation (oid 100) is left out: it yields to an
-        // explicit one in a comparison, so it never clashes.
-        let columns = sqlx::query_as::<
-            _,
-            (
-                String,
-                String,
-                String,
-                String,
-                bool,
-                bool,
-                String,
-                Option<String>,
-                Option<String>,
-            ),
-        >(readable_columns_sql!(concat!(
-            ", coalesce(bt.typtype, t.typtype) = 'e', ",
-            typed_column_sql!(),
-            ", \
-               format_type(a.atttypid, a.atttypmod), \
-               col_description(a.attrelid, a.attnum::int), \
-               (select case when n.nspname = 'pg_catalog' then co.collname \
-                            else n.nspname || '.' || co.collname end \
-                  from pg_collation co \
-                  join pg_namespace n on n.oid = co.collnamespace \
-                 where co.oid = a.attcollation and a.attcollation not in (0, 100))"
-        )))
-        .bind(table.oid)
-        .fetch_all(&mut **tx)
-        .await?;
+        let columns = self.readable_columns_in_tx(tx, table.oid).await?;
         let (pk_columns, fk_columns) = self
             .key_metadata_in_tx(tx, schema.as_str(), table.oid)
             .await?;
         let unique_keys = unique_keys_in_tx(tx, table.oid).await?;
         let columns: Vec<ColMeta> = columns
             .into_iter()
-            .map(
-                |(
-                    name,
-                    data_type,
-                    udt_schema,
-                    udt_name,
-                    is_enum,
-                    typed,
-                    type_name,
-                    comment,
-                    collation,
-                )| {
-                    let (key, references) =
-                        column_key(&name, pk_columns.contains(&name), &fk_columns);
-                    ColMeta {
-                        render: Render::Cast,
-                        class: column_class(&data_type, &udt_schema, &udt_name, is_enum),
-                        compare: column_compare(&data_type, udt_schema, udt_name, typed),
-                        collation,
-                        comment,
-                        key,
-                        references,
-                        type_name,
-                        name: Ident::from_catalog(name),
-                    }
-                },
-            )
+            .map(|c| {
+                let (key, references) =
+                    column_key(&c.name, pk_columns.contains(&c.name), &fk_columns);
+                let ty = &c.ty;
+                ColMeta {
+                    render: Render::Cast,
+                    class: column_class(
+                        ty.data_type(),
+                        &ty.base.schema,
+                        &ty.base.name,
+                        ty.is_enum(),
+                    ),
+                    compare: column_compare(
+                        ty.data_type(),
+                        ty.base.schema.clone(),
+                        ty.base.name.clone(),
+                        ty.compares_in_own_type(),
+                    ),
+                    collation: c.collation,
+                    comment: c.comment,
+                    key,
+                    references,
+                    type_name: c.type_name,
+                    name: Ident::from_catalog(c.name),
+                }
+            })
             .collect();
         Ok(TableMeta {
             schema: Some(schema.clone()),
@@ -1105,14 +1201,16 @@ impl DbSource for PgPoolSource {
             .await?
             .oid;
         let table = table.to_string();
-        let (column, data_type) = self
-            .column_types_in_tx(&mut tx, oid)
+        let found = self
+            .readable_columns_in_tx(&mut tx, oid)
             .await?
             .into_iter()
-            .find(|(name, _)| name == column)
+            .find(|c| c.name == column)
             .ok_or_else(|| {
                 DbError::not_allowed(NotAllowedKind::Column, format!("column {column:?}"))
             })?;
+        let data_type = found.ty.data_type().to_string();
+        let column = found.name;
 
         // most_common_vals is anyarray; ::text::text[] reads it uniformly, and
         // NULL (no ANALYZE stats yet) unnests to zero rows. An inheritance
@@ -1229,42 +1327,56 @@ impl DbSource for PgPoolSource {
     }
 }
 
-/// The primary key and every unique index that can break ties: plain key
-/// columns (`INCLUDE` columns left out), not partial, all NOT NULL, and each
-/// in its column's own collation, so the key is unique under the order by.
+/// Each key column of a valid unique index on the table `$1`, in key order:
+/// `INCLUDE` columns left out, and an expression part without `attname`.
 /// `pg_index` has no privilege filter, unlike `information_schema`, so a role
 /// with only `SELECT` still sees the key. None for an inheritance parent that
 /// is not partitioned (docs/adapter-decisions.md, inheritance parents).
+const UNIQUE_KEY_PARTS_SQL: &str = concat!(
+    "select c.relname::text, i.indisprimary, i.indpred is not null, a.attname::text, \
+            coalesce(a.attnotnull, false), \
+            coalesce(i.indcollation[k.n::int - 1] = a.attcollation, false) \
+     from pg_index i \
+     join pg_class c on c.oid = i.indexrelid \
+     cross join lateral unnest(i.indkey::int2[]) with ordinality k(attnum, n) \
+     left join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum \
+     where i.indrelid = $1 and i.indisunique and i.indisvalid and k.n <= i.indnkeyatts \
+       and not ",
+    unkeyed_parent_sql!("i.indrelid"),
+    " order by c.relname, k.n"
+);
+
+/// The primary key and every unique index that can break ties: not partial,
+/// no expression, and each column NOT NULL in its own collation, so the key
+/// is unique under the order by.
 async fn unique_keys_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     table: i32,
 ) -> Result<Vec<UniqueKey>, DbError> {
-    let rows = sqlx::query_as::<_, (String, bool, Vec<String>)>(concat!(
-        "select c.relname::text, i.indisprimary, u.cols \
-         from pg_index i \
-         join pg_class c on c.oid = i.indexrelid \
-         cross join lateral ( \
-           select array_agg(a.attname::text order by k.n) as cols, \
-                  bool_and(a.attnotnull and i.indcollation[k.n::int - 1] = a.attcollation) as usable \
-             from unnest(i.indkey::int2[]) with ordinality k(attnum, n) \
-             join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum \
-            where k.n <= i.indnkeyatts) u \
-         where i.indrelid = $1 and i.indisunique and i.indisvalid \
-           and i.indpred is null and i.indexprs is null \
-           and (i.indisprimary or u.usable) and not ",
-        unkeyed_parent_sql!("i.indrelid")
-    ))
-    .bind(table)
-    .fetch_all(&mut **tx)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(name, primary, columns)| UniqueKey {
-            name,
+    let rows =
+        sqlx::query_as::<_, (String, bool, bool, Option<String>, bool, bool)>(UNIQUE_KEY_PARTS_SQL)
+            .bind(table)
+            .fetch_all(&mut **tx)
+            .await?;
+    Ok(group_unique_keys(rows.into_iter().map(
+        |(index, primary, partial, column, not_null, own_collation)| KeyPart {
+            usable: key_part_usable(primary, partial, column.is_some(), not_null, own_collation),
+            index,
             primary,
-            columns,
-        })
-        .collect())
+            column,
+        },
+    )))
+}
+
+/// Whether one key column of a unique index can break ties.
+fn key_part_usable(
+    primary: bool,
+    partial: bool,
+    is_column: bool,
+    not_null: bool,
+    own_collation: bool,
+) -> bool {
+    is_column && !partial && (primary || (not_null && own_collation))
 }
 
 #[cfg(test)]
@@ -1310,6 +1422,160 @@ mod tests {
     }
 
     use super::*;
+
+    fn pg_type(kind: &str, name: &str, schema: &str) -> PgType {
+        PgType {
+            kind: kind.into(),
+            name: name.into(),
+            schema: schema.into(),
+        }
+    }
+
+    /// A non-array column of type `name`, ordered and usable unless changed.
+    fn column_type(kind: &str, name: &str, schema: &str, sql_name: &str) -> ColumnType {
+        ColumnType {
+            base: pg_type(kind, name, schema),
+            is_array: false,
+            sql_name: sql_name.into(),
+            element: pg_type(kind, name, schema),
+            element_ordered: true,
+            usable: true,
+        }
+    }
+
+    fn array_of(element: PgType, base_name: &str) -> ColumnType {
+        ColumnType {
+            base: pg_type("b", base_name, &element.schema),
+            is_array: true,
+            sql_name: format!("{}[]", element.name),
+            element,
+            element_ordered: true,
+            usable: true,
+        }
+    }
+
+    #[test]
+    fn data_type_spells_information_schema_columns() {
+        let int = column_type("b", "int4", "pg_catalog", "integer");
+        assert_eq!(int.data_type(), "integer");
+        let tz = column_type("b", "timestamptz", "pg_catalog", "timestamp with time zone");
+        assert_eq!(tz.data_type(), "timestamp with time zone");
+        let tags = array_of(pg_type("b", "text", "pg_catalog"), "_text");
+        assert_eq!(tags.data_type(), "ARRAY");
+        let mood = column_type("e", "mood", "public", "mood");
+        assert_eq!(mood.data_type(), "USER-DEFINED");
+        assert!(mood.is_enum());
+        let citext = column_type("b", "citext", "public", "citext");
+        assert_eq!(citext.data_type(), "USER-DEFINED");
+        assert!(!citext.is_enum());
+    }
+
+    #[test]
+    fn which_columns_compare_in_their_own_type() {
+        let pg = "pg_catalog";
+        let cases = [
+            ("enum", column_type("e", "mood", "public", "mood"), true),
+            (
+                "citext",
+                column_type("b", "citext", "public", "citext"),
+                true,
+            ),
+            ("uuid", column_type("b", "uuid", pg, "uuid"), true),
+            (
+                "range",
+                column_type("r", "int4range", pg, "int4range"),
+                true,
+            ),
+            (
+                "multirange",
+                column_type("m", "int4multirange", pg, "int4multirange"),
+                true,
+            ),
+            (
+                "regclass",
+                column_type("b", "regclass", pg, "regclass"),
+                false,
+            ),
+            (
+                "tsvector",
+                column_type("b", "tsvector", pg, "tsvector"),
+                false,
+            ),
+            (
+                "pg_node_tree",
+                column_type("b", "pg_node_tree", pg, "pg_node_tree"),
+                false,
+            ),
+            (
+                "extension base type",
+                column_type("b", "geometry", "public", "geometry"),
+                false,
+            ),
+            (
+                "extension range",
+                column_type("r", "floatrange", "public", "floatrange"),
+                false,
+            ),
+            (
+                "composite",
+                column_type("c", "pair", "public", "pair"),
+                false,
+            ),
+            (
+                "domain over a domain",
+                column_type("d", "email", "public", "email"),
+                false,
+            ),
+            (
+                "array of enum",
+                array_of(pg_type("e", "mood", "public"), "_mood"),
+                true,
+            ),
+            (
+                "array of int",
+                array_of(pg_type("b", "int4", pg), "_int4"),
+                true,
+            ),
+        ];
+        for (label, ty, expected) in cases {
+            assert_eq!(ty.compares_in_own_type(), expected, "{label}");
+        }
+
+        let mut json = column_type("b", "json", pg, "json");
+        json.element_ordered = false;
+        assert!(!json.compares_in_own_type(), "json has no B-tree class");
+
+        let mut hidden = column_type("e", "mood", "private", "mood");
+        hidden.usable = false;
+        assert!(
+            !hidden.compares_in_own_type(),
+            "the role can't name the type"
+        );
+    }
+
+    #[test]
+    fn which_unique_key_parts_break_ties() {
+        // (primary, partial, is_column, not_null, own_collation)
+        assert!(key_part_usable(true, false, true, true, true));
+        assert!(key_part_usable(false, false, true, true, true));
+        assert!(
+            !key_part_usable(false, false, true, false, true),
+            "nullable"
+        );
+        assert!(
+            !key_part_usable(false, false, true, true, false),
+            "other collation"
+        );
+        assert!(!key_part_usable(false, true, true, true, true), "partial");
+        assert!(
+            !key_part_usable(false, false, false, false, false),
+            "expression"
+        );
+        assert!(
+            key_part_usable(true, false, true, true, false),
+            "a primary key's own collation"
+        );
+    }
 
     fn fixture_column(c: &serde_json::Value) -> ColMeta {
         let s = |k: &str| c[k].as_str().unwrap();
