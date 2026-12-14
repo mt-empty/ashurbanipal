@@ -6,16 +6,15 @@ use sqlx::{MySql, MySqlPool, Transaction};
 
 use super::{
     column_key, filter_value_error, group_referenced_by, merge_runs, no_default_schema,
-    row_to_json, ColumnInfo, ColumnPair, ColumnRef, ConstraintCheck, ConstraintFk, ConstraintPk,
+    row_to_json, ColumnPair, ColumnRef, ConstraintCheck, ConstraintFk, ConstraintPk,
     ConstraintUnique, Constraints, CountOpts, DbError, DbSource, Engine, Ident, IndexInfo,
     NotAllowedKind, QueryOpts, ReferencedBy, SchemaListing, Structure, TableData, TableInfo,
     TableKind, ValueCounts, ValueCountsOpts, CATALOG_TIMEOUT_SECS,
 };
 use crate::filter::ValueForm;
 use crate::join::{
-    self, group_unique_keys, table_order_clause, tie_break_keys, ColMeta, ColumnClass, Dialect,
-    IlikeStyle, JoinData, JoinOpts, JoinSpec, KeyPart, PageShape, Render, TableMeta, TypedCompare,
-    UniqueKey,
+    self, group_unique_keys, tie_break_keys, ColMeta, ColumnClass, Dialect, IlikeStyle, JoinData,
+    JoinOpts, JoinSpec, KeyPart, PageShape, Render, TableMeta, TypedCompare, UniqueKey,
 };
 
 /// Selects fork-specific query timeout syntax (`spec/protocol.md` §6).
@@ -126,67 +125,6 @@ const DIALECT: Dialect = Dialect {
     value_counts,
     page: PageShape::KeyFirst,
 };
-
-/// One table page. MySQL sorts whole rows, wide columns included, so a table
-/// with a unique key is cut from its key columns and sort terms, then read
-/// back by key as `t`; the outer sort orders only the page's sort terms.
-fn table_page_sql(
-    schema: &Ident,
-    meta: &TableMeta,
-    where_clause: &str,
-    sort: Option<&Ident>,
-    descending: bool,
-) -> String {
-    let from = format!(
-        "{}.{}",
-        quote_ident_mysql(schema),
-        quote_ident_mysql(&meta.name)
-    );
-    let order_clause = table_order_clause(meta, sort, descending, &DIALECT);
-    let select_list = |table: &str| {
-        meta.columns
-            .iter()
-            .map(|c| render(&format!("{table}{}", quote_ident_mysql(&c.name)), c.render))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    if meta.order_keys.is_empty() {
-        return format!(
-            "{} from {from}{where_clause}{order_clause} limit ? offset ?",
-            select_list("")
-        );
-    }
-    let keys: Vec<String> = meta
-        .order_keys
-        .iter()
-        .map(|&i| quote_ident_mysql(&meta.columns[i].name))
-        .collect();
-    let (sorted, terms) = join::table_order_terms(meta, sort, &DIALECT);
-    let inner_list = keys
-        .iter()
-        .enumerate()
-        .map(|(i, c)| format!("{c} as r{i}"))
-        .chain(
-            terms
-                .iter()
-                .enumerate()
-                .map(|(j, t)| format!("{t} as k{j}")),
-        )
-        .collect::<Vec<_>>()
-        .join(", ");
-    let on = keys
-        .iter()
-        .enumerate()
-        .map(|(i, c)| format!("t.{c} = s.r{i}"))
-        .collect::<Vec<_>>()
-        .join(" and ");
-    format!(
-        "{} from (select {inner_list} from {from}{where_clause}{order_clause} limit ? offset ?) s \
-         join {from} t on {on}{}",
-        select_list("t."),
-        join::resort_clause("s.", terms.len(), sorted, descending)
-    )
-}
 
 /// A column-level check MariaDB adds to every JSON column, matched exactly so a
 /// user's own `json_valid` check on another column doesn't count.
@@ -801,30 +739,13 @@ impl DbSource for MySqlSource {
         let meta = self
             .table_meta_in_tx(&mut tx, variant, &schema, table, timeout)
             .await?;
-        let column_names: Vec<Ident> = meta.columns.iter().map(|c| c.name.clone()).collect();
-        let sort = opts
-            .sort
-            .as_deref()
-            .map(|requested| Ident::find_in(&column_names, requested, NotAllowedKind::Column))
-            .transpose()?;
+        let plan = join::plan_table(meta, &opts)?;
+        let (body, filter_values) = join::build_select(&plan, &DIALECT);
+        let columns = plan.table_columns();
 
-        let (where_clause, filter_values) = match &opts.filter {
-            Some(filter) => {
-                join::table_where_clause(filter, &meta, &DIALECT, join::PAGE_FIRST_PARAM)?
-            }
-            None => (String::new(), Vec::new()),
-        };
-
-        let sql = timed_select(
-            variant,
-            timeout,
-            &table_page_sql(&schema, &meta, &where_clause, sort, opts.descending),
-        );
-        let columns: Vec<ColumnInfo> = meta.columns.into_iter().map(ColumnInfo::from).collect();
-
-        // AssertSqlSafe: sql interpolates only schema-validated identifiers
-        // and hardcoded operator fragments; all values are bound.
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+        // AssertSqlSafe: the statement is built from catalog names and
+        // generated aliases only; all values are bound.
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(timed_select(variant, timeout, &body)));
         for value in &filter_values {
             query = query.bind(value);
         }
@@ -2012,15 +1933,24 @@ mod tests {
             columns: vec![col("v", Render::MysqlVector), col("p", Render::Wkt)],
             order_keys: Vec::new(),
         };
-        let (v, p) = (Ident::for_test("v"), Ident::for_test("p"));
+        let order = |sort: &str| {
+            let opts = QueryOpts {
+                limit: 50,
+                offset: 0,
+                sort: Some(sort.into()),
+                descending: false,
+                timeout_secs: 5,
+                filter: None,
+            };
+            let (sql, _) =
+                join::build_select(&join::plan_table(meta.clone(), &opts).unwrap(), &DIALECT);
+            sql[sql.find(" order by").unwrap()..].to_string()
+        };
         assert_eq!(
-            table_order_clause(&meta, Some(&v), false, &DIALECT),
-            " order by CAST(VECTOR_TO_STRING(`t`.`v`) AS CHAR) asc"
+            order("v"),
+            " order by CAST(VECTOR_TO_STRING(t0.`v`) AS CHAR) asc limit ? offset ?"
         );
-        assert_eq!(
-            table_order_clause(&meta, Some(&p), false, &DIALECT),
-            " order by `t`.`p` asc"
-        );
+        assert_eq!(order("p"), " order by t0.`p` asc limit ? offset ?");
         let (sql, _) = join::build_table_value_counts(&meta, "`t`", "v", &[], &DIALECT).unwrap();
         assert!(
             sql.starts_with("g.k as v,")
@@ -2067,34 +1997,41 @@ mod tests {
         let engine = fixture_engine();
         let catalog = super::super::catalog_fixture::catalog(&engine);
         let tables = super::super::catalog_fixture::tables(&engine, &catalog);
-        let schema = Ident::for_test("ashurbanipal");
+        let page = |table: &TableMeta, sort: Option<&str>| {
+            let opts = QueryOpts {
+                limit: 50,
+                offset: 0,
+                sort: sort.map(String::from),
+                descending: true,
+                timeout_secs: 5,
+                filter: None,
+            };
+            join::build_select(&join::plan_table(table.clone(), &opts).unwrap(), &DIALECT).0
+        };
 
         let mut orders = tables["ashurbanipal.orders"].clone();
         orders.columns.truncate(4);
-        let sort = orders.columns[3].name.clone();
         assert_eq!(
-            table_page_sql(&schema, &orders, " where (`status` = ?)", Some(&sort), true),
-            "CAST(t.`id` AS CHAR), CAST(t.`user_id` AS CHAR), \
-             CAST(t.`status` AS CHAR), CAST(t.`total_cents` AS CHAR) \
-             from (select `id` as r0, `orders`.`total_cents` as k0, `orders`.`id` as k1 \
-             from `ashurbanipal`.`orders` where (`status` = ?) \
-             order by `orders`.`total_cents` desc, `orders`.`id` desc limit ? offset ?) s \
-             join `ashurbanipal`.`orders` t on t.`id` = s.r0 order by s.k0 desc, s.k1 desc"
+            page(&orders, Some("total_cents")),
+            "CAST(t0.`id` AS CHAR) as c0, CAST(t0.`user_id` AS CHAR) as c1, \
+             CAST(t0.`status` AS CHAR) as c2, CAST(t0.`total_cents` AS CHAR) as c3 \
+             from (select t0.`id` as r0_0, t0.`total_cents` as k0, t0.`id` as k1 \
+             from `ashurbanipal`.`orders` t0 order by t0.`total_cents` desc, t0.`id` desc \
+             limit ? offset ?) s left join `ashurbanipal`.`orders` t0 on t0.`id` = s.r0_0 \
+             order by s.k0 desc, s.k1 desc"
         );
-
-        let keyless = &tables["ashurbanipal.keyless"];
         assert_eq!(
-            table_page_sql(&schema, keyless, "", None, false),
-            "CAST(`order_id` AS CHAR), CAST(`note` AS CHAR) \
-             from `ashurbanipal`.`keyless` limit ? offset ?"
+            page(&tables["ashurbanipal.keyless"], None),
+            "CAST(t0.`order_id` AS CHAR) as c0, CAST(t0.`note` AS CHAR) as c1 \
+             from `ashurbanipal`.`keyless` t0 limit ? offset ?"
         );
 
         let mut k0 = orders.clone();
         k0.columns[0].name = Ident::for_test("k0");
-        let sql = table_page_sql(&schema, &k0, "", None, false);
+        let sql = page(&k0, None);
         assert!(
-            sql.contains("select `k0` as r0, `orders`.`k0` as k0 from"),
-            "a key column named like a sort term gets its own alias: {sql}"
+            sql.contains("select t0.`k0` as r0_0, t0.`k0` as k0 from"),
+            "a key column named like a sort term keeps its own alias: {sql}"
         );
     }
 
