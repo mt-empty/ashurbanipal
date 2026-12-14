@@ -67,6 +67,9 @@ type Config struct {
 	// AllowedHosts holds "name" or "name:port" entries; empty turns the
 	// Host check off (spec/protocol.md §3.1).
 	AllowedHosts []string
+	// DisablePageCompression sends the UI page uncompressed whatever
+	// Accept-Encoding says (spec/protocol.md §5.1).
+	DisablePageCompression bool
 }
 
 func (c Config) IsEnabled() bool {
