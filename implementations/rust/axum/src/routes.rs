@@ -52,7 +52,9 @@ pub fn router<S: DbSource>(config: Config, sources: Vec<(String, S)>) -> Router 
         return Router::new();
     }
     assert!(!sources.is_empty(), "router() requires at least one source");
-    LazyLock::force(&DBVIEWER_HTML_GZIP);
+    if !config.disable_page_compression {
+        LazyLock::force(&DBVIEWER_HTML_GZIP);
+    }
     let hosts = Arc::new(HostAllowList::from_config(&config));
     let checker = SiblingChecker::new(&config);
     let state = Arc::new(AppState {
@@ -197,9 +199,12 @@ where
 }
 
 async fn serve_html<S: DbSource>(
-    State(_): State<Arc<AppState<S>>>,
+    State(state): State<Arc<AppState<S>>>,
     headers: HeaderMap,
 ) -> Response {
+    if state.config.disable_page_compression {
+        return Html(DBVIEWER_HTML).into_response();
+    }
     let accept = headers.get_all(ACCEPT_ENCODING).iter();
     if accepts_gzip(accept.filter_map(|v| v.to_str().ok())) {
         let encoded = [(VARY, "accept-encoding"), (CONTENT_ENCODING, "gzip")];
@@ -502,6 +507,28 @@ mod tests {
             .await
             .unwrap()
             .status()
+    }
+
+    #[tokio::test]
+    async fn the_page_is_sent_uncompressed_when_compression_is_off() {
+        use tower::ServiceExt;
+        let config = Config::from_toml("enabled = true\ndisable_page_compression = true").unwrap();
+        let app = router(
+            config,
+            vec![("primary".to_string(), StubSource::<0>("users"))],
+        );
+        let req = axum::http::Request::get("/__ashurbanipal")
+            .header(ACCEPT_ENCODING, "gzip")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(resp.headers().get(CONTENT_ENCODING).is_none());
+        assert!(resp.headers().get(VARY).is_none());
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(body, DBVIEWER_HTML.as_bytes());
     }
 
     fn host_checked_app() -> Router {

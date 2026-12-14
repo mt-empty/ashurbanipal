@@ -130,6 +130,7 @@ let config = Config::from_toml(&std::fs::read_to_string("ashurbanipal.toml")?)?;
 | `limits.max_page_size` | `100` | The most rows a page can have. |
 | `limits.query_timeout_secs` | `5` | How long one query may run, in seconds. |
 | `allowed_hosts` | empty (no check) | Host names the viewer answers to, as `name` or `name:port`. Other hosts get a 404. |
+| `disable_page_compression` | `false` | Sends the UI page uncompressed, even when the browser accepts gzip. |
 | `instance` | none | This service's `name` and `label`. |
 | `siblings` | none | Other services to show. Each has `name` and `base_url`, and optionally `health_path` and `label`. Without `health_path` it is listed but not checked. |
 
