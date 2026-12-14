@@ -35,7 +35,7 @@ async function count(page: Page) {
 
 test("a table count shows the exact rows, labels the pager, and survives paging and sorting", async ({ page }) => {
   const all = await serverCount(page, "/tables/count", { table: "orders" });
-  await gotoApp(page, "?table=orders&limit=50");
+  await gotoApp(page, "#table=orders&limit=50");
   await expect(button(page)).toHaveText("count rows");
   await expect(page.locator("#page")).toHaveText("page 1");
 
@@ -87,7 +87,7 @@ test("text not yet applied disables the button until it matches the applied filt
 test("a filter whose rows fail to load leaves the pager and count on the rows in view", async ({ page }) => {
   const all = await serverCount(page, "/tables/count", { table: "orders" });
   const pages = Math.ceil(all / 50);
-  await gotoApp(page, "?table=orders&limit=50&offset=100");
+  await gotoApp(page, "#table=orders&limit=50&offset=100");
   await count(page);
   await expect(page.locator("#page")).toHaveText(`page 3 of ${pages}`);
 
@@ -111,7 +111,7 @@ test("a filter whose rows fail to load leaves the pager and count on the rows in
 
 for (const name of ["prev", "next"] as const) {
   test(`a failed ${name} leaves the pager on the page in view`, async ({ page }) => {
-    await gotoApp(page, "?table=orders&limit=50&offset=50");
+    await gotoApp(page, "#table=orders&limit=50&offset=50");
     await count(page);
     await page.route(tableData, (route) => route.fulfill(problem(500, "the database went away", "internal")));
     await page.locator(`#${name}`).click();

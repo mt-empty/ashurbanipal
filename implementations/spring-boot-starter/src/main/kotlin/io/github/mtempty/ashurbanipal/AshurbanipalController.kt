@@ -103,6 +103,9 @@ class AshurbanipalController(
 
     @GetMapping(produces = [MediaType.TEXT_HTML_VALUE])
     fun serveHtml(@RequestHeader headers: HttpHeaders): ResponseEntity<ByteArray> {
+        if (properties.disablePageCompression) {
+            return ResponseEntity.ok().contentType(MediaType.TEXT_HTML).body(dbviewerHtml)
+        }
         val response = ResponseEntity.ok().contentType(MediaType.TEXT_HTML).varyBy(HttpHeaders.ACCEPT_ENCODING)
         return if (acceptsGzip(headers.getOrEmpty(HttpHeaders.ACCEPT_ENCODING))) {
             response.header(HttpHeaders.CONTENT_ENCODING, "gzip").body(dbviewerHtmlGzip)

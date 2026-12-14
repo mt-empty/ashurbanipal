@@ -99,7 +99,20 @@ export function mapSelectDenied(err: unknown, table: string, sort: string | unde
   return err;
 }
 
-const BAD_VALUE_SQLSTATES = new Set(["22P02", "22003", "22007", "22008", "22021", "22025", "22P05"]);
+// 54000 is a Postgres array value with more than 6 dimensions.
+const BAD_VALUE_SQLSTATES = new Set([
+  "22000",
+  "22P02",
+  "22003",
+  "22007",
+  "22008",
+  "22015",
+  "22021",
+  "22023",
+  "22025",
+  "22P05",
+  "54000",
+]);
 
 /** Whether an engine's SQLSTATE names a bad value, which in a filtered query is the filter's (spec/protocol.md §5.4.2). */
 function isBadValueSqlState(code: string): boolean {

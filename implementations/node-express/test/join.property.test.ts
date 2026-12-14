@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BadJoinError, MAX_JOIN_BYTES, MAX_JOIN_PAIRS, MAX_JOIN_TABLES, parseJoin } from "../src/join.js";
+import { BadJoinError, MAX_JOIN_PAIRS, MAX_JOIN_TABLES, parseJoin } from "../src/join.js";
 import { type WireJoin, wireJoin } from "./arbitraries.js";
 import { fc } from "./support/property.js";
 
@@ -71,7 +71,6 @@ describe("join validation (spec/protocol.md §5.11.1)", () => {
     fc.assert(
       fc.property(wireJoin, (j) => {
         const json = JSON.stringify(j);
-        fc.pre(Buffer.byteLength(json, "utf8") <= MAX_JOIN_BYTES);
         expect(parseJoin(json)).toEqual(expected(j));
       }),
     );

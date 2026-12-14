@@ -33,7 +33,7 @@ def _pg_column(c: dict[str, Any]) -> ColMeta:
         name=c["name"],
         type_name=c["type"],
         column_class=pg_db.column_class(c["data_type"], c["udt_schema"], c["udt_name"], c["is_enum"]),
-        compare=pg_db.typed_compare(c["data_type"]),
+        compare=pg_db.column_compare(c["data_type"], c["udt_schema"], c["udt_name"], c["typed"]),
         collation=c.get("collation"),
     )
 
@@ -44,6 +44,7 @@ def _mysql_column(c: dict[str, Any]) -> ColMeta:
         type_name=c["column_type"],
         column_class=mysql_db.column_class(c["data_type"], c["column_type"]),
         compare=mysql_db.typed_compare(c["data_type"]),
+        render=mysql_db.column_render(c["data_type"], mariadb=False),
         collation=c.get("collation"),
     )
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Iterator
+from dataclasses import dataclass
 
 import psycopg
 from psycopg.abc import Buffer
@@ -37,7 +38,7 @@ from ..join import (
     enum_class,
     group_unique_keys,
     plan_join,
-    table_order_clause,
+    plan_table,
     table_schemas,
     table_where_clause,
     tie_break_keys,
@@ -130,10 +131,11 @@ def _select_errors(table: str, sort: str | None, filtered: bool) -> Iterator[Non
         if sort is None:
             raise
         raise Unsortable(sort) from exc
-    except psycopg.DataError as exc:
-        # psycopg's str dumper rejects a NUL byte client-side, with no SQLSTATE
-        # (docs/adapter-decisions.md §5.4.2).
-        if not filtered or exc.sqlstate not in (None, *BAD_VALUE_SQLSTATES):
+    except psycopg.Error as exc:
+        # psycopg's str dumper rejects a NUL byte client-side, as a DataError
+        # with no SQLSTATE (docs/adapter-decisions.md §5.4.2).
+        client_side = exc.sqlstate is None and isinstance(exc, psycopg.DataError)
+        if not filtered or not (client_side or exc.sqlstate in BAD_VALUE_SQLSTATES):
             raise
         raise FilterParseError(f"value invalid for this backend: {exc}") from exc
 
@@ -143,6 +145,23 @@ def _quote_ident(ident: str) -> str:
     return quote_ident(ident).replace("%", "%%")
 
 
+def _value_counts(group: str, text_tie: str | None, value: str, from_where: str) -> str:
+    # collate "C" makes a text tie byte order, whatever the column's collation.
+    tie = group if text_tie is None else f'{text_tie} collate "C"'
+    return (
+        f"{value} as v, n, group_count, total from (select {group} as k, {tie} as t, "
+        f"count(*) as n, count(*) over () as group_count, (sum(count(*)) over ())::int8 as total "
+        f"{from_where} group by {group} order by count(*) desc, {tie} nulls last limit {VALUE_COUNTS_LIMIT}) g "
+        f"order by n desc, t nulls last"
+    )
+
+
+def _compares_bare(_col: ColMeta, op: str) -> bool:
+    """IS [NOT] NULL tests the column itself, so a row type whose fields are
+    all NULL (text `(,)`) is NULL; every other untyped op compares the text."""
+    return op in ("IS NULL", "IS NOT NULL")
+
+
 _JOIN_DIALECT = Dialect(
     quote=_quote_ident,
     render=lambda expr, _render: f"{expr}::text",
@@ -150,12 +169,9 @@ _JOIN_DIALECT = Dialect(
     placeholder="%s",
     ilike="native",
     json_path=_json_path,
-    # collate "C" makes the minimum and the tie order byte order, whatever the column's collation.
-    value_counts=lambda group, rendered, from_where: (
-        f'v, n, group_count, total from (select min({rendered} collate "C") as v, '
-        f"count(*) as n, count(*) over () as group_count, (sum(count(*)) over ())::int8 as total "
-        f'{from_where} group by {group}) g order by n desc, g.v collate "C" nulls last limit {VALUE_COUNTS_LIMIT}'
-    ),
+    page="render-after-limit",
+    compares_bare=_compares_bare,
+    value_counts=_value_counts,
 )
 
 # The relations GET /api/tables lists, and so the allow-list every route checks
@@ -173,51 +189,187 @@ def _table_kind(relkind: str) -> TableKind:
     return TableKind.TABLE
 
 
-def _readable_columns_sql(extra: str) -> str:
-    """Each column of the relation %s (an OID) the role can see, in table
-    order: name, then data_type, udt_schema and udt_name spelled as
-    information_schema.columns spells them, then `extra`'s columns over
-    pg_attribute a. Read from pg_attribute because information_schema.columns
-    leaves out materialized views; the privilege filter is that view's own."""
-    return (
-        "select a.attname::text, "
-        "       case when t.typtype = 'd' then "
-        "         case when bt.typelem <> 0 and bt.typlen = -1 then 'ARRAY' "
-        "              when nbt.nspname = 'pg_catalog' then format_type(t.typbasetype, null) "
-        "              else 'USER-DEFINED' end "
-        "       else "
-        "         case when t.typelem <> 0 and t.typlen = -1 then 'ARRAY' "
-        "              when nt.nspname = 'pg_catalog' then format_type(a.atttypid, null) "
-        "              else 'USER-DEFINED' end "
-        "       end, "
-        "       coalesce(nbt.nspname, nt.nspname)::text, "
-        f"       coalesce(bt.typname, t.typname)::text{extra} "
-        "from pg_attribute a "
-        "join pg_class c on c.oid = a.attrelid "
-        "join pg_type t on t.oid = a.atttypid "
-        "join pg_namespace nt on nt.oid = t.typnamespace "
-        "left join (pg_type bt join pg_namespace nbt on nbt.oid = bt.typnamespace) "
-        "       on t.typtype = 'd' and t.typbasetype = bt.oid "
-        "where a.attrelid = %s and a.attnum > 0 and not a.attisdropped "
-        "  and (pg_has_role(c.relowner, 'USAGE') "
-        "       or has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES')) "
-        "order by a.attnum"
-    )
+# Each column of the relation %s (an OID) the role can see, in table order, as
+# plain catalog facts (`PgColumnType` decides what they mean). Read from
+# pg_attribute because information_schema.columns leaves out materialized
+# views; the privilege filter is that view's own. The default collation (oid
+# 100) is left out: it yields to an explicit one in a comparison, so it never
+# clashes.
+_READABLE_COLUMNS_SQL = """select a.attname::text,
+       x.typtype::text, x.typname::text, nx.nspname::text,
+       x.typelem <> 0 and x.typlen = -1,
+       format_type(x.oid, null),
+       e.typtype::text, e.typname::text, ne.nspname::text,
+       exists (select 1 from pg_opclass oc
+               join pg_am am on am.oid = oc.opcmethod
+               where am.amname = 'btree' and oc.opcdefault and oc.opcintype = e.oid)
+         or exists (select 1 from pg_cast k
+                    join pg_opclass oc on oc.opcintype = k.casttarget and oc.opcdefault
+                    join pg_am am on am.oid = oc.opcmethod and am.amname = 'btree'
+                    where k.castsource = e.oid and k.castmethod = 'b'),
+       has_type_privilege(x.oid, 'USAGE') and has_schema_privilege(x.typnamespace, 'USAGE'),
+       format_type(a.atttypid, a.atttypmod),
+       col_description(a.attrelid, a.attnum::int),
+       (select case when n.nspname = 'pg_catalog' then co.collname
+                    else n.nspname || '.' || co.collname end
+          from pg_collation co
+          join pg_namespace n on n.oid = co.collnamespace
+         where co.oid = a.attcollation and a.attcollation not in (0, 100))
+from pg_attribute a
+join pg_class c on c.oid = a.attrelid
+join pg_type t on t.oid = a.atttypid
+join pg_type x on x.oid = case when t.typtype = 'd' then t.typbasetype else t.oid end
+join pg_namespace nx on nx.oid = x.typnamespace
+join pg_type e on e.oid = case when x.typelem <> 0 and x.typlen = -1 then x.typelem else x.oid end
+join pg_namespace ne on ne.oid = e.typnamespace
+where a.attrelid = %s and a.attnum > 0 and not a.attisdropped
+  and (pg_has_role(c.relowner, 'USAGE')
+       or has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))
+order by a.attnum"""
 
 
-_COLUMN_TYPES_SQL = _readable_columns_sql("")
-# The default collation (oid 100) is left out: it yields to an explicit one in a
-# comparison, so it never clashes.
-_TABLE_META_COLUMNS_SQL = _readable_columns_sql(
-    ", coalesce(bt.typtype, t.typtype) = 'e', "
-    "format_type(a.atttypid, a.atttypmod), "
-    "col_description(a.attrelid, a.attnum::int), "
-    "(select case when n.nspname = 'pg_catalog' then co.collname "
-    "             else n.nspname || '.' || co.collname end "
-    "   from pg_collation co "
-    "   join pg_namespace n on n.oid = co.collnamespace "
-    "  where co.oid = a.attcollation and a.attcollation not in (0, 100))"
+@dataclass(frozen=True)
+class PgType:
+    """A `pg_type` row's kind, name and schema. `kind` is `pg_type.typtype`:
+    `b` base, `d` domain, `e` enum, `r` range, `m` multirange, `c` composite,
+    `p` pseudo."""
+
+    kind: str
+    name: str
+    schema: str
+
+    @property
+    def in_pg_catalog(self) -> bool:
+        return self.schema == "pg_catalog"
+
+
+# `pg_catalog` types whose input is not a plain parse, so a bad value raises
+# no class 22 error (docs/adapter-decisions.md, typed comparison).
+_NO_PLAIN_INPUT = frozenset(
+    {"tsquery", "tsvector", "pg_node_tree", "pg_ndistinct", "pg_dependencies", "pg_mcv_list"}
 )
+
+
+@dataclass(frozen=True)
+class PgColumnType:
+    """A column's type as the catalog reports it, resolved through one domain."""
+
+    base: PgType  # the column's type, or its domain's base type
+    is_array: bool
+    sql_name: str  # format_type(base, null): integer, timestamp with time zone
+    element: PgType  # base, or its element type when base is an array
+    # element has a default B-tree class, of its own or of a type it is
+    # binary-coercible to.
+    element_ordered: bool
+    usable: bool  # the role may name base in a cast: USAGE on the type and its schema
+
+    @property
+    def data_type(self) -> str:
+        """`information_schema.columns.data_type`: `ARRAY`, a `pg_catalog`
+        type's SQL name, or `USER-DEFINED`."""
+        if self.is_array:
+            return "ARRAY"
+        return self.sql_name if self.base.in_pg_catalog else "USER-DEFINED"
+
+    @property
+    def is_enum(self) -> bool:
+        return self.base.kind == "e"
+
+    def compares_in_own_type(self) -> bool:
+        """Whether comparison ops compare the column in its own type
+        (`spec/protocol.md` §5.4.2): an enum, citext, or a pg_catalog range or
+        B-tree-ordered base type, an array's element type counting. The reg*
+        aliases look names up (docs/adapter-decisions.md)."""
+        e = self.element
+        match e.kind:
+            case "e":
+                own_type = True
+            case "b" if e.name == "citext":
+                own_type = True
+            case "r" | "m":
+                own_type = e.in_pg_catalog
+            case "b":
+                own_type = (
+                    e.in_pg_catalog
+                    and self.element_ordered
+                    and not e.name.startswith("reg")
+                    and e.name not in _NO_PLAIN_INPUT
+                )
+            case _:
+                own_type = False
+        return own_type and self.usable
+
+
+@dataclass(frozen=True)
+class _PgColumn:
+    """One readable column of a relation."""
+
+    name: str
+    type: PgColumnType
+    type_name: str  # format_type(type, typmod): character varying(255)
+    comment: str | None
+    collation: str | None
+
+
+def _readable_columns(cur: psycopg.Cursor, oid: int) -> list[_PgColumn]:
+    cur.execute(_READABLE_COLUMNS_SQL, (oid,))
+    return [
+        _PgColumn(
+            name=name,
+            type=PgColumnType(
+                base=PgType(base_kind, base_name, base_schema),
+                is_array=is_array,
+                sql_name=sql_name,
+                element=PgType(element_kind, element_name, element_schema),
+                element_ordered=element_ordered,
+                usable=usable,
+            ),
+            type_name=type_name,
+            comment=comment,
+            collation=collation,
+        )
+        for (
+            name,
+            base_kind,
+            base_name,
+            base_schema,
+            is_array,
+            sql_name,
+            element_kind,
+            element_name,
+            element_schema,
+            element_ordered,
+            usable,
+            type_name,
+            comment,
+            collation,
+        ) in cur.fetchall()
+    ]
+
+
+# Each key column of every valid unique index of the relation %s, INCLUDE
+# columns left out, with the facts `key_part_usable` needs; an expression part
+# has no column. pg_index has no privilege filter, unlike information_schema,
+# so a role with only SELECT still sees the key. None for an inheritance parent
+# that is not partitioned (docs/adapter-decisions.md, inheritance parents).
+_UNIQUE_KEY_PARTS_SQL = """select c.relname::text, i.indisprimary, i.indpred is not null, a.attname::text,
+       coalesce(a.attnotnull, false),
+       coalesce(i.indcollation[k.n::int - 1] = a.attcollation, false)
+from pg_index i
+join pg_class c on c.oid = i.indexrelid
+cross join lateral unnest(i.indkey::int2[]) with ordinality k(attnum, n)
+left join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum
+where i.indrelid = %s and i.indisunique and i.indisvalid and k.n <= i.indnkeyatts
+  and not exists (select 1 from pg_inherits inh join pg_class parent on parent.oid = inh.inhparent
+                  where inh.inhparent = i.indrelid and parent.relkind <> 'p')
+order by c.relname, k.n"""
+
+
+def key_part_usable(primary: bool, partial: bool, is_column: bool, not_null: bool, own_collation: bool) -> bool:
+    """Whether a key column can break ties: a plain column of an index that is
+    not partial, and for a unique index other than the primary key, NOT NULL
+    and in its column's own collation, so the key is unique under the order by."""
+    return is_column and not partial and (primary or (not_null and own_collation))
 
 
 # `pg_class c`'s row estimate, summed over an inheritance parent's descendants
@@ -254,6 +406,16 @@ _PG_TYPED: dict[str, TypedCompare] = {
     "time without time zone": TypedCompare("pg-time", "time"),
     "time with time zone": TypedCompare("pg-timetz", "timetz"),
 }
+
+
+def column_compare(data_type: str, udt_schema: str, udt_name: str, typed: bool) -> TypedCompare | None:
+    """The filter comparison for a column (`spec/protocol.md` §5.4.2): the
+    hardcoded conversion for a number, float, temporal or time type, else a
+    cast to the column's catalog type where `PgColumnType.compares_in_own_type`
+    holds."""
+    if (compare := typed_compare(data_type)) is not None:
+        return compare
+    return TypedCompare(None, f"{_quote_ident(udt_schema)}.{_quote_ident(udt_name)}") if typed else None
 
 
 def column_class(data_type: str, udt_schema: str, udt_name: str, is_enum: bool) -> ColumnClass:
@@ -359,10 +521,9 @@ class PgSource(DbSource):
 
     def _column_type(self, cur: psycopg.Cursor, oid: int, column: str) -> str:
         """The data_type of `column`, which must exactly match a readable column of the table `oid`."""
-        cur.execute(_COLUMN_TYPES_SQL, (oid,))
-        for name, data_type, _udt_schema, _udt_name in cur.fetchall():
-            if name == column:
-                return str(data_type)
+        for col in _readable_columns(cur, oid):
+            if col.name == column:
+                return col.type.data_type
         raise NotAllowed(f"column {column!r}", kind=NotAllowedKind.COLUMN)
 
     def _key_metadata(self, cur: psycopg.Cursor, schema: str, oid: int) -> tuple[set[str], dict[str, ColumnRef]]:
@@ -453,23 +614,12 @@ class PgSource(DbSource):
             # names are the live catalog's, so they also serve as the allow-list.
             meta = self._table_meta(cur, resolved_schema, table, oid)
             columns = [c.column_info() for c in meta.columns]
-            column_names = [c.name for c in columns]
-            sort = None
-            if opts.sort is not None:
-                if opts.sort not in column_names:
-                    raise NotAllowed(f"column {opts.sort!r}", kind=NotAllowedKind.COLUMN)
-                sort = opts.sort
-
-            where_clause, filter_values = table_where_clause(opts.filter or [], meta, _JOIN_DIALECT)
-
-            select_list = ", ".join(f"{_quote_ident(c.name)}::text" for c in columns)
-            order_clause = table_order_clause(meta, sort, opts.descending, _JOIN_DIALECT)
-            query = (
-                f"select {select_list} from {_quote_ident(resolved_schema)}.{_quote_ident(table)}"
-                f"{where_clause}{order_clause} limit %s offset %s"
-            )
-            with _select_errors(table, sort, bool(filter_values)):
-                cur.execute(query, (*filter_values, opts.limit, opts.offset))
+            plan = plan_table(meta, opts)
+            # The statement is built from catalog names and generated aliases
+            # only; every value is a bound parameter.
+            body, filter_values = build_select(plan, _JOIN_DIALECT)
+            with _select_errors(table, opts.sort, bool(filter_values)):
+                cur.execute(f"select {body}", (*filter_values, opts.limit, opts.offset))
             pg_rows = cur.fetchall()
             rows = [
                 {
@@ -491,21 +641,22 @@ class PgSource(DbSource):
 
     def _table_meta(self, cur: psycopg.Cursor, schema: str, table: str, oid: int) -> TableMeta:
         """Column metadata of a table already cleared by `_readable_table_oid`, which supplies `oid`."""
-        cur.execute(_TABLE_META_COLUMNS_SQL, (oid,))
-        column_rows = list(cur.fetchall())
+        readable = _readable_columns(cur, oid)
         pk_columns, fk_columns = self._key_metadata(cur, schema, oid)
         columns = [
             ColMeta(
-                name=name,
-                type_name=full_type,
-                column_class=column_class(data_type, udt_schema, udt_name, is_enum),
-                compare=typed_compare(data_type),
-                key=column_key(name, pk_columns, fk_columns),
-                references=fk_columns.get(name),
-                collation=collation,
-                comment=comment,
+                name=c.name,
+                type_name=c.type_name,
+                column_class=column_class(c.type.data_type, c.type.base.schema, c.type.base.name, c.type.is_enum),
+                compare=column_compare(
+                    c.type.data_type, c.type.base.schema, c.type.base.name, c.type.compares_in_own_type()
+                ),
+                key=column_key(c.name, pk_columns, fk_columns),
+                references=fk_columns.get(c.name),
+                collation=c.collation,
+                comment=c.comment,
             )
-            for name, data_type, udt_schema, udt_name, is_enum, full_type, comment, collation in column_rows
+            for c in readable
         ]
         return TableMeta(
             schema=schema,
@@ -515,28 +666,16 @@ class PgSource(DbSource):
         )
 
     def _unique_keys(self, cur: psycopg.Cursor, oid: int) -> list[UniqueKey]:
-        """The primary key and every unique index that can break ties: plain key
-        columns (INCLUDE columns left out), not partial, all NOT NULL, and each in
-        its column's own collation, so the key is unique under the order by.
-        pg_index has no privilege filter, unlike information_schema, so a role with
-        only SELECT still sees the key. None for an inheritance parent that is
-        not partitioned (docs/adapter-decisions.md, inheritance parents)."""
-        cur.execute(
-            "select c.relname, i.indisprimary, a.attname, "
-            "a.attnotnull and i.indcollation[k.n::int - 1] = a.attcollation "
-            "from pg_index i "
-            "join pg_class c on c.oid = i.indexrelid "
-            "cross join lateral unnest(i.indkey::int2[]) with ordinality k(attnum, n) "
-            "join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum "
-            "where i.indrelid = %s and i.indisunique and i.indisvalid "
-            "  and i.indpred is null and i.indexprs is null and k.n <= i.indnkeyatts "
-            "  and not exists (select 1 from pg_inherits inh join pg_class parent on parent.oid = inh.inhparent "
-            "                  where inh.inhparent = i.indrelid and parent.relkind <> 'p') "
-            "order by c.relname, k.n",
-            (oid,),
-        )
+        """The primary key and every unique index that can break ties."""
+        cur.execute(_UNIQUE_KEY_PARTS_SQL, (oid,))
         return group_unique_keys(
-            (index, primary, column, primary or usable) for index, primary, column, usable in cur.fetchall()
+            (
+                index,
+                primary,
+                column,
+                key_part_usable(primary, partial, column is not None, not_null, own_collation),
+            )
+            for index, primary, partial, column, not_null, own_collation in cur.fetchall()
         )
 
     def _plan_join(

@@ -114,7 +114,9 @@ pub fn service<S: DbSource>(state: Data<AppState<S>>) -> Scope {
     if !state.config.is_enabled() {
         return web::scope(MOUNT).guard(guard::fn_guard(|_| false));
     }
-    LazyLock::force(&DBVIEWER_HTML_GZIP);
+    if !state.config.disable_page_compression {
+        LazyLock::force(&DBVIEWER_HTML_GZIP);
+    }
     let hosts = state.hosts.clone();
     // Version header only applies to /api (separate inner scope).
     web::scope(MOUNT)
@@ -122,7 +124,7 @@ pub fn service<S: DbSource>(state: Data<AppState<S>>) -> Scope {
             is_viewer_request(ctx.head()) && hosts.allows(request_host(ctx.head()))
         }))
         .app_data(state)
-        .service(web::resource("").route(web::get().to(serve_html)))
+        .service(web::resource("").route(web::get().to(serve_html::<S>)))
         .service(
             web::scope("/api")
                 .wrap(from_fn(stamp_api_headers))
@@ -257,10 +259,13 @@ fn query_error_handler(
     ApiError::BadRequest(err.to_string()).into()
 }
 
-async fn serve_html(req: HttpRequest) -> HttpResponse {
+async fn serve_html<S: DbSource>(state: Data<AppState<S>>, req: HttpRequest) -> HttpResponse {
     let mut resp = HttpResponse::Ok();
-    resp.content_type("text/html; charset=utf-8")
-        .insert_header((VARY, "accept-encoding"));
+    resp.content_type("text/html; charset=utf-8");
+    if state.config.disable_page_compression {
+        return resp.body(DBVIEWER_HTML);
+    }
+    resp.insert_header((VARY, "accept-encoding"));
     let accept = req.headers().get_all(ACCEPT_ENCODING);
     if accepts_gzip(accept.filter_map(|v| v.to_str().ok())) {
         return resp
@@ -563,6 +568,22 @@ mod kill_switch_tests {
         )
         .await;
         assert_eq!(api.status(), 404);
+    }
+
+    #[actix_web::test]
+    async fn the_page_is_sent_uncompressed_when_compression_is_off() {
+        let config = Config::from_toml("enabled = true\ndisable_page_compression = true").unwrap();
+        let state = app_state(config, vec![("primary".to_string(), NeverQueried)]);
+        let app = test::init_service(App::new().service(service(state))).await;
+        let req = test::TestRequest::get()
+            .uri("/__ashurbanipal")
+            .insert_header((ACCEPT_ENCODING, "gzip"))
+            .to_request();
+        let resp = test::call_service(&app, req).await;
+        assert_eq!(resp.status(), 200);
+        assert!(resp.headers().get(CONTENT_ENCODING).is_none());
+        assert!(resp.headers().get(VARY).is_none());
+        assert_eq!(test::read_body(resp).await, DBVIEWER_HTML.as_bytes());
     }
 
     #[actix_web::test]

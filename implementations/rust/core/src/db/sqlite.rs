@@ -4,14 +4,14 @@ use std::time::{Duration, Instant};
 use sqlx::SqlitePool;
 
 use super::{
-    column_key, group_referenced_by, merge_runs, quote_ident, row_to_json, ColumnInfo, ColumnPair,
-    ColumnRef, ConstraintFk, ConstraintPk, ConstraintUnique, Constraints, CountOpts, DbError,
-    DbSource, Engine, Ident, IndexInfo, NotAllowedKind, QueryOpts, ReferencedBy, SchemaListing,
-    Structure, TableData, TableInfo, TableKind, ValueCounts, ValueCountsOpts, CATALOG_TIMEOUT_SECS,
+    column_key, group_referenced_by, merge_runs, quote_ident, row_to_json, ColumnPair, ColumnRef,
+    ConstraintFk, ConstraintPk, ConstraintUnique, Constraints, CountOpts, DbError, DbSource,
+    Engine, Ident, IndexInfo, NotAllowedKind, QueryOpts, ReferencedBy, SchemaListing, Structure,
+    TableData, TableInfo, TableKind, ValueCounts, ValueCountsOpts, CATALOG_TIMEOUT_SECS,
 };
 use crate::join::{
-    self, group_unique_keys, table_order_clause, tie_break_keys, ColMeta, ColumnClass, Dialect,
-    IlikeStyle, JoinData, JoinOpts, JoinSpec, KeyPart, Render, TableMeta, TypedCompare, UniqueKey,
+    self, group_unique_keys, tie_break_keys, ColMeta, ColumnClass, Dialect, IlikeStyle, JoinData,
+    JoinOpts, JoinSpec, KeyPart, PageShape, Render, TableMeta, TypedCompare, UniqueKey,
 };
 
 /// SQLite's only schema for a single database file.
@@ -302,14 +302,12 @@ fn json_path(
     )
 }
 
-// A cast keeps the column's own collation (`NOCASE`, say), so `collate binary` makes the minimum and the tie order byte order.
-fn value_counts(group: &str, rendered: &str, from_where: &str) -> String {
+fn value_counts(group: &str, _text_tie: Option<&str>, value: &str, from_where: &str) -> String {
     format!(
-        "v, n, group_count, total from (\
-         select min({rendered} collate binary) as v, count(*) as n, \
+        "{value} as v, n, group_count, total from (select {group} as k, count(*) as n, \
          count(*) over () as group_count, sum(count(*)) over () as total \
-         {from_where} group by {group}) g \
-         order by n desc, g.v is null, g.v collate binary limit {}",
+         {from_where} group by {group} order by count(*) desc, {group} is null, {group} limit {}) g \
+         order by n desc, g.k is null, g.k",
         crate::join::VALUE_COUNTS_LIMIT
     )
 }
@@ -320,9 +318,10 @@ const DIALECT: Dialect = Dialect {
     cast_param,
     numbered: false,
     ilike: IlikeStyle::Like,
-    text_bare: false,
+    compares_bare: |_, _| false,
     json_path,
     value_counts,
+    page: PageShape::Plain,
 };
 
 async fn table_meta(
@@ -478,36 +477,11 @@ impl DbSource for SqliteSource {
                 // its names are the live catalog's, so they also serve as the
                 // allow-list.
                 let meta = table_meta(conn, table).await?;
-                let column_names: Vec<Ident> =
-                    meta.columns.iter().map(|c| c.name.clone()).collect();
-                let sort = opts
-                    .sort
-                    .as_deref()
-                    .map(|requested| {
-                        Ident::find_in(&column_names, requested, NotAllowedKind::Column)
-                    })
-                    .transpose()?;
+                let plan = join::plan_table(meta, &opts)?;
+                let (body, filter_values) = join::build_select(&plan, &DIALECT);
+                let columns = plan.table_columns();
 
-                let (where_clause, filter_values) = match &opts.filter {
-                    Some(filter) => join::table_where_clause(filter, &meta, &DIALECT, join::PAGE_FIRST_PARAM)?,
-                    None => (String::new(), Vec::new()),
-                };
-
-                let select_list = meta
-                    .columns
-                    .iter()
-                    .map(|c| render(&quote_ident(&c.name), c.render))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let order_clause = table_order_clause(&meta, sort, opts.descending, &DIALECT);
-                let quoted_table = quote_ident(table);
-                let sql = format!(
-                    "select {select_list} from {quoted_table}{where_clause}{order_clause} limit ? offset ?"
-                );
-                let columns: Vec<ColumnInfo> =
-                    meta.columns.into_iter().map(ColumnInfo::from).collect();
-
-                let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+                let mut query = sqlx::query(sqlx::AssertSqlSafe(format!("select {body}")));
                 for value in &filter_values {
                     query = query.bind(value);
                 }

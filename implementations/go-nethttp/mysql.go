@@ -66,23 +66,36 @@ func init() {
 	})
 }
 
+// mysqlComparesBare: a utf8mb4 text, ENUM or SET column compares as stored
+// for every op, so its own collation decides case, and a UUID column for all
+// but LIKE/ILIKE. Any other charset keeps the text cast, since a value it
+// cannot store would be a database error (spec/protocol.md §5.4.2).
+func mysqlComparesBare(col colMeta, op string) bool {
+	utf8mb4 := col.collation != nil && strings.HasPrefix(*col.collation, "utf8mb4")
+	switch col.class.kind {
+	case classText.kind, "enum":
+		return utf8mb4
+	case classUUID.kind:
+		return !opIsPattern(op)
+	}
+	return utf8mb4 && strings.HasPrefix(col.typeName, "set(")
+}
+
 var mysqlJoinDialect = joinDialect{
-	quote:     quoteIdentMySQL,
-	render:    mysqlRender,
-	castParam: func(p, target string) string { return "CAST(" + p + " AS " + target + ")" },
-	numbered:  false,
-	ilike:     ilikeLoweredLike,
-	textBare:  true,
-	jsonPath:  mysqlJSONPath,
-	// The binary cast makes the minimum and the tie order byte order without
-	// utf8mb4_bin's trailing-space padding; the outer cast reads the bytes back
-	// in the connection's character set, as the page's own cast does.
-	valueCounts: func(group, rendered, fromWhere string) string {
-		return fmt.Sprintf(`cast(g.v as char) as v, n, group_count, total from (`+
-			`select min(cast(%[2]s as binary)) as v, count(*) as n, `+
+	quote:        quoteIdentMySQL,
+	render:       mysqlRender,
+	castParam:    func(p, target string) string { return "CAST(" + p + " AS " + target + ")" },
+	numbered:     false,
+	ilike:        ilikeLoweredLike,
+	comparesBare: mysqlComparesBare,
+	page:         pageKeyFirst,
+	jsonPath:     mysqlJSONPath,
+	valueCounts: func(group, _, value, fromWhere string) string {
+		return fmt.Sprintf(`%[2]s as v, n, group_count, total from (select %[1]s as k, count(*) as n, `+
 			`count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total `+
-			`%[3]s group by %[1]s) g order by n desc, g.v is null, g.v limit %[4]d`,
-			group, rendered, fromWhere, valueCountsLimit)
+			`%[3]s group by %[1]s order by count(*) desc, %[1]s is null, %[1]s limit %[4]d) g `+
+			`order by n desc, g.k is null, g.k`,
+			group, value, fromWhere, valueCountsLimit)
 	},
 }
 
@@ -91,6 +104,9 @@ var mysqlJoinDialect = joinDialect{
 func mysqlRender(c string, r cellRender) string {
 	text := c
 	switch r {
+	case renderMySQLFloat:
+		// 257 characters: a sign, a DOUBLE(255,30)'s 255 digits and the point.
+		return "CAST(" + c + " AS CHAR(257))"
 	case renderWKT:
 		text = "CASE WHEN ST_SRID(" + c + ") = 0 THEN ST_AsWKT(" + c + ") " +
 			"ELSE CONCAT('SRID=', ST_SRID(" + c + "), ';', ST_AsWKT(" + c + ")) END"
@@ -115,6 +131,8 @@ func mysqlColumnRender(dataType string, variant mysqlVariant) cellRender {
 			return renderMariaDBVector
 		}
 		return renderMySQLVector
+	case "float", "double":
+		return renderMySQLFloat
 	}
 	return renderCast
 }
@@ -875,45 +893,14 @@ func (c *MySQLSource) QueryTable(ctx context.Context, schema *string, table stri
 	}
 	columns := meta.columnInfos()
 	columnNames := meta.columnNames()
-	var sort *string
-	if opts.Sort != nil {
-		found, err := requireExact(columnNames, *opts.Sort, NotAllowedColumn)
-		if err != nil {
-			return TableData{}, err
-		}
-		sort = &found
+	plan, err := planTable(meta, opts)
+	if err != nil {
+		return TableData{}, err
 	}
-
-	var whereClause string
-	var filterValues []string
-	if len(opts.Filter) > 0 {
-		whereClause, filterValues, err = tableWhereClause(opts.Filter, meta, mysqlJoinDialect, pageFirstParam)
-		if err != nil {
-			return TableData{}, err
-		}
-	}
-
-	selectParts := make([]string, len(meta.columns))
-	for i, col := range meta.columns {
-		selectParts[i] = mysqlRender(quoteIdentMySQL(col.name), col.render)
-	}
-	selectList := strings.Join(selectParts, ", ")
-
-	// Table-qualified, same reason as postgres.go/sqlite.go: an
-	// unqualified `order by` would resolve to the CAST-output column in
-	// selectList, sorting lexicographically instead of by the real typed
-	// value.
-	orderClause := tableOrderClause(meta, sort, opts.Descending, mysqlJoinDialect)
-
-	// Identifiers spliced here are schema-validated (realSchema via
-	// resolveSchemaInTx, realTable/columns via allowedTablesInTx/
-	// allowedColumnsInTx, sort via the requireExact check above, filter
-	// columns via tableWhereClause's own allow-list check); every
-	// value is a bound ? parameter.
-	sqlBody := fmt.Sprintf("%s from %s.%s%s%s limit ? offset ?",
-		selectList, quoteIdentMySQL(realSchema), quoteIdentMySQL(realTable), whereClause, orderClause)
-	query := timedSelect(variant, c.timeoutSec, sqlBody)
-
+	// The statement is built from catalog names and generated aliases only;
+	// every value is a bound ? parameter.
+	body, filterValues := buildJoinSelect(plan, mysqlJoinDialect)
+	query := timedSelect(variant, c.timeoutSec, body)
 	args := make([]interface{}, 0, len(filterValues)+2)
 	for _, v := range filterValues {
 		args = append(args, v)

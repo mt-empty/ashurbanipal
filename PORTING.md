@@ -11,7 +11,7 @@ that:
 
 1. Serves the canonical `frontend/dbviewer.html` artifact, vendored (see
    below), unmodified. Sending it gzip-compressed (`spec/protocol.md`
-   §5.1) is not a modification.
+   §5.1) is not a modification; the host can turn that off.
 2. Implements every route exactly as `spec/protocol.md` and
    `spec/openapi.yaml` specify them.
 3. Passes both conformance layers (behavior + shape) in its own CI.
@@ -126,7 +126,8 @@ by reusing the frontend and fixtures above:
    cast to text *in the SQL itself*; decoding into a native type and
    reformatting in application code is non-conformant even if the end
    result happens to look like a string (see hardening checklist item 1).
-   Every catalog and data query MUST run on the oldest supported version of
+   On Postgres, cast only the rows of the page (`docs/adapter-decisions.md`
+   §5.4.3, where the cast runs). Every catalog and data query MUST run on the oldest supported version of
    each engine, not just the newest (`docs/adapter-decisions.md`,
    "Supported engine versions").
 4. **Filter AST validation + WHERE-clause building** (§5.4.2) — no DSL
@@ -324,8 +325,8 @@ handling mirrors CSP:
    re-wrap these responses.
 2. **Where a server default rejects input the protocol considers valid,
    record it in `docs/adapter-decisions.md`** as a known per-port
-   deviation, with the host-side setting that lifts it. Spring's Tomcat
-   request-line limit is under §5.4.2, request size limits.
+   deviation, with the host-side setting that lifts it. Each server's
+   request-length limit is in its §5.4.2 table, request size limits.
 
 ## Listing bar
 

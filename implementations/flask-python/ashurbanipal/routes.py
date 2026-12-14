@@ -170,8 +170,12 @@ def router(config: Config, sources: Sequence[tuple[str, DbSource]], mount: str =
     def _handle_db_error(err: DbError) -> Response:
         return _error_response(err)
 
+    compress_page = config.disable_page_compression is not True
+
     @bp.get("")
     def serve_html() -> Response:
+        if not compress_page:
+            return Response(DBVIEWER_HTML, mimetype="text/html")
         if request.accept_encodings["gzip"] > 0:
             resp = Response(DBVIEWER_HTML_GZIP, mimetype="text/html")
             resp.content_encoding = "gzip"

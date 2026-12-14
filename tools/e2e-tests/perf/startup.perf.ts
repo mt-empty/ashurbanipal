@@ -5,7 +5,7 @@ import { H2, PERF_DEMO_PORT } from "../playwright.perf.config";
 import { APP_PATH } from "../tests/support/helpers";
 import { type DelayProxy, type ServerDelays, startDelayProxy } from "./delay-proxy";
 
-const DEEP_LINK = "?schema=warehouse&table=shipment_events";
+const DEEP_LINK = "#schema=warehouse&table=shipment_events";
 const CHIP_TABLE = "shipments";
 const HOVER_TABLE = "carriers";
 // How long the pointer rests on a chip before the click in S8.

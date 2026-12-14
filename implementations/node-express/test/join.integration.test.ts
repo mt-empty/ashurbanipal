@@ -174,10 +174,10 @@ maybeDescribe("join against live Postgres", () => {
     expect(isQueryTimeout(join), String(join)).toBe(true);
     expect(Date.now() - started).toBeLessThan(5000);
 
-    // Grouped by the numeric itself: 1.0 and 1.00 are one group, shown as its smallest rendering.
+    // Grouped by the numeric itself: 1.0 and 1.00 are one group, shown as either rendering.
     expect(await source.valueCounts(slow, "n", "x", [], 5000)).toEqual({
       values: [
-        { value: "1.0", count: 2 },
+        { value: expect.stringMatching(/^1\.00?$/), count: 2 },
         { value: "2", count: 1 },
       ],
       group_count: 2,

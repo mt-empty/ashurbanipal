@@ -25,7 +25,7 @@ export function prefetchStartup(): void {
   prefetch(tableDataPath(stored ? { ...req, sort: stored.col, order: stored.order } : req, scope), "boot");
 }
 
-// A fresh link without ?sort= opens with the table's remembered sort (R11); a
+// A fresh link without sort= opens with the table's remembered sort (R11); a
 // reload or a history step reopens its entry exactly (R16).
 export function opensWithStoredSort(): boolean {
   const navType = (performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined)?.type;

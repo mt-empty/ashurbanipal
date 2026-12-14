@@ -111,7 +111,7 @@ var pgFixtureEngine = fixtureEngine{
 		return colMeta{
 			name: fixtureString(c, "name"), typeName: fixtureString(c, "type"),
 			class:     pgColumnClass(fixtureString(c, "data_type"), fixtureString(c, "udt_schema"), fixtureString(c, "udt_name"), isEnum),
-			compare:   pgTypedCompare(fixtureString(c, "data_type")),
+			compare:   pgColumnCompare(fixtureString(c, "data_type"), fixtureString(c, "udt_schema"), fixtureString(c, "udt_name"), c["typed"].(bool)),
 			collation: fixtureCollation(c),
 		}
 	},

@@ -15,6 +15,7 @@ import {
 } from "../core/state.js";
 import type { FilterCondition, TableRef } from "../core/types.js";
 import { parseFilterDsl } from "../lib/filter-dsl.js";
+import { viewQuery, viewUrl } from "../lib/view-fragment.js";
 import { loadSchemas } from "./scope-select.js";
 import { chipsListScopeInView, listedTableNames, loadTables } from "./table-chips.js";
 
@@ -72,14 +73,14 @@ function openTable(target: TableRef, clause: string, ast: FilterCondition[], mis
 }
 
 // Every applied change to the URL is its own history entry (ui-guidelines
-// R16); a load that writes the same query replaces. `written` is the search
-// last written or restored, null until the first load commits.
+// R16); a load that writes the same query replaces. `written` is the view
+// query last written or restored, null until the first load commits.
 let written: string | null = null;
 
 // Start-up settled without a load committing (an empty schema, a failed
 // first load): later history steps restore rather than reload.
 export function noteStartupSettled(): void {
-  written ??= location.search;
+  written ??= viewQuery(location.hash)?.toString() ?? "";
 }
 
 export function syncUrl(replaceHistory: boolean): void {
@@ -92,13 +93,14 @@ export function syncUrl(replaceHistory: boolean): void {
   }
   if (state.filter) params.set("filter", state.filter);
   const query = params.toString();
+  const url = viewUrl(location.pathname, location.search, query);
   // Both sides through one serializer, so a browser's own encoding can't fake a change.
-  if (replaceHistory || query === new URLSearchParams(location.search).toString()) {
-    history.replaceState(null, "", `?${query}`);
+  if (replaceHistory || query === viewQuery(location.hash)?.toString()) {
+    history.replaceState(null, "", url);
   } else {
-    history.pushState(null, "", `?${query}`);
+    history.pushState(null, "", url);
   }
-  written = location.search;
+  written = query;
 }
 
 window.addEventListener("popstate", () => {
@@ -107,11 +109,11 @@ window.addEventListener("popstate", () => {
     location.reload();
     return;
   }
-  // A fragment-only step leaves the view as it is.
-  if (location.search === written) return;
-  written = location.search;
+  const params = viewQuery(location.hash);
+  // An anchor, not a view, leaves the view as it is.
+  if (params === null || params.toString() === written) return;
+  written = params.toString();
   supersedeLoads();
-  const params = new URLSearchParams(location.search);
   const previousSource = state.scope.source;
   const previousSchema = state.scope.schema;
   // Exact reader: reproduce this history entry verbatim, absences included
