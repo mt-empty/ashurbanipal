@@ -2,7 +2,6 @@ package io.github.mtempty.ashurbanipal
 
 import org.springframework.dao.DataAccessException
 import org.springframework.jdbc.core.JdbcTemplate
-import org.springframework.jdbc.core.RowCallbackHandler
 import org.springframework.jdbc.core.RowMapper
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
@@ -102,26 +101,28 @@ private fun tableKind(relkind: String): TableKind = when (relkind) {
  * 100) is left out: it yields to an explicit one in a comparison, so it never
  * clashes.
  */
-private val READABLE_COLUMNS_SQL = """select a.attname::text,
-       x.typtype::text, x.typname::text, nx.nspname::text,
-       x.typelem <> 0 and x.typlen = -1,
-       format_type(x.oid, null),
-       e.typtype::text, e.typname::text, ne.nspname::text,
+private val READABLE_COLUMNS_SQL = """select a.attname::text as name,
+       x.typtype::text as base_kind, x.typname::text as base_name, nx.nspname::text as base_schema,
+       x.typelem <> 0 and x.typlen = -1 as is_array,
+       format_type(x.oid, null) as sql_name,
+       e.typtype::text as element_kind, e.typname::text as element_name,
+       ne.nspname::text as element_schema,
        exists (select 1 from pg_opclass oc
                join pg_am am on am.oid = oc.opcmethod
                where am.amname = 'btree' and oc.opcdefault and oc.opcintype = e.oid)
          or exists (select 1 from pg_cast k
                     join pg_opclass oc on oc.opcintype = k.casttarget and oc.opcdefault
                     join pg_am am on am.oid = oc.opcmethod and am.amname = 'btree'
-                    where k.castsource = e.oid and k.castmethod = 'b'),
-       has_type_privilege(x.oid, 'USAGE') and has_schema_privilege(x.typnamespace, 'USAGE'),
-       format_type(a.atttypid, a.atttypmod),
-       col_description(a.attrelid, a.attnum::int),
+                    where k.castsource = e.oid and k.castmethod = 'b') as element_ordered,
+       has_type_privilege(x.oid, 'USAGE')
+         and has_schema_privilege(x.typnamespace, 'USAGE') as usable,
+       format_type(a.atttypid, a.atttypmod) as type_name,
+       col_description(a.attrelid, a.attnum::int) as comment,
        (select case when n.nspname = 'pg_catalog' then co.collname
                     else n.nspname || '.' || co.collname end
           from pg_collation co
           join pg_namespace n on n.oid = co.collnamespace
-         where co.oid = a.attcollation and a.attcollation not in (0, 100))
+         where co.oid = a.attcollation and a.attcollation not in (0, 100)) as collation
 from pg_attribute a
 join pg_class c on c.oid = a.attrelid
 join pg_type t on t.oid = a.atttypid
@@ -203,39 +204,20 @@ private data class PgColumn(
 
 private val PG_COLUMN_MAPPER = RowMapper { rs, _ ->
     PgColumn(
-        name = rs.getString(1),
+        name = rs.getString("name"),
         type = PgColumnType(
-            base = PgType(rs.getString(2), rs.getString(3), rs.getString(4)),
-            isArray = rs.getBoolean(5),
-            sqlName = rs.getString(6),
-            element = PgType(rs.getString(7), rs.getString(8), rs.getString(9)),
-            elementOrdered = rs.getBoolean(10),
-            usable = rs.getBoolean(11),
+            base = PgType(rs.getString("base_kind"), rs.getString("base_name"), rs.getString("base_schema")),
+            isArray = rs.getBoolean("is_array"),
+            sqlName = rs.getString("sql_name"),
+            element = PgType(rs.getString("element_kind"), rs.getString("element_name"), rs.getString("element_schema")),
+            elementOrdered = rs.getBoolean("element_ordered"),
+            usable = rs.getBoolean("usable"),
         ),
-        typeName = rs.getString(12),
-        comment = rs.getString(13),
-        collation = rs.getString(14),
+        typeName = rs.getString("type_name"),
+        comment = rs.getString("comment"),
+        collation = rs.getString("collation"),
     )
 }
-
-/**
- * Each key column of every valid unique index of the relation `?`, INCLUDE
- * columns left out, with the facts [keyPartUsable] needs; an expression part
- * has no column. pg_index has no privilege filter, unlike information_schema,
- * so a role with only SELECT still sees the key. None for an inheritance parent
- * that is not partitioned (docs/adapter-decisions.md, inheritance parents).
- */
-private const val UNIQUE_KEY_PARTS_SQL =
-    "select c.relname::text, i.indisprimary, i.indpred is not null, a.attname::text, " +
-        "coalesce(a.attnotnull, false), coalesce(i.indcollation[k.n::int - 1] = a.attcollation, false) " +
-        "from pg_index i " +
-        "join pg_class c on c.oid = i.indexrelid " +
-        "cross join lateral unnest(i.indkey::int2[]) with ordinality k(attnum, n) " +
-        "left join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum " +
-        "where i.indrelid = ? and i.indisunique and i.indisvalid and k.n <= i.indnkeyatts " +
-        "  and not exists (select 1 from pg_inherits inh join pg_class parent on parent.oid = inh.inhparent " +
-        "                  where inh.inhparent = i.indrelid and parent.relkind <> 'p') " +
-        "order by c.relname, k.n"
 
 /**
  * Whether a key column can break ties: a plain column of an index that is not
@@ -244,6 +226,218 @@ private const val UNIQUE_KEY_PARTS_SQL =
  */
 internal fun keyPartUsable(primary: Boolean, partial: Boolean, isColumn: Boolean, notNull: Boolean, ownCollation: Boolean): Boolean =
     isColumn && !partial && (primary || (notNull && ownCollation))
+
+/**
+ * Each primary key, unique, foreign key and check constraint of the table
+ * `?`: one row per key column, paired with the referenced column for a foreign
+ * key, and one row for a check. `pg_constraint` has no privilege filter, so a
+ * role that doesn't own the table still sees its keys.
+ */
+private val CONSTRAINT_ROWS_SQL = """select con.contype::text as kind, con.conname::text as name, a.attname::text as column,
+       rn.nspname::text as ref_schema, rc.relname::text as ref_table,
+       rc.relkind::text as ref_kind, ra.attname::text as ref_column,
+       coalesce(has_schema_privilege(rc.relnamespace, 'USAGE')
+                and has_table_privilege(rc.oid, 'SELECT'), false) as ref_readable,
+       exists (select 1 from pg_constraint par
+               where par.oid = con.conparentid and par.conrelid = con.conrelid) as partition_copy,
+       con.confdeltype::text as on_delete, con.confupdtype::text as on_update,
+       case when con.contype = 'c' then pg_get_expr(con.conbin, con.conrelid) end
+         as check_expression
+from pg_constraint con
+left join lateral unnest(con.conkey, con.confkey) with ordinality k(attnum, ref_attnum, n)
+       on con.contype <> 'c'
+left join pg_attribute a on a.attrelid = con.conrelid and a.attnum = k.attnum
+left join pg_class rc on rc.oid = con.confrelid
+left join pg_namespace rn on rn.oid = rc.relnamespace
+left join pg_attribute ra on ra.attrelid = con.confrelid and ra.attnum = k.ref_attnum
+where con.conrelid = ? and con.contype in ('p', 'u', 'f', 'c')
+order by con.contype, con.conname, k.n"""
+
+/** One row of [CONSTRAINT_ROWS_SQL]. */
+internal data class PgConstraintRow(
+    /** `pg_constraint.contype`: `p`, `u`, `f` or `c`. */
+    val kind: String,
+    val name: String,
+    /** The key column; null for a check. */
+    val column: String?,
+    /** A foreign key's referenced schema, table, relkind and column. */
+    val refSchema: String? = null,
+    val refTable: String? = null,
+    val refKind: String? = null,
+    val refColumn: String? = null,
+    /** The role has `USAGE` on the referenced schema and `SELECT` on its table. */
+    val refReadable: Boolean = false,
+    /**
+     * A copy Postgres makes on this table for each partition of a referenced
+     * partitioned table; the constraint it copies is on this table too.
+     */
+    val partitionCopy: Boolean = false,
+    val onDelete: String = " ",
+    val onUpdate: String = " ",
+    val checkExpression: String? = null,
+)
+
+private val PG_CONSTRAINT_ROW_MAPPER = RowMapper { rs, _ ->
+    PgConstraintRow(
+        kind = rs.getString("kind"),
+        name = rs.getString("name"),
+        column = rs.getString("column"),
+        refSchema = rs.getString("ref_schema"),
+        refTable = rs.getString("ref_table"),
+        refKind = rs.getString("ref_kind"),
+        refColumn = rs.getString("ref_column"),
+        refReadable = rs.getBoolean("ref_readable"),
+        partitionCopy = rs.getBoolean("partition_copy"),
+        onDelete = rs.getString("on_delete"),
+        onUpdate = rs.getString("on_update"),
+        checkExpression = rs.getString("check_expression"),
+    )
+}
+
+/**
+ * Each key column of every index of the table `?`, INCLUDE columns left out.
+ * An expression part has no attname, so its text comes from `pg_get_indexdef`.
+ * `pg_index` has no privilege filter, unlike information_schema, so a role with
+ * only SELECT still sees the keys.
+ */
+private val INDEX_PARTS_SQL = """select ic.relname::text as index, am.amname::text as method, ix.indisunique as unique,
+       ix.indisprimary as primary, ix.indisvalid as valid,
+       pg_get_expr(ix.indpred, ix.indrelid) as predicate,
+       a.attname::text as column,
+       case when a.attname is null then pg_get_indexdef(ix.indexrelid, k.n::int, true) end
+         as expression,
+       coalesce(a.attnotnull, false) as not_null,
+       coalesce(ix.indcollation[k.n::int - 1] = a.attcollation, false) as own_collation
+from pg_index ix
+join pg_class ic on ic.oid = ix.indexrelid
+join pg_am am on am.oid = ic.relam
+cross join lateral unnest(ix.indkey::int2[]) with ordinality k(attnum, n)
+left join pg_attribute a on a.attrelid = ix.indrelid and a.attnum = k.attnum
+where ix.indrelid = ? and k.n <= ix.indnkeyatts
+order by ic.relname, k.n"""
+
+/** One row of [INDEX_PARTS_SQL]. */
+internal data class PgIndexPart(
+    val index: String,
+    val method: String = "btree",
+    val unique: Boolean = true,
+    val primary: Boolean = false,
+    val valid: Boolean = true,
+    val predicate: String? = null,
+    val column: String? = null,
+    val expression: String? = null,
+    val notNull: Boolean = true,
+    /** The index compares this column in the column's own collation. */
+    val ownCollation: Boolean = true,
+)
+
+private val PG_INDEX_PART_MAPPER = RowMapper { rs, _ ->
+    PgIndexPart(
+        index = rs.getString("index"),
+        method = rs.getString("method"),
+        unique = rs.getBoolean("unique"),
+        primary = rs.getBoolean("primary"),
+        valid = rs.getBoolean("valid"),
+        predicate = rs.getString("predicate"),
+        column = rs.getString("column"),
+        expression = rs.getString("expression"),
+        notNull = rs.getBoolean("not_null"),
+        ownCollation = rs.getBoolean("own_collation"),
+    )
+}
+
+/** A table's constraints and indexes, read once for every route that needs its keys. */
+private class PgKeyFacts(val constraints: List<PgConstraintRow>, val indexes: List<PgIndexPart>)
+
+/** The `/api/tables/structure` indexes: every index, valid or not. */
+internal fun pgStructureIndexes(parts: List<PgIndexPart>): List<IndexInfo> = mergeRuns(
+    parts.map { p ->
+        IndexInfo(name = p.index, columns = listOf(p.column ?: p.expression ?: ""), unique = p.unique, method = p.method, predicate = p.predicate)
+    },
+    { a, b -> a.name == b.name },
+    { run -> run.first().copy(columns = run.flatMap { it.columns }) },
+)
+
+/** Maps pg_constraint.confdeltype/confupdtype to the vocabulary of `spec/protocol.md` §5.10. */
+private fun fkAction(code: String): String = when (code) {
+    "c" -> "CASCADE"
+    "r" -> "RESTRICT"
+    "n" -> "SET NULL"
+    "d" -> "SET DEFAULT"
+    else -> "NO ACTION"
+}
+
+/**
+ * A foreign key's rows grouped into one constraint each, with its first row,
+ * partition copies left out. [schema] is the table's own, which a reference
+ * omits.
+ */
+private fun pgForeignKeys(rows: List<PgConstraintRow>, schema: String): List<Pair<ConstraintFk, PgConstraintRow>> = mergeRuns(
+    rows.filter { it.kind == "f" && !it.partitionCopy }.map { r ->
+        ConstraintFk(
+            name = r.name,
+            table = r.refTable ?: "",
+            schema = r.refSchema?.takeIf { it != schema },
+            columns = listOf(ColumnPair(r.column ?: "", r.refColumn ?: "")),
+            onDelete = fkAction(r.onDelete),
+            onUpdate = fkAction(r.onUpdate),
+        ) to r
+    },
+    { a, b -> a.first.name == b.first.name },
+    { run -> run.first().first.copy(columns = run.flatMap { it.first.columns }) to run.first().second },
+)
+
+/** The `/api/tables/structure` constraints, as declared: an inheritance parent's primary key included. */
+internal fun pgStructureConstraints(rows: List<PgConstraintRow>, schema: String): Constraints {
+    fun named(kind: String) = mergeRuns(
+        rows.filter { it.kind == kind }.map { it.name to listOf(it.column ?: "") },
+        { a, b -> a.first == b.first },
+        { run -> run.first().first to run.flatMap { it.second } },
+    )
+    return Constraints(
+        named("p").firstOrNull()?.let { (name, columns) -> ConstraintPk(name = name, columns = columns) },
+        named("u").map { (name, columns) -> ConstraintUnique(name, columns) },
+        pgForeignKeys(rows, schema).map { it.first },
+        rows.filter { it.kind == "c" }.map { ConstraintCheck(it.name, it.checkExpression) },
+    )
+}
+
+/**
+ * The grid's key markers (`spec/protocol.md` §5.4.1): the primary key's
+ * columns, and each single-column foreign key to a table the role can open.
+ * Composite foreign keys are left out.
+ */
+internal fun pgKeyColumns(rows: List<PgConstraintRow>, schema: String, unkeyedParent: Boolean): Pair<Set<String>, Map<String, ColumnRef>> {
+    val pkColumns = if (unkeyedParent) emptySet() else rows.filter { it.kind == "p" }.mapNotNull { it.column }.toSet()
+    val fkColumns = LinkedHashMap<String, ColumnRef>()
+    for ((fk, row) in pgForeignKeys(rows, schema)) {
+        val linkable = (row.refKind == "r" || row.refKind == "p") && row.refReadable
+        val pair = fk.columns.singleOrNull()
+        if (pair != null && linkable) fkColumns[pair.from] = ColumnRef(fk.table, pair.to, fk.schema)
+    }
+    return pkColumns to fkColumns
+}
+
+/** The primary key and every valid unique index that can break ties. */
+internal fun pgUniqueKeys(parts: List<PgIndexPart>, unkeyedParent: Boolean): List<UniqueKey> =
+    if (unkeyedParent) {
+        emptyList()
+    } else {
+        groupUniqueKeys(
+            parts.filter { it.unique && it.valid }.map { p ->
+                KeyPart(p.index, p.primary, p.column, keyPartUsable(p.primary, p.predicate != null, p.column != null, p.notNull, p.ownCollation))
+            },
+        )
+    }
+
+/**
+ * A table [PostgresSource.readableTable] cleared. An unkeyed parent is an
+ * inheritance parent that is not partitioned: Postgres doesn't enforce its
+ * keys across its children, so they can't break ties or mark a key
+ * (docs/adapter-decisions.md, inheritance parents).
+ */
+private data class PgTable(val oid: Long, val unkeyedParent: Boolean)
+
 
 /**
  * `pg_class c`'s row estimate, summed over an inheritance parent's descendants
@@ -340,7 +534,9 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
     // operation needs before touching request-supplied SQL. Shares
     // listTables' LISTED_RELKIND_SQL, so the gate and the listing stay in
     // lockstep (docs/adapter-decisions.md §5.2/§5.3).
-    private fun readableTableOid(schema: String, table: String): Long {
+    private fun readableTableOid(schema: String, table: String): Long = readableTable(schema, table).oid
+
+    private fun readableTable(schema: String, table: String): PgTable {
         // Postgres text can never hold a NUL byte, so no real relname could
         // ever match one; short-circuit before it reaches the driver, which
         // otherwise throws its own encoding error ahead of the query ever
@@ -349,11 +545,13 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
             throw NotAllowedException("not allowed: table $table", NotAllowedKind.TABLE)
         }
         return jdbcTemplate.query(
-            "select c.oid from pg_class c " +
+            "select c.oid, exists (select 1 from pg_inherits inh join pg_class parent on parent.oid = inh.inhparent " +
+                "                      where inh.inhparent = c.oid and parent.relkind <> 'p') as unkeyed_parent " +
+                "from pg_class c " +
                 "join pg_namespace n on n.oid = c.relnamespace " +
                 "where n.nspname = ? and c.relname = ? and $LISTED_RELKIND_SQL " +
                 "  and has_table_privilege(c.oid, 'SELECT')",
-            RowMapper { rs, _ -> rs.getLong("oid") },
+            RowMapper { rs, _ -> PgTable(rs.getLong("oid"), rs.getBoolean("unkeyed_parent")) },
             schema,
             table,
         ).firstOrNull() ?: throw NotAllowedException("not allowed: table $table", NotAllowedKind.TABLE)
@@ -364,56 +562,14 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
         jdbcTemplate.query(READABLE_COLUMNS_SQL, PG_COLUMN_MAPPER, oid).firstOrNull { it.name == column }?.type?.dataType
             ?: throw NotAllowedException("not allowed: column $column", NotAllowedKind.COLUMN)
 
-    /**
-     * Reads `pg_constraint`, which has no privilege filter, so a role that doesn't own the table still
-     * sees its keys. Composite foreign keys, and ones whose target the role can't open, are left out
-     * (`spec/protocol.md` §5.4.1). An inheritance parent reports no primary key (docs/adapter-decisions.md, inheritance parents).
-     * A FK to a partitioned table is cloned onto this table once per referenced
-     * partition; the `not exists` drops those clones.
-     */
-    private fun keyMetadata(schema: String, oid: Long): Pair<Set<String>, Map<String, ColumnRef>> {
-        val pkColumns = mutableSetOf<String>()
-        val fkColumns = mutableMapOf<String, ColumnRef>()
-        jdbcTemplate.query(
-            "select con.contype = 'p' as is_pk, a.attname::text as column_name, " +
-                "rn.nspname::text as ref_schema, rc.relname::text as ref_table, ra.attname::text as ref_column " +
-                "from pg_constraint con " +
-                "cross join lateral unnest(con.conkey) k(attnum) " +
-                "join pg_attribute a on a.attrelid = con.conrelid and a.attnum = k.attnum " +
-                "left join pg_class rc on con.contype = 'f' and rc.oid = con.confrelid " +
-                "left join pg_namespace rn on rn.oid = rc.relnamespace " +
-                "left join pg_attribute ra on ra.attrelid = rc.oid and ra.attnum = con.confkey[1] " +
-                "where con.conrelid = ? " +
-                "  and ((con.contype = 'p' " +
-                "        and not exists (select 1 from pg_inherits inh join pg_class parent on parent.oid = inh.inhparent " +
-                "                        where inh.inhparent = con.conrelid and parent.relkind <> 'p')) " +
-                "       or (con.contype = 'f' and cardinality(con.conkey) = 1 and rc.relkind in ('r', 'p') " +
-                "           and not exists (select 1 from pg_constraint par where par.oid = con.conparentid and par.conrelid = con.conrelid) " +
-                "           and has_schema_privilege(rc.relnamespace, 'USAGE') and has_table_privilege(rc.oid, 'SELECT')))",
-            RowCallbackHandler { rs ->
-                val column = rs.getString("column_name")
-                val refSchema = rs.getString("ref_schema")
-                val refTable = rs.getString("ref_table")
-                val refColumn = rs.getString("ref_column")
-                if (rs.getBoolean("is_pk")) {
-                    pkColumns.add(column)
-                } else if (refSchema != null && refTable != null && refColumn != null) {
-                    // Same-schema references omit schema on the wire (spec/protocol.md §5.4.1).
-                    fkColumns[column] = ColumnRef(refTable, refColumn, if (refSchema != schema) refSchema else null)
-                }
-            },
-            oid,
-        )
-        return pkColumns to fkColumns
-    }
-
     override fun queryTable(schema: String?, table: String, opts: QueryOpts): TableData =
         inReadOnlyTransaction { queryTableInTransaction(schema, table, opts) }
 
-    /** Column metadata of a table already cleared by [readableTableOid], which supplies [oid]. */
-    private fun tableMeta(schema: String, table: String, oid: Long): TableMeta {
-        val columns = jdbcTemplate.query(READABLE_COLUMNS_SQL, PG_COLUMN_MAPPER, oid)
-        val (pkColumns, fkColumns) = keyMetadata(schema, oid)
+    /** Column metadata of a table already cleared by [readableTable]. */
+    private fun tableMeta(schema: String, table: String, found: PgTable): TableMeta {
+        val columns = jdbcTemplate.query(READABLE_COLUMNS_SQL, PG_COLUMN_MAPPER, found.oid)
+        val keys = keyFacts(found.oid)
+        val (pkColumns, fkColumns) = pgKeyColumns(keys.constraints, schema, found.unkeyedParent)
         val colMetas = columns.map { c ->
             val t = c.type
             ColMeta(
@@ -427,25 +583,12 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
                 comment = c.comment,
             )
         }
-        return TableMeta(schema = schema, name = table, columns = colMetas, orderKeys = tieBreakKeys(colMetas, uniqueKeys(oid)))
+        return TableMeta(schema = schema, name = table, columns = colMetas, orderKeys = tieBreakKeys(colMetas, pgUniqueKeys(keys.indexes, found.unkeyedParent)))
     }
 
-    /** The primary key and every unique index that can break ties. */
-    private fun uniqueKeys(oid: Long): List<UniqueKey> = groupUniqueKeys(
-        jdbcTemplate.query(
-            UNIQUE_KEY_PARTS_SQL,
-            RowMapper { rs, _ ->
-                val primary = rs.getBoolean(2)
-                val column: String? = rs.getString(4)
-                KeyPart(
-                    rs.getString(1),
-                    primary,
-                    column,
-                    keyPartUsable(primary, rs.getBoolean(3), column != null, rs.getBoolean(5), rs.getBoolean(6)),
-                )
-            },
-            oid,
-        ),
+    private fun keyFacts(oid: Long) = PgKeyFacts(
+        jdbcTemplate.query(CONSTRAINT_ROWS_SQL, PG_CONSTRAINT_ROW_MAPPER, oid),
+        jdbcTemplate.query(INDEX_PARTS_SQL, PG_INDEX_PART_MAPPER, oid),
     )
 
     /** Resolves the request's schema and every table of [spec], then plans the join (`spec/protocol.md` §5.11.5). */
@@ -457,7 +600,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
         val metas = HashMap<Pair<String, String>, TableMeta>()
         val tables = refs.mapIndexed { i, ref ->
             metas.getOrPut(schemas[i] to ref.table) {
-                joinTable(ref.table) { tableMeta(schemas[i], ref.table, readableTableOid(schemas[i], ref.table)) }
+                joinTable(ref.table) { tableMeta(schemas[i], ref.table, readableTable(schemas[i], ref.table)) }
             }
         }
         return planJoin(spec, tables, opts) to realSchema
@@ -465,7 +608,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
 
     override fun countTable(schema: String?, table: String, filter: List<Condition>?): Long = inReadOnlyTransaction {
         val realSchema = resolveSchema(schema)
-        val meta = tableMeta(realSchema, table, readableTableOid(realSchema, table))
+        val meta = tableMeta(realSchema, table, readableTable(realSchema, table))
         val whereClause = filter?.let { tableWhereClause(it, meta, PG_DIALECT) } ?: WhereClause("", emptyList())
         // Identifiers are catalog-validated as in queryTable; every value is a bound parameter.
         scanCount("select count(*) from ${quoteIdent(realSchema)}.${quoteIdent(table)}${whereClause.sql}", whereClause.values, table)
@@ -487,7 +630,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
     override fun valueCounts(schema: String?, table: String, column: String, filter: List<Condition>?): ValueCounts =
         inReadOnlyTransaction {
             val realSchema = resolveSchema(schema)
-            val meta = tableMeta(realSchema, table, readableTableOid(realSchema, table))
+            val meta = tableMeta(realSchema, table, readableTable(realSchema, table))
             // Identifiers are catalog-validated as in queryTable; every value is a bound parameter.
             val from = "${quoteIdent(realSchema)}.${quoteIdent(table)}"
             val (body, values) = buildTableValueCounts(meta, from, column, filter, PG_DIALECT)
@@ -556,10 +699,10 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
 
     private fun queryTableInTransaction(schema: String?, table: String, opts: QueryOpts): TableData {
         val realSchema = resolveSchema(schema)
-        val oid = readableTableOid(realSchema, table)
+        val found = readableTable(realSchema, table)
         // The join route's lookup, so both routes report the same columns; its
         // names are the live catalog's, so they also serve as the allow-list.
-        val meta = tableMeta(realSchema, table, oid)
+        val meta = tableMeta(realSchema, table, found)
         val columns = meta.columns.map { it.columnInfo() }
         val plan = planTable(meta, opts)
         // The statement is built from catalog names and generated aliases only;
@@ -676,112 +819,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
 
     private fun structureInTransaction(schema: String?, table: String): Structure {
         val realSchema = resolveSchema(schema)
-        val oid = readableTableOid(realSchema, table)
-
-        // Key columns only (indnkeyatts): trailing indkey entries are INCLUDE
-        // columns. An indkey entry of 0 is an expression with no pg_attribute
-        // row, so the join is a left join and the entry renders through
-        // pg_get_indexdef instead of vanishing.
-        val indexRows = jdbcTemplate.query(
-            "select ic.relname::text, am.amname::text, ix.indisunique, " +
-                "       pg_get_expr(ix.indpred, ix.indrelid), " +
-                "       coalesce(a.attname::text, pg_get_indexdef(ix.indexrelid, k.n::int, true)) " +
-                "from pg_index ix " +
-                "join pg_class ic on ic.oid = ix.indexrelid " +
-                "join pg_am am on am.oid = ic.relam " +
-                "join lateral unnest(ix.indkey::int2[]) with ordinality as k(attnum, n) on true " +
-                "left join pg_attribute a on a.attrelid = ix.indrelid and a.attnum = k.attnum " +
-                "where ix.indrelid = ? and k.n <= ix.indnkeyatts " +
-                "order by ic.relname, k.n",
-            RowMapper { rs, _ ->
-                Triple(
-                    listOf(rs.getString(1), rs.getString(2), rs.getString(4)),
-                    rs.getBoolean(3),
-                    rs.getString(5),
-                )
-            },
-            oid,
-        )
-        val indexes = mergeRuns(
-            indexRows.map { (head, unique, column) ->
-                IndexInfo(name = head[0]!!, columns = listOf(column), unique = unique, method = head[1]!!, predicate = head[2])
-            },
-            { a, b -> a.name == b.name },
-            { run -> run.first().copy(columns = run.flatMap { it.columns }) },
-        )
-
-        // PK and UNIQUE need only conkey.
-        val keyRows = jdbcTemplate.query(
-            "select con.contype::text, con.conname::text, a.attname::text " +
-                "from pg_constraint con " +
-                "join lateral unnest(con.conkey) with ordinality as k(attnum, n) on true " +
-                "join pg_attribute a on a.attrelid = con.conrelid and a.attnum = k.attnum " +
-                "where con.conrelid = ? and con.contype in ('p', 'u') " +
-                "order by con.contype desc, con.conname, k.n",
-            RowMapper { rs, _ -> Triple(rs.getString(1), rs.getString(2), rs.getString(3)) },
-            oid,
-        )
-        var primaryKey: ConstraintPk? = null
-        val uniqueRows = ArrayList<ConstraintUnique>()
-        for ((kind, name, column) in keyRows) {
-            if (kind == "p") {
-                primaryKey = ConstraintPk(name = name, columns = (primaryKey?.columns ?: emptyList()) + column)
-            } else {
-                uniqueRows.add(ConstraintUnique(name, listOf(column)))
-            }
-        }
-        val unique = mergeRuns(uniqueRows, { a, b -> a.name == b.name }, { run -> run.first().copy(columns = run.flatMap { it.columns }) })
-
-        // FK pairs conkey with confkey; the referenced table is confrelid.
-        val fkRows = jdbcTemplate.query(
-            "select con.conname::text, rn.nspname::text, rc.relname::text, " +
-                "       fa.attname::text, ta.attname::text, " +
-                "       con.confdeltype::text, con.confupdtype::text " +
-                "from pg_constraint con " +
-                "join pg_class rc on rc.oid = con.confrelid " +
-                "join pg_namespace rn on rn.oid = rc.relnamespace " +
-                "join lateral unnest(con.conkey, con.confkey) with ordinality " +
-                "     as k(from_attnum, to_attnum, n) on true " +
-                "join pg_attribute fa on fa.attrelid = con.conrelid and fa.attnum = k.from_attnum " +
-                "join pg_attribute ta on ta.attrelid = con.confrelid and ta.attnum = k.to_attnum " +
-                "where con.conrelid = ? and con.contype = 'f' " +
-                "and not exists (select 1 from pg_constraint par where par.oid = con.conparentid and par.conrelid = con.conrelid) " +
-                "order by con.conname, k.n",
-            RowMapper { rs, _ -> (1..7).map { rs.getString(it) } },
-            oid,
-        )
-        val foreignKeys = mergeRuns(
-            fkRows.map { r ->
-                ConstraintFk(
-                    name = r[0]!!,
-                    table = r[2]!!,
-                    schema = r[1]!!.takeIf { it != realSchema },
-                    columns = listOf(ColumnPair(r[3]!!, r[4]!!)),
-                    onDelete = fkAction(r[5]!!),
-                    onUpdate = fkAction(r[6]!!),
-                )
-            },
-            { a, b -> a.name == b.name },
-            { run -> run.first().copy(columns = run.flatMap { it.columns }) },
-        )
-
-        val check = jdbcTemplate.query(
-            "select con.conname::text, pg_get_expr(con.conbin, con.conrelid) " +
-                "from pg_constraint con " +
-                "where con.conrelid = ? and con.contype = 'c' " +
-                "order by con.conname",
-            RowMapper { rs, _ -> ConstraintCheck(rs.getString(1), rs.getString(2)) },
-            oid,
-        )
-        return Structure(indexes, Constraints(primaryKey, unique, foreignKeys, check))
-    }
-
-    /** Maps pg_constraint.confdeltype/confupdtype to the vocabulary of `spec/protocol.md` §5.10. */
-    private fun fkAction(code: String): String = when (code) {
-        "c" -> "CASCADE"
-        "r" -> "RESTRICT"
-        "n" -> "SET NULL"
-        "d" -> "SET DEFAULT"
-        else -> "NO ACTION"
+        val keys = keyFacts(readableTableOid(realSchema, table))
+        return Structure(pgStructureIndexes(keys.indexes), pgStructureConstraints(keys.constraints, realSchema))
     }
 }

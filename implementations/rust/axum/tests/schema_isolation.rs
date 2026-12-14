@@ -226,12 +226,9 @@ async fn explicit_schema_selects_that_schema_and_rejects_unknown_ones() {
     );
 }
 
-/// Regression test for the cross-schema FK metadata bug: `key_metadata_in_tx`'s
-/// `constraint_column_usage` join used to key on `ccu.table_schema` (the
-/// *referenced* table's schema) instead of `ccu.constraint_schema` (the
-/// constraint's own schema, equal to the constraining table's schema) — so a
-/// FK whose target lives in a different schema than its own table silently
-/// lost all `key`/`references` metadata (`db::postgres::key_metadata_in_tx`).
+/// A FK whose target lives in another schema than its own table keeps its
+/// `key`/`references` metadata, naming the target's schema
+/// (`db::postgres::key_columns`).
 #[tokio::test]
 async fn cross_schema_foreign_key_reports_schema_qualified_reference() {
     let database_url = std::env::var("DATABASE_URL")
