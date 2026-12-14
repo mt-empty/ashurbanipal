@@ -11,7 +11,7 @@ use super::{
     NotAllowedKind, QueryOpts, ReferencedBy, SchemaListing, Structure, TableData, TableInfo,
     TableKind, ValueCounts, ValueCountsOpts, CATALOG_TIMEOUT_SECS,
 };
-use crate::filter::ValueForm;
+use crate::filter::{FilterOp, ValueForm};
 use crate::join::{
     self, group_unique_keys, tie_break_keys, ColMeta, ColumnClass, Dialect, IlikeStyle, JoinData,
     JoinOpts, JoinSpec, KeyPart, PageShape, Render, TableMeta, TypedCompare, UniqueKey,
@@ -113,14 +113,29 @@ fn value_counts(group: &str, _text_tie: Option<&str>, value: &str, from_where: &
     )
 }
 
+/// A `utf8mb4` text, `ENUM` or `SET` column compares as stored for every op,
+/// so its own collation decides case, and a `UUID` column for all but
+/// `LIKE`/`ILIKE`. Any other charset keeps the text cast, since a value it
+/// cannot store would be a database error (`spec/protocol.md` §5.4.2).
+fn compares_bare(col: &ColMeta, op: FilterOp) -> bool {
+    let utf8mb4 = col
+        .collation
+        .as_deref()
+        .is_some_and(|c| c.starts_with("utf8mb4"));
+    match col.class {
+        ColumnClass::Text | ColumnClass::Enum(_) => utf8mb4,
+        ColumnClass::Uuid => !op.is_pattern(),
+        _ => utf8mb4 && col.type_name.starts_with("set("),
+    }
+}
+
 const DIALECT: Dialect = Dialect {
     quote: quote_ident_mysql,
     render,
     cast_param,
     numbered: false,
     ilike: IlikeStyle::LoweredLike,
-    bare_compare: true,
-    null_test_bare: false,
+    compares_bare,
     json_path,
     value_counts,
     page: PageShape::KeyFirst,

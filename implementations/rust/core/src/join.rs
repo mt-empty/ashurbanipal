@@ -331,23 +331,6 @@ pub struct ColMeta {
     pub comment: Option<String>,
 }
 
-impl ColMeta {
-    /// Where [`Dialect::bare_compare`] holds, whether `op` compares the column
-    /// as stored: a `utf8mb4` text, `ENUM` or `SET` column for every op, a
-    /// `UUID` column for all but `LIKE`/`ILIKE` (`spec/protocol.md` §5.4.2).
-    fn compares_bare(&self, op: FilterOp) -> bool {
-        let utf8mb4 = self
-            .collation
-            .as_deref()
-            .is_some_and(|c| c.starts_with("utf8mb4"));
-        match self.class {
-            ColumnClass::Text | ColumnClass::Enum(_) => utf8mb4,
-            ColumnClass::Uuid => !op.is_pattern(),
-            _ => utf8mb4 && self.type_name.starts_with("set("),
-        }
-    }
-}
-
 impl From<ColMeta> for ColumnInfo {
     fn from(c: ColMeta) -> Self {
         ColumnInfo {
@@ -884,13 +867,9 @@ pub struct Dialect {
     /// `$n` placeholders (Postgres) instead of `?`.
     pub numbered: bool,
     pub ilike: IlikeStyle,
-    /// Some columns compare as stored ([`ColMeta::compares_bare`]), so their
-    /// own collation decides case; any other charset keeps the cast, since a
-    /// value it cannot store would be a database error (`spec/protocol.md`
-    /// §5.4.2).
-    pub bare_compare: bool,
-    /// `IS [NOT] NULL` tests every column itself, not a text cast.
-    pub null_test_bare: bool,
+    /// Whether a condition without a typed comparison or a JSON path compares
+    /// the column as stored rather than its text.
+    pub compares_bare: fn(&ColMeta, FilterOp) -> bool,
     pub json_path: JsonPathFn,
     /// The value-counts statement without its leading `select`
     /// (`spec/protocol.md` §5.13), given the group expression, the text of
@@ -1010,12 +989,10 @@ fn filter_sql(terms: &[FilterTerm], d: &Dialect, first_param: usize) -> (String,
             .compare
             .as_ref()
             .filter(|c| t.path.is_none() && !t.op.is_pattern() && !c.names_zero_date(items));
-        let null_test = matches!(t.op, FilterOp::IsNull | FilterOp::IsNotNull);
         let lhs = match (t.path, typed) {
             (Some(path), _) => (d.json_path)(&t.expr, path, &mut bind),
             (None, Some(_)) => t.expr.clone(),
-            (None, None) if d.null_test_bare && null_test => t.expr.clone(),
-            (None, None) if d.bare_compare && t.col.compares_bare(t.op) => t.expr.clone(),
+            (None, None) if (d.compares_bare)(t.col, t.op) => t.expr.clone(),
             (None, None) => (d.render)(&t.expr, t.col.render),
         };
         let mut placeholder = |value: &str| {
@@ -1494,8 +1471,7 @@ mod tests {
             cast_param: |p, t| format!("{p}::{t}"),
             numbered: true,
             ilike: IlikeStyle::Native,
-            bare_compare: false,
-            null_test_bare: false,
+            compares_bare: |_, _| false,
             json_path: |_, _, _| unreachable!(),
             value_counts: |_, _, _, _| unreachable!(),
             page: PageShape::RenderAfterLimit,

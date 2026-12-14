@@ -11,7 +11,7 @@ use super::{
     NotAllowedKind, QueryOpts, ReferencedBy, SchemaListing, Structure, TableData, TableInfo,
     TableKind, ValueCounts, ValueCountsOpts, CATALOG_TIMEOUT_SECS,
 };
-use crate::filter::ValueForm;
+use crate::filter::{FilterOp, ValueForm};
 use crate::join::{
     self, group_unique_keys, tie_break_keys, ColMeta, ColumnClass, Dialect, IlikeStyle, JoinData,
     JoinOpts, JoinSpec, KeyPart, PageShape, Render, TableMeta, TypedCompare, UniqueKey,
@@ -64,14 +64,19 @@ fn value_counts(group: &str, text_tie: Option<&str>, value: &str, from_where: &s
     )
 }
 
+/// `IS [NOT] NULL` tests the column itself, so a row type whose fields are
+/// all NULL (text `(,)`) is NULL; every other untyped op compares the text.
+fn compares_bare(_col: &ColMeta, op: FilterOp) -> bool {
+    matches!(op, FilterOp::IsNull | FilterOp::IsNotNull)
+}
+
 const DIALECT: Dialect = Dialect {
     quote: quote_ident,
     render,
     cast_param,
     numbered: true,
     ilike: IlikeStyle::Native,
-    bare_compare: false,
-    null_test_bare: true,
+    compares_bare,
     json_path,
     value_counts,
     page: PageShape::RenderAfterLimit,
