@@ -31,6 +31,8 @@ class AshurbanipalProperties(
     val siblings: List<Sibling> = emptyList(),
     /** `name` or `name:port` entries; empty turns the `Host` check off (`spec/protocol.md` §3.1). */
     val allowedHosts: List<String> = emptyList(),
+    /** Sends the UI page uncompressed whatever `Accept-Encoding` says (`spec/protocol.md` §5.1). */
+    val disablePageCompression: Boolean = false,
 ) {
     init {
         for (source in sources) {

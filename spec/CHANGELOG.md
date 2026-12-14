@@ -35,6 +35,10 @@ still the artifact byte for byte. Additive — a request without
 `Accept-Encoding` gets the same uncompressed page as before — so v1
 stands.
 
+Configuration offers a switch that turns §5.1's page compression off; it is
+on by default. Host configuration only — a host that leaves it alone sends
+the same responses as before — so v1 stands.
+
 `/api/siblings` (§5.6) gains an optional `instance` object and an optional
 `label` on each sibling, both host-configured opaque strings. The sibling
 matching `instance` is reported healthy without a health check. Additive —

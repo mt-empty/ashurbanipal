@@ -189,11 +189,14 @@ Serves the Ashurbanipal frontend (`dbviewer.html`) as `text/html`.
 Implementations MUST serve the released frontend artifact unmodified
 (no forks).
 
-- When the request's `Accept-Encoding` names `gzip` with q > 0, the page
-  MUST be sent compressed, with `gzip` or another coding that header
-  accepts. A compressed response MUST carry `Content-Encoding` and
-  `Vary: Accept-Encoding`.
-- Without `Accept-Encoding`, the page MUST be sent uncompressed.
+- Configuration MUST offer a switch that turns page compression off.
+  Compression is on by default.
+- With compression on, when the request's `Accept-Encoding` names `gzip`
+  with q > 0, the page MUST be sent compressed, with `gzip` or another
+  coding that header accepts. A compressed response MUST carry
+  `Content-Encoding` and `Vary: Accept-Encoding`.
+- With compression off, or without `Accept-Encoding`, the page MUST be
+  sent uncompressed.
 - A content-coding is not a modification: the decoded body MUST be the
   artifact byte for byte.
 
