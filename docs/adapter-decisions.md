@@ -160,8 +160,8 @@ where §5.4.2 allows it, `LIKE`/`ILIKE` compare text, and a typed value on a
 converted, so an index on the column serves the condition. Each port picks
 the conversion from the catalog, never from request text.
 
-**Postgres, every other ordered type.** The catalog query reports one
-flag per column, `typed`, for the §5.4.2 rule. A domain counts as its base
+**Postgres, every other ordered type.** Each port works out one flag per
+column, `typed`, from the catalog, for the §5.4.2 rule. A domain counts as its base
 type; a domain over a domain does not, since its base is itself a domain
 whose checks a cast would run (`23514`, not a bad-value error). The base
 types are limited to `pg_catalog`'s, plus enums and `citext`, because an
