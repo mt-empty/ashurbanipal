@@ -39,6 +39,7 @@ Ashurbanipal skips the whole chain by not needing a new connection: it runs insi
 - Register more than one database, even of different types, and switch between them; browse across schemas where the engine has them.
 - Link sibling instances and see which are reachable.
 - Ships as one static page inside the package; nothing extra to host or deploy.
+- No extra dependencies beside the database driver, so dependabot and other security scanners don't complain about your project.
 
 ## What it doesn't do
 

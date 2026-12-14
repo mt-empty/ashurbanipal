@@ -74,6 +74,23 @@ filtered on `table_name`; FK `on_delete`/`on_update` exist only in
 `referential_constraints`. Fix that, then add a `mariadb-readonly` backend
 to `_conformance-behavior.yml`. *Size:* M.
 
+MariaDB won't change this (MDEV-33647, won't fix; it follows the
+MDEV-32500 security fix). `key_column_usage` stays visible with every FK's
+columns and referenced table; the structure route loses the FKs only
+because it inner-joins `referential_constraints` for the actions. Options
+for the actions:
+
+1. Left-join `referential_constraints` and make `on_delete`/`on_update`
+   optional in §5.10, as `check[].expression` already is. Keeps a
+   `SELECT`-only role working. Preferred.
+2. Parse `SHOW CREATE TABLE`, which `SELECT` allows: full actions, but
+   DDL text parsing, one statement per table, and output that varies by
+   version.
+3. `information_schema.INNODB_SYS_FOREIGN`: needs the server-wide
+   `PROCESS` privilege, too broad to ask of a host.
+4. Document that hosts grant one extra privilege such as `SHOW VIEW`: a
+   deployment step that breaks "`SELECT` is enough".
+
 ## 3. Port tests and CI
 
 ### P3. Engine coverage per port is uneven
