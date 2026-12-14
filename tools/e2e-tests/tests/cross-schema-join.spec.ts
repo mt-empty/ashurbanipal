@@ -7,7 +7,7 @@ import { expandTableChips, joinParam, pick, showResult, storedSavedJoins, writeS
 // Seed: warehouse.shipments.order_id → public.orders.id, and warehouse.users
 // beside public.users.
 
-const SHIPMENTS = "?schema=warehouse&table=shipments";
+const SHIPMENTS = "#schema=warehouse&table=shipments";
 const CROSS = "FROM shipments s LEFT JOIN public.orders o ON s.order_id = o.id";
 
 const crossView = (page: Page, text: string) => gotoApp(page, `${SHIPMENTS}&limit=5&join=${encodeURIComponent(text)}`);
@@ -79,7 +79,7 @@ test("the form has no schema dropdown when the source lists one schema", async (
   await page.route(apiCall("/schemas"), (route) =>
     route.fulfill({ json: { schemas: [{ name: "public" }], default: "public" } }),
   );
-  await gotoApp(page, "?table=orders");
+  await gotoApp(page, "#table=orders");
   await page.locator("#join-btn").click();
   await expect(page.getByRole("button", { name: "start table", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "start schema", exact: true })).toHaveCount(0);

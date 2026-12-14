@@ -137,7 +137,7 @@ test("a long table list collapses to three lines behind '+ N more' and expands i
 test("the active table stays visible in a collapsed list, and 'show fewer' keeps it collapsed", async ({ page }) => {
   await page.setViewportSize(NARROW);
   // users is past line three at this width, so it starts out in the hidden part.
-  await gotoApp(page, "?table=users");
+  await gotoApp(page, "#table=users");
   const users = page.locator('#tables [data-table="users"]');
   const more = page.locator("#tables-more");
   await expect(users).toHaveClass(/active/);
@@ -172,7 +172,7 @@ test("an expanded table list stays expanded after a reload, and a collapsed one 
 test("a chip pulled up from the hidden part gets a divider only on a line with other chips", async ({ page }) => {
   // At this width users is past line three and lands beside other chips once pulled up.
   await page.setViewportSize({ width: 480, height: 800 });
-  await gotoApp(page, "?table=users");
+  await gotoApp(page, "#table=users");
   await expect(page.locator('#tables [data-table="users"]')).toBeVisible();
   const pulled = page.locator("#tables li.pulled");
   await expect(pulled).toHaveCount(1);
@@ -195,7 +195,7 @@ test("an active chip that ends the third line stays visible when the list collap
     [774, "users"],
   ] as const) {
     await page.setViewportSize({ width, height: 800 });
-    await gotoApp(page, `?table=${table}`);
+    await gotoApp(page, `#table=${table}`);
     const chip = page.locator(`#tables [data-table="${table}"]`);
     await expect(chip, `${table} at ${width}px`).toBeVisible();
     await expect(page.locator("#tables-more")).toHaveText(/^\+ \d+ more$/);

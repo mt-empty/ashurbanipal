@@ -22,6 +22,7 @@ import { opensWithStoredSort, prefetchStartup } from "./boot-prefetch.js";
 import { loadData } from "./controller.js";
 import { registerLoadData } from "./reload.js";
 import "../features/theme.js";
+import "../features/mod-hints.js";
 
 // Entry point: wiring only. Restore state (storage, then URL layered over
 // it), register the reload seam so feature modules can reach loadData

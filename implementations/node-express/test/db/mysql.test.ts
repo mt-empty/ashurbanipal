@@ -11,7 +11,14 @@ import {
 } from "../../src/db/mysql.js";
 import type { QueryOpts } from "../../src/db/types.js";
 import { isQueryTimeout, NotAllowedError } from "../../src/errors.js";
-import { BadJoinError, buildTableValueCounts, parseJoin, type TableMeta, tableOrderClause } from "../../src/join.js";
+import {
+  BadJoinError,
+  buildJoinSelect,
+  buildTableValueCounts,
+  parseJoin,
+  planTable,
+  type TableMeta,
+} from "../../src/join.js";
 import { describeWithEnv } from "../helpers.js";
 
 // Live-instance coverage against the devcontainer's MySQL and MariaDB services.
@@ -364,13 +371,14 @@ describe("a MySQL vector column", () => {
   };
 
   it("sorts and groups by its text, while geometry stays on the raw column", () => {
-    expect(tableOrderClause(meta, "v", false, JOIN_DIALECT)).toBe(
-      " order by CAST(VECTOR_TO_STRING(`t`.`v`) AS CHAR) asc",
-    );
-    expect(tableOrderClause(meta, "p", false, JOIN_DIALECT)).toBe(" order by `t`.`p` asc");
+    const page = (sort: string) =>
+      buildJoinSelect(planTable(meta, { limit: 50, offset: 0, sort, descending: false, filter: [] }), JOIN_DIALECT)
+        .body;
+    expect(page("v")).toMatch(/ order by CAST\(VECTOR_TO_STRING\(t0\.`v`\) AS CHAR\) asc limit \? offset \?$/);
+    expect(page("p")).toMatch(/ order by t0\.`p` asc limit \? offset \?$/);
     expect(buildTableValueCounts(meta, "`t`", "v", [], JOIN_DIALECT).body).toContain(
-      "group by CAST(VECTOR_TO_STRING(`v`) AS CHAR))",
+      "group by CAST(VECTOR_TO_STRING(`v`) AS CHAR) order by",
     );
-    expect(buildTableValueCounts(meta, "`t`", "p", [], JOIN_DIALECT).body).toContain("group by `p`)");
+    expect(buildTableValueCounts(meta, "`t`", "p", [], JOIN_DIALECT).body).toContain("group by `p` order by");
   });
 });

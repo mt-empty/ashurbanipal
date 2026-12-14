@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 import pymysql
 from pymysql.cursors import Cursor
 
-from ..filter import PathStep
+from ..filter import PATTERN_OPS, PathStep
 from ..join import (
     BINARY,
     JSON,
@@ -37,7 +37,7 @@ from ..join import (
     group_unique_keys,
     json_path_string,
     plan_join,
-    table_order_clause,
+    plan_table,
     table_schemas,
     table_where_clause,
     tie_break_keys,
@@ -150,6 +150,9 @@ def _render(column: str, render: CellRender) -> str:
     # ST_AsWKT and VEC_ToText return utf8mb3; the outer cast reads every
     # rendering in the connection's character set, as a plain cell is.
     match render:
+        case CellRender.MYSQL_FLOAT:
+            # 257 characters: a sign, a DOUBLE(255,30)'s 255 digits and the point.
+            return f"CAST({column} AS CHAR(257))"
         case CellRender.CAST:
             text = column
         case CellRender.WKT:
@@ -190,7 +193,24 @@ def column_render(data_type: str, mariadb: bool) -> CellRender:
         return CellRender.WKT
     if dt == "vector":
         return CellRender.MARIADB_VECTOR if mariadb else CellRender.MYSQL_VECTOR
+    if dt in ("float", "double"):
+        return CellRender.MYSQL_FLOAT
     return CellRender.CAST
+
+
+def _compares_bare(col: ColMeta, op: str) -> bool:
+    """A utf8mb4 text, ENUM or SET column compares as stored for every op, so
+    its own collation decides case, and a UUID column for all but LIKE/ILIKE.
+    Any other charset keeps the text cast, since a value it cannot store would
+    be a database error (`spec/protocol.md` §5.4.2)."""
+    utf8mb4 = (col.collation or "").startswith("utf8mb4")
+    match col.column_class.kind:
+        case "text" | "enum":
+            return utf8mb4
+        case "uuid":
+            return op not in PATTERN_OPS
+        case _:
+            return utf8mb4 and col.type_name.startswith("set(")
 
 
 _JOIN_DIALECT = Dialect(
@@ -199,16 +219,14 @@ _JOIN_DIALECT = Dialect(
     cast_param=lambda ph, target: f"CAST({ph} AS {target})",
     placeholder="%s",
     ilike="lowered-like",
-    text_bare=True,
+    compares_bare=_compares_bare,
+    page="key-first",
     json_path=_json_path,
-    # The binary cast makes the minimum and the tie order byte order without
-    # utf8mb4_bin's trailing-space padding; the outer cast reads the bytes back
-    # in the connection's character set, as the page's own cast does.
-    value_counts=lambda group, rendered, from_where: (
-        f"cast(g.v as char) as v, n, group_count, total from ("
-        f"select min(cast({rendered} as binary)) as v, count(*) as n, "
+    value_counts=lambda group, _text_tie, value, from_where: (
+        f"{value} as v, n, group_count, total from (select {group} as k, count(*) as n, "
         f"count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total "
-        f"{from_where} group by {group}) g order by n desc, g.v is null, g.v limit {VALUE_COUNTS_LIMIT}"
+        f"{from_where} group by {group} order by count(*) desc, {group} is null, {group} "
+        f"limit {VALUE_COUNTS_LIMIT}) g order by n desc, g.k is null, g.k"
     ),
 )
 
@@ -484,23 +502,11 @@ class MySqlSource(DbSource):
                 # names are the live catalog's, so they also serve as the allow-list.
                 meta = self._table_meta(cur, variant, resolved_schema, table, timeout)
                 columns = [c.column_info() for c in meta.columns]
-                column_names = [c.name for c in columns]
-                sort = None
-                if opts.sort is not None:
-                    if opts.sort not in column_names:
-                        raise NotAllowed(f"column {opts.sort!r}", kind=NotAllowedKind.COLUMN)
-                    sort = opts.sort
-
-                where_clause, filter_values = table_where_clause(opts.filter or [], meta, _JOIN_DIALECT)
-
-                select_list = ", ".join(_render(_quote_ident(c.name), c.render) for c in meta.columns)
-                order_clause = table_order_clause(meta, sort, opts.descending, _JOIN_DIALECT)
-                sql = _timed_select(
-                    variant,
-                    timeout,
-                    f"{select_list} from {_quote_ident(resolved_schema)}.{_quote_ident(table)}"
-                    f"{where_clause}{order_clause} limit %s offset %s",
-                )
+                plan = plan_table(meta, opts)
+                # The statement is built from catalog names and generated
+                # aliases only; every value is a bound parameter.
+                body, filter_values = build_select(plan, _JOIN_DIALECT)
+                sql = _timed_select(variant, timeout, body)
                 conn.use_unicode = False
                 try:
                     with _select_errors(table, bool(filter_values)):

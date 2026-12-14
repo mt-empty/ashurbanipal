@@ -1,6 +1,6 @@
 # Request length budget
 
-> **Status:** OPEN · **Priority:** P2 · **Area:** spec, ports, conformance, frontend, docs
+> **Status:** DECLINED · **Area:** spec, ports, conformance, frontend, docs · **Ref:** 2026-12-07 — the host's server sets the URL limit, and refuses before any budget of ours runs; the frontend reports a host refusal instead
 
 ## 1. The ask
 

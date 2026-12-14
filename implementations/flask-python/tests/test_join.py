@@ -98,6 +98,15 @@ def test_parse_join_rejects_a_lone_surrogate() -> None:
         parse_join(f'{{"table":"\\ud800","joins":[{json.dumps(entry)}]}}')
 
 
+@pytest.mark.parametrize("depth", [8_000, 100_000])
+def test_deep_nesting_is_a_bad_filter_or_join_not_a_crash(depth: int) -> None:
+    deep = "[" * depth + "]" * depth
+    with pytest.raises(FilterError):
+        parse(deep)
+    with pytest.raises(BadJoin):
+        parse_join(deep)
+
+
 def test_filter_rejects_a_lone_surrogate_but_not_a_pair() -> None:
     with pytest.raises(FilterError):
         parse('[{"column":"a","op":"=","value":"\\ud800"}]')

@@ -27,7 +27,7 @@ function isApiCall(r: { url(): string }): boolean {
 test("a deep link asks for its rows without waiting for the table list", async ({ page }) => {
   const release = await holdRequests(page, tableList("warehouse"));
   const rowsAsked = page.waitForRequest(dataWith("table", "shipments"));
-  const opened = page.goto(`${APP_PATH}?schema=warehouse&table=shipments`);
+  const opened = page.goto(`${APP_PATH}#schema=warehouse&table=shipments`);
   await rowsAsked;
   release();
   await opened;
@@ -37,8 +37,8 @@ test("a deep link asks for its rows without waiting for the table list", async (
 // Without a scope in the URL, start-up's early requests leave it out and are
 // matched once the server's defaults are known.
 for (const [query, table] of [
-  ["?schema=warehouse&table=shipments", "shipments"],
-  ["?table=orders", "orders"],
+  ["#schema=warehouse&table=shipments", "shipments"],
+  ["#table=orders", "orders"],
 ]) {
   test(`start-up asks the server for each thing once (${query})`, async ({ page }) => {
     const asked = recordRequests(page, isApiCall);
@@ -62,7 +62,7 @@ for (const [query, table] of [
 test("a start-up guess for a schema that doesn't exist is asked again in the real one", async ({ page }) => {
   // Start-up falls back to the default schema (R5); the early answer was for the named one.
   const asked = page.waitForRequest(apiCall("/tables/data", { table: "orders", schema: "public" }));
-  await gotoApp(page, "?schema=no_such_schema&table=orders");
+  await gotoApp(page, "#schema=no_such_schema&table=orders");
   await asked;
   await waitForTable(page, "orders");
 });
@@ -171,11 +171,11 @@ test("a click asks again when the rows asked for on hover failed", async ({ page
 });
 
 test("a revisit to a table with a remembered sort takes its early rows", async ({ page }) => {
-  await gotoApp(page, "?table=orders");
+  await gotoApp(page, "#table=orders");
   await page.locator("thead th[data-col] .sort-btn").first().click();
   await waitForIdle(page);
   const asked = recordRequests(page, dataWith("table", "orders"));
-  await gotoApp(page, "?table=orders");
+  await gotoApp(page, "#table=orders");
   expect(asked).toHaveLength(1);
   expect(new URL(asked[0]).searchParams.get("sort")).not.toBeNull();
 });

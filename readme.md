@@ -39,6 +39,7 @@ Ashurbanipal skips the whole chain by not needing a new connection: it runs insi
 - Register more than one database, even of different types, and switch between them; browse across schemas where the engine has them.
 - Link sibling instances and see which are reachable.
 - Ships as one static page inside the package; nothing extra to host or deploy.
+- No extra dependencies beside the database driver, so dependabot and other security scanners don't complain about your project.
 
 ## What it doesn't do
 
@@ -254,6 +255,7 @@ Option names and the mount path vary by port. See the port's README.
 | `limits.max_page_size` | `100` | The most rows a page can have. |
 | `limits.query_timeout_secs` | `5` | How long one query may run, in seconds. |
 | `allowed_hosts` | empty (no check) | Host names the viewer answers to, as `name` or `name:port`. Other hosts get a 404. |
+| `disable_page_compression` | `false` | Sends the UI page uncompressed, even when the browser accepts gzip. |
 | `instance` | none | This service's `name` and `label`. |
 | `siblings` | none | Other services to show. Each has `name` and `base_url`, and optionally `health_path` and `label`. Without `health_path` it is listed but not checked. |
 

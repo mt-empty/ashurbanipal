@@ -839,10 +839,16 @@ async fn reported_column(srv: &TestServer, table: &str, name: &str) -> serde_jso
 async fn columns_report_their_column_class() {
     let srv = TestServer::spawn().await;
     let backend = Backend::current();
-    let (id_class, status_class) = match backend {
-        Backend::Postgres => ("uuid", "enum"),
-        // No native uuid: tools/seed-gen stores one as text.
-        Backend::Mysql | Backend::Sqlite => ("text", "text"),
+    // No native uuid on MySQL or SQLite: tools/seed-gen stores one as text,
+    // and an enum as text on SQLite.
+    let (id_class, status_class, status_enum_type) = match backend {
+        Backend::Postgres => ("uuid", "enum", "public.order_status"),
+        Backend::Mysql => (
+            "text",
+            "enum",
+            "enum('pending','completed','cancelled','refunded')",
+        ),
+        Backend::Sqlite => ("text", "text", ""),
     };
     let mut expected = vec![
         ("orders", "total_cents", "number"),
@@ -862,7 +868,7 @@ async fn columns_report_their_column_class() {
             Some(serde_json::json!(class)),
             &format!("{table}.{name} class"),
         );
-        let enum_type = (class == "enum").then(|| serde_json::json!("public.order_status"));
+        let enum_type = (class == "enum").then(|| serde_json::json!(status_enum_type));
         assert_exact(
             col.get("enum_type").cloned(),
             enum_type,

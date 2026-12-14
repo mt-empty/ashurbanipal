@@ -45,11 +45,11 @@ bound per route, boot routes included, not an exact count. *Size:* M.
 
 With no `sort`, rows come in key order (`spec/protocol.md:306`), so paging
 `audit_log` should use its primary key index, not a full scan and sort. A
-filter on a `number`, `float`, `temporal` or `time` column compares in the
-column's own type (`spec/protocol.md:457-461`), so an index on it can serve
-the filter and the plan check should assert that. Every other class is
-compared through a text cast (`spec/protocol.md:462-465`) and scans by
-design; the check must accept that and not count it as a regression. Deep
+comparison compares the column in its own type wherever §5.4.2 allows it
+(on Postgres every ordered type), so an index on it can serve the filter
+and the plan check should assert that. `LIKE`/`ILIKE` and a type with no
+ordering compare through a text cast and scan by design; the check must
+accept that and not count it as a regression. Deep
 `OFFSET` pages also cost more by design ([[64-cursor-paging]]). *Size:* M
 (plan of the captured statement, or `auto_explain`).
 

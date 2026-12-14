@@ -22,11 +22,10 @@ import {
   joinRows,
   joinTableRefs,
   jsonPathString,
-  PAGE_FIRST_PARAM,
   planJoin,
+  planTable,
   type TableMeta,
   type TypedCompare,
-  tableOrderClause,
   tableSchemas,
   tableWhereClause,
   tieBreakKeys,
@@ -51,7 +50,6 @@ import {
   quoteIdent,
   type ReferencedByEntry,
   requireExact,
-  rowToJson,
   type SchemaListing,
   type Structure,
   sameName,
@@ -224,16 +222,15 @@ export const JOIN_DIALECT: JoinDialect = {
   quote: quoteIdent,
   render: (expr) => `CAST(${expr} AS TEXT)`,
   castParam: (p, target) => `CAST(${p} AS ${target})`,
+  page: "plain",
   numbered: false,
   ilike: "like",
-  textBare: false,
-  // A cast keeps the column's own collation (NOCASE, say), so collate binary
-  // makes the minimum and the tie order byte order.
-  valueCounts: (group, rendered, fromWhere) =>
-    `v, n, group_count, total from (` +
-    `select min(${rendered} collate binary) as v, count(*) as n, ` +
+  comparesBare: () => false,
+  valueCounts: (group, _textTie, value, fromWhere) =>
+    `${value} as v, n, group_count, total from (select ${group} as k, count(*) as n, ` +
     `count(*) over () as group_count, sum(count(*)) over () as total ` +
-    `${fromWhere} group by ${group}) g order by n desc, g.v is null, g.v collate binary limit ${VALUE_COUNTS_LIMIT}`,
+    `${fromWhere} group by ${group} order by count(*) desc, ${group} is null, ${group} limit ${VALUE_COUNTS_LIMIT}) g ` +
+    `order by n desc, g.k is null, g.k`,
   // SQLite does not enforce a declared JSON type and json_extract raises on a
   // cell that is not JSON, hence json_valid. json_extract returns 1/0 for
   // booleans and an INTEGER for a number, hence the json_type branch and the CAST.
@@ -460,31 +457,16 @@ export class SqliteSource implements DbSource {
     // names are the live catalog's, so they also serve as the allow-list.
     const meta = await bounded(this.db, timeoutMs, () => tableMeta(this.db, realTable));
     const columns: ColumnInfo[] = meta.columns.map(columnInfo);
-    const columnNames = columns.map((c) => c.name);
-    const sort = opts.sort === undefined ? undefined : requireExact(columnNames, opts.sort, "column");
+    const plan = planTable(meta, opts);
 
-    const { where: whereClause, values: filterValues } = tableWhereClause(
-      opts.filter,
-      meta,
-      JOIN_DIALECT,
-      PAGE_FIRST_PARAM,
-    );
-    const quotedTable = quoteIdent(realTable);
-
-    // Aliased back to the real column name: an un-aliased CAST(...)
-    // expression's result-set label is the literal expression text on
-    // SQLite (confirmed empirically), not the source column name — row
-    // access by name below (cellToJson via col.name) would otherwise
-    // silently read undefined for every cell.
-    const selectList = meta.columns
-      .map((c) => `${JOIN_DIALECT.render(quoteIdent(c.name), c.render)} AS ${quoteIdent(c.name)}`)
-      .join(", ");
-    const orderClause = tableOrderClause(meta, sort, opts.descending, JOIN_DIALECT);
-    const sql = `select ${selectList} from ${quotedTable}${whereClause}${orderClause} limit ? offset ?`;
+    // The statement is built from catalog names and generated aliases only;
+    // every value is a bound ? parameter.
+    const { body, values: filterValues } = buildJoinSelect(plan, JOIN_DIALECT);
     const params = [...filterValues, opts.limit, opts.offset];
-
-    const rows = await bounded(this.db, timeoutMs, () => dbAll<Record<string, unknown>>(this.db, sql, params));
-    const outRows = rows.map((row: Record<string, unknown>) => rowToJson(row, columnNames));
+    const rows = await bounded(this.db, timeoutMs, () =>
+      dbAll<Record<string, unknown>>(this.db, `select ${body}`, params),
+    );
+    const outRows = joinRows(plan, rows, opts.limit, cellToJson).rows;
 
     return {
       columns,

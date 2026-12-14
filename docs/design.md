@@ -160,13 +160,16 @@ binding.
   (`spec/filter-dsl.md`); the frontend parses it and sends a JSON AST, and
   the server validates only that AST (`spec/protocol.md` §5.4.2). Values
   are always bound parameters and operators come from a fixed table.
-  Numbers, dates and times compare in their own type, so ranges and
-  `IN`/`BETWEEN` mean what they say; the server checks each such value's
-  form first, because some engines would otherwise coerce a bad one
-  silently. Every other type compares its text cast, which keeps one
-  filter working across uuid, JSON, enums and the rest; MySQL/MariaDB
-  `utf8mb4` text columns are the exception and compare bare, so their
-  collation decides case. There is no nesting.
+  A comparison compares the column in its own type wherever the engine
+  can, as SQL itself would: ranges and `IN`/`BETWEEN` mean what they say,
+  an enum orders by its labels, and an index on the column can serve the
+  filter, where a cast on the column would force a scan. Numbers, dates
+  and times have their form checked first, because some engines would
+  otherwise coerce a bad value silently. Postgres reads every other
+  ordered type's value itself; MySQL/MariaDB text, `ENUM` and `SET`
+  columns compare bare, so their collation decides case. A type with no
+  ordering, and `LIKE`/`ILIKE`, compare the text cast. There is no
+  nesting.
   The grammar stays close to RSQL's `field op value` shape, so nothing in
   it is novel. RSQL/FIQL crates and `postgrest-parser` were considered and
   not used: the parser is small (a dozen operators, no nesting), and owning
@@ -212,6 +215,8 @@ can't:
    all-values-as-strings rule, `spec/protocol.md` §5.4.3) or omitting
    a required field fails CI automatically — the fuzzer explores the
    schema's cases, not whatever a human thought to hand-write.
+   The one skip: a generated URL longer than the demo servers accept
+   (`conformance/schemathesis/hooks.py`), which only tests that server.
 3. **Behavior conformance — golden fixtures over seeded data.** Schema
    fuzzing only proves a response has the right *shape*; it can't catch
    wrong *logic* — AND/OR precedence inverted, `total_approx` reacting to

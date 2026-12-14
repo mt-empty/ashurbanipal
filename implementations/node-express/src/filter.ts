@@ -1,8 +1,5 @@
 import { FilterError } from "./errors.js";
 
-/** Maximum URL-decoded filter JSON bytes (spec/protocol.md §5.4.2). */
-export const MAX_FILTER_BYTES = 8192;
-
 /** Maximum conditions per filter request (spec/protocol.md §5.4.2). */
 export const MAX_CONDITIONS = 10;
 
@@ -101,11 +98,6 @@ export function parseFilterForJoin(raw: string): Condition[] {
 }
 
 function parseFilterInner(raw: string, allowJoin: boolean): Condition[] {
-  const byteLength = Buffer.byteLength(raw, "utf8");
-  if (byteLength > MAX_FILTER_BYTES) {
-    throw new FilterError(`filter too long: ${byteLength} bytes (max ${MAX_FILTER_BYTES})`);
-  }
-
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);

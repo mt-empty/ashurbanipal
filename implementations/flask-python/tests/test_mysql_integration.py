@@ -370,14 +370,16 @@ def test_types_cast_cannot_read_get_their_own_rendering() -> None:
 
 
 def test_a_vector_sorts_and_groups_by_its_text() -> None:
+    from ashurbanipal.db import QueryOpts
     from ashurbanipal.db.mysql import _JOIN_DIALECT
     from ashurbanipal.join import (
         OTHER,
         CellRender,
         ColMeta,
         TableMeta,
+        build_select,
         build_table_value_counts,
-        table_order_clause,
+        plan_table,
     )
 
     meta = TableMeta(
@@ -387,15 +389,18 @@ def test_a_vector_sorts_and_groups_by_its_text() -> None:
             ColMeta("p", "point", OTHER, render=CellRender.WKT),
         ],
     )
-    assert (
-        table_order_clause(meta, "v", False, _JOIN_DIALECT)
-        == " order by CAST(VECTOR_TO_STRING(`t`.`v`) AS CHAR) asc"
-    )
-    assert table_order_clause(meta, "p", False, _JOIN_DIALECT) == " order by `t`.`p` asc"
+
+    def page(sort: str) -> str:
+        return build_select(
+            plan_table(meta, QueryOpts(limit=50, offset=0, timeout_secs=5, sort=sort)), _JOIN_DIALECT
+        )[0]
+
+    assert page("v").endswith(" order by CAST(VECTOR_TO_STRING(t0.`v`) AS CHAR) asc limit %s offset %s")
+    assert page("p").endswith(" order by t0.`p` asc limit %s offset %s")
     body, _ = build_table_value_counts(meta, "`t`", "v", [], _JOIN_DIALECT)
-    assert "group by CAST(VECTOR_TO_STRING(`v`) AS CHAR))" in body
+    assert body.startswith("g.k as v,") and "group by CAST(VECTOR_TO_STRING(`v`) AS CHAR) order by" in body
     body, _ = build_table_value_counts(meta, "`t`", "p", [], _JOIN_DIALECT)
-    assert "group by `p`)" in body
+    assert "group by `p` order by" in body
 
 
 def test_percent_signs_in_names_reach_sql_as_literal_text(seeded) -> None:

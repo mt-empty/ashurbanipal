@@ -174,11 +174,9 @@ Notes:
   analysis.
 - Limits: ≤ 10 conditions — the parser rejects an 11th rather than emit
   an AST the server would refuse. An `IN` or `BETWEEN` condition counts as
-  one; the 1 KiB input limit keeps a list far below the server's
-  1000-item cap. The server independently enforces the
-  same condition cap plus a byte bound on the JSON-encoded `filter`
-  param (`spec/protocol.md` §5.4.2); cheap guardrails against
-  pathological input, always a rejection, never a truncated query.
+  one. The server independently enforces the same condition cap
+  (`spec/protocol.md` §5.4.2). There is no length limit: the host's HTTP
+  server bounds the request.
 
 ## 4. Error behavior
 
@@ -261,6 +259,7 @@ fixtures, not this table.)
 | V54 | `"o"."unit price" = 1` with aliases `[o, u]` | quoted alias and column: `(join 0, unit price, =, "1")` |
 | V55 | `"unit price" = 1` with aliases `[o, u]` | a quoted name with no `.` is a column of position 0 |
 | V56 | `o."not" = 1` with aliases `[o, u]` | a quoted `not` after a qualifier: `(join 0, not, =, "1")` |
+| V57 | 1 KiB+ filter string | parses: the DSL has no length limit |
 
 ### Rejected (parse errors)
 
@@ -278,7 +277,6 @@ fixtures, not this table.)
 | R10 | `status LIKE` | word operator missing value |
 | R11 | `a = 1 OR OR b = 2` | doubled logic token |
 | R12 | `status NOT = completed` | mid-predicate `NOT` unsupported except before `IN`/`BETWEEN` — only the prefix form (`NOT status = completed`) is |
-| R13 | 1 KiB+ filter string | length limit |
 | R14 | 11+ ANDed conditions | condition-count limit |
 | R15 | `NOT NOT status = completed` | double negation — `[NOT]` is zero-or-one, not recursive |
 | R16 | `status = NOT` | bare `NOT` is always the keyword; quote it (`status = 'NOT'`, V21) to use as a literal value |

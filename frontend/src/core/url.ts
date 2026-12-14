@@ -1,4 +1,5 @@
 import { scopeParams } from "../lib/table-ref.js";
+import { viewQuery, viewUrl } from "../lib/view-fragment.js";
 import { dropRetiredKeys } from "./storage.js";
 import {
   chosenScope,
@@ -34,7 +35,7 @@ import { recordUrlIntent } from "./url-intent.js";
 // with no test failing.
 
 export function applyUrlOverlay(params: URLSearchParams): void {
-  // Names to try; an empty `?source=` asks for nothing in particular. A link
+  // Names to try; an empty `source=` asks for nothing in particular. A link
   // to another source without a schema tries that source's own last schema.
   const stored = state.scope;
   const source = params.has("source") ? params.get("source") || null : stored.source;
@@ -111,7 +112,7 @@ export function viewParams(view: View | null): URLSearchParams {
 // A chip's href. Paging, sort and filter are left out: a fresh tab takes them
 // from stored prefs, the same way an in-place switch does.
 export function viewHref(view: View): string {
-  return `?${viewParams(view)}`;
+  return viewUrl(location.pathname, location.search, viewParams(view).toString());
 }
 
 // `api/schemas` (spec/protocol.md §5.7) takes `source` but not `schema` —
@@ -125,7 +126,7 @@ export function sourceQuery(): string {
 // Called once, first thing in main.ts's bootstrap: stored prefs, then the
 // URL layered over them.
 export function initState(): void {
-  const params = new URLSearchParams(location.search);
+  const params = viewQuery(location.hash) ?? new URLSearchParams();
   dropRetiredKeys();
   restoreFromStorage();
   recordUrlIntent(params);

@@ -65,6 +65,8 @@ private data class FkCandidate(val columnName: String, val refSchema: String?, v
 // rendering in the connection's character set, as a plain cell is.
 internal fun mysqlRender(c: String, render: CellRender): String {
     val text = when (render) {
+        // 257 characters: a sign, a DOUBLE(255,30)'s 255 digits and the point.
+        CellRender.MYSQL_FLOAT -> return "CAST($c AS CHAR(257))"
         CellRender.CAST -> c
         CellRender.WKT -> "CASE WHEN ST_SRID($c) = 0 THEN ST_AsWKT($c) " +
             "ELSE CONCAT('SRID=', ST_SRID($c), ';', ST_AsWKT($c)) END"
@@ -85,7 +87,23 @@ internal fun mysqlColumnRender(dataType: String, variant: Variant): CellRender {
     return when {
         dt in GEOMETRY_TYPES -> CellRender.WKT
         dt == "vector" -> if (variant == Variant.MARIADB) CellRender.MARIADB_VECTOR else CellRender.MYSQL_VECTOR
+        dt == "float" || dt == "double" -> CellRender.MYSQL_FLOAT
         else -> CellRender.CAST
+    }
+}
+
+/**
+ * A `utf8mb4` text, ENUM or SET column compares as stored for every op, so its
+ * own collation decides case, and a UUID column for all but LIKE/ILIKE. Any
+ * other charset keeps the text cast, since a value it cannot store would be a
+ * database error (`spec/protocol.md` §5.4.2).
+ */
+private fun mysqlComparesBare(col: ColMeta, op: String): Boolean {
+    val utf8mb4 = col.collation?.startsWith("utf8mb4") == true
+    return when (col.columnClass.kind) {
+        "text", "enum" -> utf8mb4
+        "uuid" -> op !in PATTERN_OPS
+        else -> utf8mb4 && col.type.startsWith("set(")
     }
 }
 
@@ -94,15 +112,13 @@ internal val MYSQL_DIALECT = JoinDialect(
     render = ::mysqlRender,
     castParam = { ph, target -> "CAST($ph AS $target)" },
     ilike = "lowered-like",
-    textBare = true,
-    // The binary cast makes the minimum and the tie order byte order without
-    // utf8mb4_bin's trailing-space padding; the outer cast reads the bytes back
-    // in the connection's character set, as the page's own cast does.
-    valueCounts = { group, rendered, fromWhere ->
-        "cast(g.v as char) as v, n, group_count, total from (" +
-            "select min(cast($rendered as binary)) as v, count(*) as n, " +
+    comparesBare = ::mysqlComparesBare,
+    page = PageShape.KEY_FIRST,
+    valueCounts = { group, _, value, fromWhere ->
+        "$value as v, n, group_count, total from (select $group as k, count(*) as n, " +
             "count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total " +
-            "$fromWhere group by $group) g order by n desc, g.v is null, g.v limit $VALUE_COUNTS_LIMIT"
+            "$fromWhere group by $group order by count(*) desc, $group is null, $group limit $VALUE_COUNTS_LIMIT) g " +
+            "order by n desc, g.k is null, g.k"
     },
     // Only JSON_EXTRACT takes a bound path; the CASE maps a JSON null to SQL
     // NULL, with CONVERT for MariaDB's collation check. Left uncast so the
@@ -535,32 +551,15 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
         // names are the live catalog's, so they also serve as the allow-list.
         val meta = tableMeta(variant, realSchema, realTable)
         val columns = meta.columns.map { it.columnInfo() }
-        val columnNames = columns.map { it.name }
-
-        val sort = opts.sort?.let { requested ->
-            requireExact(columnNames, requested, NotAllowedKind.COLUMN)
-        }
-
-        val whereClause = opts.filter?.let { tableWhereClause(it, meta, MYSQL_DIALECT) } ?: WhereClause("", emptyList())
-
-        val selectList = meta.columns.joinToString(", ") { mysqlRender(quoteIdentMysql(it.name), it.render) }
-        val orderClause = tableOrderClause(meta, sort, opts.descending, MYSQL_DIALECT)
-        val sql = timedSelect(
-            variant,
-            queryTimeoutSecs,
-            "$selectList from ${quoteIdentMysql(realSchema)}.${quoteIdentMysql(realTable)}" +
-                "${whereClause.sql}$orderClause limit ? offset ?",
-        )
-
-        val bindArgs = mutableListOf<Any?>()
-        bindArgs.addAll(whereClause.values)
-        bindArgs.add(opts.limit)
-        bindArgs.add(opts.offset)
-
+        val plan = planTable(meta, opts)
+        // The statement is built from catalog names and generated aliases only;
+        // every value is a bound parameter.
+        val (body, values) = buildJoinSelect(plan, MYSQL_DIALECT)
+        val bindArgs: List<Any?> = values + opts.limit + opts.offset
         val rows = try {
-            query(dataSource, sql, bindArgs) { rs -> rowToJson(rs, columns) }
+            query(dataSource, timedSelect(variant, queryTimeoutSecs, body), bindArgs) { rs -> rowToJson(rs, columns) }
         } catch (e: SQLException) {
-            throw mapSelectError(e, realTable, whereClause.values.isNotEmpty())
+            throw mapSelectError(e, realTable, values.isNotEmpty())
         }
 
         val totalApprox = query(

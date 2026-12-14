@@ -32,6 +32,9 @@
 # just surfacing as a warning instead of a check result. Not a regression
 # if it appears; don't chase it.
 #
+# conformance/schemathesis/hooks.py skips generated URLs longer than the
+# demo servers accept, which test the server, not the port.
+#
 # ASHURBANIPAL_SCHEMA_CHECK_SEED pins schemathesis's generator seed; unset
 # means a fresh random seed per run. `--generation-database none` stops a
 # local `.hypothesis/` from replaying an old failure on every later run; CI
@@ -81,6 +84,8 @@ else
     }
     MOUNT_ROOT="http://localhost:$PORT/__ashurbanipal"
 fi
+
+export SCHEMATHESIS_HOOKS="$ROOT/conformance/schemathesis/hooks.py"
 
 SEED_ARGS=()
 if [ -n "${ASHURBANIPAL_SCHEMA_CHECK_SEED:-}" ]; then

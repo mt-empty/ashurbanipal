@@ -2,7 +2,7 @@ import { copyText, el } from "../core/dom.js";
 import { columnTable } from "../core/state.js";
 import type { Column, Row, TableRef } from "../core/types.js";
 import { fkTarget, type KeyDescription, refTarget } from "../lib/column-key.js";
-import { columnText, filterClause, filterClauses, filterTooLong } from "../lib/filter-dsl.js";
+import { columnText, filterClause, filterClauses } from "../lib/filter-dsl.js";
 import { near } from "../lib/table-ref.js";
 import type { TableMeta } from "./table-meta.js";
 
@@ -34,7 +34,7 @@ export interface FkLink {
 
 // Where a foreign key value leads: its single-column reference, or every pair
 // of a composite key (from `meta`, so table views only). Null when a composite
-// member is null, or the filter would not fit. A reference's schema is
+// member is null. A reference's schema is
 // relative to the column's own table (spec/protocol.md §5.4.1, §5.11.4).
 export function fkLink(col: Column, raw: string, row: Row, meta: TableMeta | undefined): FkLink | null {
   const ref = col.references;
@@ -44,12 +44,10 @@ export function fkLink(col: Column, raw: string, row: Row, meta: TableMeta | und
   if (owner === null) return null;
   if (ref) {
     const clause = filterClause(columnText(ref.column), "=", raw);
-    if (filterTooLong(clause)) return null;
     return { title: `go to ${refTarget(ref)} = ${raw}`, target: near(owner, ref.schema, ref.table), clause };
   }
   if (!fk?.columns.every((c) => row[c.from] != null)) return null;
   const clause = filterClauses(fk.columns.map((c) => ({ column: c.to, value: row[c.from] as string })));
-  if (filterTooLong(clause)) return null;
   return { title: `go to ${fkTarget(fk)} where ${clause}`, target: near(owner, fk.schema, fk.table), clause };
 }
 
