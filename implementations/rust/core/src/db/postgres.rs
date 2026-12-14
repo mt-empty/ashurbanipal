@@ -6,16 +6,15 @@ use sqlx::{PgPool, Postgres, Transaction};
 
 use super::{
     column_key, filter_value_error, group_referenced_by, merge_runs, no_default_schema,
-    quote_ident, row_to_json, ColumnInfo, ColumnPair, ColumnRef, ConstraintCheck, ConstraintFk,
-    ConstraintPk, ConstraintUnique, Constraints, CountOpts, DbError, DbSource, Engine, Ident,
-    IndexInfo, NotAllowedKind, QueryOpts, ReferencedBy, SchemaListing, Structure, TableData,
-    TableInfo, TableKind, ValueCounts, ValueCountsOpts, CATALOG_TIMEOUT_SECS,
+    quote_ident, row_to_json, ColumnPair, ColumnRef, ConstraintCheck, ConstraintFk, ConstraintPk,
+    ConstraintUnique, Constraints, CountOpts, DbError, DbSource, Engine, Ident, IndexInfo,
+    NotAllowedKind, QueryOpts, ReferencedBy, SchemaListing, Structure, TableData, TableInfo,
+    TableKind, ValueCounts, ValueCountsOpts, CATALOG_TIMEOUT_SECS,
 };
-use crate::filter::ValueForm;
+use crate::filter::{FilterOp, ValueForm};
 use crate::join::{
-    self, group_unique_keys, table_order_clause, tie_break_keys, ColMeta, ColumnClass, Dialect,
-    IlikeStyle, JoinData, JoinOpts, JoinSpec, KeyPart, PageShape, Render, TableMeta, TypedCompare,
-    UniqueKey,
+    self, group_unique_keys, tie_break_keys, ColMeta, ColumnClass, Dialect, IlikeStyle, JoinData,
+    JoinOpts, JoinSpec, KeyPart, PageShape, Render, TableMeta, TypedCompare, UniqueKey,
 };
 
 /// A table `readable_table_oid_in_tx` found, named as the catalog spells it.
@@ -53,28 +52,6 @@ fn json_path(
     out
 }
 
-/// One table page. Postgres renders the select list below a sort, on every
-/// row, so the page is cut from raw columns and only its rows are cast. The
-/// subquery takes the relation's name, so `order_clause`'s table-qualified
-/// names resolve inside and outside it; an unqualified name would resolve to
-/// the text-cast output column and sort as text.
-fn table_page_sql(
-    schema: &Ident,
-    meta: &TableMeta,
-    where_clause: &str,
-    order_clause: &str,
-) -> String {
-    let list =
-        |f: &dyn Fn(&ColMeta) -> String| meta.columns.iter().map(f).collect::<Vec<_>>().join(", ");
-    let (schema, table) = (quote_ident(schema), quote_ident(&meta.name));
-    format!(
-        "select {} from (select {} from {schema}.{table}{where_clause}{order_clause} \
-         limit $1 offset $2) {table}{order_clause}",
-        list(&|c| render(&quote_ident(&c.name), c.render)),
-        list(&|c| quote_ident(&c.name)),
-    )
-}
-
 // `collate "C"` makes a text tie byte order, whatever the column's collation.
 fn value_counts(group: &str, text_tie: Option<&str>, value: &str, from_where: &str) -> String {
     let tie = text_tie.map_or_else(|| group.to_string(), |t| format!("{t} collate \"C\""));
@@ -87,14 +64,19 @@ fn value_counts(group: &str, text_tie: Option<&str>, value: &str, from_where: &s
     )
 }
 
+/// `IS [NOT] NULL` tests the column itself, so a row type whose fields are
+/// all NULL (text `(,)`) is NULL; every other untyped op compares the text.
+fn compares_bare(_col: &ColMeta, op: FilterOp) -> bool {
+    matches!(op, FilterOp::IsNull | FilterOp::IsNotNull)
+}
+
 const DIALECT: Dialect = Dialect {
     quote: quote_ident,
     render,
     cast_param,
     numbered: true,
     ilike: IlikeStyle::Native,
-    bare_compare: false,
-    null_test_bare: true,
+    compares_bare,
     json_path,
     value_counts,
     page: PageShape::RenderAfterLimit,
@@ -1017,27 +999,13 @@ impl DbSource for PgPoolSource {
         // The join route's lookup, so both routes report the same columns; its
         // names are the live catalog's, so they also serve as the allow-list.
         let meta = self.table_meta_in_tx(&mut tx, &schema, &found).await?;
-        let column_names: Vec<Ident> = meta.columns.iter().map(|c| c.name.clone()).collect();
-        let sort = opts
-            .sort
-            .as_deref()
-            .map(|requested| Ident::find_in(&column_names, requested, NotAllowedKind::Column))
-            .transpose()?;
+        let plan = join::plan_table(meta, &opts)?;
+        let (body, filter_values) = join::build_select(&plan, &DIALECT);
+        let columns = plan.table_columns();
 
-        let (where_clause, filter_values) = match &opts.filter {
-            Some(filter) => {
-                join::table_where_clause(filter, &meta, &DIALECT, join::PAGE_FIRST_PARAM)?
-            }
-            None => (String::new(), Vec::new()),
-        };
-
-        let order_clause = table_order_clause(&meta, sort, opts.descending, &DIALECT);
-        let sql = table_page_sql(&schema, &meta, &where_clause, &order_clause);
-        let columns: Vec<ColumnInfo> = meta.columns.into_iter().map(ColumnInfo::from).collect();
-
-        // AssertSqlSafe: sql interpolates only schema-validated identifiers
-        // and hardcoded operator fragments; all values are bound.
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
+        // AssertSqlSafe: the statement is built from catalog names and
+        // generated aliases only; all values are bound.
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(format!("select {body}")))
             .bind(opts.limit as i64)
             .bind(opts.offset as i64);
         let filtered = !filter_values.is_empty();
@@ -1619,28 +1587,32 @@ mod tests {
         let engine = fixture_engine();
         let catalog = super::super::catalog_fixture::catalog(&engine);
         let tables = super::super::catalog_fixture::tables(&engine, &catalog);
-        let schema = Ident::for_test("public");
+        let page = |table: &TableMeta, sort: Option<&str>| {
+            let opts = QueryOpts {
+                limit: 50,
+                offset: 0,
+                sort: sort.map(String::from),
+                descending: true,
+                timeout_secs: 5,
+                filter: None,
+            };
+            join::build_select(&join::plan_table(table.clone(), &opts).unwrap(), &DIALECT).0
+        };
 
         let mut orders = tables["public.orders"].clone();
         orders.columns.truncate(4);
-        let sort = orders.columns[3].name.clone();
-        let order = table_order_clause(&orders, Some(&sort), true, &DIALECT);
         assert_eq!(
-            table_page_sql(&schema, &orders, " where (\"status\"::text = $3)", &order),
-            "select \"id\"::text, \"user_id\"::text, \"status\"::text, \"total_cents\"::text \
-             from (select \"id\", \"user_id\", \"status\", \"total_cents\" \
-             from \"public\".\"orders\" where (\"status\"::text = $3) \
-             order by \"orders\".\"total_cents\" desc, \"orders\".\"id\" desc \
-             limit $1 offset $2) \"orders\" \
-             order by \"orders\".\"total_cents\" desc, \"orders\".\"id\" desc"
+            page(&orders, Some("total_cents")),
+            "s.c0::text as c0, s.c1::text as c1, s.c2::text as c2, s.c3::text as c3 \
+             from (select t0.\"id\" as c0, t0.\"user_id\" as c1, t0.\"status\" as c2, \
+             t0.\"total_cents\" as c3, t0.\"total_cents\" as k0, t0.\"id\" as k1 \
+             from \"public\".\"orders\" t0 order by t0.\"total_cents\" desc, t0.\"id\" desc \
+             limit $1 offset $2) s order by s.k0 desc, s.k1 desc"
         );
-
-        let keyless = &tables["public.keyless"];
-        let order = table_order_clause(keyless, None, false, &DIALECT);
         assert_eq!(
-            table_page_sql(&schema, keyless, "", &order),
-            "select \"order_id\"::text, \"note\"::text from (select \"order_id\", \"note\" \
-             from \"public\".\"keyless\" limit $1 offset $2) \"keyless\""
+            page(&tables["public.keyless"], None),
+            "s.c0::text as c0, s.c1::text as c1 from (select t0.\"order_id\" as c0, \
+             t0.\"note\" as c1 from \"public\".\"keyless\" t0 limit $1 offset $2) s"
         );
     }
 

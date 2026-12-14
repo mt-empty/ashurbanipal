@@ -331,23 +331,6 @@ pub struct ColMeta {
     pub comment: Option<String>,
 }
 
-impl ColMeta {
-    /// Where [`Dialect::bare_compare`] holds, whether `op` compares the column
-    /// as stored: a `utf8mb4` text, `ENUM` or `SET` column for every op, a
-    /// `UUID` column for all but `LIKE`/`ILIKE` (`spec/protocol.md` §5.4.2).
-    fn compares_bare(&self, op: FilterOp) -> bool {
-        let utf8mb4 = self
-            .collation
-            .as_deref()
-            .is_some_and(|c| c.starts_with("utf8mb4"));
-        match self.class {
-            ColumnClass::Text | ColumnClass::Enum(_) => utf8mb4,
-            ColumnClass::Uuid => !op.is_pattern(),
-            _ => utf8mb4 && self.type_name.starts_with("set("),
-        }
-    }
-}
-
 impl From<ColMeta> for ColumnInfo {
     fn from(c: ColMeta) -> Self {
         ColumnInfo {
@@ -439,43 +422,9 @@ pub fn group_unique_keys(parts: impl IntoIterator<Item = KeyPart>) -> Vec<Unique
         .collect()
 }
 
-/// A single-table query's order by, every column qualified by the table name
-/// so it never resolves to a text-cast output column in the select list.
-pub fn table_order_clause(
-    meta: &TableMeta,
-    sort: Option<&Ident>,
-    descending: bool,
-    d: &Dialect,
-) -> String {
-    let (sorted, exprs) = table_order_terms(meta, sort, d);
-    order_by_clause(sorted.then_some(0), 0..exprs.len(), descending, |j| {
-        exprs[j].clone()
-    })
-}
-
-/// The expressions [`table_order_clause`] orders by, in order, and whether
-/// the first is the sort column: `sort`, then each tie-break key column
-/// other than it.
-pub(crate) fn table_order_terms(
-    meta: &TableMeta,
-    sort: Option<&Ident>,
-    d: &Dialect,
-) -> (bool, Vec<String>) {
-    let sort_index = sort.and_then(|s| meta.columns.iter().position(|c| &c.name == s));
-    let exprs = order_terms(sort_index, meta.order_keys.iter().copied())
-        .into_iter()
-        .map(|i| {
-            let col = &meta.columns[i];
-            let expr = format!("{}.{}", (d.quote)(&meta.name), (d.quote)(&col.name));
-            order_expr(d, expr, col.render)
-        })
-        .collect();
-    (sort_index.is_some(), exprs)
-}
-
 /// ` order by {prefix}k0, …` over `n` derived sort-term columns, the first
 /// being the sort when `sorted`; the order [`order_by_clause`] gave the terms.
-pub(crate) fn resort_clause(prefix: &str, n: usize, sorted: bool, descending: bool) -> String {
+fn resort_clause(prefix: &str, n: usize, sorted: bool, descending: bool) -> String {
     order_by_clause(sorted.then_some(0), 0..n, descending, |j| {
         format!("{prefix}k{j}")
     })
@@ -584,6 +533,16 @@ pub struct Plan {
 impl Plan {
     pub fn labels(&self) -> &[String] {
         &self.labels
+    }
+
+    /// The table route's columns, for a plan from [`plan_table`].
+    pub fn table_columns(&self) -> Vec<ColumnInfo> {
+        self.tables[0]
+            .columns
+            .iter()
+            .cloned()
+            .map(ColumnInfo::from)
+            .collect()
     }
 
     /// `request_schema` is the operation's resolved schema; a column's
@@ -807,6 +766,11 @@ pub fn plan(spec: &JoinSpec, tables: Vec<TableMeta>, opts: &JoinOpts) -> Result<
         })?;
         check_value_shape(c.op, c.value.as_ref())
             .map_err(|e| DbError::FilterParse(format!("condition {i}: {e}")))?;
+        if i > 0 && c.logic.is_none() {
+            return Err(DbError::FilterParse(format!(
+                "condition {i} is missing logic"
+            )));
+        }
         let col = column_index(table, &c.column)?;
         check_path_column(i, &table.columns[col], c.path.as_deref())?;
         check_typed_values(&table.columns[col], c)?;
@@ -843,6 +807,27 @@ pub fn plan(spec: &JoinSpec, tables: Vec<TableMeta>, opts: &JoinOpts) -> Result<
         sort,
         descending: opts.descending,
     })
+}
+
+/// A table page as a join of one table, so [`build_select`] builds both the
+/// table and the join page. The labels are the column names.
+pub fn plan_table(table: TableMeta, opts: &crate::db::QueryOpts) -> Result<Plan, DbError> {
+    let spec = JoinSpec {
+        table: table.name.as_str().to_string(),
+        schema: None,
+        joins: Vec::new(),
+        columns: None,
+    };
+    let opts = JoinOpts {
+        limit: opts.limit,
+        offset: opts.offset,
+        sort: opts.sort.clone(),
+        sort_join: None,
+        descending: opts.descending,
+        timeout_secs: opts.timeout_secs,
+        filter: opts.filter.clone(),
+    };
+    plan(&spec, vec![table], &opts)
 }
 
 /// Each table's tie-break key as `(position, column)`, in position order. A
@@ -882,13 +867,9 @@ pub struct Dialect {
     /// `$n` placeholders (Postgres) instead of `?`.
     pub numbered: bool,
     pub ilike: IlikeStyle,
-    /// Some columns compare as stored ([`ColMeta::compares_bare`]), so their
-    /// own collation decides case; any other charset keeps the cast, since a
-    /// value it cannot store would be a database error (`spec/protocol.md`
-    /// §5.4.2).
-    pub bare_compare: bool,
-    /// `IS [NOT] NULL` tests every column itself, not a text cast.
-    pub null_test_bare: bool,
+    /// Whether a condition without a typed comparison or a JSON path compares
+    /// the column as stored rather than its text.
+    pub compares_bare: fn(&ColMeta, FilterOp) -> bool,
     pub json_path: JsonPathFn,
     /// The value-counts statement without its leading `select`
     /// (`spec/protocol.md` §5.13), given the group expression, the text of
@@ -1008,12 +989,10 @@ fn filter_sql(terms: &[FilterTerm], d: &Dialect, first_param: usize) -> (String,
             .compare
             .as_ref()
             .filter(|c| t.path.is_none() && !t.op.is_pattern() && !c.names_zero_date(items));
-        let null_test = matches!(t.op, FilterOp::IsNull | FilterOp::IsNotNull);
         let lhs = match (t.path, typed) {
             (Some(path), _) => (d.json_path)(&t.expr, path, &mut bind),
             (None, Some(_)) => t.expr.clone(),
-            (None, None) if d.null_test_bare && null_test => t.expr.clone(),
-            (None, None) if d.bare_compare && t.col.compares_bare(t.op) => t.expr.clone(),
+            (None, None) if (d.compares_bare)(t.col, t.op) => t.expr.clone(),
             (None, None) => (d.render)(&t.expr, t.col.render),
         };
         let mut placeholder = |value: &str| {
@@ -1492,8 +1471,7 @@ mod tests {
             cast_param: |p, t| format!("{p}::{t}"),
             numbered: true,
             ilike: IlikeStyle::Native,
-            bare_compare: false,
-            null_test_bare: false,
+            compares_bare: |_, _| false,
             json_path: |_, _, _| unreachable!(),
             value_counts: |_, _, _, _| unreachable!(),
             page: PageShape::RenderAfterLimit,
