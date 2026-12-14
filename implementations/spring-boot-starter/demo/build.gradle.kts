@@ -3,7 +3,7 @@
 buildscript {
     dependencies {
         constraints {
-            classpath("org.apache.commons:commons-lang3:3.18.0")
+            classpath("org.apache.commons:commons-lang3:3.22.0")
         }
     }
 }
@@ -11,7 +11,7 @@ buildscript {
 plugins {
     kotlin("jvm") version "2.4.21"
     kotlin("plugin.spring") version "2.4.21"
-    id("org.springframework.boot") version "4.1.2"
+    id("org.springframework.boot") version "4.2.0"
 }
 
 group = "io.github.mt-empty.ashurbanipal.demo"
@@ -36,7 +36,7 @@ dependencyLocking {
 }
 
 dependencies {
-    implementation(platform("org.springframework.boot:spring-boot-dependencies:4.1.2"))
+    implementation(platform("org.springframework.boot:spring-boot-dependencies:4.2.0"))
 
     implementation(project(":"))
     implementation("org.springframework.boot:spring-boot-starter-web")

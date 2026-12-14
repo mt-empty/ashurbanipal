@@ -10,7 +10,7 @@ import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Conditional
 import org.springframework.core.env.Environment
 import org.springframework.core.Ordered
-import org.springframework.web.servlet.handler.HandlerMappingIntrospector
+import org.springframework.web.servlet.HandlerMapping
 import java.net.http.HttpClient
 import java.time.Duration
 import javax.sql.DataSource
@@ -77,11 +77,11 @@ class AshurbanipalAutoConfiguration {
     fun ashurbanipalHostAllowListFilter(
         properties: AshurbanipalProperties,
         environment: Environment,
-        introspector: ObjectProvider<HandlerMappingIntrospector>,
+        handlerMappings: ObjectProvider<HandlerMapping>,
     ): FilterRegistrationBean<HostAllowListFilter> {
         val mount = ViewerMount.of(environment, properties.basePath)
         val hosts = HostAllowList(properties.allowedHosts)
-        val hostRoutes = HostRouteLookup { introspector.ifAvailable?.handlerMappings }
+        val hostRoutes = HostRouteLookup { handlerMappings.orderedStream().toList() }
         return FilterRegistrationBean(HostAllowListFilter(hosts, hostRoutes)).apply {
             addUrlPatterns(*mount.paths.toTypedArray())
             order = Ordered.HIGHEST_PRECEDENCE
