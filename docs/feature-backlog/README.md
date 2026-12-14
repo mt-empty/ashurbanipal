@@ -29,6 +29,7 @@ Each row links its rationale doc. Status lives in that doc's
 | [74](74-edge-cases-in-the-conformance-seeds.md) | Edge cases in the conformance seeds | P2 | conformance, e2e |
 | [75](75-e2e-on-more-ports-engines-and-real-data.md) | Run the e2e suite on more ports and engines, against real data | P2 | e2e, frontend, infra |
 | [76](76-conformance-and-port-tests-on-every-engine.md) | Conformance and port tests on every engine | P3 | conformance, ports, infra, docs |
+| [79](79-filter-ux-fixes.md) | Filter UX: wrong results, SQL-like values and steady pop-ups | P1 | frontend, spec, ports, conformance, docs, e2e |
 | [80](80-engine-aware-frontend.md) | Engine-aware frontend: engine identity, SQL syntax and per-column facts | P3 | frontend, spec, ports, conformance, docs |
 
 ## Partial
