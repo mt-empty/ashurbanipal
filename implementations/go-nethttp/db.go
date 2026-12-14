@@ -397,6 +397,33 @@ func scanLabeledRows(rows rowScanner, labels []string) ([]map[string]*string, er
 	return out, nil
 }
 
+// field is one scan target and the column it must come from.
+type field struct {
+	column string
+	dest   any
+}
+
+// scanFields scans the current row into each field's dest, after checking
+// that the row's columns are the fields' columns in the same order, so a
+// reordered select list fails instead of filling the wrong field.
+func scanFields(rows *sql.Rows, fields ...field) error {
+	columns, err := rows.Columns()
+	if err != nil {
+		return err
+	}
+	if len(columns) != len(fields) {
+		return fmt.Errorf("scan: query returns %d columns, want %d", len(columns), len(fields))
+	}
+	dest := make([]any, len(fields))
+	for i, f := range fields {
+		if columns[i] != f.column {
+			return fmt.Errorf("scan: column %d is %q, want %q", i, columns[i], f.column)
+		}
+		dest[i] = f.dest
+	}
+	return rows.Scan(dest...)
+}
+
 // mergeRuns merges each item into the one before it while sameRun holds,
 // turning one catalog row per column into one entry per index or
 // constraint. It relies on the caller's ORDER BY putting a run's rows

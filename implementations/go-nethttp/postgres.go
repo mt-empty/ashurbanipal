@@ -243,26 +243,28 @@ func pgTableKind(relkind string) TableKind {
 // materialized views; the privilege filter is that view's own. The default
 // collation (oid 100) is left out: it yields to an explicit one in a
 // comparison, so it never clashes.
-const pgReadableColumnsSQL = `select a.attname::text,
-	        x.typtype::text, x.typname::text, nx.nspname::text,
-	        x.typelem <> 0 and x.typlen = -1,
-	        format_type(x.oid, null),
-	        e.typtype::text, e.typname::text, ne.nspname::text,
+const pgReadableColumnsSQL = `select a.attname::text as name,
+	        x.typtype::text as base_kind, x.typname::text as base_name, nx.nspname::text as base_schema,
+	        x.typelem <> 0 and x.typlen = -1 as is_array,
+	        format_type(x.oid, null) as sql_name,
+	        e.typtype::text as element_kind, e.typname::text as element_name,
+       ne.nspname::text as element_schema,
 	        exists (select 1 from pg_opclass oc
 	                join pg_am am on am.oid = oc.opcmethod
 	                where am.amname = 'btree' and oc.opcdefault and oc.opcintype = e.oid)
 	          or exists (select 1 from pg_cast k
 	                     join pg_opclass oc on oc.opcintype = k.casttarget and oc.opcdefault
 	                     join pg_am am on am.oid = oc.opcmethod and am.amname = 'btree'
-	                     where k.castsource = e.oid and k.castmethod = 'b'),
-	        has_type_privilege(x.oid, 'USAGE') and has_schema_privilege(x.typnamespace, 'USAGE'),
-	        format_type(a.atttypid, a.atttypmod),
-	        col_description(a.attrelid, a.attnum::int),
+	                     where k.castsource = e.oid and k.castmethod = 'b') as element_ordered,
+	        has_type_privilege(x.oid, 'USAGE')
+         and has_schema_privilege(x.typnamespace, 'USAGE') as usable,
+	        format_type(a.atttypid, a.atttypmod) as type_name,
+	        col_description(a.attrelid, a.attnum::int) as comment,
 	        (select case when n.nspname = 'pg_catalog' then co.collname
 	                     else n.nspname || '.' || co.collname end
 	           from pg_collation co
 	           join pg_namespace n on n.oid = co.collnamespace
-	          where co.oid = a.attcollation and a.attcollation not in (0, 100))
+	          where co.oid = a.attcollation and a.attcollation not in (0, 100)) as collation
 	 from pg_attribute a
 	 join pg_class c on c.oid = a.attrelid
 	 join pg_type t on t.oid = a.atttypid
@@ -361,10 +363,14 @@ func readableColumns(ctx context.Context, db queryer, oid int) ([]pgColumn, erro
 	for rows.Next() {
 		var c pgColumn
 		t := &c.ty
-		if err := rows.Scan(&c.name,
-			&t.base.kind, &t.base.name, &t.base.schema, &t.isArray, &t.sqlName,
-			&t.element.kind, &t.element.name, &t.element.schema, &t.elementOrdered, &t.usable,
-			&c.typeName, &c.comment, &c.collation); err != nil {
+		if err := scanFields(rows,
+			field{"name", &c.name},
+			field{"base_kind", &t.base.kind}, field{"base_name", &t.base.name}, field{"base_schema", &t.base.schema},
+			field{"is_array", &t.isArray}, field{"sql_name", &t.sqlName},
+			field{"element_kind", &t.element.kind}, field{"element_name", &t.element.name},
+			field{"element_schema", &t.element.schema}, field{"element_ordered", &t.elementOrdered},
+			field{"usable", &t.usable}, field{"type_name", &c.typeName},
+			field{"comment", &c.comment}, field{"collation", &c.collation}); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -378,27 +384,44 @@ func readableColumns(ctx context.Context, db queryer, oid int) ([]pgColumn, erro
 // ListTables' pgListedRelkindSQL, so the gate and the listing stay in
 // lockstep (docs/adapter-decisions.md §5.2/§5.3).
 func (c *PostgresSource) readableTableOID(ctx context.Context, db queryer, schema, table string) (int, error) {
+	t, err := c.readableTable(ctx, db, schema, table)
+	return t.oid, err
+}
+
+// pgTable is a table readableTable cleared.
+type pgTable struct {
+	oid int
+	// unkeyedParent is an inheritance parent that is not partitioned: Postgres
+	// doesn't enforce its keys across its children, so they can't break ties
+	// or mark a key (docs/adapter-decisions.md, inheritance parents).
+	unkeyedParent bool
+}
+
+// readableTable is readableTableOID, with the facts tableMeta needs.
+func (c *PostgresSource) readableTable(ctx context.Context, db queryer, schema, table string) (pgTable, error) {
 	// Postgres text can never hold a NUL byte, so no real relname could ever
 	// match one; short-circuit before it reaches the driver, which otherwise
 	// throws its own encoding error ahead of the query ever getting a chance
 	// to just say "no match" (spec/protocol.md §5.2).
 	if strings.ContainsRune(table, 0) {
-		return 0, &NotAllowedError{Kind: NotAllowedTable, What: fmt.Sprintf("table %q", table)}
+		return pgTable{}, &NotAllowedError{Kind: NotAllowedTable, What: fmt.Sprintf("table %q", table)}
 	}
 	ctx, cancel := c.bounded(ctx)
 	defer cancel()
-	var oid int
+	var t pgTable
 	if err := db.QueryRowContext(ctx,
-		`select c.oid from pg_class c
+		`select c.oid, exists (select 1 from pg_inherits inh join pg_class parent on parent.oid = inh.inhparent
+		                       where inh.inhparent = c.oid and parent.relkind <> 'p')
+		 from pg_class c
 		 join pg_namespace n on n.oid = c.relnamespace
 		 where n.nspname = $1 and c.relname = $2 and `+pgListedRelkindSQL+`
-		   and has_table_privilege(c.oid, 'SELECT')`, schema, table).Scan(&oid); err != nil {
+		   and has_table_privilege(c.oid, 'SELECT')`, schema, table).Scan(&t.oid, &t.unkeyedParent); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return 0, &NotAllowedError{Kind: NotAllowedTable, What: fmt.Sprintf("table %q", table)}
+			return pgTable{}, &NotAllowedError{Kind: NotAllowedTable, What: fmt.Sprintf("table %q", table)}
 		}
-		return 0, err
+		return pgTable{}, err
 	}
-	return oid, nil
+	return t, nil
 }
 
 // columnType returns the data_type of column, which must exactly match a
@@ -429,66 +452,12 @@ const pgApproxRowsSQL = `case when c.relhassubclass then (
      from tree join pg_class d on d.oid = tree.oid and d.relkind <> 'p')
  else c.reltuples end::bigint`
 
-// pgKeyMetadataSQL reads pg_constraint, which has no privilege filter, so a
-// role that doesn't own the table still sees its keys. Composite foreign keys,
-// and ones whose target the role can't open, are left out
-// (`spec/protocol.md` §5.4.1). An inheritance parent reports no primary key
-// (docs/adapter-decisions.md, inheritance parents). A FK to a partitioned
-// table is cloned onto this table once per referenced partition; the
-// `not exists` drops those clones.
-const pgKeyMetadataSQL = `select con.contype = 'p', a.attname, rn.nspname, rc.relname, ra.attname
- from pg_constraint con
- cross join lateral unnest(con.conkey) k(attnum)
- join pg_attribute a on a.attrelid = con.conrelid and a.attnum = k.attnum
- left join pg_class rc on con.contype = 'f' and rc.oid = con.confrelid
- left join pg_namespace rn on rn.oid = rc.relnamespace
- left join pg_attribute ra on ra.attrelid = rc.oid and ra.attnum = con.confkey[1]
- where con.conrelid = $1
-   and ((con.contype = 'p' and not exists (select 1 from pg_inherits inh join pg_class parent on parent.oid = inh.inhparent where inh.inhparent = con.conrelid and parent.relkind <> 'p'))
-        or (con.contype = 'f' and cardinality(con.conkey) = 1 and rc.relkind in ('r', 'p')
-            and not exists (select 1 from pg_constraint par where par.oid = con.conparentid and par.conrelid = con.conrelid)
-            and has_schema_privilege(rc.relnamespace, 'USAGE') and has_table_privilege(rc.oid, 'SELECT')))`
-
-func (c *PostgresSource) keyMetadata(ctx context.Context, db queryer, schema string, oid int) (map[string]bool, map[string]ColumnRef, error) {
-	ctx, cancel := c.bounded(ctx)
-	defer cancel()
-	rows, err := db.QueryContext(ctx, pgKeyMetadataSQL, oid)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer rows.Close()
-
-	pkColumns := map[string]bool{}
-	fkColumns := map[string]ColumnRef{}
-	for rows.Next() {
-		var primary bool
-		var column string
-		var refSchema, refTable, refColumn sql.NullString
-		if err := rows.Scan(&primary, &column, &refSchema, &refTable, &refColumn); err != nil {
-			return nil, nil, err
-		}
-		if primary {
-			pkColumns[column] = true
-			continue
-		}
-		if refSchema.Valid && refTable.Valid && refColumn.Valid {
-			ref := ColumnRef{Table: refTable.String, Column: refColumn.String}
-			// Same-schema references omit Schema on the wire (spec/protocol.md §5.4.1).
-			if refSchema.String != schema {
-				ref.Schema = refSchema.String
-			}
-			fkColumns[column] = ref
-		}
-	}
-	return pkColumns, fkColumns, rows.Err()
-}
-
 // tableMeta reads a table already cleared by readableTableOID, which
 // supplies oid.
-func (c *PostgresSource) tableMeta(ctx context.Context, tx queryer, schema, table string, oid int) (tableMeta, error) {
+func (c *PostgresSource) tableMeta(ctx context.Context, tx queryer, schema, table string, found pgTable) (tableMeta, error) {
 	metaCtx, cancel := c.bounded(ctx)
 	defer cancel()
-	columns, err := readableColumns(metaCtx, tx, oid)
+	columns, err := readableColumns(metaCtx, tx, found.oid)
 	if err != nil {
 		return tableMeta{}, err
 	}
@@ -507,38 +476,243 @@ func (c *PostgresSource) tableMeta(ctx context.Context, tx queryer, schema, tabl
 		meta.columns = append(meta.columns, col)
 	}
 
-	pk, fk, err := c.keyMetadata(ctx, tx, schema, oid)
+	keys, err := pgKeyFactsOf(metaCtx, tx, found.oid)
 	if err != nil {
 		return tableMeta{}, err
 	}
+	pk, fk := pgKeyColumns(keys.constraints, schema, found.unkeyedParent)
 	for i := range meta.columns {
 		col := &meta.columns[i]
 		col.key, col.references = joinKeyOf(col.name, pk, fk)
 	}
-	keys, err := c.uniqueKeys(metaCtx, tx, oid)
-	if err != nil {
-		return tableMeta{}, err
-	}
-	meta.orderKeys = tieBreakKeys(meta.columns, keys)
+	meta.orderKeys = tieBreakKeys(meta.columns, pgUniqueKeys(keys.indexes, found.unkeyedParent))
 	return meta, nil
 }
 
-// pgUniqueKeyPartsSQL lists each key column of every valid unique index of
-// the relation $1, INCLUDE columns left out, with the facts keyPartUsable
-// needs; an expression part has no column. pg_index has no privilege filter,
-// unlike information_schema, so a role with only SELECT still sees the key.
-// None for an inheritance parent that is not partitioned
-// (docs/adapter-decisions.md, inheritance parents).
-const pgUniqueKeyPartsSQL = `select c.relname::text, i.indisprimary, i.indpred is not null, a.attname::text,
-	        coalesce(a.attnotnull, false),
-	        coalesce(i.indcollation[k.n::int - 1] = a.attcollation, false)
-	 from pg_index i
-	 join pg_class c on c.oid = i.indexrelid
-	 cross join lateral unnest(i.indkey::int2[]) with ordinality k(attnum, n)
-	 left join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum
-	 where i.indrelid = $1 and i.indisunique and i.indisvalid and k.n <= i.indnkeyatts
-	   and not exists (select 1 from pg_inherits inh join pg_class parent on parent.oid = inh.inhparent where inh.inhparent = i.indrelid and parent.relkind <> 'p')
-	 order by c.relname, k.n`
+// pgConstraintRowsSQL lists each primary key, unique, foreign key and check
+// constraint of the table $1: one row per key column, paired with the
+// referenced column for a foreign key, and one row for a check. pg_constraint
+// has no privilege filter, so a role that doesn't own the table still sees
+// its keys.
+const pgConstraintRowsSQL = `select con.contype::text as kind, con.conname::text as name, a.attname::text as column,
+       rn.nspname::text as ref_schema, rc.relname::text as ref_table,
+       rc.relkind::text as ref_kind, ra.attname::text as ref_column,
+       coalesce(has_schema_privilege(rc.relnamespace, 'USAGE')
+                and has_table_privilege(rc.oid, 'SELECT'), false) as ref_readable,
+       exists (select 1 from pg_constraint par
+               where par.oid = con.conparentid and par.conrelid = con.conrelid) as partition_copy,
+       con.confdeltype::text as on_delete, con.confupdtype::text as on_update,
+       case when con.contype = 'c' then pg_get_expr(con.conbin, con.conrelid) end
+         as check_expression
+from pg_constraint con
+left join lateral unnest(con.conkey, con.confkey) with ordinality k(attnum, ref_attnum, n)
+       on con.contype <> 'c'
+left join pg_attribute a on a.attrelid = con.conrelid and a.attnum = k.attnum
+left join pg_class rc on rc.oid = con.confrelid
+left join pg_namespace rn on rn.oid = rc.relnamespace
+left join pg_attribute ra on ra.attrelid = con.confrelid and ra.attnum = k.ref_attnum
+where con.conrelid = $1 and con.contype in ('p', 'u', 'f', 'c')
+order by con.contype, con.conname, k.n`
+
+// pgConstraintRow is one row of pgConstraintRowsSQL.
+type pgConstraintRow struct {
+	// kind is pg_constraint.contype: p, u, f or c.
+	kind, name string
+	// column is the key column; not valid for a check.
+	column sql.NullString
+	// A foreign key's referenced schema, table, relkind and column.
+	refSchema, refTable, refKind, refColumn sql.NullString
+	// refReadable: the role has USAGE on the referenced schema and SELECT on
+	// its table.
+	refReadable bool
+	// partitionCopy is a copy Postgres makes on this table for each partition
+	// of a referenced partitioned table; the constraint it copies is on this
+	// table too.
+	partitionCopy      bool
+	onDelete, onUpdate string
+	checkExpression    sql.NullString
+}
+
+// pgIndexPartsSQL lists each key column of every index of the table $1,
+// INCLUDE columns left out. An expression part has no attname, so its text
+// comes from pg_get_indexdef. pg_index has no privilege filter, unlike
+// information_schema, so a role with only SELECT still sees the keys.
+const pgIndexPartsSQL = `select ic.relname::text as index, am.amname::text as method, ix.indisunique as unique,
+       ix.indisprimary as primary, ix.indisvalid as valid,
+       pg_get_expr(ix.indpred, ix.indrelid) as predicate,
+       a.attname::text as column,
+       case when a.attname is null then pg_get_indexdef(ix.indexrelid, k.n::int, true) end
+         as expression,
+       coalesce(a.attnotnull, false) as not_null,
+       coalesce(ix.indcollation[k.n::int - 1] = a.attcollation, false) as own_collation
+from pg_index ix
+join pg_class ic on ic.oid = ix.indexrelid
+join pg_am am on am.oid = ic.relam
+cross join lateral unnest(ix.indkey::int2[]) with ordinality k(attnum, n)
+left join pg_attribute a on a.attrelid = ix.indrelid and a.attnum = k.attnum
+where ix.indrelid = $1 and k.n <= ix.indnkeyatts
+order by ic.relname, k.n`
+
+// pgIndexPart is one row of pgIndexPartsSQL.
+type pgIndexPart struct {
+	index, method          string
+	unique, primary, valid bool
+	predicate, column      sql.NullString
+	expression             sql.NullString
+	notNull                bool
+	// ownCollation: the index compares this column in the column's own
+	// collation.
+	ownCollation bool
+}
+
+// pgKeyFacts is a table's constraints and indexes, read once for every route
+// that needs its keys.
+type pgKeyFacts struct {
+	constraints []pgConstraintRow
+	indexes     []pgIndexPart
+}
+
+func pgKeyFactsOf(ctx context.Context, tx queryer, oid int) (pgKeyFacts, error) {
+	var out pgKeyFacts
+	rows, err := tx.QueryContext(ctx, pgConstraintRowsSQL, oid)
+	if err != nil {
+		return out, err
+	}
+	for rows.Next() {
+		var r pgConstraintRow
+		if err := scanFields(rows,
+			field{"kind", &r.kind}, field{"name", &r.name}, field{"column", &r.column},
+			field{"ref_schema", &r.refSchema}, field{"ref_table", &r.refTable},
+			field{"ref_kind", &r.refKind}, field{"ref_column", &r.refColumn},
+			field{"ref_readable", &r.refReadable}, field{"partition_copy", &r.partitionCopy},
+			field{"on_delete", &r.onDelete}, field{"on_update", &r.onUpdate},
+			field{"check_expression", &r.checkExpression}); err != nil {
+			rows.Close()
+			return out, err
+		}
+		out.constraints = append(out.constraints, r)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return out, err
+	}
+
+	rows, err = tx.QueryContext(ctx, pgIndexPartsSQL, oid)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p pgIndexPart
+		if err := scanFields(rows,
+			field{"index", &p.index}, field{"method", &p.method}, field{"unique", &p.unique},
+			field{"primary", &p.primary}, field{"valid", &p.valid}, field{"predicate", &p.predicate},
+			field{"column", &p.column}, field{"expression", &p.expression},
+			field{"not_null", &p.notNull}, field{"own_collation", &p.ownCollation}); err != nil {
+			return out, err
+		}
+		out.indexes = append(out.indexes, p)
+	}
+	return out, rows.Err()
+}
+
+// pgStructureIndexes is the /api/tables/structure indexes: every index, valid
+// or not.
+func pgStructureIndexes(parts []pgIndexPart) []IndexInfo {
+	out := []IndexInfo{}
+	for _, p := range parts {
+		column := p.column.String
+		if !p.column.Valid {
+			column = p.expression.String
+		}
+		out = append(out, IndexInfo{
+			Name: p.index, Columns: []string{column}, Unique: p.unique, Method: p.method,
+			Predicate: p.predicate.String,
+		})
+	}
+	return mergeRuns(out, sameIndex, mergeIndex)
+}
+
+// pgForeignKey is one foreign key and the first of its rows.
+type pgForeignKey struct {
+	fk  ConstraintFK
+	row pgConstraintRow
+}
+
+// pgForeignKeys groups a foreign key's rows into one constraint each,
+// partition copies left out. schema is the table's own, which a reference
+// omits.
+func pgForeignKeys(rows []pgConstraintRow, schema string) []pgForeignKey {
+	var out []pgForeignKey
+	for _, r := range rows {
+		if r.kind != "f" || r.partitionCopy {
+			continue
+		}
+		pair := ColumnPair{From: r.column.String, To: r.refColumn.String}
+		if n := len(out); n > 0 && out[n-1].fk.Name == r.name {
+			out[n-1].fk.Columns = append(out[n-1].fk.Columns, pair)
+			continue
+		}
+		fk := ConstraintFK{
+			Name: r.name, Table: r.refTable.String,
+			Columns:  []ColumnPair{pair},
+			OnDelete: fkActionPG(r.onDelete), OnUpdate: fkActionPG(r.onUpdate),
+		}
+		if r.refSchema.String != schema {
+			fk.Schema = r.refSchema.String
+		}
+		out = append(out, pgForeignKey{fk, r})
+	}
+	return out
+}
+
+// pgStructureConstraints is the /api/tables/structure constraints, as
+// declared: an inheritance parent's primary key included.
+func pgStructureConstraints(rows []pgConstraintRow, schema string) Constraints {
+	out := newStructure().Constraints
+	for _, r := range rows {
+		switch r.kind {
+		case "p":
+			if out.PrimaryKey == nil {
+				out.PrimaryKey = &ConstraintPK{Name: r.name}
+			}
+			out.PrimaryKey.Columns = append(out.PrimaryKey.Columns, r.column.String)
+		case "u":
+			out.Unique = append(out.Unique, ConstraintUnique{Name: r.name, Columns: []string{r.column.String}})
+		case "c":
+			out.Check = append(out.Check, ConstraintCheck{Name: r.name, Expression: r.checkExpression.String})
+		}
+	}
+	out.Unique = mergeRuns(out.Unique, sameUnique, mergeUnique)
+	for _, f := range pgForeignKeys(rows, schema) {
+		out.ForeignKeys = append(out.ForeignKeys, f.fk)
+	}
+	return out
+}
+
+// pgKeyColumns is the grid's key markers (spec/protocol.md §5.4.1): the
+// primary key's columns, and each single-column foreign key to a table the
+// role can open. Composite foreign keys are left out.
+func pgKeyColumns(rows []pgConstraintRow, schema string, unkeyedParent bool) (map[string]bool, map[string]ColumnRef) {
+	pk := map[string]bool{}
+	if !unkeyedParent {
+		for _, r := range rows {
+			if r.kind == "p" {
+				pk[r.column.String] = true
+			}
+		}
+	}
+	fk := map[string]ColumnRef{}
+	for _, f := range pgForeignKeys(rows, schema) {
+		linkable := (f.row.refKind.String == "r" || f.row.refKind.String == "p") && f.row.refReadable
+		if len(f.fk.Columns) != 1 || !linkable {
+			continue
+		}
+		fk[f.fk.Columns[0].From] = ColumnRef{Table: f.fk.Table, Column: f.fk.Columns[0].To, Schema: f.fk.Schema}
+	}
+	return pk, fk
+}
 
 // keyPartUsable reports whether a key column can break ties: a plain column
 // of an index that is not partial, and for a unique index other than the
@@ -548,29 +722,23 @@ func keyPartUsable(primary, partial, isColumn, notNull, ownCollation bool) bool 
 	return isColumn && !partial && (primary || (notNull && ownCollation))
 }
 
-// uniqueKeys lists the primary key and every unique index that can break ties.
-func (c *PostgresSource) uniqueKeys(ctx context.Context, tx queryer, oid int) ([]uniqueKey, error) {
-	rows, err := tx.QueryContext(ctx, pgUniqueKeyPartsSQL, oid)
-	if err != nil {
-		return nil, err
+// pgUniqueKeys lists the primary key and every valid unique index that can
+// break ties.
+func pgUniqueKeys(parts []pgIndexPart, unkeyedParent bool) []uniqueKey {
+	if unkeyedParent {
+		return nil
 	}
-	defer rows.Close()
-	var parts []keyPart
-	for rows.Next() {
-		var p keyPart
-		var partial, notNull, ownCollation bool
-		var column sql.NullString
-		if err := rows.Scan(&p.index, &p.primary, &partial, &column, &notNull, &ownCollation); err != nil {
-			return nil, err
+	var keyParts []keyPart
+	for _, p := range parts {
+		if !p.unique || !p.valid {
+			continue
 		}
-		p.column = column.String
-		p.usable = keyPartUsable(p.primary, partial, column.Valid, notNull, ownCollation)
-		parts = append(parts, p)
+		keyParts = append(keyParts, keyPart{
+			index: p.index, primary: p.primary, column: p.column.String,
+			usable: keyPartUsable(p.primary, p.predicate.Valid, p.column.Valid, p.notNull, p.ownCollation),
+		})
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return groupUniqueKeys(parts), nil
+	return groupUniqueKeys(keyParts)
 }
 
 // beginRead opens the read-only transaction every operation runs on. Typed
@@ -648,11 +816,11 @@ func (c *PostgresSource) planJoinInTx(ctx context.Context, tx *sql.Tx, schema *s
 	for i, ref := range refs {
 		key := [2]string{schemas[i], ref.Table}
 		if _, ok := metas[key]; !ok {
-			oid, err := c.readableTableOID(ctx, tx, schemas[i], ref.Table)
+			found, err := c.readableTable(ctx, tx, schemas[i], ref.Table)
 			if err != nil {
 				return nil, "", unknownJoinTable(err)
 			}
-			meta, err := c.tableMeta(ctx, tx, schemas[i], ref.Table, oid)
+			meta, err := c.tableMeta(ctx, tx, schemas[i], ref.Table, found)
 			if err != nil {
 				return nil, "", unknownJoinTable(err)
 			}
@@ -678,11 +846,11 @@ func (c *PostgresSource) CountTable(ctx context.Context, schema *string, table s
 	if err != nil {
 		return 0, err
 	}
-	oid, err := c.readableTableOID(ctx, tx, realSchema, table)
+	found, err := c.readableTable(ctx, tx, realSchema, table)
 	if err != nil {
 		return 0, err
 	}
-	meta, err := c.tableMeta(ctx, tx, realSchema, table, oid)
+	meta, err := c.tableMeta(ctx, tx, realSchema, table, found)
 	if err != nil {
 		return 0, err
 	}
@@ -723,11 +891,11 @@ func (c *PostgresSource) ValueCounts(ctx context.Context, schema *string, table,
 	if err != nil {
 		return ValueCounts{}, err
 	}
-	oid, err := c.readableTableOID(ctx, tx, realSchema, table)
+	found, err := c.readableTable(ctx, tx, realSchema, table)
 	if err != nil {
 		return ValueCounts{}, err
 	}
-	meta, err := c.tableMeta(ctx, tx, realSchema, table, oid)
+	meta, err := c.tableMeta(ctx, tx, realSchema, table, found)
 	if err != nil {
 		return ValueCounts{}, err
 	}
@@ -966,14 +1134,14 @@ func (c *PostgresSource) QueryTable(ctx context.Context, schema *string, table s
 		return TableData{}, err
 	}
 
-	oid, err := c.readableTableOID(ctx, tx, realSchema, table)
+	found, err := c.readableTable(ctx, tx, realSchema, table)
 	if err != nil {
 		return TableData{}, err
 	}
 
 	// The join route's lookup, so both routes report the same columns; its
 	// names are the live catalog's, so they also serve as the allow-list.
-	meta, err := c.tableMeta(ctx, tx, realSchema, table, oid)
+	meta, err := c.tableMeta(ctx, tx, realSchema, table, found)
 	if err != nil {
 		return TableData{}, err
 	}
@@ -1209,140 +1377,13 @@ func (c *PostgresSource) Structure(ctx context.Context, schema *string, table st
 
 	qctx, cancel := c.bounded(ctx)
 	defer cancel()
+	keys, err := pgKeyFactsOf(qctx, tx, oid)
+	if err != nil {
+		return Structure{}, err
+	}
 	out := newStructure()
-
-	// Key columns only (indnkeyatts): trailing indkey entries are INCLUDE
-	// columns. An indkey entry of 0 is an expression with no pg_attribute
-	// row, so the join is a left join and the entry renders through
-	// pg_get_indexdef instead of vanishing.
-	rows, err := tx.QueryContext(qctx,
-		`select ic.relname::text, am.amname::text, ix.indisunique,
-		        pg_get_expr(ix.indpred, ix.indrelid),
-		        coalesce(a.attname::text, pg_get_indexdef(ix.indexrelid, k.n::int, true))
-		 from pg_index ix
-		 join pg_class ic on ic.oid = ix.indexrelid
-		 join pg_am am on am.oid = ic.relam
-		 join lateral unnest(ix.indkey::int2[]) with ordinality as k(attnum, n) on true
-		 left join pg_attribute a on a.attrelid = ix.indrelid and a.attnum = k.attnum
-		 where ix.indrelid = $1 and k.n <= ix.indnkeyatts
-		 order by ic.relname, k.n`, oid)
-	if err != nil {
-		return Structure{}, err
-	}
-	for rows.Next() {
-		var name, method, column string
-		var unique bool
-		var predicate sql.NullString
-		if err := rows.Scan(&name, &method, &unique, &predicate, &column); err != nil {
-			rows.Close()
-			return Structure{}, err
-		}
-		out.Indexes = append(out.Indexes, IndexInfo{
-			Name: name, Columns: []string{column}, Unique: unique, Method: method,
-			Predicate: predicate.String,
-		})
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return Structure{}, err
-	}
-	out.Indexes = mergeRuns(out.Indexes, sameIndex, mergeIndex)
-
-	// PK and UNIQUE need only conkey.
-	rows, err = tx.QueryContext(qctx,
-		`select con.contype::text, con.conname::text, a.attname::text
-		 from pg_constraint con
-		 join lateral unnest(con.conkey) with ordinality as k(attnum, n) on true
-		 join pg_attribute a on a.attrelid = con.conrelid and a.attnum = k.attnum
-		 where con.conrelid = $1 and con.contype in ('p', 'u')
-		 order by con.contype desc, con.conname, k.n`, oid)
-	if err != nil {
-		return Structure{}, err
-	}
-	for rows.Next() {
-		var kind, name, column string
-		if err := rows.Scan(&kind, &name, &column); err != nil {
-			rows.Close()
-			return Structure{}, err
-		}
-		if kind == "p" {
-			if out.Constraints.PrimaryKey == nil {
-				out.Constraints.PrimaryKey = &ConstraintPK{Name: name}
-			}
-			out.Constraints.PrimaryKey.Columns = append(out.Constraints.PrimaryKey.Columns, column)
-			continue
-		}
-		out.Constraints.Unique = append(out.Constraints.Unique, ConstraintUnique{Name: name, Columns: []string{column}})
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return Structure{}, err
-	}
-	out.Constraints.Unique = mergeRuns(out.Constraints.Unique, sameUnique, mergeUnique)
-
-	// FK pairs conkey with confkey; the referenced table comes from confrelid.
-	rows, err = tx.QueryContext(qctx,
-		`select con.conname::text, rn.nspname::text, rc.relname::text,
-		        fa.attname::text, ta.attname::text,
-		        con.confdeltype::text, con.confupdtype::text
-		 from pg_constraint con
-		 join pg_class rc on rc.oid = con.confrelid
-		 join pg_namespace rn on rn.oid = rc.relnamespace
-		 join lateral unnest(con.conkey, con.confkey) with ordinality
-		      as k(from_attnum, to_attnum, n) on true
-		 join pg_attribute fa on fa.attrelid = con.conrelid and fa.attnum = k.from_attnum
-		 join pg_attribute ta on ta.attrelid = con.confrelid and ta.attnum = k.to_attnum
-		 where con.conrelid = $1 and con.contype = 'f'
-		 and not exists (select 1 from pg_constraint par where par.oid = con.conparentid and par.conrelid = con.conrelid)
-		 order by con.conname, k.n`, oid)
-	if err != nil {
-		return Structure{}, err
-	}
-	for rows.Next() {
-		var name, refSchema, refTable, from, to, del, upd string
-		if err := rows.Scan(&name, &refSchema, &refTable, &from, &to, &del, &upd); err != nil {
-			rows.Close()
-			return Structure{}, err
-		}
-		fk := ConstraintFK{
-			Name: name, Table: refTable,
-			Columns:  []ColumnPair{{From: from, To: to}},
-			OnDelete: fkActionPG(del), OnUpdate: fkActionPG(upd),
-		}
-		if refSchema != realSchema {
-			fk.Schema = refSchema
-		}
-		out.Constraints.ForeignKeys = append(out.Constraints.ForeignKeys, fk)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return Structure{}, err
-	}
-	out.Constraints.ForeignKeys = mergeRuns(out.Constraints.ForeignKeys, sameFK, mergeFK)
-
-	rows, err = tx.QueryContext(qctx,
-		`select con.conname::text, pg_get_expr(con.conbin, con.conrelid)
-		 from pg_constraint con
-		 where con.conrelid = $1 and con.contype = 'c'
-		 order by con.conname`, oid)
-	if err != nil {
-		return Structure{}, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var name, def string
-		if err := rows.Scan(&name, &def); err != nil {
-			return Structure{}, err
-		}
-		out.Constraints.Check = append(out.Constraints.Check, ConstraintCheck{Name: name, Expression: def})
-	}
-	if err := rows.Err(); err != nil {
-		return Structure{}, err
-	}
-	rows.Close()
+	out.Indexes = pgStructureIndexes(keys.indexes)
+	out.Constraints = pgStructureConstraints(keys.constraints, realSchema)
 	if err := tx.Commit(); err != nil {
 		return Structure{}, err
 	}

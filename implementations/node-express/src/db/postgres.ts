@@ -37,12 +37,15 @@ import {
   type ColumnInfo,
   type ColumnRef,
   type CommonValueEntry,
+  type ConstraintFk,
+  type Constraints,
   type CountEntry,
   cellToJson,
   concatColumns,
   type DbSource,
   emptyStructure,
   groupReferencedBy,
+  type IndexInfo,
   mergeRuns,
   pickSchema,
   type QueryOpts,
@@ -238,6 +241,29 @@ interface ColumnRow {
   collation: string | null;
 }
 
+const COLUMN_ROW_COLUMNS = [
+  "name",
+  "base_kind",
+  "base_name",
+  "base_schema",
+  "is_array",
+  "sql_name",
+  "element_kind",
+  "element_name",
+  "element_schema",
+  "element_ordered",
+  "usable",
+  "type_name",
+  "comment",
+  "collation",
+] as const satisfies readonly (keyof ColumnRow)[];
+
+/** A table readableTable cleared. */
+interface PgTable {
+  oid: number;
+  unkeyedParent: boolean;
+}
+
 /**
  * A `pg_type` row's kind, name and schema. `kind` is `pg_type.typtype`: `b`
  * base, `d` domain, `e` enum, `r` range, `m` multirange, `c` composite, `p`
@@ -306,25 +332,6 @@ function columnType(r: ColumnRow): PgColumnType {
 }
 
 /**
- * Each key column of every valid unique index of the relation $1, INCLUDE
- * columns left out, with the facts {@link keyPartUsable} needs; an expression
- * part has no column. pg_index has no privilege filter, unlike
- * information_schema, so a role with only SELECT still sees the key. None for
- * an inheritance parent that is not partitioned (docs/adapter-decisions.md,
- * inheritance parents).
- */
-const UNIQUE_KEY_PARTS_SQL = `select c.relname::text as index, i.indisprimary as primary, i.indpred is not null as partial,
-          a.attname::text as column, coalesce(a.attnotnull, false) as not_null,
-          coalesce(i.indcollation[k.n::int - 1] = a.attcollation, false) as own_collation
-   from pg_index i
-   join pg_class c on c.oid = i.indexrelid
-   cross join lateral unnest(i.indkey::int2[]) with ordinality k(attnum, n)
-   left join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum
-   where i.indrelid = $1 and i.indisunique and i.indisvalid and k.n <= i.indnkeyatts
-     and not exists (select 1 from pg_inherits inh join pg_class parent on parent.oid = inh.inhparent where inh.inhparent = i.indrelid and parent.relkind <> 'p')
-   order by c.relname, k.n`;
-
-/**
  * Whether a key column can break ties: a plain column of an index that is not
  * partial, and for a unique index other than the primary key, NOT NULL and in
  * its column's own collation, so the key is unique under the order by.
@@ -337,6 +344,264 @@ export function keyPartUsable(
   ownCollation: boolean,
 ): boolean {
   return isColumn && !partial && (primary || (notNull && ownCollation));
+}
+
+/**
+ * Each primary key, unique, foreign key and check constraint of the table
+ * $1: one row per key column, paired with the referenced column for a foreign
+ * key, and one row for a check. pg_constraint has no privilege filter, so a
+ * role that doesn't own the table still sees its keys.
+ */
+const CONSTRAINT_ROWS_SQL = `select con.contype::text as kind, con.conname::text as name, a.attname::text as column,
+          rn.nspname::text as ref_schema, rc.relname::text as ref_table,
+          rc.relkind::text as ref_kind, ra.attname::text as ref_column,
+          coalesce(has_schema_privilege(rc.relnamespace, 'USAGE')
+                   and has_table_privilege(rc.oid, 'SELECT'), false) as ref_readable,
+          exists (select 1 from pg_constraint par
+                  where par.oid = con.conparentid and par.conrelid = con.conrelid) as partition_copy,
+          con.confdeltype::text as on_delete, con.confupdtype::text as on_update,
+          case when con.contype = 'c' then pg_get_expr(con.conbin, con.conrelid) end
+            as check_expression
+   from pg_constraint con
+   left join lateral unnest(con.conkey, con.confkey) with ordinality k(attnum, ref_attnum, n)
+          on con.contype <> 'c'
+   left join pg_attribute a on a.attrelid = con.conrelid and a.attnum = k.attnum
+   left join pg_class rc on rc.oid = con.confrelid
+   left join pg_namespace rn on rn.oid = rc.relnamespace
+   left join pg_attribute ra on ra.attrelid = con.confrelid and ra.attnum = k.ref_attnum
+   where con.conrelid = $1 and con.contype in ('p', 'u', 'f', 'c')
+   order by con.contype, con.conname, k.n`;
+
+/** One row of {@link CONSTRAINT_ROWS_SQL}. */
+export interface ConstraintRow {
+  /** `pg_constraint.contype`: p, u, f or c. */
+  kind: string;
+  name: string;
+  /** The key column; null for a check. */
+  column: string | null;
+  /** A foreign key's referenced schema, table, relkind and column. */
+  ref_schema: string | null;
+  ref_table: string | null;
+  ref_kind: string | null;
+  ref_column: string | null;
+  /** The role has USAGE on the referenced schema and SELECT on its table. */
+  ref_readable: boolean;
+  /**
+   * A copy Postgres makes on this table for each partition of a referenced
+   * partitioned table; the constraint it copies is on this table too.
+   */
+  partition_copy: boolean;
+  on_delete: string;
+  on_update: string;
+  check_expression: string | null;
+}
+
+const CONSTRAINT_ROW_COLUMNS = [
+  "kind",
+  "name",
+  "column",
+  "ref_schema",
+  "ref_table",
+  "ref_kind",
+  "ref_column",
+  "ref_readable",
+  "partition_copy",
+  "on_delete",
+  "on_update",
+  "check_expression",
+] as const satisfies readonly (keyof ConstraintRow)[];
+
+/**
+ * Each key column of every index of the table $1, INCLUDE columns left out.
+ * An expression part has no attname, so its text comes from pg_get_indexdef.
+ * pg_index has no privilege filter, unlike information_schema, so a role with
+ * only SELECT still sees the keys.
+ */
+const INDEX_PARTS_SQL = `select ic.relname::text as index, am.amname::text as method, ix.indisunique as unique,
+          ix.indisprimary as primary, ix.indisvalid as valid,
+          pg_get_expr(ix.indpred, ix.indrelid) as predicate,
+          a.attname::text as column,
+          case when a.attname is null then pg_get_indexdef(ix.indexrelid, k.n::int, true) end
+            as expression,
+          coalesce(a.attnotnull, false) as not_null,
+          coalesce(ix.indcollation[k.n::int - 1] = a.attcollation, false) as own_collation
+   from pg_index ix
+   join pg_class ic on ic.oid = ix.indexrelid
+   join pg_am am on am.oid = ic.relam
+   cross join lateral unnest(ix.indkey::int2[]) with ordinality k(attnum, n)
+   left join pg_attribute a on a.attrelid = ix.indrelid and a.attnum = k.attnum
+   where ix.indrelid = $1 and k.n <= ix.indnkeyatts
+   order by ic.relname, k.n`;
+
+/** One row of {@link INDEX_PARTS_SQL}. */
+export interface IndexPart {
+  index: string;
+  method: string;
+  unique: boolean;
+  primary: boolean;
+  valid: boolean;
+  predicate: string | null;
+  column: string | null;
+  expression: string | null;
+  not_null: boolean;
+  /** The index compares this column in the column's own collation. */
+  own_collation: boolean;
+}
+
+const INDEX_PART_COLUMNS = [
+  "index",
+  "method",
+  "unique",
+  "primary",
+  "valid",
+  "predicate",
+  "column",
+  "expression",
+  "not_null",
+  "own_collation",
+] as const satisfies readonly (keyof IndexPart)[];
+
+/**
+ * Returns `rows` once they carry exactly `columns`, so a misspelled alias
+ * fails instead of reading as undefined.
+ */
+function requireColumns<T extends object>(rows: T[], columns: readonly (keyof T & string)[]): T[] {
+  if (rows.length > 0) {
+    const got = Object.keys(rows[0]).sort().join(",");
+    const want = [...columns].sort().join(",");
+    if (got !== want) throw new Error(`catalog query returned columns ${got}, want ${want}`);
+  }
+  return rows;
+}
+
+/** The /api/tables/structure indexes: every index, valid or not. */
+export function structureIndexes(parts: IndexPart[]): IndexInfo[] {
+  return mergeRuns(
+    parts.map((p) => ({
+      name: p.index,
+      columns: [p.column ?? p.expression ?? ""],
+      unique: p.unique,
+      method: p.method,
+      ...(p.predicate === null ? {} : { predicate: p.predicate }),
+    })),
+    sameName,
+    concatColumns,
+  );
+}
+
+/** Maps pg_constraint.confdeltype/confupdtype to the fixed vocabulary of `spec/protocol.md` §5.10. */
+function fkAction(code: string): string {
+  switch (code) {
+    case "c":
+      return "CASCADE";
+    case "r":
+      return "RESTRICT";
+    case "n":
+      return "SET NULL";
+    case "d":
+      return "SET DEFAULT";
+    default:
+      return "NO ACTION";
+  }
+}
+
+/**
+ * A foreign key's rows grouped into one constraint each, with its first row,
+ * partition copies left out. `schema` is the table's own, which a reference
+ * omits.
+ */
+function foreignKeys(rows: ConstraintRow[], schema: string): { fk: ConstraintFk; row: ConstraintRow }[] {
+  const out: { fk: ConstraintFk; row: ConstraintRow }[] = [];
+  for (const r of rows) {
+    if (r.kind !== "f" || r.partition_copy) continue;
+    const pair = { from: r.column ?? "", to: r.ref_column ?? "" };
+    const last = out.at(-1);
+    if (last?.fk.name === r.name) {
+      last.fk.columns.push(pair);
+      continue;
+    }
+    const fk: ConstraintFk = {
+      name: r.name,
+      table: r.ref_table ?? "",
+      ...(r.ref_schema === schema || r.ref_schema === null ? {} : { schema: r.ref_schema }),
+      columns: [pair],
+      on_delete: fkAction(r.on_delete),
+      on_update: fkAction(r.on_update),
+    };
+    out.push({ fk, row: r });
+  }
+  return out;
+}
+
+/** The /api/tables/structure constraints, as declared: an inheritance parent's primary key included. */
+export function structureConstraints(rows: ConstraintRow[], schema: string): Constraints {
+  const out = emptyStructure().constraints;
+  for (const r of rows) {
+    if (r.kind === "p") {
+      out.primary_key ??= { name: r.name, columns: [] };
+      out.primary_key.columns.push(r.column ?? "");
+    } else if (r.kind === "u") {
+      out.unique.push({ name: r.name, columns: [r.column ?? ""] });
+    } else if (r.kind === "c") {
+      out.check.push({ name: r.name, ...(r.check_expression === null ? {} : { expression: r.check_expression }) });
+    }
+  }
+  out.unique = mergeRuns(out.unique, sameName, concatColumns);
+  out.foreign_keys = foreignKeys(rows, schema).map((f) => f.fk);
+  return out;
+}
+
+/**
+ * The grid's key markers (spec/protocol.md §5.4.1): the primary key's
+ * columns, and each single-column foreign key to a table the role can open.
+ * Composite foreign keys are left out.
+ */
+export function keyColumns(
+  rows: ConstraintRow[],
+  schema: string,
+  unkeyedParent: boolean,
+): { pkColumns: Set<string>; fkColumns: Map<string, ColumnRef> } {
+  const pkColumns = new Set<string>();
+  if (!unkeyedParent) {
+    for (const r of rows) if (r.kind === "p" && r.column !== null) pkColumns.add(r.column);
+  }
+  const fkColumns = new Map<string, ColumnRef>();
+  for (const { fk, row } of foreignKeys(rows, schema)) {
+    const linkable = (row.ref_kind === "r" || row.ref_kind === "p") && row.ref_readable;
+    if (fk.columns.length !== 1 || !linkable) continue;
+    const ref: ColumnRef = { table: fk.table, column: fk.columns[0].to };
+    if (fk.schema !== undefined) ref.schema = fk.schema;
+    fkColumns.set(fk.columns[0].from, ref);
+  }
+  return { pkColumns, fkColumns };
+}
+
+/** The primary key and every valid unique index that can break ties. */
+export function uniqueKeys(parts: IndexPart[], unkeyedParent: boolean): UniqueKey[] {
+  if (unkeyedParent) return [];
+  return groupUniqueKeys(
+    parts
+      .filter((p) => p.unique && p.valid)
+      .map((p) => ({
+        index: p.index,
+        primary: p.primary,
+        column: p.column ?? "",
+        usable: keyPartUsable(p.primary, p.predicate !== null, p.column !== null, p.not_null, p.own_collation),
+      })),
+  );
+}
+
+/** A table's constraints and indexes, read once for every route that needs its keys. */
+async function keyFacts(
+  client: PoolClient,
+  oid: number,
+): Promise<{ constraints: ConstraintRow[]; indexes: IndexPart[] }> {
+  const constraints = await client.query<ConstraintRow>(CONSTRAINT_ROWS_SQL, [oid]);
+  const indexes = await client.query<IndexPart>(INDEX_PARTS_SQL, [oid]);
+  return {
+    constraints: requireColumns(constraints.rows, CONSTRAINT_ROW_COLUMNS),
+    indexes: requireColumns(indexes.rows, INDEX_PART_COLUMNS),
+  };
 }
 
 /**
@@ -416,6 +681,16 @@ export class PostgresSource implements DbSource {
   // LISTED_RELKIND_SQL, so the gate and the listing stay in lockstep
   // (docs/adapter-decisions.md §5.2/§5.3).
   private async readableTableOid(client: PoolClient, schema: string, table: string): Promise<number> {
+    return (await this.readableTable(client, schema, table)).oid;
+  }
+
+  /**
+   * {@link readableTableOid}, with the facts tableMeta needs. An unkeyed parent
+   * is an inheritance parent that is not partitioned: Postgres doesn't enforce
+   * its keys across its children, so they can't break ties or mark a key
+   * (docs/adapter-decisions.md, inheritance parents).
+   */
+  private async readableTable(client: PoolClient, schema: string, table: string): Promise<PgTable> {
     // Postgres text can never hold a NUL byte, so no real relname could ever
     // match one; short-circuit before it reaches the driver, which otherwise
     // throws its own encoding error ahead of the query ever getting a chance
@@ -423,8 +698,11 @@ export class PostgresSource implements DbSource {
     if (table.includes("\0")) {
       throw new NotAllowedError(`table "${table}"`, "table");
     }
-    const { rows } = await client.query<{ oid: number }>(
-      `select c.oid::int4 as oid from pg_class c
+    const { rows } = await client.query<{ oid: number; unkeyed_parent: boolean }>(
+      `select c.oid::int4 as oid,
+              exists (select 1 from pg_inherits inh join pg_class parent on parent.oid = inh.inhparent
+                      where inh.inhparent = c.oid and parent.relkind <> 'p') as unkeyed_parent
+       from pg_class c
        join pg_namespace n on n.oid = c.relnamespace
        where n.nspname = $1 and c.relname = $2 and ${LISTED_RELKIND_SQL}
          and has_table_privilege(c.oid, 'SELECT')`,
@@ -433,65 +711,15 @@ export class PostgresSource implements DbSource {
     if (rows.length === 0) {
       throw new NotAllowedError(`table "${table}"`, "table");
     }
-    return rows[0].oid;
+    return { oid: rows[0].oid, unkeyedParent: rows[0].unkeyed_parent };
   }
 
   // The data_type of column, which must exactly match a readable column of the table `oid`.
   private async columnType(client: PoolClient, oid: number, column: string): Promise<string> {
     const { rows } = await client.query<ColumnRow>(READABLE_COLUMNS_SQL, [oid]);
-    const match = rows.find((r) => r.name === column);
+    const match = requireColumns(rows, COLUMN_ROW_COLUMNS).find((r) => r.name === column);
     if (match === undefined) throw new NotAllowedError(`column "${column}"`, "column");
     return pgDataType(columnType(match));
-  }
-
-  // pg_constraint has no privilege filter, so a role that doesn't own the
-  // table still sees its keys. Composite foreign keys, and ones whose target
-  // the role can't open, are left out (spec/protocol.md §5.4.1). An
-  // inheritance parent reports no primary key (docs/adapter-decisions.md, inheritance parents).
-  // A FK to a partitioned table is cloned onto this table once per referenced
-  // partition; the `not exists` drops those clones.
-  private async keyMetadata(
-    client: PoolClient,
-    schema: string,
-    oid: number,
-  ): Promise<{ pkColumns: Set<string>; fkColumns: Map<string, ColumnRef> }> {
-    const { rows } = await client.query<{
-      is_pk: boolean;
-      column_name: string;
-      ref_schema: string | null;
-      ref_table: string | null;
-      ref_column: string | null;
-    }>(
-      `select con.contype = 'p' as is_pk, a.attname::text as column_name,
-              rn.nspname::text as ref_schema, rc.relname::text as ref_table,
-              ra.attname::text as ref_column
-       from pg_constraint con
-       cross join lateral unnest(con.conkey) k(attnum)
-       join pg_attribute a on a.attrelid = con.conrelid and a.attnum = k.attnum
-       left join pg_class rc on con.contype = 'f' and rc.oid = con.confrelid
-       left join pg_namespace rn on rn.oid = rc.relnamespace
-       left join pg_attribute ra on ra.attrelid = rc.oid and ra.attnum = con.confkey[1]
-       where con.conrelid = $1
-         and ((con.contype = 'p' and not exists (select 1 from pg_inherits inh join pg_class parent on parent.oid = inh.inhparent where inh.inhparent = con.conrelid and parent.relkind <> 'p'))
-              or (con.contype = 'f' and cardinality(con.conkey) = 1 and rc.relkind in ('r', 'p')
-                  and not exists (select 1 from pg_constraint par where par.oid = con.conparentid and par.conrelid = con.conrelid)
-                  and has_schema_privilege(rc.relnamespace, 'USAGE') and has_table_privilege(rc.oid, 'SELECT')))`,
-      [oid],
-    );
-
-    const pkColumns = new Set<string>();
-    const fkColumns = new Map<string, ColumnRef>();
-    for (const row of rows) {
-      if (row.is_pk) {
-        pkColumns.add(row.column_name);
-      } else if (row.ref_schema && row.ref_table && row.ref_column) {
-        // Same-schema references omit `schema` on the wire (spec/protocol.md §5.4.1).
-        const ref: ColumnRef = { table: row.ref_table, column: row.ref_column };
-        if (row.ref_schema !== schema) ref.schema = row.ref_schema;
-        fkColumns.set(row.column_name, ref);
-      }
-    }
-    return { pkColumns, fkColumns };
   }
 
   async listSchemas(timeoutMs: number): Promise<SchemaListing> {
@@ -536,11 +764,12 @@ export class PostgresSource implements DbSource {
     });
   }
 
-  // Column metadata of a table already cleared by readableTableOid, which supplies `oid`.
-  private async tableMeta(client: PoolClient, schema: string, table: string, oid: number): Promise<TableMeta> {
-    const { rows } = await client.query<ColumnRow>(READABLE_COLUMNS_SQL, [oid]);
-    const { pkColumns, fkColumns } = await this.keyMetadata(client, schema, oid);
-    const columns = rows.map((r): ColMeta => {
+  // Column metadata of a table already cleared by readableTable.
+  private async tableMeta(client: PoolClient, schema: string, table: string, found: PgTable): Promise<TableMeta> {
+    const { rows } = await client.query<ColumnRow>(READABLE_COLUMNS_SQL, [found.oid]);
+    const keys = await keyFacts(client, found.oid);
+    const { pkColumns, fkColumns } = keyColumns(keys.constraints, schema, found.unkeyedParent);
+    const columns = requireColumns(rows, COLUMN_ROW_COLUMNS).map((r): ColMeta => {
       const t = columnType(r);
       const dataType = pgDataType(t);
       const col: ColMeta = {
@@ -555,28 +784,8 @@ export class PostgresSource implements DbSource {
       if (r.comment !== null) col.comment = r.comment;
       return col;
     });
-    const orderKeys = tieBreakKeys(columns, await this.uniqueKeys(client, oid));
+    const orderKeys = tieBreakKeys(columns, uniqueKeys(keys.indexes, found.unkeyedParent));
     return { schema, name: table, columns, orderKeys };
-  }
-
-  // The primary key and every unique index that can break ties.
-  private async uniqueKeys(client: PoolClient, oid: number): Promise<UniqueKey[]> {
-    const { rows } = await client.query<{
-      index: string;
-      primary: boolean;
-      partial: boolean;
-      column: string | null;
-      not_null: boolean;
-      own_collation: boolean;
-    }>(UNIQUE_KEY_PARTS_SQL, [oid]);
-    return groupUniqueKeys(
-      rows.map((r) => ({
-        index: r.index,
-        primary: r.primary,
-        column: r.column ?? "",
-        usable: keyPartUsable(r.primary, r.partial, r.column !== null, r.not_null, r.own_collation),
-      })),
-    );
   }
 
   /** Resolves the request's schema and every table of `spec` on `client`, then plans the join (spec/protocol.md §5.11.5). */
@@ -596,8 +805,8 @@ export class PostgresSource implements DbSource {
       const key = JSON.stringify([schemas[i], table]);
       if (!metas.has(key)) {
         try {
-          const oid = await this.readableTableOid(client, schemas[i], table);
-          metas.set(key, await this.tableMeta(client, schemas[i], table, oid));
+          const found = await this.readableTable(client, schemas[i], table);
+          metas.set(key, await this.tableMeta(client, schemas[i], table, found));
         } catch (err) {
           throw unknownJoinTable(err, table);
         }
@@ -610,8 +819,8 @@ export class PostgresSource implements DbSource {
   async countTable(schema: string | undefined, table: string, filter: Condition[], timeoutMs: number): Promise<number> {
     return this.withTimeout(timeoutMs, async (client) => {
       const realSchema = await this.resolveSchema(client, schema);
-      const oid = await this.readableTableOid(client, realSchema, table);
-      const meta = await this.tableMeta(client, realSchema, table, oid);
+      const found = await this.readableTable(client, realSchema, table);
+      const meta = await this.tableMeta(client, realSchema, table, found);
       const { where, values } = tableWhereClause(filter, meta, JOIN_DIALECT, COUNT_FIRST_PARAM);
       // Identifiers are catalog-validated as in queryTable; every value is a bound $N parameter.
       const { rows } = await client
@@ -647,8 +856,8 @@ export class PostgresSource implements DbSource {
   ): Promise<ValueCounts> {
     return this.withTimeout(timeoutMs, async (client) => {
       const realSchema = await this.resolveSchema(client, schema);
-      const oid = await this.readableTableOid(client, realSchema, table);
-      const meta = await this.tableMeta(client, realSchema, table, oid);
+      const found = await this.readableTable(client, realSchema, table);
+      const meta = await this.tableMeta(client, realSchema, table, found);
       // Identifiers are catalog-validated as in queryTable; every value is a bound $N parameter.
       const from = `${quoteIdent(realSchema)}.${quoteIdent(table)}`;
       const { body, values } = buildTableValueCounts(meta, from, column, filter, JOIN_DIALECT);
@@ -692,11 +901,11 @@ export class PostgresSource implements DbSource {
   async queryTable(schema: string | undefined, table: string, opts: QueryOpts, timeoutMs: number): Promise<TableData> {
     return this.withTimeout(timeoutMs, async (client) => {
       const realSchema = await this.resolveSchema(client, schema);
-      const oid = await this.readableTableOid(client, realSchema, table);
+      const found = await this.readableTable(client, realSchema, table);
 
       // The join route's lookup, so both routes report the same columns; its
       // names are the live catalog's, so they also serve as the allow-list.
-      const meta = await this.tableMeta(client, realSchema, table, oid);
+      const meta = await this.tableMeta(client, realSchema, table, found);
       const columns: ColumnInfo[] = meta.columns.map(columnInfo);
       const plan = planTable(meta, opts);
 
@@ -818,119 +1027,12 @@ export class PostgresSource implements DbSource {
     return this.withTimeout(timeoutMs, async (client) => {
       const realSchema = await this.resolveSchema(client, schema);
       const oid = await this.readableTableOid(client, realSchema, table);
-      const out = emptyStructure();
-
-      // Key columns only (indnkeyatts): trailing indkey entries are INCLUDE
-      // columns. An indkey entry of 0 is an expression with no pg_attribute
-      // row, so the join is a left join and the entry renders through
-      // pg_get_indexdef instead of vanishing.
-      const indexRows = await client.query<{
-        relname: string;
-        amname: string;
-        indisunique: boolean;
-        predicate: string | null;
-        col: string;
-      }>(
-        `select ic.relname::text, am.amname::text, ix.indisunique,
-                pg_get_expr(ix.indpred, ix.indrelid) as predicate,
-                coalesce(a.attname::text, pg_get_indexdef(ix.indexrelid, k.n::int, true)) as col
-         from pg_index ix
-         join pg_class ic on ic.oid = ix.indexrelid
-         join pg_am am on am.oid = ic.relam
-         join lateral unnest(ix.indkey::int2[]) with ordinality as k(attnum, n) on true
-         left join pg_attribute a on a.attrelid = ix.indrelid and a.attnum = k.attnum
-         where ix.indrelid = $1 and k.n <= ix.indnkeyatts
-         order by ic.relname, k.n`,
-        [oid],
-      );
-      const indexes = indexRows.rows.map((r) => ({
-        name: r.relname,
-        columns: [r.col],
-        unique: r.indisunique,
-        method: r.amname,
-        ...(r.predicate === null ? {} : { predicate: r.predicate }),
-      }));
-      out.indexes = mergeRuns(indexes, sameName, concatColumns);
-
-      const keyRows = await client.query<{ contype: string; conname: string; attname: string }>(
-        `select con.contype::text, con.conname::text, a.attname::text
-         from pg_constraint con
-         join lateral unnest(con.conkey) with ordinality as k(attnum, n) on true
-         join pg_attribute a on a.attrelid = con.conrelid and a.attnum = k.attnum
-         where con.conrelid = $1 and con.contype in ('p', 'u')
-         order by con.contype desc, con.conname, k.n`,
-        [oid],
-      );
-      for (const r of keyRows.rows) {
-        if (r.contype === "p") {
-          out.constraints.primary_key ??= { name: r.conname, columns: [] };
-          out.constraints.primary_key.columns.push(r.attname);
-          continue;
-        }
-        out.constraints.unique.push({ name: r.conname, columns: [r.attname] });
-      }
-      out.constraints.unique = mergeRuns(out.constraints.unique, sameName, concatColumns);
-
-      const fkRows = await client.query<{
-        conname: string;
-        nspname: string;
-        relname: string;
-        from_col: string;
-        to_col: string;
-        confdeltype: string;
-        confupdtype: string;
-      }>(
-        `select con.conname::text, rn.nspname::text, rc.relname::text,
-                fa.attname::text as from_col, ta.attname::text as to_col,
-                con.confdeltype::text, con.confupdtype::text
-         from pg_constraint con
-         join pg_class rc on rc.oid = con.confrelid
-         join pg_namespace rn on rn.oid = rc.relnamespace
-         join lateral unnest(con.conkey, con.confkey) with ordinality
-              as k(from_attnum, to_attnum, n) on true
-         join pg_attribute fa on fa.attrelid = con.conrelid and fa.attnum = k.from_attnum
-         join pg_attribute ta on ta.attrelid = con.confrelid and ta.attnum = k.to_attnum
-         where con.conrelid = $1 and con.contype = 'f'
-          and not exists (select 1 from pg_constraint par where par.oid = con.conparentid and par.conrelid = con.conrelid)
-         order by con.conname, k.n`,
-        [oid],
-      );
-      const foreignKeys = fkRows.rows.map((r) => ({
-        name: r.conname,
-        table: r.relname,
-        ...(r.nspname === realSchema ? {} : { schema: r.nspname }),
-        columns: [{ from: r.from_col, to: r.to_col }],
-        on_delete: fkAction(r.confdeltype),
-        on_update: fkAction(r.confupdtype),
-      }));
-      out.constraints.foreign_keys = mergeRuns(foreignKeys, sameName, concatColumns);
-
-      const checkRows = await client.query<{ conname: string; def: string }>(
-        `select con.conname::text, pg_get_expr(con.conbin, con.conrelid) as def
-         from pg_constraint con
-         where con.conrelid = $1 and con.contype = 'c'
-         order by con.conname`,
-        [oid],
-      );
-      out.constraints.check = checkRows.rows.map((r) => ({ name: r.conname, expression: r.def }));
-      return out;
+      const keys = await keyFacts(client, oid);
+      return {
+        indexes: structureIndexes(keys.indexes),
+        constraints: structureConstraints(keys.constraints, realSchema),
+      };
     });
-  }
-}
-
-/** Maps pg_constraint.confdeltype/confupdtype to the fixed vocabulary of `spec/protocol.md` §5.10. */
-function fkAction(code: string): string {
-  switch (code) {
-    case "c":
-      return "CASCADE";
-    case "r":
-      return "RESTRICT";
-    case "n":
-      return "SET NULL";
-    case "d":
-      return "SET DEFAULT";
-    default:
-      return "NO ACTION";
   }
 }
 

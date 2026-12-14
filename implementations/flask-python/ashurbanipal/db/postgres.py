@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import psycopg
 from psycopg.abc import Buffer
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
+from psycopg.rows import class_row
 from psycopg.types.string import TextLoader
 
 from ..filter import PathStep
@@ -54,6 +55,7 @@ from . import (
     ConstraintCheck,
     ConstraintFk,
     ConstraintPk,
+    Constraints,
     ConstraintUnique,
     CountOpts,
     DbSource,
@@ -195,26 +197,28 @@ def _table_kind(relkind: str) -> TableKind:
 # views; the privilege filter is that view's own. The default collation (oid
 # 100) is left out: it yields to an explicit one in a comparison, so it never
 # clashes.
-_READABLE_COLUMNS_SQL = """select a.attname::text,
-       x.typtype::text, x.typname::text, nx.nspname::text,
-       x.typelem <> 0 and x.typlen = -1,
-       format_type(x.oid, null),
-       e.typtype::text, e.typname::text, ne.nspname::text,
+_READABLE_COLUMNS_SQL = """select a.attname::text as name,
+       x.typtype::text as base_kind, x.typname::text as base_name, nx.nspname::text as base_schema,
+       x.typelem <> 0 and x.typlen = -1 as is_array,
+       format_type(x.oid, null) as sql_name,
+       e.typtype::text as element_kind, e.typname::text as element_name,
+       ne.nspname::text as element_schema,
        exists (select 1 from pg_opclass oc
                join pg_am am on am.oid = oc.opcmethod
                where am.amname = 'btree' and oc.opcdefault and oc.opcintype = e.oid)
          or exists (select 1 from pg_cast k
                     join pg_opclass oc on oc.opcintype = k.casttarget and oc.opcdefault
                     join pg_am am on am.oid = oc.opcmethod and am.amname = 'btree'
-                    where k.castsource = e.oid and k.castmethod = 'b'),
-       has_type_privilege(x.oid, 'USAGE') and has_schema_privilege(x.typnamespace, 'USAGE'),
-       format_type(a.atttypid, a.atttypmod),
-       col_description(a.attrelid, a.attnum::int),
+                    where k.castsource = e.oid and k.castmethod = 'b') as element_ordered,
+       has_type_privilege(x.oid, 'USAGE')
+         and has_schema_privilege(x.typnamespace, 'USAGE') as usable,
+       format_type(a.atttypid, a.atttypmod) as type_name,
+       col_description(a.attrelid, a.attnum::int) as comment,
        (select case when n.nspname = 'pg_catalog' then co.collname
                     else n.nspname || '.' || co.collname end
           from pg_collation co
           join pg_namespace n on n.oid = co.collnamespace
-         where co.oid = a.attcollation and a.attcollation not in (0, 100))
+         where co.oid = a.attcollation and a.attcollation not in (0, 100)) as collation
 from pg_attribute a
 join pg_class c on c.oid = a.attrelid
 join pg_type t on t.oid = a.atttypid
@@ -311,58 +315,44 @@ class _PgColumn:
     collation: str | None
 
 
+@dataclass(frozen=True)
+class _ColumnRow:
+    """One row of `_READABLE_COLUMNS_SQL`."""
+
+    name: str
+    base_kind: str
+    base_name: str
+    base_schema: str
+    is_array: bool
+    sql_name: str
+    element_kind: str
+    element_name: str
+    element_schema: str
+    element_ordered: bool
+    usable: bool
+    type_name: str
+    comment: str | None
+    collation: str | None
+
+
 def _readable_columns(cur: psycopg.Cursor, oid: int) -> list[_PgColumn]:
-    cur.execute(_READABLE_COLUMNS_SQL, (oid,))
     return [
         _PgColumn(
-            name=name,
+            name=r.name,
             type=PgColumnType(
-                base=PgType(base_kind, base_name, base_schema),
-                is_array=is_array,
-                sql_name=sql_name,
-                element=PgType(element_kind, element_name, element_schema),
-                element_ordered=element_ordered,
-                usable=usable,
+                base=PgType(r.base_kind, r.base_name, r.base_schema),
+                is_array=r.is_array,
+                sql_name=r.sql_name,
+                element=PgType(r.element_kind, r.element_name, r.element_schema),
+                element_ordered=r.element_ordered,
+                usable=r.usable,
             ),
-            type_name=type_name,
-            comment=comment,
-            collation=collation,
+            type_name=r.type_name,
+            comment=r.comment,
+            collation=r.collation,
         )
-        for (
-            name,
-            base_kind,
-            base_name,
-            base_schema,
-            is_array,
-            sql_name,
-            element_kind,
-            element_name,
-            element_schema,
-            element_ordered,
-            usable,
-            type_name,
-            comment,
-            collation,
-        ) in cur.fetchall()
+        for r in _fetch_as(cur, _ColumnRow, _READABLE_COLUMNS_SQL, (oid,))
     ]
-
-
-# Each key column of every valid unique index of the relation %s, INCLUDE
-# columns left out, with the facts `key_part_usable` needs; an expression part
-# has no column. pg_index has no privilege filter, unlike information_schema,
-# so a role with only SELECT still sees the key. None for an inheritance parent
-# that is not partitioned (docs/adapter-decisions.md, inheritance parents).
-_UNIQUE_KEY_PARTS_SQL = """select c.relname::text, i.indisprimary, i.indpred is not null, a.attname::text,
-       coalesce(a.attnotnull, false),
-       coalesce(i.indcollation[k.n::int - 1] = a.attcollation, false)
-from pg_index i
-join pg_class c on c.oid = i.indexrelid
-cross join lateral unnest(i.indkey::int2[]) with ordinality k(attnum, n)
-left join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum
-where i.indrelid = %s and i.indisunique and i.indisvalid and k.n <= i.indnkeyatts
-  and not exists (select 1 from pg_inherits inh join pg_class parent on parent.oid = inh.inhparent
-                  where inh.inhparent = i.indrelid and parent.relkind <> 'p')
-order by c.relname, k.n"""
 
 
 def key_part_usable(primary: bool, partial: bool, is_column: bool, not_null: bool, own_collation: bool) -> bool:
@@ -370,6 +360,205 @@ def key_part_usable(primary: bool, partial: bool, is_column: bool, not_null: boo
     not partial, and for a unique index other than the primary key, NOT NULL
     and in its column's own collation, so the key is unique under the order by."""
     return is_column and not partial and (primary or (not_null and own_collation))
+
+
+# Each primary key, unique, foreign key and check constraint of the table %s:
+# one row per key column, paired with the referenced column for a foreign key,
+# and one row for a check. pg_constraint has no privilege filter, so a role
+# that doesn't own the table still sees its keys.
+_CONSTRAINT_ROWS_SQL = """select con.contype::text as kind, con.conname::text as name, a.attname::text as column,
+       rn.nspname::text as ref_schema, rc.relname::text as ref_table,
+       rc.relkind::text as ref_kind, ra.attname::text as ref_column,
+       coalesce(has_schema_privilege(rc.relnamespace, 'USAGE')
+                and has_table_privilege(rc.oid, 'SELECT'), false) as ref_readable,
+       exists (select 1 from pg_constraint par
+               where par.oid = con.conparentid and par.conrelid = con.conrelid) as partition_copy,
+       con.confdeltype::text as on_delete, con.confupdtype::text as on_update,
+       case when con.contype = 'c' then pg_get_expr(con.conbin, con.conrelid) end
+         as check_expression
+from pg_constraint con
+left join lateral unnest(con.conkey, con.confkey) with ordinality k(attnum, ref_attnum, n)
+       on con.contype <> 'c'
+left join pg_attribute a on a.attrelid = con.conrelid and a.attnum = k.attnum
+left join pg_class rc on rc.oid = con.confrelid
+left join pg_namespace rn on rn.oid = rc.relnamespace
+left join pg_attribute ra on ra.attrelid = con.confrelid and ra.attnum = k.ref_attnum
+where con.conrelid = %s and con.contype in ('p', 'u', 'f', 'c')
+order by con.contype, con.conname, k.n"""
+
+
+@dataclass(frozen=True)
+class ConstraintRow:
+    """One row of `_CONSTRAINT_ROWS_SQL`."""
+
+    kind: str  # pg_constraint.contype: p, u, f or c
+    name: str
+    column: str | None  # the key column; None for a check
+    # A foreign key's referenced schema, table, relkind and column.
+    ref_schema: str | None = None
+    ref_table: str | None = None
+    ref_kind: str | None = None
+    ref_column: str | None = None
+    # The role has USAGE on the referenced schema and SELECT on its table.
+    ref_readable: bool = False
+    # A copy Postgres makes on this table for each partition of a referenced
+    # partitioned table; the constraint it copies is on this table too.
+    partition_copy: bool = False
+    on_delete: str = " "
+    on_update: str = " "
+    check_expression: str | None = None
+
+
+# Each key column of every index of the table %s, INCLUDE columns left out.
+# An expression part has no attname, so its text comes from pg_get_indexdef.
+# pg_index has no privilege filter, unlike information_schema, so a role with
+# only SELECT still sees the keys.
+_INDEX_PARTS_SQL = """select ic.relname::text as index, am.amname::text as method, ix.indisunique as unique,
+       ix.indisprimary as primary, ix.indisvalid as valid,
+       pg_get_expr(ix.indpred, ix.indrelid) as predicate,
+       a.attname::text as column,
+       case when a.attname is null then pg_get_indexdef(ix.indexrelid, k.n::int, true) end
+         as expression,
+       coalesce(a.attnotnull, false) as not_null,
+       coalesce(ix.indcollation[k.n::int - 1] = a.attcollation, false) as own_collation
+from pg_index ix
+join pg_class ic on ic.oid = ix.indexrelid
+join pg_am am on am.oid = ic.relam
+cross join lateral unnest(ix.indkey::int2[]) with ordinality k(attnum, n)
+left join pg_attribute a on a.attrelid = ix.indrelid and a.attnum = k.attnum
+where ix.indrelid = %s and k.n <= ix.indnkeyatts
+order by ic.relname, k.n"""
+
+
+@dataclass(frozen=True)
+class IndexPart:
+    """One row of `_INDEX_PARTS_SQL`."""
+
+    index: str
+    method: str = "btree"
+    unique: bool = True
+    primary: bool = False
+    valid: bool = True
+    predicate: str | None = None
+    column: str | None = None
+    expression: str | None = None
+    not_null: bool = True
+    own_collation: bool = True  # the index compares this column in the column's own collation
+
+
+def _fetch_as[T](cur: psycopg.Cursor, cls: type[T], query: str, params: tuple[object, ...]) -> list[T]:
+    """Runs `query` and builds one `cls` per row from its column names, so a
+    reordered or misspelled column fails instead of filling the wrong field."""
+    cur.execute(query, params)
+    make = class_row(cls)(cur)
+    return [make(values) for values in cur.fetchall()]
+
+
+@dataclass(frozen=True)
+class _KeyFacts:
+    """A table's constraints and indexes, read once for every route that needs its keys."""
+
+    constraints: list[ConstraintRow]
+    indexes: list[IndexPart]
+
+
+def _key_facts(cur: psycopg.Cursor, oid: int) -> _KeyFacts:
+    return _KeyFacts(
+        constraints=_fetch_as(cur, ConstraintRow, _CONSTRAINT_ROWS_SQL, (oid,)),
+        indexes=_fetch_as(cur, IndexPart, _INDEX_PARTS_SQL, (oid,)),
+    )
+
+
+def structure_indexes(parts: list[IndexPart]) -> list[IndexInfo]:
+    """The /api/tables/structure indexes: every index, valid or not."""
+    indexes = [
+        IndexInfo(
+            name=p.index,
+            columns=[p.column if p.column is not None else p.expression or ""],
+            unique=p.unique,
+            method=p.method,
+            predicate=p.predicate,
+        )
+        for p in parts
+    ]
+    return merge_runs(indexes, same_name, concat_columns)
+
+
+def _foreign_keys(rows: list[ConstraintRow], schema: str) -> list[tuple[ConstraintFk, ConstraintRow]]:
+    """A foreign key's rows grouped into one constraint each, with its first
+    row, partition copies left out. `schema` is the table's own, which a
+    reference omits."""
+    out: list[tuple[ConstraintFk, ConstraintRow]] = []
+    for r in rows:
+        if r.kind != "f" or r.partition_copy:
+            continue
+        pair = ColumnPair(from_=r.column or "", to=r.ref_column or "")
+        if out and out[-1][0].name == r.name:
+            out[-1][0].columns.append(pair)
+            continue
+        fk = ConstraintFk(
+            name=r.name,
+            table=r.ref_table or "",
+            schema=r.ref_schema if r.ref_schema != schema else None,
+            columns=[pair],
+            on_delete=_FK_ACTIONS.get(r.on_delete, "NO ACTION"),
+            on_update=_FK_ACTIONS.get(r.on_update, "NO ACTION"),
+        )
+        out.append((fk, r))
+    return out
+
+
+def structure_constraints(rows: list[ConstraintRow], schema: str) -> Constraints:
+    """The /api/tables/structure constraints, as declared: an inheritance
+    parent's primary key included."""
+    out = Constraints()
+    for r in rows:
+        if r.kind == "p":
+            if out.primary_key is None:
+                out.primary_key = ConstraintPk(name=r.name, columns=[])
+            out.primary_key.columns.append(r.column or "")
+        elif r.kind == "u":
+            out.unique.append(ConstraintUnique(name=r.name, columns=[r.column or ""]))
+        elif r.kind == "c":
+            out.check.append(ConstraintCheck(name=r.name, expression=r.check_expression))
+    out.unique = merge_runs(out.unique, same_name, concat_columns)
+    out.foreign_keys = [fk for fk, _ in _foreign_keys(rows, schema)]
+    return out
+
+
+def key_columns(
+    rows: list[ConstraintRow], schema: str, unkeyed_parent: bool
+) -> tuple[set[str], dict[str, ColumnRef]]:
+    """The grid's key markers (spec/protocol.md §5.4.1): the primary key's
+    columns, and each single-column foreign key to a table the role can open.
+    Composite foreign keys are left out."""
+    pk_columns: set[str] = set()
+    if not unkeyed_parent:
+        pk_columns = {r.column for r in rows if r.kind == "p" and r.column is not None}
+    fk_columns: dict[str, ColumnRef] = {}
+    for fk, row in _foreign_keys(rows, schema):
+        linkable = row.ref_kind in ("r", "p") and row.ref_readable
+        if len(fk.columns) != 1 or not linkable:
+            continue
+        pair = fk.columns[0]
+        fk_columns[pair.from_] = ColumnRef(table=fk.table, column=pair.to, schema=fk.schema)
+    return pk_columns, fk_columns
+
+
+def unique_keys(parts: list[IndexPart], unkeyed_parent: bool) -> list[UniqueKey]:
+    """The primary key and every valid unique index that can break ties."""
+    if unkeyed_parent:
+        return []
+    return group_unique_keys(
+        (
+            p.index,
+            p.primary,
+            p.column,
+            key_part_usable(p.primary, p.predicate is not None, p.column is not None, p.not_null, p.own_collation),
+        )
+        for p in parts
+        if p.unique and p.valid
+    )
 
 
 # `pg_class c`'s row estimate, summed over an inheritance parent's descendants
@@ -442,6 +631,17 @@ def column_class(data_type: str, udt_schema: str, udt_name: str, is_enum: bool) 
     return OTHER
 
 
+@dataclass(frozen=True)
+class _PgTable:
+    """A table `_readable_table` cleared. An unkeyed parent is an inheritance
+    parent that is not partitioned: Postgres doesn't enforce its keys across its
+    children, so they can't break ties or mark a key
+    (docs/adapter-decisions.md, inheritance parents)."""
+
+    oid: int
+    unkeyed_parent: bool
+
+
 class PgSource(DbSource):
     engine: Engine = "postgres"
 
@@ -494,6 +694,9 @@ class PgSource(DbSource):
         return pick_schema(schemas, requested, lambda: self._default_schema(cur))
 
     def _readable_table_oid(self, cur: psycopg.Cursor, schema: str, table: str) -> int:
+        return self._readable_table(cur, schema, table).oid
+
+    def _readable_table(self, cur: psycopg.Cursor, schema: str, table: str) -> _PgTable:
         # Resolves table to its OID iff list_tables would list it as readable
         # in schema — the single existence-and-privilege check every
         # table-scoped operation needs before touching request-supplied
@@ -507,7 +710,10 @@ class PgSource(DbSource):
         if "\0" in table:
             raise NotAllowed(f"table {table!r}", kind=NotAllowedKind.TABLE)
         cur.execute(
-            "select c.oid from pg_class c "
+            "select c.oid, exists (select 1 from pg_inherits inh "
+            "                      join pg_class parent on parent.oid = inh.inhparent "
+            "                      where inh.inhparent = c.oid and parent.relkind <> 'p') "
+            "from pg_class c "
             "join pg_namespace n on n.oid = c.relnamespace "
             f"where n.nspname = %s and c.relname = %s and {_LISTED_RELKIND_SQL} "
             "  and has_table_privilege(c.oid, 'SELECT')",
@@ -516,8 +722,7 @@ class PgSource(DbSource):
         row = cur.fetchone()
         if row is None:
             raise NotAllowed(f"table {table!r}", kind=NotAllowedKind.TABLE)
-        oid: int = row[0]
-        return oid
+        return _PgTable(oid=row[0], unkeyed_parent=row[1])
 
     def _column_type(self, cur: psycopg.Cursor, oid: int, column: str) -> str:
         """The data_type of `column`, which must exactly match a readable column of the table `oid`."""
@@ -525,46 +730,6 @@ class PgSource(DbSource):
             if col.name == column:
                 return col.type.data_type
         raise NotAllowed(f"column {column!r}", kind=NotAllowedKind.COLUMN)
-
-    def _key_metadata(self, cur: psycopg.Cursor, schema: str, oid: int) -> tuple[set[str], dict[str, ColumnRef]]:
-        """Read pg_constraint, which has no privilege filter, so a role that
-        doesn't own the table still sees its keys. Composite foreign keys, and
-        ones whose target the role can't open, are left out (`spec/protocol.md` §5.4.1).
-        An inheritance parent reports no primary key (docs/adapter-decisions.md, inheritance parents).
-        A FK to a partitioned table is cloned onto this table once per
-        referenced partition; the `not exists` drops those clones."""
-        cur.execute(
-            "select con.contype = 'p', a.attname::text, rn.nspname::text, rc.relname::text, ra.attname::text "
-            "from pg_constraint con "
-            "cross join lateral unnest(con.conkey) k(attnum) "
-            "join pg_attribute a on a.attrelid = con.conrelid and a.attnum = k.attnum "
-            "left join pg_class rc on con.contype = 'f' and rc.oid = con.confrelid "
-            "left join pg_namespace rn on rn.oid = rc.relnamespace "
-            "left join pg_attribute ra on ra.attrelid = rc.oid and ra.attnum = con.confkey[1] "
-            "where con.conrelid = %s "
-            "  and ((con.contype = 'p' "
-            "        and not exists (select 1 from pg_inherits inh "
-            "                        join pg_class parent on parent.oid = inh.inhparent "
-            "                        where inh.inhparent = con.conrelid and parent.relkind <> 'p')) "
-            "       or (con.contype = 'f' and cardinality(con.conkey) = 1 and rc.relkind in ('r', 'p') "
-            "           and not exists (select 1 from pg_constraint par "
-            "                           where par.oid = con.conparentid and par.conrelid = con.conrelid) "
-            "           and has_schema_privilege(rc.relnamespace, 'USAGE') "
-            "           and has_table_privilege(rc.oid, 'SELECT')))",
-            (oid,),
-        )
-        pk_columns: set[str] = set()
-        fk_columns: dict[str, ColumnRef] = {}
-        for primary, column, ref_schema, ref_table, ref_column in cur.fetchall():
-            if primary:
-                pk_columns.add(column)
-            elif ref_schema is not None and ref_table is not None and ref_column is not None:
-                fk_columns[column] = ColumnRef(
-                    table=ref_table,
-                    column=ref_column,
-                    schema=ref_schema if ref_schema != schema else None,
-                )
-        return pk_columns, fk_columns
 
     @wrap_driver_errors(psycopg.Error)
     def list_schemas(self) -> SchemaListing:
@@ -608,11 +773,11 @@ class PgSource(DbSource):
     def query_table(self, schema: str | None, table: str, opts: QueryOpts) -> TableData:
         with self._cursor(opts.timeout_secs, lenient_text=True) as cur:
             resolved_schema = self._resolve_schema(cur, schema)
-            oid = self._readable_table_oid(cur, resolved_schema, table)
+            found = self._readable_table(cur, resolved_schema, table)
 
             # The join route's lookup, so both routes report the same columns; its
             # names are the live catalog's, so they also serve as the allow-list.
-            meta = self._table_meta(cur, resolved_schema, table, oid)
+            meta = self._table_meta(cur, resolved_schema, table, found)
             columns = [c.column_info() for c in meta.columns]
             plan = plan_table(meta, opts)
             # The statement is built from catalog names and generated aliases
@@ -639,10 +804,11 @@ class PgSource(DbSource):
 
             return TableData(columns=columns, rows=rows, total_approx=total_approx)
 
-    def _table_meta(self, cur: psycopg.Cursor, schema: str, table: str, oid: int) -> TableMeta:
-        """Column metadata of a table already cleared by `_readable_table_oid`, which supplies `oid`."""
-        readable = _readable_columns(cur, oid)
-        pk_columns, fk_columns = self._key_metadata(cur, schema, oid)
+    def _table_meta(self, cur: psycopg.Cursor, schema: str, table: str, found: _PgTable) -> TableMeta:
+        """Column metadata of a table already cleared by `_readable_table`."""
+        readable = _readable_columns(cur, found.oid)
+        keys = _key_facts(cur, found.oid)
+        pk_columns, fk_columns = key_columns(keys.constraints, schema, found.unkeyed_parent)
         columns = [
             ColMeta(
                 name=c.name,
@@ -662,20 +828,7 @@ class PgSource(DbSource):
             schema=schema,
             name=table,
             columns=columns,
-            order_keys=tie_break_keys(columns, self._unique_keys(cur, oid)),
-        )
-
-    def _unique_keys(self, cur: psycopg.Cursor, oid: int) -> list[UniqueKey]:
-        """The primary key and every unique index that can break ties."""
-        cur.execute(_UNIQUE_KEY_PARTS_SQL, (oid,))
-        return group_unique_keys(
-            (
-                index,
-                primary,
-                column,
-                key_part_usable(primary, partial, column is not None, not_null, own_collation),
-            )
-            for index, primary, partial, column, not_null, own_collation in cur.fetchall()
+            order_keys=tie_break_keys(columns, unique_keys(keys.indexes, found.unkeyed_parent)),
         )
 
     def _plan_join(
@@ -690,8 +843,8 @@ class PgSource(DbSource):
         for key in zip(schemas, (name for _, name in refs), strict=True):
             if key not in metas:
                 try:
-                    oid = self._readable_table_oid(cur, *key)
-                    metas[key] = self._table_meta(cur, *key, oid)
+                    found = self._readable_table(cur, *key)
+                    metas[key] = self._table_meta(cur, *key, found)
                 except NotAllowed as e:
                     raise unknown_join_table(e, key[1]) from None
             tables.append(metas[key])
@@ -701,8 +854,8 @@ class PgSource(DbSource):
     def count_table(self, schema: str | None, table: str, opts: CountOpts) -> int:
         with self._cursor(opts.timeout_secs, lenient_text=True) as cur:
             resolved_schema = self._resolve_schema(cur, schema)
-            oid = self._readable_table_oid(cur, resolved_schema, table)
-            meta = self._table_meta(cur, resolved_schema, table, oid)
+            found = self._readable_table(cur, resolved_schema, table)
+            meta = self._table_meta(cur, resolved_schema, table, found)
             where_clause, values = table_where_clause(opts.filter or [], meta, _JOIN_DIALECT)
             # Identifiers are catalog-validated as in query_table; every value is a bound parameter.
             with _select_errors(table, None, bool(values)):
@@ -729,8 +882,8 @@ class PgSource(DbSource):
     def value_counts(self, schema: str | None, table: str, opts: ValueCountsOpts) -> ValueCounts:
         with self._cursor(opts.timeout_secs, lenient_text=True) as cur:
             resolved_schema = self._resolve_schema(cur, schema)
-            oid = self._readable_table_oid(cur, resolved_schema, table)
-            meta = self._table_meta(cur, resolved_schema, table, oid)
+            found = self._readable_table(cur, resolved_schema, table)
+            meta = self._table_meta(cur, resolved_schema, table, found)
             # Identifiers are catalog-validated as in query_table; every value is a bound parameter.
             from_ = f"{_quote_ident(resolved_schema)}.{_quote_ident(table)}"
             body, values = build_table_value_counts(meta, from_, opts.column, opts.filter or [], _JOIN_DIALECT)
@@ -850,89 +1003,10 @@ class PgSource(DbSource):
         with self._cursor(CATALOG_TIMEOUT_SECS) as cur:
             resolved_schema = self._resolve_schema(cur, schema)
             oid = self._readable_table_oid(cur, resolved_schema, table)
-            out = Structure()
-
-            # Key columns only (indnkeyatts): trailing indkey entries are
-            # INCLUDE columns. An indkey entry of 0 is an expression with no
-            # pg_attribute row, so the join is a left join and the entry
-            # renders through pg_get_indexdef instead of vanishing.
-            cur.execute(
-                "select ic.relname::text, am.amname::text, ix.indisunique, "
-                "       pg_get_expr(ix.indpred, ix.indrelid), "
-                "       coalesce(a.attname::text, pg_get_indexdef(ix.indexrelid, k.n::int, true)) "
-                "from pg_index ix "
-                "join pg_class ic on ic.oid = ix.indexrelid "
-                "join pg_am am on am.oid = ic.relam "
-                "join lateral unnest(ix.indkey::int2[]) with ordinality as k(attnum, n) on true "
-                "left join pg_attribute a on a.attrelid = ix.indrelid and a.attnum = k.attnum "
-                "where ix.indrelid = %s and k.n <= ix.indnkeyatts "
-                "order by ic.relname, k.n",
-                (oid,),
-            )
-            indexes = [
-                IndexInfo(name=name, columns=[column], unique=unique, method=method, predicate=predicate)
-                for name, method, unique, predicate, column in cur.fetchall()
-            ]
-            out.indexes = merge_runs(indexes, same_name, concat_columns)
-
-            # PK and UNIQUE need only conkey.
-            cur.execute(
-                "select con.contype::text, con.conname::text, a.attname::text "
-                "from pg_constraint con "
-                "join lateral unnest(con.conkey) with ordinality as k(attnum, n) on true "
-                "join pg_attribute a on a.attrelid = con.conrelid and a.attnum = k.attnum "
-                "where con.conrelid = %s and con.contype in ('p', 'u') "
-                "order by con.contype desc, con.conname, k.n",
-                (oid,),
-            )
-            for kind, name, column in cur.fetchall():
-                if kind == "p":
-                    if out.constraints.primary_key is None:
-                        out.constraints.primary_key = ConstraintPk(name=name, columns=[])
-                    out.constraints.primary_key.columns.append(column)
-                else:
-                    out.constraints.unique.append(ConstraintUnique(name=name, columns=[column]))
-            out.constraints.unique = merge_runs(out.constraints.unique, same_name, concat_columns)
-
-            # FK pairs conkey with confkey; the referenced table is confrelid.
-            cur.execute(
-                "select con.conname::text, rn.nspname::text, rc.relname::text, "
-                "       fa.attname::text, ta.attname::text, "
-                "       con.confdeltype::text, con.confupdtype::text "
-                "from pg_constraint con "
-                "join pg_class rc on rc.oid = con.confrelid "
-                "join pg_namespace rn on rn.oid = rc.relnamespace "
-                "join lateral unnest(con.conkey, con.confkey) with ordinality "
-                "     as k(from_attnum, to_attnum, n) on true "
-                "join pg_attribute fa on fa.attrelid = con.conrelid and fa.attnum = k.from_attnum "
-                "join pg_attribute ta on ta.attrelid = con.confrelid and ta.attnum = k.to_attnum "
-                "where con.conrelid = %s and con.contype = 'f' "
-                "and not exists (select 1 from pg_constraint par "
-                "where par.oid = con.conparentid and par.conrelid = con.conrelid) "
-                "order by con.conname, k.n",
-                (oid,),
-            )
-            fks = [
-                ConstraintFk(
-                    name=name,
-                    table=ref_table,
-                    schema=ref_schema if ref_schema != resolved_schema else None,
-                    columns=[ColumnPair(from_=from_col, to=to_col)],
-                    on_delete=_FK_ACTIONS.get(del_code, "NO ACTION"),
-                    on_update=_FK_ACTIONS.get(upd_code, "NO ACTION"),
-                )
-                for name, ref_schema, ref_table, from_col, to_col, del_code, upd_code in cur.fetchall()
-            ]
-            out.constraints.foreign_keys = merge_runs(fks, same_name, concat_columns)
-
-            cur.execute(
-                "select con.conname::text, pg_get_expr(con.conbin, con.conrelid) "
-                "from pg_constraint con "
-                "where con.conrelid = %s and con.contype = 'c' "
-                "order by con.conname",
-                (oid,),
-            )
-            out.constraints.check = [ConstraintCheck(name=n, expression=d) for n, d in cur.fetchall()]
+            keys = _key_facts(cur, oid)
+        out = Structure()
+        out.indexes = structure_indexes(keys.indexes)
+        out.constraints = structure_constraints(keys.constraints, resolved_schema)
         return out
 
 

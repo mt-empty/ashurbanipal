@@ -6,7 +6,17 @@ import dataclasses
 
 import pytest
 
-from ashurbanipal.db.postgres import PgColumnType, PgType, key_part_usable
+from ashurbanipal.db.postgres import (
+    ConstraintRow,
+    IndexPart,
+    PgColumnType,
+    PgType,
+    key_columns,
+    key_part_usable,
+    structure_constraints,
+    structure_indexes,
+    unique_keys,
+)
 
 PG = "pg_catalog"
 
@@ -88,3 +98,93 @@ def test_which_unique_key_parts_break_ties(
     label: str, primary: bool, partial: bool, is_column: bool, not_null: bool, own_collation: bool, expected: bool
 ) -> None:
     assert key_part_usable(primary, partial, is_column, not_null, own_collation) is expected, label
+
+
+def _fk(name: str, column: str, schema: str, table: str, to: str, **extra: object) -> ConstraintRow:
+    fields: dict[str, object] = {
+        "kind": "f",
+        "name": name,
+        "column": column,
+        "ref_schema": schema,
+        "ref_table": table,
+        "ref_kind": "r",
+        "ref_column": to,
+        "ref_readable": True,
+        "on_delete": "c",
+        "on_update": "a",
+    }
+    fields.update(extra)
+    return ConstraintRow(**fields)  # type: ignore[arg-type]
+
+
+CONSTRAINT_ROWS = [
+    ConstraintRow("c", "qty_check", None, check_expression="(qty >= 0)"),
+    _fk("lines_order_fkey", "order_id", "public", "orders", "id"),
+    _fk("lines_stock_fkey", "warehouse_id", "public", "stock", "warehouse_id"),
+    _fk("lines_stock_fkey", "sku", "public", "stock", "sku"),
+    _fk("lines_user_fkey1", "user_id", "public", "users_p1", "id", partition_copy=True),
+    _fk("lines_user_fkey", "user_id", "audit", "users", "id"),
+    _fk("lines_vendor_fkey", "vendor_id", "public", "vendors", "id", ref_readable=False),
+    ConstraintRow("p", "lines_pkey", "order_id"),
+    ConstraintRow("p", "lines_pkey", "line"),
+    ConstraintRow("u", "lines_sku_key", "sku"),
+]
+
+
+def test_structure_lists_constraints_as_declared() -> None:
+    c = structure_constraints(CONSTRAINT_ROWS, "public")
+    assert c.primary_key is not None
+    assert (c.primary_key.name, c.primary_key.columns) == ("lines_pkey", ["order_id", "line"])
+    assert len(c.unique) == 1
+    assert [(k.name, k.expression) for k in c.check] == [("qty_check", "(qty >= 0)")]
+    # Partition copies are left out; a composite key is one entry.
+    assert [(f.name, f.schema, len(f.columns), f.on_delete) for f in c.foreign_keys] == [
+        ("lines_order_fkey", None, 1, "CASCADE"),
+        ("lines_stock_fkey", None, 2, "CASCADE"),
+        ("lines_user_fkey", "audit", 1, "CASCADE"),
+        ("lines_vendor_fkey", None, 1, "CASCADE"),
+    ]
+
+
+def test_key_markers_need_a_single_column_key_the_role_can_open() -> None:
+    pks, fks = key_columns(CONSTRAINT_ROWS, "public", False)
+    assert pks == {"order_id", "line"}
+    # No composite, unreadable or partition-copy key.
+    assert sorted((c, r.table, r.schema) for c, r in fks.items()) == [
+        ("order_id", "orders", None),
+        ("user_id", "users", "audit"),
+    ]
+    assert key_columns(CONSTRAINT_ROWS, "public", True)[0] == set()
+    view = _fk("f", "a", "public", "v", "id", ref_kind="v")
+    assert key_columns([view], "public", False)[1] == {}
+
+
+INDEX_PARTS = [
+    IndexPart("a_lower_email", expression="lower(email)"),
+    IndexPart("b_invalid", column="code", valid=False),
+    IndexPart("c_tags", column="tags", unique=False, method="gin"),
+    IndexPart("d_partial", column="slug", predicate="(active)"),
+    IndexPart("e_pkey", column="id", primary=True),
+    IndexPart("f_pair", column="x"),
+    IndexPart("f_pair", column="y"),
+]
+
+
+def test_structure_lists_every_index() -> None:
+    assert [(i.name, ",".join(i.columns), i.unique, i.predicate) for i in structure_indexes(INDEX_PARTS)] == [
+        ("a_lower_email", "lower(email)", True, None),
+        ("b_invalid", "code", True, None),
+        ("c_tags", "tags", False, None),
+        ("d_partial", "slug", True, "(active)"),
+        ("e_pkey", "id", True, None),
+        ("f_pair", "x,y", True, None),
+    ]
+
+
+def test_tie_break_keys_come_from_valid_unique_indexes() -> None:
+    # No expression, invalid, non-unique or partial index.
+    assert [(k.name, ",".join(k.columns)) for k in unique_keys(INDEX_PARTS, False)] == [
+        ("e_pkey", "id"),
+        ("f_pair", "x,y"),
+    ]
+    assert unique_keys(INDEX_PARTS, True) == []
