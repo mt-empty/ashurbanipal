@@ -93,23 +93,18 @@ internal fun mysqlColumnRender(dataType: String, variant: Variant): CellRender {
 }
 
 /**
- * One table page (no leading `select`, so it can be wrapped in the timeout
- * hint). MySQL sorts whole rows, wide columns included, so a table with a
- * unique key is cut from its key columns and sort terms, then read back by key
- * as `t`; the outer sort orders only the page's sort terms.
+ * A `utf8mb4` text, ENUM or SET column compares as stored for every op, so its
+ * own collation decides case, and a UUID column for all but LIKE/ILIKE. Any
+ * other charset keeps the text cast, since a value it cannot store would be a
+ * database error (`spec/protocol.md` §5.4.2).
  */
-internal fun mysqlTablePageSql(schema: String, meta: TableMeta, whereClause: String, sort: String?, descending: Boolean): String {
-    val from = "${quoteIdentMysql(schema)}.${quoteIdentMysql(meta.name)}"
-    val orderClause = tableOrderClause(meta, sort, descending, MYSQL_DIALECT)
-    fun selectList(table: String) = meta.columns.joinToString(", ") { mysqlRender("$table${quoteIdentMysql(it.name)}", it.render) }
-    if (meta.orderKeys.isEmpty()) return "${selectList("")} from $from$whereClause$orderClause limit ? offset ?"
-    val terms = tableOrderExprs(meta, sort, MYSQL_DIALECT)
-    val keys = meta.orderKeys.map { quoteIdentMysql(meta.columns[it].name) }
-    val inner = keys.mapIndexed { i, key -> "$key as r$i" } + terms.mapIndexed { j, t -> "$t as k$j" }
-    val on = keys.mapIndexed { i, key -> "t.$key = s.r$i" }.joinToString(" and ")
-    val resort = resortClause(sort != null, terms.size, descending) { "s.k$it" }
-    return "${selectList("t.")} from (select ${inner.joinToString(", ")} from $from$whereClause$orderClause limit ? offset ?) " +
-        "s join $from t on $on$resort"
+private fun mysqlComparesBare(col: ColMeta, op: String): Boolean {
+    val utf8mb4 = col.collation?.startsWith("utf8mb4") == true
+    return when (col.columnClass.kind) {
+        "text", "enum" -> utf8mb4
+        "uuid" -> op !in PATTERN_OPS
+        else -> utf8mb4 && col.type.startsWith("set(")
+    }
 }
 
 internal val MYSQL_DIALECT = JoinDialect(
@@ -117,7 +112,7 @@ internal val MYSQL_DIALECT = JoinDialect(
     render = ::mysqlRender,
     castParam = { ph, target -> "CAST($ph AS $target)" },
     ilike = "lowered-like",
-    bareCompare = true,
+    comparesBare = ::mysqlComparesBare,
     page = PageShape.KEY_FIRST,
     valueCounts = { group, _, value, fromWhere ->
         "$value as v, n, group_count, total from (select $group as k, count(*) as n, " +
@@ -556,25 +551,15 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
         // names are the live catalog's, so they also serve as the allow-list.
         val meta = tableMeta(variant, realSchema, realTable)
         val columns = meta.columns.map { it.columnInfo() }
-        val columnNames = columns.map { it.name }
-
-        val sort = opts.sort?.let { requested ->
-            requireExact(columnNames, requested, NotAllowedKind.COLUMN)
-        }
-
-        val whereClause = opts.filter?.let { tableWhereClause(it, meta, MYSQL_DIALECT) } ?: WhereClause("", emptyList())
-
-        val sql = timedSelect(variant, queryTimeoutSecs, mysqlTablePageSql(realSchema, meta, whereClause.sql, sort, opts.descending))
-
-        val bindArgs = mutableListOf<Any?>()
-        bindArgs.addAll(whereClause.values)
-        bindArgs.add(opts.limit)
-        bindArgs.add(opts.offset)
-
+        val plan = planTable(meta, opts)
+        // The statement is built from catalog names and generated aliases only;
+        // every value is a bound parameter.
+        val (body, values) = buildJoinSelect(plan, MYSQL_DIALECT)
+        val bindArgs: List<Any?> = values + opts.limit + opts.offset
         val rows = try {
-            query(dataSource, sql, bindArgs) { rs -> rowToJson(rs, columns) }
+            query(dataSource, timedSelect(variant, queryTimeoutSecs, body), bindArgs) { rs -> rowToJson(rs, columns) }
         } catch (e: SQLException) {
-            throw mapSelectError(e, realTable, whereClause.values.isNotEmpty())
+            throw mapSelectError(e, realTable, values.isNotEmpty())
         }
 
         val totalApprox = query(

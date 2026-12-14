@@ -9,27 +9,15 @@ import org.springframework.transaction.support.TransactionTemplate
 import java.sql.SQLException
 import javax.sql.DataSource
 
-/**
- * One table page. Postgres renders the select list below a sort, on every
- * row, so the page is cut from raw columns and only its rows are cast. The
- * subquery takes the relation's name, so [orderClause]'s table-qualified
- * names resolve inside and outside it; an unqualified name would resolve to
- * the text-cast output column and sort as text.
- */
-internal fun pgTablePageSql(schema: String, meta: TableMeta, whereClause: String, orderClause: String): String {
-    val raw = meta.columns.map { quoteIdent(it.name) }
-    val table = quoteIdent(meta.name)
-    return "select ${raw.joinToString(", ") { "$it::text" }} from (select ${raw.joinToString(", ")} " +
-        "from ${quoteIdent(schema)}.$table$whereClause$orderClause limit ? offset ?) $table$orderClause"
-}
-
 internal val PG_DIALECT = JoinDialect(
     quote = ::quoteIdent,
     render = { c, _ -> "$c::text" },
     castParam = { ph, target -> "$ph::$target" },
     ilike = "native",
     page = PageShape.RENDER_AFTER_LIMIT,
-    nullTestBare = true,
+    // IS [NOT] NULL tests the column itself, so a row type whose fields are all
+    // NULL (text "(,)") is NULL; every other untyped op compares the text.
+    comparesBare = { _, op -> op in OPS_WITHOUT_VALUE },
     // collate "C" makes a text tie byte order, whatever the column's collation.
     valueCounts = { group, textTie, value, fromWhere ->
         val tie = if (textTie == null) group else "$textTie collate \"C\""
@@ -70,7 +58,7 @@ internal fun pgTypedCompare(dataType: String): TypedCompare? = when (dataType) {
 /**
  * The filter comparison for a column (`spec/protocol.md` §5.4.2): the hardcoded
  * conversion for a number, float, temporal or time type, else a cast to the
- * column's catalog type where [TYPED_COLUMN_SQL] holds.
+ * column's catalog type where [PgColumnType.comparesInOwnType] holds.
  */
 internal fun pgColumnCompare(dataType: String, udtSchema: String, udtName: String, typed: Boolean): TypedCompare? =
     pgTypedCompare(dataType) ?: if (typed) TypedCompare(null, "${quoteIdent(udtSchema)}.${quoteIdent(udtName)}") else null
@@ -107,81 +95,155 @@ private fun tableKind(relkind: String): TableKind = when (relkind) {
 }
 
 /**
- * Each column of the relation `?` (an OID) the role can see, in table order:
- * name, then `data_type`, `udt_schema` and `udt_name` spelled as
- * `information_schema.columns` spells them, then [extra]'s columns over
- * `pg_attribute a`. Read from `pg_attribute` because `information_schema.columns`
- * leaves out materialized views; the privilege filter is that view's own.
+ * Each column of the relation `?` (an OID) the role can see, in table order,
+ * as plain catalog facts ([PgColumnType] decides what they mean). Read from
+ * `pg_attribute` because `information_schema.columns` leaves out materialized
+ * views; the privilege filter is that view's own. The default collation (oid
+ * 100) is left out: it yields to an explicit one in a comparison, so it never
+ * clashes.
  */
-private fun readableColumnsSql(extra: String): String =
-    "select a.attname::text, " +
-        "       case when t.typtype = 'd' then " +
-        "         case when bt.typelem <> 0 and bt.typlen = -1 then 'ARRAY' " +
-        "              when nbt.nspname = 'pg_catalog' then format_type(t.typbasetype, null) " +
-        "              else 'USER-DEFINED' end " +
-        "       else " +
-        "         case when t.typelem <> 0 and t.typlen = -1 then 'ARRAY' " +
-        "              when nt.nspname = 'pg_catalog' then format_type(a.atttypid, null) " +
-        "              else 'USER-DEFINED' end " +
-        "       end, " +
-        "       coalesce(nbt.nspname, nt.nspname)::text, " +
-        "       coalesce(bt.typname, t.typname)::text$extra " +
-        "from pg_attribute a " +
-        "join pg_class c on c.oid = a.attrelid " +
-        "join pg_type t on t.oid = a.atttypid " +
-        "join pg_namespace nt on nt.oid = t.typnamespace " +
-        "left join (pg_type bt join pg_namespace nbt on nbt.oid = bt.typnamespace) " +
-        "       on t.typtype = 'd' and t.typbasetype = bt.oid " +
-        "where a.attrelid = ? and a.attnum > 0 and not a.attisdropped " +
-        "  and (pg_has_role(c.relowner, 'USAGE') " +
-        "       or has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES')) " +
-        "order by a.attnum"
-
-private val COLUMN_TYPES_SQL = readableColumnsSql("")
+private val READABLE_COLUMNS_SQL = """select a.attname::text,
+       x.typtype::text, x.typname::text, nx.nspname::text,
+       x.typelem <> 0 and x.typlen = -1,
+       format_type(x.oid, null),
+       e.typtype::text, e.typname::text, ne.nspname::text,
+       exists (select 1 from pg_opclass oc
+               join pg_am am on am.oid = oc.opcmethod
+               where am.amname = 'btree' and oc.opcdefault and oc.opcintype = e.oid)
+         or exists (select 1 from pg_cast k
+                    join pg_opclass oc on oc.opcintype = k.casttarget and oc.opcdefault
+                    join pg_am am on am.oid = oc.opcmethod and am.amname = 'btree'
+                    where k.castsource = e.oid and k.castmethod = 'b'),
+       has_type_privilege(x.oid, 'USAGE') and has_schema_privilege(x.typnamespace, 'USAGE'),
+       format_type(a.atttypid, a.atttypmod),
+       col_description(a.attrelid, a.attnum::int),
+       (select case when n.nspname = 'pg_catalog' then co.collname
+                    else n.nspname || '.' || co.collname end
+          from pg_collation co
+          join pg_namespace n on n.oid = co.collnamespace
+         where co.oid = a.attcollation and a.attcollation not in (0, 100))
+from pg_attribute a
+join pg_class c on c.oid = a.attrelid
+join pg_type t on t.oid = a.atttypid
+join pg_type x on x.oid = case when t.typtype = 'd' then t.typbasetype else t.oid end
+join pg_namespace nx on nx.oid = x.typnamespace
+join pg_type e on e.oid = case when x.typelem <> 0 and x.typlen = -1 then x.typelem else x.oid end
+join pg_namespace ne on ne.oid = e.typnamespace
+where a.attrelid = ? and a.attnum > 0 and not a.attisdropped
+  and (pg_has_role(c.relowner, 'USAGE')
+       or has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))
+order by a.attnum"""
 
 /**
- * Whether comparison ops compare the column of `pg_attribute a` / `pg_type t`
- * in its own type (`spec/protocol.md` §5.4.2): an enum, citext, or a
- * pg_catalog range or B-tree-ordered base type (an array's element type
- * counts), resolved through one domain, and usable by the role, since the cast
- * names it. The reg* aliases look names up, tsquery and tsvector raise a
- * syntax error and the statistics types take no input, none of them a class 22
- * error (`docs/adapter-decisions.md`).
+ * A `pg_type` row's kind, name and schema. [kind] is `pg_type.typtype`: `b`
+ * base, `d` domain, `e` enum, `r` range, `m` multirange, `c` composite, `p`
+ * pseudo.
  */
-private val TYPED_COLUMN_SQL = """coalesce((select (e.typtype = 'e'
-            or (e.typtype = 'b' and e.typname = 'citext')
-            or (e.typnamespace = 'pg_catalog'::regnamespace
-                and (e.typtype in ('r', 'm')
-                     or (e.typtype = 'b' and e.typname not like 'reg%'
-                         and e.typname not in ('tsquery', 'tsvector', 'pg_node_tree', 'pg_ndistinct',
-                                               'pg_dependencies', 'pg_mcv_list')
-                         and (exists (select 1 from pg_opclass oc
-                                      join pg_am am on am.oid = oc.opcmethod
-                                      where am.amname = 'btree' and oc.opcdefault and oc.opcintype = e.oid)
-                              or exists (select 1 from pg_cast k
-                                         join pg_opclass oc on oc.opcintype = k.casttarget and oc.opcdefault
-                                         join pg_am am on am.oid = oc.opcmethod and am.amname = 'btree'
-                                         where k.castsource = e.oid and k.castmethod = 'b'))))))
-           and has_type_privilege(x.oid, 'USAGE')
-           and has_schema_privilege(x.typnamespace, 'USAGE')
-     from pg_type x
-     join pg_type e on e.oid = case when x.typelem <> 0 and x.typlen = -1
-                                    then x.typelem else x.oid end
-    where x.oid = case when t.typtype = 'd' then t.typbasetype else t.oid end), false)"""
+internal data class PgType(val kind: String, val name: String, val schema: String) {
+    val inPgCatalog: Boolean get() = schema == "pg_catalog"
+}
 
-// The default collation (oid 100) is left out: it yields to an explicit one in a
-// comparison, so it never clashes.
-private val TABLE_META_COLUMNS_SQL = readableColumnsSql(
-    ", coalesce(bt.typtype, t.typtype) = 'e', " +
-        "$TYPED_COLUMN_SQL, " +
-        "format_type(a.atttypid, a.atttypmod), " +
-        "col_description(a.attrelid, a.attnum::int), " +
-        "(select case when n.nspname = 'pg_catalog' then co.collname " +
-        "             else n.nspname || '.' || co.collname end " +
-        "   from pg_collation co " +
-        "   join pg_namespace n on n.oid = co.collnamespace " +
-        "  where co.oid = a.attcollation and a.attcollation not in (0, 100))",
+/**
+ * `pg_catalog` types whose input is not a plain parse, so a bad value raises no
+ * class 22 error (docs/adapter-decisions.md, typed comparison).
+ */
+private val NO_PLAIN_INPUT = setOf("tsquery", "tsvector", "pg_node_tree", "pg_ndistinct", "pg_dependencies", "pg_mcv_list")
+
+/** A column's type as the catalog reports it, resolved through one domain. */
+internal data class PgColumnType(
+    /** The column's type, or its domain's base type. */
+    val base: PgType,
+    val isArray: Boolean,
+    /** `format_type(base, null)`: `integer`, `timestamp with time zone`. */
+    val sqlName: String,
+    /** [base], or its element type when [base] is an array. */
+    val element: PgType,
+    /** [element] has a default B-tree class, of its own or of a type it is binary-coercible to. */
+    val elementOrdered: Boolean,
+    /** The role may name [base] in a cast: `USAGE` on the type and its schema. */
+    val usable: Boolean,
+) {
+    /** `information_schema.columns.data_type`: `ARRAY`, a `pg_catalog` type's SQL name, or `USER-DEFINED`. */
+    val dataType: String
+        get() = when {
+            isArray -> "ARRAY"
+            base.inPgCatalog -> sqlName
+            else -> "USER-DEFINED"
+        }
+
+    val isEnum: Boolean get() = base.kind == "e"
+
+    /**
+     * Whether comparison ops compare the column in its own type
+     * (`spec/protocol.md` §5.4.2): an enum, citext, or a pg_catalog range or
+     * B-tree-ordered base type, an array's element type counting. The reg*
+     * aliases look names up (`docs/adapter-decisions.md`).
+     */
+    fun comparesInOwnType(): Boolean {
+        val e = element
+        val ownType = when {
+            e.kind == "e" -> true
+            e.kind == "b" && e.name == "citext" -> true
+            e.kind == "r" || e.kind == "m" -> e.inPgCatalog
+            e.kind == "b" -> e.inPgCatalog && elementOrdered && !e.name.startsWith("reg") && e.name !in NO_PLAIN_INPUT
+            else -> false
+        }
+        return ownType && usable
+    }
+}
+
+/** One readable column of a relation; [typeName] is `format_type(type, typmod)`. */
+private data class PgColumn(
+    val name: String,
+    val type: PgColumnType,
+    val typeName: String,
+    val comment: String?,
+    val collation: String?,
 )
+
+private val PG_COLUMN_MAPPER = RowMapper { rs, _ ->
+    PgColumn(
+        name = rs.getString(1),
+        type = PgColumnType(
+            base = PgType(rs.getString(2), rs.getString(3), rs.getString(4)),
+            isArray = rs.getBoolean(5),
+            sqlName = rs.getString(6),
+            element = PgType(rs.getString(7), rs.getString(8), rs.getString(9)),
+            elementOrdered = rs.getBoolean(10),
+            usable = rs.getBoolean(11),
+        ),
+        typeName = rs.getString(12),
+        comment = rs.getString(13),
+        collation = rs.getString(14),
+    )
+}
+
+/**
+ * Each key column of every valid unique index of the relation `?`, INCLUDE
+ * columns left out, with the facts [keyPartUsable] needs; an expression part
+ * has no column. pg_index has no privilege filter, unlike information_schema,
+ * so a role with only SELECT still sees the key. None for an inheritance parent
+ * that is not partitioned (docs/adapter-decisions.md, inheritance parents).
+ */
+private const val UNIQUE_KEY_PARTS_SQL =
+    "select c.relname::text, i.indisprimary, i.indpred is not null, a.attname::text, " +
+        "coalesce(a.attnotnull, false), coalesce(i.indcollation[k.n::int - 1] = a.attcollation, false) " +
+        "from pg_index i " +
+        "join pg_class c on c.oid = i.indexrelid " +
+        "cross join lateral unnest(i.indkey::int2[]) with ordinality k(attnum, n) " +
+        "left join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum " +
+        "where i.indrelid = ? and i.indisunique and i.indisvalid and k.n <= i.indnkeyatts " +
+        "  and not exists (select 1 from pg_inherits inh join pg_class parent on parent.oid = inh.inhparent " +
+        "                  where inh.inhparent = i.indrelid and parent.relkind <> 'p') " +
+        "order by c.relname, k.n"
+
+/**
+ * Whether a key column can break ties: a plain column of an index that is not
+ * partial, and for a unique index other than the primary key, NOT NULL and in
+ * its column's own collation, so the key is unique under the order by.
+ */
+internal fun keyPartUsable(primary: Boolean, partial: Boolean, isColumn: Boolean, notNull: Boolean, ownCollation: Boolean): Boolean =
+    isColumn && !partial && (primary || (notNull && ownCollation))
 
 /**
  * `pg_class c`'s row estimate, summed over an inheritance parent's descendants
@@ -299,11 +361,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
 
     /** The `data_type` of [column], which must exactly match a readable column of the table [oid]. */
     private fun columnType(oid: Long, column: String): String =
-        jdbcTemplate.query(
-            COLUMN_TYPES_SQL,
-            RowMapper { rs, _ -> rs.getString(1) to rs.getString(2) },
-            oid,
-        ).firstOrNull { it.first == column }?.second
+        jdbcTemplate.query(READABLE_COLUMNS_SQL, PG_COLUMN_MAPPER, oid).firstOrNull { it.name == column }?.type?.dataType
             ?: throw NotAllowedException("not allowed: column $column", NotAllowedKind.COLUMN)
 
     /**
@@ -354,34 +412,15 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
 
     /** Column metadata of a table already cleared by [readableTableOid], which supplies [oid]. */
     private fun tableMeta(schema: String, table: String, oid: Long): TableMeta {
-        data class Col(
-            val name: String,
-            val type: String,
-            val udtSchema: String,
-            val udtName: String,
-            val isEnum: Boolean,
-            val typed: Boolean,
-            val fullType: String,
-            val comment: String?,
-            val collation: String?,
-        )
-        val columns = jdbcTemplate.query(
-            TABLE_META_COLUMNS_SQL,
-            RowMapper { rs, _ ->
-                Col(
-                    rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4),
-                    rs.getBoolean(5), rs.getBoolean(6), rs.getString(7), rs.getString(8), rs.getString(9),
-                )
-            },
-            oid,
-        )
+        val columns = jdbcTemplate.query(READABLE_COLUMNS_SQL, PG_COLUMN_MAPPER, oid)
         val (pkColumns, fkColumns) = keyMetadata(schema, oid)
         val colMetas = columns.map { c ->
+            val t = c.type
             ColMeta(
                 name = c.name,
-                type = c.fullType,
-                columnClass = pgColumnClass(c.type, c.udtSchema, c.udtName, c.isEnum),
-                compare = pgColumnCompare(c.type, c.udtSchema, c.udtName, c.typed),
+                type = c.typeName,
+                columnClass = pgColumnClass(t.dataType, t.base.schema, t.base.name, t.isEnum),
+                compare = pgColumnCompare(t.dataType, t.base.schema, t.base.name, t.comparesInOwnType()),
                 collation = c.collation,
                 key = columnKey(c.name, pkColumns, fkColumns),
                 references = fkColumns[c.name],
@@ -391,27 +430,20 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
         return TableMeta(schema = schema, name = table, columns = colMetas, orderKeys = tieBreakKeys(colMetas, uniqueKeys(oid)))
     }
 
-    /**
-     * The primary key and every unique index that can break ties: plain key
-     * columns (INCLUDE columns left out), not partial, all NOT NULL, and each
-     * in its column's own collation, so the key is unique under the order by.
-     * pg_index has no privilege filter, unlike information_schema, so a role
-     * with only SELECT still sees the key. None for an inheritance parent that
-     * is not partitioned (docs/adapter-decisions.md, inheritance parents).
-     */
+    /** The primary key and every unique index that can break ties. */
     private fun uniqueKeys(oid: Long): List<UniqueKey> = groupUniqueKeys(
         jdbcTemplate.query(
-            "select c.relname, i.indisprimary, a.attname, a.attnotnull and i.indcollation[k.n::int - 1] = a.attcollation " +
-                "from pg_index i " +
-                "join pg_class c on c.oid = i.indexrelid " +
-                "cross join lateral unnest(i.indkey::int2[]) with ordinality k(attnum, n) " +
-                "join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum " +
-                "where i.indrelid = ? and i.indisunique and i.indisvalid " +
-                "  and i.indpred is null and i.indexprs is null and k.n <= i.indnkeyatts " +
-                "  and not exists (select 1 from pg_inherits inh join pg_class parent on parent.oid = inh.inhparent " +
-                "                  where inh.inhparent = i.indrelid and parent.relkind <> 'p') " +
-                "order by c.relname, k.n",
-            RowMapper { rs, _ -> KeyPart(rs.getString(1), rs.getBoolean(2), rs.getString(3), rs.getBoolean(2) || rs.getBoolean(4)) },
+            UNIQUE_KEY_PARTS_SQL,
+            RowMapper { rs, _ ->
+                val primary = rs.getBoolean(2)
+                val column: String? = rs.getString(4)
+                KeyPart(
+                    rs.getString(1),
+                    primary,
+                    column,
+                    keyPartUsable(primary, rs.getBoolean(3), column != null, rs.getBoolean(5), rs.getBoolean(6)),
+                )
+            },
             oid,
         ),
     )
@@ -529,27 +561,15 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
         // names are the live catalog's, so they also serve as the allow-list.
         val meta = tableMeta(realSchema, table, oid)
         val columns = meta.columns.map { it.columnInfo() }
-        val columnNames = columns.map { it.name }
-
-        val sort = opts.sort?.let { requested ->
-            requireExact(columnNames, requested, NotAllowedKind.COLUMN)
-        }
-
-        val whereClause = opts.filter?.let { tableWhereClause(it, meta, PG_DIALECT) }
-            ?: WhereClause("", emptyList())
-
-        val orderClause = tableOrderClause(meta, sort, opts.descending, PG_DIALECT)
-        val sql = pgTablePageSql(realSchema, meta, whereClause.sql, orderClause)
-
-        val bindArgs = mutableListOf<Any>()
-        bindArgs.addAll(whereClause.values)
-        bindArgs.add(opts.limit)
-        bindArgs.add(opts.offset)
-
+        val plan = planTable(meta, opts)
+        // The statement is built from catalog names and generated aliases only;
+        // every value is a bound parameter.
+        val (body, values) = buildJoinSelect(plan, PG_DIALECT)
+        val bindArgs: List<Any> = values + opts.limit + opts.offset
         val rows = try {
-            jdbcTemplate.query(sql, RowMapper { rs, _ -> rowToJson(rs, columns) }, *bindArgs.toTypedArray())
+            jdbcTemplate.query("select $body", RowMapper { rs, _ -> rowToJson(rs, columns) }, *bindArgs.toTypedArray())
         } catch (e: DataAccessException) {
-            throw mapSelectError(e, table, opts.sort, whereClause.values.isNotEmpty())
+            throw mapSelectError(e, table, opts.sort, values.isNotEmpty())
         }
 
         val totalApprox = jdbcTemplate.queryForObject(

@@ -41,7 +41,7 @@ from ..join import (
     group_unique_keys,
     json_path_string,
     plan_join,
-    table_order_clause,
+    plan_table,
     table_schemas,
     table_where_clause,
     tie_break_keys,
@@ -386,20 +386,12 @@ class SqliteSource(DbSource):
                 # names are the live catalog's, so they also serve as the allow-list.
                 meta = self._table_meta(cur, table)
                 columns = [c.column_info() for c in meta.columns]
-                column_names = [c.name for c in columns]
-                sort = None
-                if opts.sort is not None:
-                    if opts.sort not in column_names:
-                        raise NotAllowed(f"column {opts.sort!r}", kind=NotAllowedKind.COLUMN)
-                    sort = opts.sort
+                plan = plan_table(meta, opts)
 
-                where_clause, filter_values = table_where_clause(opts.filter or [], meta, _JOIN_DIALECT)
-
-                quoted_table = quote_ident(table)
-
-            select_list = ", ".join(_JOIN_DIALECT.render(quote_ident(c.name), c.render) for c in meta.columns)
-            order_clause = table_order_clause(meta, sort, opts.descending, _JOIN_DIALECT)
-            sql = f"select {select_list} from {quoted_table}{where_clause}{order_clause} limit ? offset ?"
+            # The statement is built from catalog names and generated aliases
+            # only; every value is a bound parameter.
+            body, filter_values = build_select(plan, _JOIN_DIALECT)
+            sql = f"select {body}"
 
             with _bound(conn, opts.timeout_secs):
                 _execute_filtered(cur, sql, (*filter_values, opts.limit, opts.offset))

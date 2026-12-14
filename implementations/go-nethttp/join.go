@@ -413,20 +413,6 @@ type colMeta struct {
 	comment    string
 }
 
-// comparesBare reports, where joinDialect.bareCompare holds, whether op
-// compares the column as stored: a utf8mb4 text, ENUM or SET column for every
-// op, a UUID column for all but LIKE/ILIKE (spec/protocol.md §5.4.2).
-func (c colMeta) comparesBare(op string) bool {
-	utf8mb4 := c.collation != nil && strings.HasPrefix(*c.collation, "utf8mb4")
-	switch c.class.kind {
-	case classText.kind, "enum":
-		return utf8mb4
-	case classUUID.kind:
-		return !opIsPattern(op)
-	}
-	return utf8mb4 && strings.HasPrefix(c.typeName, "set(")
-}
-
 func (c colMeta) columnInfo() ColumnInfo {
 	return ColumnInfo{
 		Name: c.name, Type: c.typeName, Class: c.class.kind, EnumType: c.class.enumType, Collation: c.collationName(),
@@ -519,32 +505,6 @@ func groupUniqueKeys(parts []keyPart) []uniqueKey {
 		}
 	}
 	return out
-}
-
-// tableOrderClause renders a single-table query's order by, every column
-// qualified by the table name so it never resolves to a text-cast output column.
-func tableOrderClause(meta tableMeta, sort *string, descending bool, d joinDialect) string {
-	sorted, exprs := tableOrderTerms(meta, sort, d)
-	return resortClause(sorted, len(exprs), descending, func(j int) string { return exprs[j] })
-}
-
-// tableOrderTerms is the expressions tableOrderClause orders by, in order,
-// and whether the first is the sort column: sort, then each tie-break key
-// column other than it.
-func tableOrderTerms(meta tableMeta, sort *string, d joinDialect) (bool, []string) {
-	var sortIndex *int
-	if sort != nil {
-		if i := slices.IndexFunc(meta.columns, func(c colMeta) bool { return c.name == *sort }); i >= 0 {
-			sortIndex = &i
-		}
-	}
-	terms := orderTerms(sortIndex, meta.orderKeys)
-	exprs := make([]string, len(terms))
-	for j, i := range terms {
-		c := meta.columns[i]
-		exprs[j] = orderExpr(d, d.quote(meta.name)+"."+d.quote(c.name), c.render)
-	}
-	return sortIndex != nil, exprs
 }
 
 // resortClause renders " order by" over n terms in the order orderByClause
@@ -823,6 +783,9 @@ func planJoin(spec JoinSpec, tables []tableMeta, opts JoinOpts) (*joinPlan, erro
 		if err := checkValueShape(i, c.Op, c.Value); err != nil {
 			return nil, err
 		}
+		if i > 0 && c.Logic == nil {
+			return nil, filterErr("condition %d is missing logic", i)
+		}
 		col, err := tables[pos].index(c.Column)
 		if err != nil {
 			return nil, err
@@ -856,6 +819,15 @@ func planJoin(spec JoinSpec, tables []tableMeta, opts JoinOpts) (*joinPlan, erro
 	return p, nil
 }
 
+// planTable plans a table page as a join of one table, so buildJoinSelect
+// cuts and renders both pages.
+func planTable(meta tableMeta, opts QueryOpts) (*joinPlan, error) {
+	return planJoin(JoinSpec{Table: meta.name}, []tableMeta{meta}, JoinOpts{
+		Limit: opts.Limit, Offset: opts.Offset, Sort: opts.Sort,
+		Descending: opts.Descending, Filter: opts.Filter,
+	})
+}
+
 type ilikeStyle int
 
 const (
@@ -873,13 +845,10 @@ type joinDialect struct {
 	castParam func(placeholder, target string) string
 	numbered  bool // $n placeholders (Postgres) instead of ?
 	ilike     ilikeStyle
-	// bareCompare: some columns compare as stored (colMeta.comparesBare), so
-	// their own collation decides case; any other charset keeps the cast,
-	// since a value it cannot store would be a database error
-	// (spec/protocol.md §5.4.2).
-	bareCompare bool
-	// nullTestBare: IS [NOT] NULL tests every column itself, not a text cast.
-	nullTestBare bool
+	// comparesBare reports whether a condition without a typed comparison
+	// or a JSON path compares the column as stored rather than its text;
+	// nil means never.
+	comparesBare func(col colMeta, op string) bool
 	// jsonPath renders the text at a validated path inside a JSON column;
 	// bind records each value and returns its placeholder.
 	jsonPath func(expr string, path []PathStep, bind func(string) string) string
@@ -986,12 +955,11 @@ func filterSQL(terms []filterTerm, d joinDialect, firstParam int) (string, []str
 		if c.Path != nil || opIsPattern(c.Op) || typed.namesZeroDate(items) {
 			typed = nil
 		}
-		nullTest := c.Op == "IS NULL" || c.Op == "IS NOT NULL"
 		var lhs string
 		switch {
 		case c.Path != nil:
 			lhs = d.jsonPath(t.expr, c.Path, bind)
-		case typed != nil, d.nullTestBare && nullTest, d.bareCompare && t.col.comparesBare(c.Op):
+		case typed != nil, d.comparesBare != nil && d.comparesBare(t.col, c.Op):
 			lhs = t.expr
 		default:
 			lhs = d.render(t.expr, t.col.render)

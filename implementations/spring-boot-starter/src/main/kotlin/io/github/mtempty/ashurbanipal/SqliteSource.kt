@@ -334,25 +334,11 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
             // names are the live catalog's, so they also serve as the allow-list.
             val meta = tableMeta(conn, realTable)
             val columns = meta.columns.map { it.columnInfo() }
-            val columnNames = columns.map { it.name }
-
-            val sort = opts.sort?.let { requested ->
-                requireExact(columnNames, requested, NotAllowedKind.COLUMN)
-            }
-
-            val whereClause = opts.filter?.let { tableWhereClause(it, meta, SQLITE_DIALECT) } ?: WhereClause("", emptyList())
-            val quotedTable = quoteIdent(realTable)
-
-            val selectList = meta.columns.joinToString(", ") { SQLITE_DIALECT.render(quoteIdent(it.name), it.render) }
-            val orderClause = tableOrderClause(meta, sort, opts.descending, SQLITE_DIALECT)
-            val sql = "select $selectList from $quotedTable${whereClause.sql}$orderClause limit ? offset ?"
-
-            val bindArgs = mutableListOf<Any?>()
-            bindArgs.addAll(whereClause.values)
-            bindArgs.add(opts.limit)
-            bindArgs.add(opts.offset)
-
-            val rows = query(conn, sql, bindArgs) { rs -> rowToJson(rs, columns) }
+            val plan = planTable(meta, opts)
+            // The statement is built from catalog names and generated aliases
+            // only; every value is a bound parameter.
+            val (body, values) = buildJoinSelect(plan, SQLITE_DIALECT)
+            val rows = query(conn, "select $body", values + opts.limit + opts.offset) { rs -> rowToJson(rs, columns) }
 
             // No reltuples-equivalent estimate to read; -1 is the documented
             // "no estimate" sentinel (spec/protocol.md §5.4.4), not a second

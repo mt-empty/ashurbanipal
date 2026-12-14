@@ -5,6 +5,7 @@ import {
   concatColumns,
   type KeyKind,
   mergeRuns,
+  type QueryOpts,
   sameName,
 } from "./db/types.js";
 import { FilterError, NotAllowedError } from "./errors.js";
@@ -285,24 +286,6 @@ function orderExpr(d: JoinDialect, expr: string, render: CellRender | undefined)
   return ordersByText(render) ? d.render(expr, render) : expr;
 }
 
-/**
- * Where {@link JoinDialect.bareCompare} holds, whether `op` compares the
- * column as stored: a `utf8mb4` text, ENUM or SET column for every op, a UUID
- * column for all but LIKE/ILIKE (spec/protocol.md §5.4.2).
- */
-function comparesBare(col: ColMeta, op: string): boolean {
-  const utf8mb4 = col.collation?.startsWith("utf8mb4") ?? false;
-  switch (col.class.kind) {
-    case "text":
-    case "enum":
-      return utf8mb4;
-    case "uuid":
-      return !opIsPattern(op);
-    default:
-      return utf8mb4 && col.type.startsWith("set(");
-  }
-}
-
 /** One column as the live catalog reports it. */
 export interface ColMeta {
   name: string;
@@ -370,38 +353,6 @@ export function groupUniqueKeys(parts: KeyPart[]): UniqueKey[] {
   const unusable = new Set(parts.filter((p) => !p.usable).map((p) => p.index));
   const keys = parts.map((p) => ({ name: p.index, primary: p.primary, columns: [p.column] }));
   return mergeRuns(keys, sameName, concatColumns).filter((k) => !unusable.has(k.name));
-}
-
-/**
- * A single-table query's order by, every column qualified by the table name so
- * it never resolves to a text-cast output column.
- */
-export function tableOrderClause(
-  meta: TableMeta,
-  sort: string | undefined,
-  descending: boolean,
-  d: JoinDialect,
-): string {
-  const { sorted, exprs } = tableOrderTerms(meta, sort, d);
-  return resortClause(sorted, exprs.length, descending, (j) => exprs[j]);
-}
-
-/**
- * The expressions {@link tableOrderClause} orders by, in order, and whether
- * the first is the sort column: `sort`, then each tie-break key column other than it.
- */
-export function tableOrderTerms(
-  meta: TableMeta,
-  sort: string | undefined,
-  d: JoinDialect,
-): { sorted: boolean; exprs: string[] } {
-  const i = sort === undefined ? -1 : meta.columns.findIndex((c) => c.name === sort);
-  const sortIndex = i < 0 ? undefined : i;
-  const exprs = orderTerms(sortIndex, meta.orderKeys, (a, b) => a === b).map((k) => {
-    const col = meta.columns[k];
-    return orderExpr(d, `${d.quote(meta.name)}.${d.quote(col.name)}`, col.render);
-  });
-  return { sorted: sortIndex !== undefined, exprs };
 }
 
 /** ` order by` over `n` terms in the order {@link orderByClause} gave them, the first being the sort when `sorted`. */
@@ -577,7 +528,10 @@ export function planJoin(spec: JoinSpec, tables: TableMeta[], opts: JoinOpts): J
     if (!Number.isInteger(pos) || pos < 0 || pos >= tables.length) {
       throw new FilterError(`condition ${i}: join position ${pos} is not in the join`);
     }
+    // Defends the SQL boundary when a caller bypasses parseFilter.
+    if (!VALID_OPS.has(cond.op)) throw new FilterError(`condition ${i} has invalid op "${cond.op}"`);
     checkValueShape(cond, i);
+    if (i > 0 && cond.logic === undefined) throw new FilterError(`condition ${i} is missing logic`);
     const col = columnIndex(tables[pos], cond.column);
     checkPathColumn(tables[pos].columns[col], cond, i);
     checkTypedValues(tables[pos].columns[col], cond);
@@ -594,6 +548,17 @@ export function planJoin(spec: JoinSpec, tables: TableMeta[], opts: JoinOpts): J
   return { tables, left, ons, selection, labels, filter, sort, descending: opts.descending };
 }
 
+/** Plans a table page as a join of one table, so {@link buildJoinSelect} cuts and renders both pages. */
+export function planTable(meta: TableMeta, opts: QueryOpts): JoinPlan {
+  return planJoin({ table: meta.name, joins: [] }, [meta], {
+    limit: opts.limit,
+    offset: opts.offset,
+    sort: opts.sort,
+    descending: opts.descending,
+    filter: opts.filter,
+  });
+}
+
 export type IlikeStyle = "native" | "like" | "lowered-like";
 
 /** How a backend spells the pieces that differ between engines. */
@@ -606,10 +571,8 @@ export interface JoinDialect {
   /** `$n` placeholders (Postgres) instead of `?`. */
   numbered: boolean;
   ilike: IlikeStyle;
-  /** Some columns compare as stored ({@link comparesBare}), so their own collation decides case; any other charset keeps the cast, since a value it cannot store would be a database error (spec/protocol.md §5.4.2). */
-  bareCompare: boolean;
-  /** `IS [NOT] NULL` tests every column itself, not a text cast. */
-  nullTestBare: boolean;
+  /** Whether a condition without a typed comparison or a JSON path compares the column as stored rather than its text. */
+  comparesBare(col: ColMeta, op: string): boolean;
   /** The text at a validated path inside a JSON column; `bind` records each value and returns its placeholder. */
   jsonPath(expr: string, path: PathStep[], bind: (value: string) => string): string;
   /**
@@ -697,8 +660,7 @@ function filterSql(terms: FilterTerm[], d: JoinDialect, firstParam: number): { c
       const target = typed && castFor(typed, v);
       return target ? d.castParam(p, target) : p;
     };
-    const nullTest = cond.op === "IS NULL" || cond.op === "IS NOT NULL";
-    const bare = typed || (d.nullTestBare && nullTest) || (d.bareCompare && comparesBare(col, cond.op));
+    const bare = typed || d.comparesBare(col, cond.op);
     const lhs = cond.path !== undefined ? d.jsonPath(expr, cond.path, bind) : bare ? expr : d.render(expr, col.render);
     let inner: string;
     if (!opTakesValue(cond.op)) {

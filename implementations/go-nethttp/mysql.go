@@ -66,15 +66,30 @@ func init() {
 	})
 }
 
+// mysqlComparesBare: a utf8mb4 text, ENUM or SET column compares as stored
+// for every op, so its own collation decides case, and a UUID column for all
+// but LIKE/ILIKE. Any other charset keeps the text cast, since a value it
+// cannot store would be a database error (spec/protocol.md §5.4.2).
+func mysqlComparesBare(col colMeta, op string) bool {
+	utf8mb4 := col.collation != nil && strings.HasPrefix(*col.collation, "utf8mb4")
+	switch col.class.kind {
+	case classText.kind, "enum":
+		return utf8mb4
+	case classUUID.kind:
+		return !opIsPattern(op)
+	}
+	return utf8mb4 && strings.HasPrefix(col.typeName, "set(")
+}
+
 var mysqlJoinDialect = joinDialect{
-	quote:       quoteIdentMySQL,
-	render:      mysqlRender,
-	castParam:   func(p, target string) string { return "CAST(" + p + " AS " + target + ")" },
-	numbered:    false,
-	ilike:       ilikeLoweredLike,
-	bareCompare: true,
-	page:        pageKeyFirst,
-	jsonPath:    mysqlJSONPath,
+	quote:        quoteIdentMySQL,
+	render:       mysqlRender,
+	castParam:    func(p, target string) string { return "CAST(" + p + " AS " + target + ")" },
+	numbered:     false,
+	ilike:        ilikeLoweredLike,
+	comparesBare: mysqlComparesBare,
+	page:         pageKeyFirst,
+	jsonPath:     mysqlJSONPath,
 	valueCounts: func(group, _, value, fromWhere string) string {
 		return fmt.Sprintf(`%[2]s as v, n, group_count, total from (select %[1]s as k, count(*) as n, `+
 			`count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total `+
@@ -827,41 +842,6 @@ func (c *MySQLSource) TableCounts(ctx context.Context, schema *string) ([]CountE
 	return out, tx.Commit()
 }
 
-// mysqlTablePageSQL renders one table page (no leading select, so it can be
-// wrapped in the timeout hint). MySQL sorts whole rows, wide columns
-// included, so a table with a unique key is cut from its key columns and sort
-// terms, then read back by key as t; the outer sort orders only the page's
-// sort terms.
-func mysqlTablePageSQL(schema string, meta tableMeta, whereClause string, sort *string, descending bool) string {
-	d := mysqlJoinDialect
-	from := quoteIdentMySQL(schema) + "." + quoteIdentMySQL(meta.name)
-	orderClause := tableOrderClause(meta, sort, descending, d)
-	selectList := func(table string) string {
-		parts := make([]string, len(meta.columns))
-		for i, col := range meta.columns {
-			parts[i] = mysqlRender(table+quoteIdentMySQL(col.name), col.render)
-		}
-		return strings.Join(parts, ", ")
-	}
-	if len(meta.orderKeys) == 0 {
-		return fmt.Sprintf("%s from %s%s%s limit ? offset ?", selectList(""), from, whereClause, orderClause)
-	}
-	sorted, terms := tableOrderTerms(meta, sort, d)
-	inner := make([]string, 0, len(meta.orderKeys)+len(terms))
-	on := make([]string, len(meta.orderKeys))
-	for i, idx := range meta.orderKeys {
-		key := quoteIdentMySQL(meta.columns[idx].name)
-		inner = append(inner, fmt.Sprintf("%s as r%d", key, i))
-		on[i] = fmt.Sprintf("t.%s = s.r%d", key, i)
-	}
-	for j, t := range terms {
-		inner = append(inner, fmt.Sprintf("%s as k%d", t, j))
-	}
-	return fmt.Sprintf("%s from (select %s from %s%s%s limit ? offset ?) s join %s t on %s%s",
-		selectList("t."), strings.Join(inner, ", "), from, whereClause, orderClause,
-		from, strings.Join(on, " and "), resortClause(sorted, len(terms), descending, derivedTerm("s")))
-}
-
 // mapSelectDeniedMySQL maps residual error 1142 to NotAllowed: MySQL has no
 // SELECT privilege gate (`spec/protocol.md` §2). So is a view that no longer
 // resolves (1356) or whose definer is gone (1449, reported as 1045 to a role
@@ -913,32 +893,14 @@ func (c *MySQLSource) QueryTable(ctx context.Context, schema *string, table stri
 	}
 	columns := meta.columnInfos()
 	columnNames := meta.columnNames()
-	var sort *string
-	if opts.Sort != nil {
-		found, err := requireExact(columnNames, *opts.Sort, NotAllowedColumn)
-		if err != nil {
-			return TableData{}, err
-		}
-		sort = &found
+	plan, err := planTable(meta, opts)
+	if err != nil {
+		return TableData{}, err
 	}
-
-	var whereClause string
-	var filterValues []string
-	if len(opts.Filter) > 0 {
-		whereClause, filterValues, err = tableWhereClause(opts.Filter, meta, mysqlJoinDialect, pageFirstParam)
-		if err != nil {
-			return TableData{}, err
-		}
-	}
-
-	// Identifiers spliced here are schema-validated (realSchema via
-	// resolveSchemaInTx, realTable/columns via allowedTablesInTx/
-	// allowedColumnsInTx, sort via the requireExact check above, filter
-	// columns via tableWhereClause's own allow-list check); every
-	// value is a bound ? parameter.
-	sqlBody := mysqlTablePageSQL(realSchema, meta, whereClause, sort, opts.Descending)
-	query := timedSelect(variant, c.timeoutSec, sqlBody)
-
+	// The statement is built from catalog names and generated aliases only;
+	// every value is a bound ? parameter.
+	body, filterValues := buildJoinSelect(plan, mysqlJoinDialect)
+	query := timedSelect(variant, c.timeoutSec, body)
 	args := make([]interface{}, 0, len(filterValues)+2)
 	for _, v := range filterValues {
 		args = append(args, v)
