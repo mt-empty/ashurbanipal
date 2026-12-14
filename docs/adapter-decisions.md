@@ -620,7 +620,10 @@ axum's `CompressionLayer` and actix-web's `Compress` compress again on every
 request, Express's `compression` and Flask-Compress add runtime
 dependencies, and Spring's `server.compression` applies to the whole host.
 API responses are sent uncompressed. A host's own compression layer leaves
-the page alone, since it already carries `Content-Encoding`.
+the page alone, since it already carries `Content-Encoding`. A host with a
+layer in front that passes `Accept-Encoding` on but can't carry a compressed
+reply back turns compression off with its port's page-compression setting
+(`readme.md`, Configuration).
 
 ## §6 — read-only transactions
 

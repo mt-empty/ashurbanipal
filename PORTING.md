@@ -11,7 +11,7 @@ that:
 
 1. Serves the canonical `frontend/dbviewer.html` artifact, vendored (see
    below), unmodified. Sending it gzip-compressed (`spec/protocol.md`
-   §5.1) is not a modification.
+   §5.1) is not a modification; the host can turn that off.
 2. Implements every route exactly as `spec/protocol.md` and
    `spec/openapi.yaml` specify them.
 3. Passes both conformance layers (behavior + shape) in its own CI.
