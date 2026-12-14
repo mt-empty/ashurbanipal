@@ -58,14 +58,12 @@ var sqliteJoinDialect = joinDialect{
 	numbered:  false,
 	ilike:     ilikeLike,
 	jsonPath:  sqliteJSONPath,
-	// A cast keeps the column's own collation (NOCASE, say), so collate binary
-	// makes the minimum and the tie order byte order.
-	valueCounts: func(group, rendered, fromWhere string) string {
-		return fmt.Sprintf(`v, n, group_count, total from (`+
-			`select min(%[2]s collate binary) as v, count(*) as n, `+
+	valueCounts: func(group, _, value, fromWhere string) string {
+		return fmt.Sprintf(`%[2]s as v, n, group_count, total from (select %[1]s as k, count(*) as n, `+
 			`count(*) over () as group_count, sum(count(*)) over () as total `+
-			`%[3]s group by %[1]s) g order by n desc, g.v is null, g.v collate binary limit %[4]d`,
-			group, rendered, fromWhere, valueCountsLimit)
+			`%[3]s group by %[1]s order by count(*) desc, %[1]s is null, %[1]s limit %[4]d) g `+
+			`order by n desc, g.k is null, g.k`,
+			group, value, fromWhere, valueCountsLimit)
 	},
 }
 
@@ -634,39 +632,14 @@ func (c *SQLiteSource) QueryTable(ctx context.Context, schema *string, table str
 	}
 	columns := meta.columnInfos()
 	columnNames := meta.columnNames()
-	var sort *string
-	if opts.Sort != nil {
-		found, err := requireExact(columnNames, *opts.Sort, NotAllowedColumn)
-		if err != nil {
-			return TableData{}, err
-		}
-		sort = &found
+	plan, err := planTable(meta, opts)
+	if err != nil {
+		return TableData{}, err
 	}
-
-	var whereClause string
-	var filterValues []string
-	if len(opts.Filter) > 0 {
-		whereClause, filterValues, err = tableWhereClause(opts.Filter, meta, sqliteJoinDialect, pageFirstParam)
-		if err != nil {
-			return TableData{}, err
-		}
-	}
-
-	selectParts := make([]string, len(meta.columns))
-	for i, col := range meta.columns {
-		selectParts[i] = sqliteJoinDialect.render(quoteIdent(col.name), col.render)
-	}
-	selectList := strings.Join(selectParts, ", ")
-
-	orderClause := tableOrderClause(meta, sort, opts.Descending, sqliteJoinDialect)
-
-	// Identifiers spliced here are schema-validated (realTable via
-	// requireTableOn, columns via tableMeta, sort via the findExact
-	// check above, filter columns via tableWhereClause's own
-	// allow-list check); every value is a bound ? parameter.
-	query := fmt.Sprintf("select %s from %s%s%s limit ? offset ?",
-		selectList, quoteIdent(realTable), whereClause, orderClause)
-
+	// The statement is built from catalog names and generated aliases only;
+	// every value is a bound ? parameter.
+	body, filterValues := buildJoinSelect(plan, sqliteJoinDialect)
+	query := "select " + body
 	args := make([]interface{}, 0, len(filterValues)+2)
 	for _, v := range filterValues {
 		args = append(args, v)

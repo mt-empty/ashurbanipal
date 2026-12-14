@@ -437,7 +437,10 @@ class DbSource(abc.ABC):
 
 # SQLSTATEs that name a bad value, which in a filtered query is the filter's
 # (`spec/protocol.md` §5.4.2).
-BAD_VALUE_SQLSTATES = frozenset({"22P02", "22003", "22007", "22008", "22021", "22025", "22P05"})
+# 54000 is a Postgres array value with more than 6 dimensions.
+BAD_VALUE_SQLSTATES = frozenset(
+    {"22000", "22P02", "22003", "22007", "22008", "22015", "22021", "22023", "22025", "22P05", "54000"}
+)
 
 # Maps allow-listed wire operators to SQL keywords (`spec/protocol.md` §5.4.2).
 OP_SQL: dict[str, str] = {

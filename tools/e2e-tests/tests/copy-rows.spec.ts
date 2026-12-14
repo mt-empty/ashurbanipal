@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "./support/fixtures";
-import { gotoApp, selectTable } from "./support/helpers";
+import { gotoApp, selectTable, urlParam } from "./support/helpers";
 import { gotoJoin, ORDERS_USERS } from "./support/join";
 
 test.use({ permissions: ["clipboard-read", "clipboard-write"] });
@@ -85,5 +85,5 @@ test("in a join view the header names each column alias.column, and the link reo
   await page.locator("#copy-menu-btn").click();
   await page.locator("#copy-pop-link").click();
   expect(await clipboard(page)).toBe(page.url());
-  expect(new URL(page.url()).searchParams.get("join")).not.toBeNull();
+  expect(urlParam(page, "join")).not.toBeNull();
 });

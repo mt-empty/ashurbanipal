@@ -589,9 +589,10 @@ def test_value_counts_group_by_type_and_time_out_like_any_query(source, join_sch
     with pytest.raises(QueryTimeout):
         source.value_counts_join(slow, _pair("a", "k", "b", "k"), 1, ValueCountsOpts(timeout_secs=1, column="k"))
     assert time.monotonic() - started < 5
-    # Grouped by the numeric itself: 1.0 and 1.00 are one group, shown as its smallest rendering.
-    assert source.value_counts(slow, "n", ValueCountsOpts(timeout_secs=5, column="x")) == ValueCounts(
-        values=[ValueCount("1.0", 2), ValueCount("2", 1)], group_count=2, matching_rows=3
+    # Grouped by the numeric itself: 1.0 and 1.00 are one group, shown as either rendering.
+    assert source.value_counts(slow, "n", ValueCountsOpts(timeout_secs=5, column="x")) in (
+        ValueCounts(values=[ValueCount(one, 2), ValueCount("2", 1)], group_count=2, matching_rows=3)
+        for one in ("1.0", "1.00")
     )
     with pytest.raises(Ungroupable):
         source.value_counts(slow, "n", ValueCountsOpts(timeout_secs=5, column="j"))

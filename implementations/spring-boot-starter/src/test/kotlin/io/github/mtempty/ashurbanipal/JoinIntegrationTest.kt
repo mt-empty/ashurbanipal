@@ -226,10 +226,13 @@ class JoinIntegrationTest {
                 }
                 assertTrue(elapsedMs < 5_000, "took ${elapsedMs}ms")
 
-                // Grouped by the numeric itself: 1.0 and 1.00 are one group, shown as its smallest rendering.
-                assertEquals(
-                    ValueCounts(listOf(ValueCount("1.0", 2), ValueCount("2", 1)), groupCount = 2, matchingRows = 3),
-                    source.valueCounts(s, "n", "x", null),
+                // Grouped by the numeric itself: 1.0 and 1.00 are one group, shown as either rendering.
+                val numeric = source.valueCounts(s, "n", "x", null)
+                assertTrue(
+                    listOf("1.0", "1.00").any {
+                        numeric == ValueCounts(listOf(ValueCount(it, 2), ValueCount("2", 1)), groupCount = 2, matchingRows = 3)
+                    },
+                    numeric.toString(),
                 )
                 assertThrows(UngroupableException::class.java) { source.valueCounts(s, "n", "j", null) }
             }

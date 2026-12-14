@@ -379,21 +379,16 @@ $("cv-pop").addEventListener("toggle", (e) => {
 });
 
 // A click on a value replaces the filter with that value; story 01 owns combining.
-function valueButton(value: string | null, clause: string | null): HTMLButtonElement {
+function valueButton(value: string | null, clause: string): HTMLButtonElement {
   const btn = el("button");
   btn.type = "button";
   btn.className = "cv-value";
   const text = value === null ? el("span", "cv-text cell-null", "∅") : el("span", "cv-text", value);
   btn.append(text);
-  if (clause === null) {
-    btn.disabled = true;
-    btn.title = "too long to filter on";
-  } else {
-    btn.onclick = () => {
-      $("cv-pop").hidePopover();
-      applyFilter(clause);
-    };
-  }
+  btn.onclick = () => {
+    $("cv-pop").hidePopover();
+    applyFilter(clause);
+  };
   return btn;
 }
 

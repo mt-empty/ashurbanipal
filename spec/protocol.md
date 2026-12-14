@@ -189,11 +189,14 @@ Serves the Ashurbanipal frontend (`dbviewer.html`) as `text/html`.
 Implementations MUST serve the released frontend artifact unmodified
 (no forks).
 
-- When the request's `Accept-Encoding` names `gzip` with q > 0, the page
-  MUST be sent compressed, with `gzip` or another coding that header
-  accepts. A compressed response MUST carry `Content-Encoding` and
-  `Vary: Accept-Encoding`.
-- Without `Accept-Encoding`, the page MUST be sent uncompressed.
+- Configuration MUST offer a switch that turns page compression off.
+  Compression is on by default.
+- With compression on, when the request's `Accept-Encoding` names `gzip`
+  with q > 0, the page MUST be sent compressed, with `gzip` or another
+  coding that header accepts. A compressed response MUST carry
+  `Content-Encoding` and `Vary: Accept-Encoding`.
+- With compression off, or without `Accept-Encoding`, the page MUST be
+  sent uncompressed.
 - A content-coding is not a modification: the decoded body MUST be the
   artifact byte for byte.
 
@@ -444,13 +447,9 @@ Structural rules (violations → 400):
 - Input these rules do not name, such as a key repeated within one object or
   a lone UTF-16 surrogate escape, MAY be accepted or rejected with 400, but
   MUST NOT produce a 5xx. The same holds for `join` (§5.11.1).
-- Implementations MUST bound the byte length of the JSON-encoded filter
-  parameter and reject oversize filters with 400, never a truncated
-  query. The suggested bound is 8192 bytes on the URL-decoded JSON text,
-  derived by measuring the JSON-over-DSL inflation of every valid case in
-  `spec/fixtures/parser-tests.json` (worst case 5.67x, so the DSL era's
-  1024 bytes of expressiveness needs ~5803 JSON bytes; 8192 is the
-  nearest clean power of two above).
+- Implementations MUST NOT refuse a filter for its length. The host's HTTP
+  server, and any proxy in front of it, bounds the request; a refusal it
+  sends carries no protocol version header (§7).
 - An empty array MUST be treated identically to an absent `filter`.
 
 Evaluation rules:
@@ -470,25 +469,49 @@ Evaluation rules:
   each operator promises still holds — see `docs/adapter-decisions.md`.
 - Each `value` MUST be bound as a query parameter, never concatenated
   into SQL text.
-- How a value is compared depends on the column's §5.11.2 class:
-  - **Typed** — a `number`, `float`, `temporal` or `time` column, for
-    every op except `LIKE`/`ILIKE`. The column is compared in its own
-    type against the bound value converted to that type in the query
-    (Postgres: `column OP $n::numeric`), so `10 > 9` and `1.00 = 1`.
-    The per-engine conversions are in `docs/adapter-decisions.md`.
-  - **Text** — every other class, and `LIKE`/`ILIKE` on any class. The
-    column is cast to text in the query itself (Postgres:
-    `column::text OP $n`), so one filter works uniformly across `uuid`,
-    `jsonb`, enums, etc., and compares as strings.
-    On MySQL/MariaDB a `text`-class column (`char`, `varchar`, `*text`)
-    whose character set is `utf8mb4` is compared bare instead, for every op, so the column's collation decides
-    case, accents and trailing-space padding: comparison ops, `IN`,
-    `BETWEEN` and `LIKE` fold case on a `_ci` column but not on a `_bin`
-    one. `ILIKE` folds case on both.
-  - `IS NULL`/`IS NOT NULL` test the column the same way: a typed
-    column or a bare-compared MySQL/MariaDB `text` column itself, any other
-    column through its text cast. (A Postgres
-    composite whose fields are all NULL is itself NULL, yet has text.)
+- How a value is compared depends on the engine and the column. A
+  comparison op (`=`, `!=`, `>`, `<`, `>=`, `<=`, `IN`, `BETWEEN`) is either
+  typed or bare when the column allows it; `LIKE` and `ILIKE` always
+  compare text.
+  - **Typed** — the column is compared in its own type against the bound
+    value converted to that type in the query, so `10 > 9`, `1.00 = 1`, and
+    an index on the column can serve the condition.
+    - Postgres: a column whose type is ordered and usable. Ordered means
+      an enum; `citext`; a range or multirange in `pg_catalog`; a base type
+      in `pg_catalog` with a default B-tree operator class (its own, or one
+      it is binary-coercible to, as `varchar` is to `text`'s), except the
+      `reg*` OID aliases, `tsquery`, `tsvector` and the planner's
+      statistics types; or
+      an array whose element type is one of these. Usable means the role
+      has `USAGE` on the type and its schema. A domain column counts as
+      its base type. The value is cast to that type, named from the
+      catalog with each part quoted (`column OP $n::"pg_catalog"."uuid"`),
+      so an enum orders by its declared labels. `number`, `float`,
+      `temporal` and `time` columns use the conversions in
+      `docs/adapter-decisions.md`.
+    - MySQL/MariaDB and SQLite: a `number`, `float`, `temporal` or `time`
+      column, converted as `docs/adapter-decisions.md` records.
+  - **Bare** (MySQL/MariaDB) — a `text`-class column (`char`, `varchar`,
+    `*text`), an `ENUM` or a `SET` whose character set is `utf8mb4`, and a
+    MariaDB `UUID` column, are compared as stored, with the value bound
+    unconverted. The engine converts the value itself, and the column's
+    collation decides case, accents and trailing-space padding:
+    comparison ops, `IN`, `BETWEEN` and `LIKE` fold case on a `_ci` column
+    but not on a `_bin` one. `ILIKE` folds case on both. A `UUID` column
+    compares `LIKE` and `ILIKE` as text.
+  - **Text** — the column is cast to text in the query
+    (Postgres: `column::text OP $n`) and compared as a string. This is
+    `LIKE`/`ILIKE` on any column not compared bare, and every op on:
+    - Postgres: every column not typed, such as `json`, `xml`,
+      `jsonpath`, the geometric types, `aclitem`, `cid` and `xid` (no
+      default B-tree class), composite types, a type an extension other
+      than `citext` defines, a domain over a domain, and a type the role
+      cannot use;
+    - MySQL/MariaDB and SQLite: every column neither typed nor bare.
+  - `IS NULL`/`IS NOT NULL` test the column itself on Postgres, so a
+    composite whose fields are all NULL is NULL. On MySQL/MariaDB and
+    SQLite they test a typed or bare column itself and any other column
+    through its text cast.
 - A condition with a `path` compares the value found at that path inside
   its column, which MUST be of class `json` (§5.11.2); any other class →
   400 `invalid_filter`. Steps are applied in order: a key reads an object
@@ -511,9 +534,12 @@ Evaluation rules:
     differences are recorded in `docs/adapter-decisions.md`.
   - An engine that cannot evaluate a path (SQLite built without JSON
     functions) → 400 `invalid_filter`, never a 5xx.
-- Before binding, every value compared typed MUST match its class's form
-  below; otherwise → 400 `invalid_filter`, whose `title` names the column
-  and the expected form. The check makes engines agree: some would
+- Before binding, every value compared typed on a `number`, `float`,
+  `temporal` or `time` column MUST match its class's form below; otherwise
+  → 400 `invalid_filter`, whose `title` names the column and the expected
+  form. On Postgres a value for any other typed column is read by the
+  engine, which rejects one its type cannot read (SQLSTATE `22P02`), and
+  that is reported as below. The check makes engines agree: some would
   otherwise coerce a bad value silently (`'abc'` as `0`). On SQLite,
   which does not enforce column types, the check MUST be skipped: a
   stored value need not match its column's declared type, so a cell's own
@@ -1042,9 +1068,8 @@ Response:
   column MUST match that table's real columns, exactly (case-sensitive);
   otherwise 400. A table the role cannot `SELECT` is rejected as in §6
   (`not_readable`).
-- Implementations MUST bound the byte length of the URL-decoded `join`
-  text and reject oversize values with 400, never a truncated query. The
-  bound is 8192 bytes, as §5.4.2's `filter`.
+- Implementations MUST NOT refuse a `join` for its length, as §5.4.2's
+  `filter`.
 
 #### 5.11.2 Column compatibility
 
@@ -1080,7 +1105,7 @@ comparison uses the columns' native types.
 #### 5.11.3 Filter and sort
 
 - `filter` follows §5.4.2 in full (operators, `logic`, `not`, `value`, the
-  limit of 10 conditions, the byte bound, the empty-array rule), with one
+  limit of 10 conditions, no length bound, the empty-array rule), with one
   addition: each condition MAY carry `join`, an integer position,
   default `0`. Out of range → 400 `invalid_filter`. A condition's `column`
   MUST match a real column of the table at that position. A `path`
@@ -1233,13 +1258,17 @@ Response:
   with the same `WHERE` clause §5.4 builds. The query MUST group by the
   column's own type, never its text rendering, so values the filter
   treats as equal (`numeric` `1.0` and `1.00`) form one group.
-- `value` is the §5.4.3 rendering, or `null` for the group of `NULL`s.
-  When equal values render differently (`1.0` and `1.00`, or `'Paid'` and
-  `'paid'` under a case-insensitive collation), `value` MUST be the
-  smallest rendering in the group, compared byte by byte, so it does not
-  depend on which row the engine reads first.
-- `values` holds at most **25** entries: largest `count` first, ties by
-  `value` compared byte by byte, `null` last.
+- `value` is the §5.4.3 rendering of one of the group's values, or `null`
+  for the group of `NULL`s. When equal values render differently (`1.0`
+  and `1.00`, or `'Paid'` and `'paid'` under a case-insensitive
+  collation), `value` MAY be any of their renderings and MAY differ
+  between requests.
+- `values` holds at most **25** entries: largest `count` first, ties in
+  the column's own order (as a §5.4 `sort` on the column orders them),
+  `null` last. Only the returned groups are rendered: the query groups,
+  orders and limits on the column itself and renders `value` after the
+  limit. A column §5.4.2 compares as text on Postgres ties by its text,
+  compared byte by byte.
 - `group_count` is the number of groups and `matching_rows` the sum of
   every group's `count`, both over all groups, not only the 25 returned.
   `matching_rows` therefore equals §5.12.1's `count` for the same request.

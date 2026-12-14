@@ -31,10 +31,10 @@ src/
   features/    grid, column-widths, sticky-header, filter-ui, filter-highlight,
                scope-select (source/schema selectors), table-chips, tables-panel, view-history, record-view,
                referenced-by, structure, table-meta, column-parts, siblings, auto-refresh, load-bar, view-notice,
-               api-reference, theme,
+               api-reference, theme, value-dialog, mod-hints,
                join-dialog / join-form / join-sql / join-view / join-saved /
                join-catalog, dropdown (the join builder), suggest-list, overlay-highlight
-  core/        api, app-name, dom, types, state (+ store, url), url-intent, perf-marks
+  core/        api, app-name, dom, platform, types, state (+ store, url), url-intent, perf-marks
   lib/         column-key, filter-dsl, filter-tokens, fuzzy, join-dsl, join-def, join-draft,
                join-tokens, join-types, join-saved, json-tree, format, row-diff,
                scope-key, fallback-note, sibling-matrix

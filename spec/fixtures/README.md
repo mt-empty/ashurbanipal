@@ -17,7 +17,7 @@ Each entry in `cases`:
 
 - `name` — the `spec/filter-dsl.md` §5 case ID (`V*`/`R*`/`A*`; A9 is
   split into its at-limit and over-limit halves).
-- `input` — the DSL text fed to the parser, verbatim (R13/R14/A9's
+- `input` — the DSL text fed to the parser, verbatim (V57/R14/A9's
   generated long inputs are materialized here in full).
 - `aliases` — optional. A join view's table aliases in position order; the
   parser runs in join mode (`spec/filter-dsl.md` §3), so qualified names
@@ -78,8 +78,10 @@ Top-level `catalogs` has one entry per engine (`postgres`, `mysql`,
   `columns`) as that query reports them: already limited to keys whose parts
   are plain `NOT NULL` columns. Column fields are engine-native:
   - `postgres`: `name`, `data_type`, `udt_schema`, `udt_name`, `is_enum`,
-    `type` (the full spelling, from `format_type`), optional `collation`
-    (absent for the default collation).
+    `typed` (the catalog query's verdict that comparison ops compare the
+    column in its own type, `spec/protocol.md` §5.4.2), `type` (the full
+    spelling, from `format_type`), optional `collation` (absent for the
+    default collation).
   - `mysql`: `name`, `data_type`, `column_type`, optional `collation`.
   - `sqlite`: `name`, `declared` (may be empty).
 - Tables are shaped like the conformance seeds (`conformance/seed/`), but
@@ -116,7 +118,7 @@ Each entry in `cases`:
     `unexpected_value`, `bad_value` (wrong value shape for the op: an
     array where a string belongs, or a bad `IN`/`BETWEEN` list),
     `missing_logic`, `unexpected_logic`, `too_many_conditions`,
-    `oversize`, `bad_path` (a `path` that breaks the step rules) —
+    `bad_path` (a `path` that breaks the step rules) —
     structural validation, rejected before any schema access. A unit
     runner asserts only that the parse fails, not which kind; error
     message text is implementation-defined (`spec/protocol.md` §2).
@@ -140,7 +142,9 @@ Each entry in `cases`:
     (MySQL, SQLite).
 
   An engine missing from `expect` doesn't run the case (no such column
-  there).
+  there). A case whose table is `synthetic` in `catalogs.json` runs only in
+  the unit runners: the black-box suite skips it, since the seed lacks the
+  table.
 
 ## `join-builder-tests.json` — backend join planning + SQL building, per engine
 
@@ -153,7 +157,7 @@ Each entry in `cases`:
 
 - `name` — stable case ID.
 - `join` — the decoded `join` object, **or** `join_raw` — a literal string,
-  for a value that isn't valid JSON or exceeds the byte bound.
+  for a value that isn't valid JSON.
 - Optional `filter` (the decoded array, §5.11.3), `sort`, `sort_join` (an
   integer), `order` (`asc`/`desc`), `schema` (the request's). Request-level
   checks (`order` spelling, a non-integer `sort_join`, limit clamping) are

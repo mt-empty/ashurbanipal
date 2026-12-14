@@ -107,11 +107,6 @@ function renderNode(node: JsonNode, prefix: Prefix, comma: boolean, path: PathSt
   fold.className = "json-fold";
   fold.setAttribute("aria-expanded", "true");
   fold.setAttribute("aria-label", "collapse");
-  fold.onclick = () => {
-    const collapsed = treeNode.classList.toggle("collapsed");
-    fold.setAttribute("aria-expanded", String(!collapsed));
-    fold.setAttribute("aria-label", collapsed ? "expand" : "collapse");
-  };
 
   const openLine = document.createElement("div");
   openLine.className = "json-line";
@@ -133,6 +128,18 @@ function renderNode(node: JsonNode, prefix: Prefix, comma: boolean, path: PathSt
     const step = entry.key ?? i;
     children.append(renderNode(entry.node, childPrefix, i < node.entries.length - 1, [...path, step], opts));
   });
+
+  // hidden="until-found" keeps a folded block searchable by the browser's find,
+  // which fires beforematch on it before revealing a match, so the fold follows.
+  const setCollapsed = (collapsed: boolean) => {
+    treeNode.classList.toggle("collapsed", collapsed);
+    if (collapsed) children.setAttribute("hidden", "until-found");
+    else children.removeAttribute("hidden");
+    fold.setAttribute("aria-expanded", String(!collapsed));
+    fold.setAttribute("aria-label", collapsed ? "expand" : "collapse");
+  };
+  fold.onclick = () => setCollapsed(!treeNode.classList.contains("collapsed"));
+  children.addEventListener("beforematch", () => setCollapsed(false));
 
   const closeLine = document.createElement("div");
   closeLine.className = "json-line";

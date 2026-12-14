@@ -11,6 +11,7 @@ import {
   type SiblingMatrix,
   sameViewHref,
 } from "../lib/sibling-matrix.js";
+import { viewQuery } from "../lib/view-fragment.js";
 import { setNoticePlace } from "./view-notice.js";
 
 // Each fetch makes the server health-check every sibling, so the list is
@@ -219,7 +220,7 @@ function paintLink(ref: LinkRef, name: string, label: string, { sibling, sameVie
   ref.dot.className = dotClass(sibling.healthy);
   ref.state.textContent = state;
   ref.a.setAttribute("aria-label", `${name} in ${label}: ${state}`);
-  ref.a.href = sameView ? sameViewHref(sibling.base_url, location.search) : sibling.base_url;
+  ref.a.href = sameView ? sameViewHref(sibling.base_url, viewQuery(location.hash)?.toString() ?? "") : sibling.base_url;
   if (ref.nameLink) {
     ref.nameLink.href = ref.a.href;
     ref.nameLink.title = `${name} in ${label}`; // also the truncation escape hatch

@@ -558,18 +558,18 @@ func TestMySQLVectorSortsAndGroupsByItsText(t *testing.T) {
 		{name: "p", class: classOther, render: renderWKT},
 	}}
 	v, p := "v", "p"
-	if got := tableOrderClause(meta, &v, false, mysqlJoinDialect); got != " order by CAST(VECTOR_TO_STRING(`t`.`v`) AS CHAR) asc" {
+	if got := tablePageSQL(t, meta, QueryOpts{Sort: &v}, mysqlJoinDialect); !strings.HasSuffix(got, " order by CAST(VECTOR_TO_STRING(t0.`v`) AS CHAR) asc limit ? offset ?") {
 		t.Errorf("vector sort: %q", got)
 	}
-	if got := tableOrderClause(meta, &p, false, mysqlJoinDialect); got != " order by `t`.`p` asc" {
+	if got := tablePageSQL(t, meta, QueryOpts{Sort: &p}, mysqlJoinDialect); !strings.HasSuffix(got, " order by t0.`p` asc limit ? offset ?") {
 		t.Errorf("geometry sort: %q", got)
 	}
 	sql, _, err := buildTableValueCounts(meta, "`t`", "v", nil, mysqlJoinDialect)
-	if err != nil || !strings.Contains(sql, "group by CAST(VECTOR_TO_STRING(`v`) AS CHAR))") {
+	if err != nil || !strings.HasPrefix(sql, "g.k as v,") || !strings.Contains(sql, "group by CAST(VECTOR_TO_STRING(`v`) AS CHAR) order by") {
 		t.Errorf("vector value counts: %v %s", err, sql)
 	}
 	sql, _, err = buildTableValueCounts(meta, "`t`", "p", nil, mysqlJoinDialect)
-	if err != nil || !strings.Contains(sql, "group by `p`)") {
+	if err != nil || !strings.Contains(sql, "group by `p` order by") {
 		t.Errorf("geometry value counts: %v %s", err, sql)
 	}
 }

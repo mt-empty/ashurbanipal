@@ -3,7 +3,7 @@ import { $, el } from "../core/dom.js";
 import { tableInView } from "../core/state.js";
 import type { ReferencedByEntry, Row, TableRef } from "../core/types.js";
 import { fkTarget } from "../lib/column-key.js";
-import { filterClauses, filterTooLong } from "../lib/filter-dsl.js";
+import { filterClauses } from "../lib/filter-dsl.js";
 import { createPromiseCache } from "../lib/promise-cache.js";
 import { near, refKey, tableParams } from "../lib/table-ref.js";
 import { anchorPopover, sameRowCell } from "./grid-anchor.js";
@@ -83,9 +83,6 @@ function renderList(
           nullPair.to in row
             ? `${nullPair.to} is null in this row — no filter is expressible`
             : "this table has no primary key — no filter is expressible";
-      } else if (filterTooLong(drillInClause(entry, row))) {
-        btn.disabled = true;
-        btn.title = "this row's values are too long for a filter — no filter is expressible";
       } else {
         const clause = drillInClause(entry, row);
         btn.title = `go to ${label} where ${clause}`;

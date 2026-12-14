@@ -9,11 +9,9 @@ set -eu
 #   - frontend/src/lib/filter-dsl.ts    — FILTER_MAX_CONDITIONS
 #   - frontend/src/lib/filter-tokens.ts — FILTER_OPERATORS (filter suggestions)
 # spec/openapi.yaml is the source of truth for the operator set and the
-# condition cap. max_json_bytes has no normative number (spec/protocol.md
-# §5.4.2 only suggests 8192 bytes), so it is checked only for
-# internal consistency between api-reference.ts's limits object and its
-# own prose. Verify-only: the restatements are few and the message points
-# at the exact mismatch.
+# condition cap; api-reference.ts's prose must agree with its own limits
+# object. Verify-only: the restatements are few and the message points at
+# the exact mismatch.
 #
 #   check-frontend-api-reference.sh    # verify, exit 1 on drift
 
@@ -68,15 +66,10 @@ if (dslMax !== specMax) fail(`filter-dsl.ts FILTER_MAX_CONDITIONS (${dslMax}) !=
 if (refMax !== specMax) fail(`api-reference.ts limits.max_conditions (${refMax}) != spec/openapi.yaml maxItems (${specMax})`);
 
 // ---- api-reference.ts internal: limits object vs its own prose ----
-const refBytes = Number(cap(/max_json_bytes:\s*(\d+)/, apiRef));
-const prose = apiRef.match(/at most (\d+) conditions and (\d+) bytes/);
-if (!prose) fail("could not find the conditions/bytes sentence in api-reference.ts");
-else {
-  if (Number(prose[1]) !== refMax)
-    fail(`api-reference.ts prose says ${prose[1]} conditions, limits object says ${refMax}`);
-  if (Number(prose[2]) !== refBytes)
-    fail(`api-reference.ts prose says ${prose[2]} bytes, limits object says ${refBytes}`);
-}
+const prose = apiRef.match(/at most (\d+) conditions/);
+if (!prose) fail("could not find the conditions sentence in api-reference.ts");
+else if (Number(prose[1]) !== refMax)
+  fail(`api-reference.ts prose says ${prose[1]} conditions, limits object says ${refMax}`);
 
 if (problems.length) {
   for (const p of problems) console.error("drift: " + p);

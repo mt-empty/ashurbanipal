@@ -76,7 +76,7 @@ test("a fresh visit to a source opens the schema its connection is pinned to", a
   await expect(page.locator("#schema-select")).toHaveValue("public");
   // Start-up's early table list leaves the schema to the server; the rows, asked for once the scope settles, name it.
   const rowsAsked = page.waitForRequest(dataWith("source", "other_schema"));
-  await gotoApp(page, "?source=other_schema", secondSourceDemo.baseUrl);
+  await gotoApp(page, "#source=other_schema", secondSourceDemo.baseUrl);
   expect(new URL((await rowsAsked).url()).searchParams.get("schema")).toBe("other_schema");
   await expect(page.locator("#schema-select")).toHaveValue("other_schema");
 });
@@ -148,7 +148,7 @@ test("while Back waits for another source's schema list, nothing names a table, 
   page,
   secondSourceDemo,
 }) => {
-  await gotoApp(page, "?table=orders", secondSourceDemo.baseUrl);
+  await gotoApp(page, "#table=orders", secondSourceDemo.baseUrl);
   await selectAndSettle(page, "#source-select", "other_schema", { source: "other_schema" });
   const primarySchemas = apiCall("/schemas", { source: "primary" });
   const release = await holdRequests(page, primarySchemas);
@@ -181,7 +181,7 @@ test("Back to another source closes the join dialog without acting on the view i
   page,
   secondSourceDemo,
 }) => {
-  await gotoApp(page, "?table=orders", secondSourceDemo.baseUrl);
+  await gotoApp(page, "#table=orders", secondSourceDemo.baseUrl);
   await selectAndSettle(page, "#source-select", "other_schema", { source: "other_schema" });
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));

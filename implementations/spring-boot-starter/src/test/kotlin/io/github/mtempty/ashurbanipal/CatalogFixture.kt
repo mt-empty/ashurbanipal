@@ -31,7 +31,7 @@ internal object CatalogFixture {
                 name = c.text("name"),
                 type = c.text("type"),
                 columnClass = pgColumnClass(c.text("data_type"), c.text("udt_schema"), c.text("udt_name"), c["is_enum"].asBoolean()),
-                compare = pgTypedCompare(c.text("data_type")),
+                compare = pgColumnCompare(c.text("data_type"), c.text("udt_schema"), c.text("udt_name"), c["typed"].asBoolean()),
                 collation = c["collation"]?.asText(),
             )
         },
@@ -41,6 +41,7 @@ internal object CatalogFixture {
                 type = c.text("column_type"),
                 columnClass = mysqlColumnClass(c.text("data_type"), c.text("column_type")),
                 compare = mysqlTypedCompare(c.text("data_type")),
+                render = mysqlColumnRender(c.text("data_type"), Variant.MYSQL),
                 collation = c["collation"]?.asText(),
             )
         },

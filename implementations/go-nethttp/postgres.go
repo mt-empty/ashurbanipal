@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -56,19 +57,33 @@ func init() {
 	})
 }
 
+// pgComparesBare: IS [NOT] NULL tests the column itself, so a row type whose
+// fields are all NULL (text "(,)") is NULL; every other untyped op compares
+// the text.
+func pgComparesBare(_ colMeta, op string) bool {
+	return op == "IS NULL" || op == "IS NOT NULL"
+}
+
 var pgJoinDialect = joinDialect{
-	quote:     quoteIdent,
-	render:    func(c string, _ cellRender) string { return c + "::text" },
-	castParam: func(p, target string) string { return p + "::" + target },
-	numbered:  true,
-	ilike:     ilikeNative,
-	jsonPath:  pgJSONPath,
-	// collate "C" makes the minimum and the tie order byte order, whatever the column's collation.
-	valueCounts: func(group, rendered, fromWhere string) string {
-		return fmt.Sprintf(`v, n, group_count, total from (select min(%[2]s collate "C") as v, `+
+	quote:        quoteIdent,
+	render:       func(c string, _ cellRender) string { return c + "::text" },
+	castParam:    func(p, target string) string { return p + "::" + target },
+	numbered:     true,
+	ilike:        ilikeNative,
+	jsonPath:     pgJSONPath,
+	page:         pageRenderAfterLimit,
+	comparesBare: pgComparesBare,
+	// collate "C" makes a text tie byte order, whatever the column's collation.
+	valueCounts: func(group, textTie, value, fromWhere string) string {
+		tie := group
+		if textTie != "" {
+			tie = textTie + ` collate "C"`
+		}
+		return fmt.Sprintf(`%[3]s as v, n, group_count, total from (select %[1]s as k, %[2]s as t, `+
 			`count(*) as n, count(*) over () as group_count, (sum(count(*)) over ())::int8 as total `+
-			`%[3]s group by %[1]s) g order by n desc, g.v collate "C" nulls last limit %[4]d`,
-			group, rendered, fromWhere, valueCountsLimit)
+			`%[4]s group by %[1]s order by count(*) desc, %[2]s nulls last limit %[5]d) g `+
+			`order by n desc, t nulls last`,
+			group, tie, value, fromWhere, valueCountsLimit)
 	},
 }
 
@@ -118,6 +133,20 @@ func pgTypedCompare(dataType string) *typedCompare {
 		return &typedCompare{form: formPgTimeTz, cast: "timetz"}
 	}
 	return nil
+}
+
+// pgColumnCompare is the filter comparison for a column (spec/protocol.md
+// §5.4.2): the hardcoded conversion for a number, float, temporal or time
+// type, else a cast to the column's catalog type where
+// pgColumnType.comparesInOwnType holds.
+func pgColumnCompare(dataType, udtSchema, udtName string, typed bool) *typedCompare {
+	if c := pgTypedCompare(dataType); c != nil {
+		return c
+	}
+	if !typed {
+		return nil
+	}
+	return &typedCompare{cast: quoteIdent(udtSchema) + "." + quoteIdent(udtName)}
 }
 
 // pgColumnClass maps information_schema types to spec/protocol.md §5.11.2
@@ -209,50 +238,139 @@ func pgTableKind(relkind string) TableKind {
 }
 
 // pgReadableColumnsSQL lists each column of the relation $1 (an OID) the role
-// can see, in table order: name, then data_type, udt_schema and udt_name
-// spelled as information_schema.columns spells them, then extra's columns
-// over pg_attribute a. Read from pg_attribute because
-// information_schema.columns leaves out materialized views; the privilege
-// filter is that view's own.
-func pgReadableColumnsSQL(extra string) string {
-	return `select a.attname::text,
-	        case when t.typtype = 'd' then
-	          case when bt.typelem <> 0 and bt.typlen = -1 then 'ARRAY'
-	               when nbt.nspname = 'pg_catalog' then format_type(t.typbasetype, null)
-	               else 'USER-DEFINED' end
-	        else
-	          case when t.typelem <> 0 and t.typlen = -1 then 'ARRAY'
-	               when nt.nspname = 'pg_catalog' then format_type(a.atttypid, null)
-	               else 'USER-DEFINED' end
-	        end,
-	        coalesce(nbt.nspname, nt.nspname)::text,
-	        coalesce(bt.typname, t.typname)::text` + extra + `
+// can see, in table order, as plain catalog facts (pgColumn decides what they
+// mean). Read from pg_attribute because information_schema.columns leaves out
+// materialized views; the privilege filter is that view's own. The default
+// collation (oid 100) is left out: it yields to an explicit one in a
+// comparison, so it never clashes.
+const pgReadableColumnsSQL = `select a.attname::text,
+	        x.typtype::text, x.typname::text, nx.nspname::text,
+	        x.typelem <> 0 and x.typlen = -1,
+	        format_type(x.oid, null),
+	        e.typtype::text, e.typname::text, ne.nspname::text,
+	        exists (select 1 from pg_opclass oc
+	                join pg_am am on am.oid = oc.opcmethod
+	                where am.amname = 'btree' and oc.opcdefault and oc.opcintype = e.oid)
+	          or exists (select 1 from pg_cast k
+	                     join pg_opclass oc on oc.opcintype = k.casttarget and oc.opcdefault
+	                     join pg_am am on am.oid = oc.opcmethod and am.amname = 'btree'
+	                     where k.castsource = e.oid and k.castmethod = 'b'),
+	        has_type_privilege(x.oid, 'USAGE') and has_schema_privilege(x.typnamespace, 'USAGE'),
+	        format_type(a.atttypid, a.atttypmod),
+	        col_description(a.attrelid, a.attnum::int),
+	        (select case when n.nspname = 'pg_catalog' then co.collname
+	                     else n.nspname || '.' || co.collname end
+	           from pg_collation co
+	           join pg_namespace n on n.oid = co.collnamespace
+	          where co.oid = a.attcollation and a.attcollation not in (0, 100))
 	 from pg_attribute a
 	 join pg_class c on c.oid = a.attrelid
 	 join pg_type t on t.oid = a.atttypid
-	 join pg_namespace nt on nt.oid = t.typnamespace
-	 left join (pg_type bt join pg_namespace nbt on nbt.oid = bt.typnamespace)
-	        on t.typtype = 'd' and t.typbasetype = bt.oid
+	 join pg_type x on x.oid = case when t.typtype = 'd' then t.typbasetype else t.oid end
+	 join pg_namespace nx on nx.oid = x.typnamespace
+	 join pg_type e on e.oid = case when x.typelem <> 0 and x.typlen = -1 then x.typelem else x.oid end
+	 join pg_namespace ne on ne.oid = e.typnamespace
 	 where a.attrelid = $1 and a.attnum > 0 and not a.attisdropped
 	   and (pg_has_role(c.relowner, 'USAGE')
 	        or has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))
 	 order by a.attnum`
+
+// pgType is a pg_type row's kind, name and schema. kind is pg_type.typtype:
+// b base, d domain, e enum, r range, m multirange, c composite, p pseudo.
+type pgType struct {
+	kind, name, schema string
 }
 
-var (
-	pgColumnTypesSQL = pgReadableColumnsSQL("")
-	// The default collation (oid 100) is left out: it yields to an explicit
-	// one in a comparison, so it never clashes.
-	pgTableMetaColumnsSQL = pgReadableColumnsSQL(`,
-		        coalesce(bt.typtype, t.typtype) = 'e',
-		        format_type(a.atttypid, a.atttypmod),
-		        col_description(a.attrelid, a.attnum::int),
-		        (select case when n.nspname = 'pg_catalog' then co.collname
-		                     else n.nspname || '.' || co.collname end
-		           from pg_collation co
-		           join pg_namespace n on n.oid = co.collnamespace
-		          where co.oid = a.attcollation and a.attcollation not in (0, 100))`)
-)
+func (t pgType) inPgCatalog() bool { return t.schema == "pg_catalog" }
+
+// pgColumnType is a column's type as the catalog reports it, resolved
+// through one domain.
+type pgColumnType struct {
+	// base is the column's type, or its domain's base type.
+	base    pgType
+	isArray bool
+	// sqlName is format_type(base, null): integer, timestamp with time zone.
+	sqlName string
+	// element is base, or its element type when base is an array.
+	element pgType
+	// elementOrdered: element has a default B-tree class, of its own or of a
+	// type it is binary-coercible to.
+	elementOrdered bool
+	// usable: the role may name base in a cast (USAGE on the type and its schema).
+	usable bool
+}
+
+// pgNoPlainInput lists pg_catalog types whose input is not a plain parse, so
+// a bad value raises no class 22 error (docs/adapter-decisions.md, typed
+// comparison).
+var pgNoPlainInput = []string{"tsquery", "tsvector", "pg_node_tree", "pg_ndistinct", "pg_dependencies", "pg_mcv_list"}
+
+// dataType is information_schema.columns.data_type: ARRAY, a pg_catalog
+// type's SQL name, or USER-DEFINED.
+func (t pgColumnType) dataType() string {
+	switch {
+	case t.isArray:
+		return "ARRAY"
+	case t.base.inPgCatalog():
+		return t.sqlName
+	}
+	return "USER-DEFINED"
+}
+
+func (t pgColumnType) isEnum() bool { return t.base.kind == "e" }
+
+// comparesInOwnType reports whether comparison ops compare the column in its
+// own type (spec/protocol.md §5.4.2): an enum, citext, or a pg_catalog range
+// or B-tree-ordered base type, an array's element type counting. The reg*
+// aliases look names up (docs/adapter-decisions.md).
+func (t pgColumnType) comparesInOwnType() bool {
+	e := t.element
+	var ownType bool
+	switch {
+	case e.kind == "e":
+		ownType = true
+	case e.kind == "b" && e.name == "citext":
+		ownType = true
+	case e.kind == "r" || e.kind == "m":
+		ownType = e.inPgCatalog()
+	case e.kind == "b":
+		ownType = e.inPgCatalog() && t.elementOrdered && !strings.HasPrefix(e.name, "reg") &&
+			!slices.Contains(pgNoPlainInput, e.name)
+	}
+	return ownType && t.usable
+}
+
+// pgColumn is one readable column of a relation.
+type pgColumn struct {
+	name string
+	ty   pgColumnType
+	// typeName is format_type(type, typmod): character varying(255).
+	typeName  string
+	comment   sql.NullString
+	collation sql.NullString
+}
+
+// readableColumns runs pgReadableColumnsSQL for the relation oid.
+func readableColumns(ctx context.Context, db queryer, oid int) ([]pgColumn, error) {
+	rows, err := db.QueryContext(ctx, pgReadableColumnsSQL, oid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []pgColumn
+	for rows.Next() {
+		var c pgColumn
+		t := &c.ty
+		if err := rows.Scan(&c.name,
+			&t.base.kind, &t.base.name, &t.base.schema, &t.isArray, &t.sqlName,
+			&t.element.kind, &t.element.name, &t.element.schema, &t.elementOrdered, &t.usable,
+			&c.typeName, &c.comment, &c.collation); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
 
 // readableTableOID resolves table to its OID iff ListTables would list it as
 // readable in schema — the single existence-and-privilege check every
@@ -288,22 +406,14 @@ func (c *PostgresSource) readableTableOID(ctx context.Context, db queryer, schem
 func (c *PostgresSource) columnType(ctx context.Context, db queryer, oid int, column string) (string, error) {
 	ctx, cancel := c.bounded(ctx)
 	defer cancel()
-	rows, err := db.QueryContext(ctx, pgColumnTypesSQL, oid)
+	columns, err := readableColumns(ctx, db, oid)
 	if err != nil {
 		return "", err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var name, dataType, udtSchema, udtName string
-		if err := rows.Scan(&name, &dataType, &udtSchema, &udtName); err != nil {
-			return "", err
+	for _, col := range columns {
+		if col.name == column {
+			return col.ty.dataType(), nil
 		}
-		if name == column {
-			return dataType, nil
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return "", err
 	}
 	return "", &NotAllowedError{Kind: NotAllowedColumn, What: fmt.Sprintf("column %q", column)}
 }
@@ -378,33 +488,24 @@ func (c *PostgresSource) keyMetadata(ctx context.Context, db queryer, schema str
 func (c *PostgresSource) tableMeta(ctx context.Context, tx queryer, schema, table string, oid int) (tableMeta, error) {
 	metaCtx, cancel := c.bounded(ctx)
 	defer cancel()
-	rows, err := tx.QueryContext(metaCtx, pgTableMetaColumnsSQL, oid)
+	columns, err := readableColumns(metaCtx, tx, oid)
 	if err != nil {
 		return tableMeta{}, err
 	}
 	meta := tableMeta{schema: schema, name: table}
-	for rows.Next() {
-		var name, dataType, udtSchema, udtName, fullType string
-		var isEnum bool
-		var comment, collation sql.NullString
-		if err := rows.Scan(&name, &dataType, &udtSchema, &udtName, &isEnum, &fullType, &comment, &collation); err != nil {
-			rows.Close()
-			return tableMeta{}, err
-		}
+	for _, pc := range columns {
+		t := pc.ty
 		col := colMeta{
-			name: name, typeName: fullType, class: pgColumnClass(dataType, udtSchema, udtName, isEnum),
-			compare: pgTypedCompare(dataType), comment: comment.String,
+			name: pc.name, typeName: pc.typeName,
+			class:   pgColumnClass(t.dataType(), t.base.schema, t.base.name, t.isEnum()),
+			compare: pgColumnCompare(t.dataType(), t.base.schema, t.base.name, t.comparesInOwnType()),
+			comment: pc.comment.String,
 		}
-		if collation.Valid {
-			col.collation = &collation.String
+		if pc.collation.Valid {
+			col.collation = &pc.collation.String
 		}
 		meta.columns = append(meta.columns, col)
 	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return tableMeta{}, err
-	}
-	rows.Close()
 
 	pk, fk, err := c.keyMetadata(ctx, tx, schema, oid)
 	if err != nil {
@@ -422,23 +523,34 @@ func (c *PostgresSource) tableMeta(ctx context.Context, tx queryer, schema, tabl
 	return meta, nil
 }
 
-// uniqueKeys lists the primary key and every unique index that can break
-// ties: plain key columns (INCLUDE columns left out), not partial, all NOT
-// NULL, and each in its column's own collation, so the key is unique under
-// the order by. pg_index has no privilege filter, unlike information_schema, so a
-// role with only SELECT still sees the key. None for an inheritance parent
-// that is not partitioned (docs/adapter-decisions.md, inheritance parents).
+// pgUniqueKeyPartsSQL lists each key column of every valid unique index of
+// the relation $1, INCLUDE columns left out, with the facts keyPartUsable
+// needs; an expression part has no column. pg_index has no privilege filter,
+// unlike information_schema, so a role with only SELECT still sees the key.
+// None for an inheritance parent that is not partitioned
+// (docs/adapter-decisions.md, inheritance parents).
+const pgUniqueKeyPartsSQL = `select c.relname::text, i.indisprimary, i.indpred is not null, a.attname::text,
+	        coalesce(a.attnotnull, false),
+	        coalesce(i.indcollation[k.n::int - 1] = a.attcollation, false)
+	 from pg_index i
+	 join pg_class c on c.oid = i.indexrelid
+	 cross join lateral unnest(i.indkey::int2[]) with ordinality k(attnum, n)
+	 left join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum
+	 where i.indrelid = $1 and i.indisunique and i.indisvalid and k.n <= i.indnkeyatts
+	   and not exists (select 1 from pg_inherits inh join pg_class parent on parent.oid = inh.inhparent where inh.inhparent = i.indrelid and parent.relkind <> 'p')
+	 order by c.relname, k.n`
+
+// keyPartUsable reports whether a key column can break ties: a plain column
+// of an index that is not partial, and for a unique index other than the
+// primary key, NOT NULL and in its column's own collation, so the key is
+// unique under the order by.
+func keyPartUsable(primary, partial, isColumn, notNull, ownCollation bool) bool {
+	return isColumn && !partial && (primary || (notNull && ownCollation))
+}
+
+// uniqueKeys lists the primary key and every unique index that can break ties.
 func (c *PostgresSource) uniqueKeys(ctx context.Context, tx queryer, oid int) ([]uniqueKey, error) {
-	rows, err := tx.QueryContext(ctx,
-		`select c.relname, i.indisprimary, a.attname, a.attnotnull and i.indcollation[k.n::int - 1] = a.attcollation
-		 from pg_index i
-		 join pg_class c on c.oid = i.indexrelid
-		 cross join lateral unnest(i.indkey::int2[]) with ordinality k(attnum, n)
-		 join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum
-		 where i.indrelid = $1 and i.indisunique and i.indisvalid
-		   and i.indpred is null and i.indexprs is null and k.n <= i.indnkeyatts
-		   and not exists (select 1 from pg_inherits inh join pg_class parent on parent.oid = inh.inhparent where inh.inhparent = i.indrelid and parent.relkind <> 'p')
-		 order by c.relname, k.n`, oid)
+	rows, err := tx.QueryContext(ctx, pgUniqueKeyPartsSQL, oid)
 	if err != nil {
 		return nil, err
 	}
@@ -446,11 +558,13 @@ func (c *PostgresSource) uniqueKeys(ctx context.Context, tx queryer, oid int) ([
 	var parts []keyPart
 	for rows.Next() {
 		var p keyPart
-		var usable bool
-		if err := rows.Scan(&p.index, &p.primary, &p.column, &usable); err != nil {
+		var partial, notNull, ownCollation bool
+		var column sql.NullString
+		if err := rows.Scan(&p.index, &p.primary, &partial, &column, &notNull, &ownCollation); err != nil {
 			return nil, err
 		}
-		p.usable = p.primary || usable
+		p.column = column.String
+		p.usable = keyPartUsable(p.primary, partial, column.Valid, notNull, ownCollation)
 		parts = append(parts, p)
 	}
 	if err := rows.Err(); err != nil {
@@ -865,55 +979,23 @@ func (c *PostgresSource) QueryTable(ctx context.Context, schema *string, table s
 	}
 	columns := meta.columnInfos()
 	columnNames := meta.columnNames()
-
-	var sort *string
-	if opts.Sort != nil {
-		found, err := requireExact(columnNames, *opts.Sort, NotAllowedColumn)
-		if err != nil {
-			return TableData{}, err
-		}
-		sort = &found
+	plan, err := planTable(meta, opts)
+	if err != nil {
+		return TableData{}, err
 	}
-
-	var whereClause string
-	var filterValues []string
-	if len(opts.Filter) > 0 {
-		whereClause, filterValues, err = tableWhereClause(opts.Filter, meta, pgJoinDialect, pageFirstParam)
-		if err != nil {
-			return TableData{}, err
-		}
-	}
-
-	selectParts := make([]string, len(meta.columns))
-	for i, col := range meta.columns {
-		selectParts[i] = pgJoinDialect.render(quoteIdent(col.name), col.render)
-	}
-	selectList := strings.Join(selectParts, ", ")
-
-	// Table-qualified (by relation name, not schema — a FROM item's
-	// correlation name is its own relation name regardless of whether
-	// FROM itself is schema-qualified): an unqualified `order by "col"`
-	// would resolve to the ::text-cast output column in selectList,
-	// sorting lexicographically instead of by the real typed value.
-	orderClause := tableOrderClause(meta, sort, opts.Descending, pgJoinDialect)
-
-	// Identifiers spliced here are schema-validated (realSchema via
-	// resolveSchema, table via readableTableOID's exact relname match,
-	// columns via tableMeta, sort via the requireExact check above, filter columns via
-	// tableWhereClause's own allow-list check); every value is a bound $N
-	// parameter.
-	query := fmt.Sprintf("select %s from %s.%s%s%s limit $1 offset $2",
-		selectList, quoteIdent(realSchema), quoteIdent(table), whereClause, orderClause)
-
+	// The statement is built from catalog names and generated aliases only;
+	// every value is a bound $N parameter.
+	body, filterValues := buildJoinSelect(plan, pgJoinDialect)
 	args := make([]interface{}, 0, 2+len(filterValues))
 	args = append(args, opts.Limit, opts.Offset)
 	for _, v := range filterValues {
 		args = append(args, v)
 	}
+	sort := opts.Sort
 
 	queryCtx, queryCancel := c.bounded(ctx)
 	defer queryCancel()
-	rows, err := tx.QueryContext(queryCtx, query, args...)
+	rows, err := tx.QueryContext(queryCtx, "select "+body, args...)
 	if err != nil {
 		return TableData{}, mapSelectDenied(err, table, sort, len(filterValues) > 0)
 	}
