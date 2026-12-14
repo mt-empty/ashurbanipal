@@ -55,7 +55,7 @@ export function createRouter(config: Config, sources: NamedSource[]): ExpressRou
     });
   }
 
-  registerGet(router, mount, serveHtml);
+  registerGet(router, mount, config.disablePageCompression === true ? servePlainHtml : serveHtml);
   for (const path of API_PATHS) {
     registerGet(router, `${mount}/api${path}`, async (req, res) => {
       const r = await handleApi(sources, path, (key) => firstQueryValue(req, key), opts);
@@ -89,6 +89,11 @@ function serveHtml(req: Request, res: Response): void {
     res.status(200).send(dbviewerHtmlGzip);
     return;
   }
+  res.status(200).send(dbviewerHtml);
+}
+
+function servePlainHtml(_req: Request, res: Response): void {
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.status(200).send(dbviewerHtml);
 }
 
