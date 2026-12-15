@@ -573,3 +573,24 @@ func TestMySQLVectorSortsAndGroupsByItsText(t *testing.T) {
 		t.Errorf("geometry value counts: %v %s", err, sql)
 	}
 }
+
+func TestMysqlEnumLabelsReadTheColumnType(t *testing.T) {
+	got := mysqlEnumLabels("enum", "enum('a','it''s','x,y')", nil)
+	if got == nil || strings.Join(got.labels, "|") != "|a|it's|x,y" {
+		t.Fatalf("labels = %+v", got)
+	}
+	for _, bad := range []string{"enum('a'", "set('a')"} {
+		if l := mysqlEnumLabels("enum", bad, nil); l != nil {
+			t.Errorf("%s: got %+v, want nil", bad, l)
+		}
+	}
+	ci, bin := "utf8mb4_0900_ai_ci", "utf8mb4_bin"
+	l := mysqlEnumLabels("enum", "enum('Paid')", &ci)
+	if !l.admits("PAID") || !l.admits("") || l.admits("paid ") {
+		t.Error("a _ci collation matches ignoring case only")
+	}
+	l = mysqlEnumLabels("enum", "enum('Paid')", &bin)
+	if !l.admits("Paid") || l.admits("paid") || l.describe() != "one of 'Paid'" {
+		t.Errorf("a _bin collation matches exactly; describe = %q", l.describe())
+	}
+}

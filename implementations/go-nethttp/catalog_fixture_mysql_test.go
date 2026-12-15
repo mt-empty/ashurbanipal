@@ -14,8 +14,9 @@ var mysqlFixtureEngine = fixtureEngine{
 			name: fixtureString(c, "name"), typeName: fixtureString(c, "column_type"),
 			class:     mysqlColumnClass(fixtureString(c, "data_type"), fixtureString(c, "column_type")),
 			render:    mysqlColumnRender(fixtureString(c, "data_type"), variantMySQL),
-			compare:   mysqlTypedCompare(fixtureString(c, "data_type")),
+			compare:   mysqlTypedCompare(fixtureString(c, "data_type"), fixtureString(c, "column_type")),
 			collation: fixtureCollation(c),
+			labels:    mysqlEnumLabels(fixtureString(c, "data_type"), fixtureString(c, "column_type"), fixtureCollation(c)),
 		}
 	},
 }

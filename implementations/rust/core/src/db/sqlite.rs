@@ -237,12 +237,17 @@ fn partial_index_predicate(sql: &str) -> Option<String> {
 fn typed_compare(class: &ColumnClass) -> Option<TypedCompare> {
     matches!(
         class,
-        ColumnClass::Number | ColumnClass::Float | ColumnClass::Temporal | ColumnClass::Time
+        ColumnClass::Number
+            | ColumnClass::Boolean
+            | ColumnClass::Float
+            | ColumnClass::Temporal
+            | ColumnClass::Time
     )
     .then_some(TypedCompare {
         form: None,
         cast: None,
         int_cast: None,
+        bool_words: matches!(class, ColumnClass::Number | ColumnClass::Boolean),
     })
 }
 
@@ -347,6 +352,7 @@ async fn table_meta(
                 compare: typed_compare(&class),
                 class,
                 collation: None,
+                labels: None,
                 comment: None,
                 key,
                 references,
@@ -1666,6 +1672,7 @@ mod tests {
             class,
             render: Render::Cast,
             collation: None,
+            labels: None,
             key: None,
             references: None,
             comment: None,

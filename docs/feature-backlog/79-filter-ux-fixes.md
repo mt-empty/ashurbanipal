@@ -50,6 +50,13 @@ Current focus (2026-12-15): steps 1–3.
   - The frontend may reject a bad boolean value before sending, from the
     column's `class`. Suggesting enum values needs
     [[23-inline-column-type-nullable-default-enum]].
+  - Built in step 2 (2026-12-15), in every port: the `boolean` form and
+    the `tinyint(1)` rule as above, and SQLite `number` and `boolean`
+    columns also read `true`/`false` as 1/0. SQLite still checks no value,
+    so `yes` matches only a cell holding that text. A MySQL/MariaDB `ENUM`
+    value that is no label is a 400 listing the labels; it ignores case on
+    a `_ci` collation and accepts `''`, the engine's invalid value
+    (`docs/adapter-decisions.md`). The frontend check is not built.
 - **Double quotes and `null`.** `email != "a@b.com"` and `name != null`
   compare against that literal text and match every row. §3's rules reject
   both.
@@ -57,6 +64,10 @@ Current focus (2026-12-15): steps 1–3.
   or paging clears the error and leaves the bad text above unfiltered rows.
   An edit that was never submitted does the same. The user must always be
   able to tell which filter produced the rows.
+  - Decided 2026-12-15: the field keeps the typed text and gets a dashed
+    outline while that text is not the filter behind the rows: 1px in
+    `--border-strong` when unfocused, the focus ring turned dashed when
+    focused. Its tooltip names the applied filter.
 
 ## 2. Value list and JSON cell pop-ups
 

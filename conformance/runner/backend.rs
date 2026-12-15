@@ -318,16 +318,6 @@ impl Backend {
         }
     }
 
-    /// How a boolean column's value must be written in a `filter` condition
-    /// that compares it as text: Postgres renders `true`/`false`, MySQL and
-    /// SQLite render `1`/`0` (`docs/adapter-decisions.md` §5.4.2).
-    pub fn bool_true_literal(self) -> &'static str {
-        match self {
-            Backend::Postgres => "true",
-            Backend::Mysql | Backend::Sqlite => "1",
-        }
-    }
-
     /// A seeded `(table, column)` whose type has no equality, so value counts
     /// on it are a 400 `ungroupable_column` (`spec/protocol.md` §5.13.1).
     /// MySQL/MariaDB and SQLite group every type.
