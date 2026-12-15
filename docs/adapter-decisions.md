@@ -227,12 +227,16 @@ Accepted gap: a view's own expression can raise a bad-value error too (a cast th
 
 ### Boolean values in a filter comparison
 
-Postgres `boolean` and SQLite `BOOLEAN` columns are class `boolean` and
-compare their text rendering: `true`/`false` on Postgres, `1`/`0` on
-SQLite (which stores booleans as integers). MySQL/MariaDB have no boolean
-type: `TINYINT(1)` is a `number` column and compares numerically. A
-condition like `in_stock = true` therefore matches only on Postgres; on
-MySQL and SQLite the value is `1`, and on MySQL `true` is a 400.
+Postgres `boolean` and SQLite `BOOLEAN` columns are class `boolean`. On
+Postgres the column compares typed (§5.4.2): the value is cast to
+`boolean`, so it takes what Postgres's own input takes, in any case:
+`true`/`false`, `t`/`f`, `yes`/`no`, `on`/`off`, `1`/`0`, and a unique
+prefix such as `tr` or `n`. Any other value is a 400 (`22P02`). SQLite
+stores booleans as integers and compares the text rendering, `1`/`0`, so
+`true` matches nothing. MySQL/MariaDB have no boolean type: `TINYINT(1)`
+is a `number` column and compares numerically, so `1` matches and `true`
+is a 400. `in_stock = true` therefore matches only on Postgres, and
+`in_stock = 1` on every engine.
 `conformance/runner/filter_dsl.rs` selects the literal via
 `Backend::bool_true_literal()`.
 

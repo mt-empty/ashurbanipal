@@ -14,31 +14,36 @@ The frontend never needs to know which engine it talks to.
 
 ## Order
 
-1. Confirm §3's quoting rules. §1 depends on them.
+Current focus (2026-12-15): steps 1–3.
+
+1. §3 and §4, syntax and error messages. Confirm §3's quoting rules first;
+   §1 depends on them.
 2. §1, wrong results.
-3. §2, pop-ups. Frontend only; it can ship on its own.
-4. §3 and §4, syntax and error messages.
-5. Parentheses, if done, after §3: [[71-group-filter-conditions]] (P3).
-6. Add to the filter by click: [[01-click-to-filter-compose-vs-replace]].
-7. §5, the rest.
+3. Parentheses and column comparisons, after §3, as one wire change:
+   [[71-group-filter-conditions]] and
+   [[81-compare-a-column-with-another-column]].
+4. §2, pop-ups. Frontend only; it can ship on its own.
+5. Add to the filter by click: [[01-click-to-filter-compose-vs-replace]].
+6. §5, the rest.
 
 ## 1. Wrong results with no error
 
-- **Booleans and enums.** `is_active = FALSE` matches no row and
-  `is_active != FALSE` matches every non-null row; `status = Completed`
-  behaves the same way. Both classes compare as text
-  (`spec/protocol.md` §5.4.2), so the result depends on how the engine
-  prints the value (`docs/adapter-decisions.md`, "Boolean values in a
-  filter comparison"). In each engine's own SQL:
+- **Booleans and enums.** Before PR #403, `is_active = FALSE` matched no
+  row on Postgres and `status = Completed` matched nothing. #403 compares
+  Postgres booleans and enums in their own type (`spec/protocol.md`
+  §5.4.2), which fixed both there. SQLite booleans still compare as text,
+  and MySQL/MariaDB `ENUM`s compare bare. In each engine's own SQL:
 
   | Engine | `= TRUE` | `= 1` | Today |
   |---|---|---|---|
-  | Postgres | works | error | only lowercase `true`/`false` match |
-  | MySQL, MariaDB | works | works | `true` is a 400 |
+  | Postgres | works | error | fixed: any case of `true`/`false`, and also `1`, `yes`, `on`, `t`; a bad enum label is a 400 |
+  | MySQL, MariaDB | works | works | `true` is a 400; a bad `ENUM` label matches nothing |
   | SQLite | works | works | `true` matches nothing |
 
   - A boolean value is `true` or `false` in any case, or `1` or `0`, on
-    every engine. Postgres accepting `= 1` is the one leniency.
+    every engine. Postgres accepting `= 1` is the one leniency. Decide
+    whether Postgres keeps the other spellings its own input takes
+    (`yes`, `on`, `t`), or the server refuses them.
   - The server compares a `boolean` column typed and rejects any other
     value with a 400. On MySQL and MariaDB a `tinyint(1)` column, class
     `number`, accepts `true` and `false` too, as MySQL does.
@@ -122,7 +127,8 @@ the text "email".
 
 | Typed | Today | Should say |
 |---|---|---|
-| `age <> 40`, `age == 40`, `age => 60` | expected AND or OR | which operator to use |
+| `age <> 40` | expected AND or OR | no error: `<>` means `!=`, as in SQL |
+| `age == 40`, `age => 60` | expected AND or OR | which operator to use |
 | `a > 1 && a < 5` | expected AND or OR | use `AND` |
 | `age > 60 AND` | expected whitespace | a condition is missing |
 | `AGE > 60` | not allowed: column "AGE" | no error: see below |
