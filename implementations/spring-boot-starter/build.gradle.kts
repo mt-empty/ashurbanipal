@@ -156,7 +156,7 @@ tasks.withType<Test> {
 // copy since there is no separate tagged release to vendor from.
 val repoRoot = rootDir.parentFile.parentFile
 val frontendSource = repoRoot.resolve("frontend/dbviewer.html")
-val pinnedFrontendSha256 = "4050de5348358f2557a4842611e8020d4611f4d808aafb38a0d63d09662f5359"
+val pinnedFrontendSha256 = "de58e7bf36a17b6a9845670b76fb8a850f7578c640483620363185a617f159d9"
 
 val vendorFrontend = tasks.register("vendorFrontend") {
     description = "Copies frontend/dbviewer.html into generated resources, re-verifying its sha256."

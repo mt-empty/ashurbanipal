@@ -438,6 +438,9 @@ mark.json-match { background: var(--json-match-bg); color: inherit; border-radiu
 /* The ring goes round the whole field, so the count at its end reads as part of it. */
 #filter:focus-visible { outline: none; }
 #filter-wrap:has(#filter:focus-visible) { outline: 2px solid var(--chip-active-bg); outline-offset: 1px; }
+/* Dashed, as an unsaved join is: the text is not the filter behind the rows (features/filter-applied.ts). */
+#filter-wrap.unapplied { outline: 1px dashed var(--border-strong); outline-offset: 1px; }
+#filter-wrap.unapplied:has(#filter:focus-visible) { outline: 2px dashed var(--chip-active-bg); }
 #filter::selection { color: transparent; background: color-mix(in srgb, Highlight 40%, transparent); }
 #filter-hl { position: absolute; inset: 0; overflow: hidden; pointer-events: none;
              display: flex; align-items: center; white-space: pre; }
@@ -1858,25 +1861,25 @@ function closestName(name, known) {
   }
   return best;
 }
-function parseFilterDsl(input2, aliases, columns) {
-  return parseFilterText(input2, aliases, columns).ast;
+function parseFilterDsl(input3, aliases, columns) {
+  return parseFilterText(input3, aliases, columns).ast;
 }
-function parseFilterText(input2, aliases, columns) {
+function parseFilterText(input3, aliases, columns) {
   const renames = [];
-  const ast = parseConditions(input2, aliases, columns, renames);
-  let text = input2;
+  const ast = parseConditions(input3, aliases, columns, renames);
+  let text = input3;
   for (const r of renames.reverse()) text = text.slice(0, r.start) + columnText(r.name) + text.slice(r.end);
   return { ast, text };
 }
-function parseConditions(input2, aliases, columns, renames) {
+function parseConditions(input3, aliases, columns, renames) {
   const err = (message, index) => {
-    const position = new TextEncoder().encode(input2.slice(0, index)).length;
+    const position = new TextEncoder().encode(input3.slice(0, index)).length;
     return new FilterDslError(message, position, index);
   };
   let pos = 0;
   const peekAt = (i) => {
-    if (i >= input2.length) return null;
-    const cp = input2.codePointAt(i);
+    if (i >= input3.length) return null;
+    const cp = input3.codePointAt(i);
     return cp === void 0 ? null : String.fromCodePoint(cp);
   };
   const peek = () => peekAt(pos);
@@ -1895,7 +1898,7 @@ function parseConditions(input2, aliases, columns, renames) {
   };
   const matchKeyword = (keyword) => {
     for (let i = 0; i < keyword.length; i++) {
-      const c = input2[pos + i];
+      const c = input3[pos + i];
       if (c === void 0) return false;
       const folded = c >= "a" && c <= "z" ? String.fromCharCode(c.charCodeAt(0) - 32) : c;
       if (folded !== keyword[i]) return false;
@@ -1918,7 +1921,7 @@ function parseConditions(input2, aliases, columns, renames) {
       pos += 1;
       c = peek();
     }
-    return input2.slice(start, pos);
+    return input3.slice(start, pos);
   };
   const parseQuotedName = () => {
     const start = pos;
@@ -2012,7 +2015,7 @@ function parseConditions(input2, aliases, columns, renames) {
     }
     if (c !== null && c >= "0" && c <= "9") {
       while (/^[0-9]$/.test(peek() ?? "")) pos += 1;
-      const index = Number(input2.slice(start, pos));
+      const index = Number(input3.slice(start, pos));
       if (index > PATH_MAX_INDEX) throw err(`an index is at most ${PATH_MAX_INDEX}`, start);
       return index;
     }
@@ -2020,7 +2023,7 @@ function parseConditions(input2, aliases, columns, renames) {
     return parseName();
   };
   const spacesError = (before, at, stepAt) => {
-    const step = /^(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|'(?:[^']|'')*')/.exec(input2.slice(stepAt));
+    const step = /^(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|'(?:[^']|'')*')/.exec(input3.slice(stepAt));
     return err(`remove the spaces around ->${step ? `: write ${before}->${step[0]}` : ""}`, at);
   };
   const parseColumn = () => {
@@ -2029,23 +2032,23 @@ function parseConditions(input2, aliases, columns, renames) {
     const path = [];
     for (; ; ) {
       const arrowStart = pos;
-      const arrow = arrowAt(input2, pos);
+      const arrow = arrowAt(input3, pos);
       if (arrow === 0) {
         skipWsOptional();
-        const spaced = pos > arrowStart ? arrowAt(input2, pos) : 0;
+        const spaced = pos > arrowStart ? arrowAt(input3, pos) : 0;
         if (spaced > 0) {
           const at = pos;
           pos += spaced;
           skipWsOptional();
-          throw spacesError(input2.slice(columnStart, arrowStart), at, pos);
+          throw spacesError(input3.slice(columnStart, arrowStart), at, pos);
         }
         pos = arrowStart;
-        if (peek() === "[" || input2.startsWith("#>", pos)) throw err("write a JSON path with ->", pos);
+        if (peek() === "[" || input3.startsWith("#>", pos)) throw err("write a JSON path with ->", pos);
         break;
       }
       pos += arrow;
       skipWsOptional();
-      if (pos > arrowStart + arrow) throw spacesError(input2.slice(columnStart, arrowStart), pos, pos);
+      if (pos > arrowStart + arrow) throw spacesError(input3.slice(columnStart, arrowStart), pos, pos);
       if (path.length === PATH_MAX_STEPS) throw err(`a path has at most ${PATH_MAX_STEPS} steps`, pos);
       path.push(parsePathStep());
     }
@@ -2059,15 +2062,15 @@ function parseConditions(input2, aliases, columns, renames) {
       pos += c.length;
       c = peek();
     }
-    const value = input2.slice(start, pos);
+    const value = input3.slice(start, pos);
     if (value === "") throw err(c === "(" ? PARENS : "expected value", start);
     if (BARE_VALUE_RE.test(value)) return value;
     if (RESERVED_WORD_RE.test(value))
       throw err(`bare ${value} is always a keyword here; quote it to use as a value`, start);
     if (/^NULL$/i.test(value)) throw err(nullMessage, start);
     if (value.startsWith('"')) {
-      const close = input2.indexOf('"', start + 1);
-      const text = close < 0 ? value.slice(1) : input2.slice(start + 1, close);
+      const close = input3.indexOf('"', start + 1);
+      const text = close < 0 ? value.slice(1) : input3.slice(start + 1, close);
       throw err(`text takes single quotes: '${text.replace(/'/g, "''")}'`, start);
     }
     throw err(`put text in single quotes: '${value}'`, start);
@@ -2098,9 +2101,9 @@ function parseConditions(input2, aliases, columns, renames) {
     if (consumeKeyword("ILIKE")) return "ILIKE";
     if (consumeKeyword("LIKE")) return "LIKE";
     for (const [typo, fix] of OPERATOR_TYPOS)
-      if (input2.startsWith(typo, pos)) throw err(`write ${fix}, not ${typo}`, start);
+      if (input3.startsWith(typo, pos)) throw err(`write ${fix}, not ${typo}`, start);
     for (const sym of [">=", "<=", "<>", "!=", ">", "<", "="]) {
-      if (input2.startsWith(sym, pos)) {
+      if (input3.startsWith(sym, pos)) {
         pos += sym.length;
         return sym === "<>" ? "!=" : sym;
       }
@@ -2176,10 +2179,10 @@ function parseConditions(input2, aliases, columns, renames) {
     if (conditions.length > FILTER_MAX_CONDITIONS) throw err(`too many conditions (max ${FILTER_MAX_CONDITIONS})`, pos);
     const gapStart = pos;
     skipWsOptional();
-    if (pos >= input2.length) break;
+    if (pos >= input3.length) break;
     const logicStart = pos;
-    const symbolic = input2.startsWith("&&", pos) ? "AND" : input2.startsWith("||", pos) ? "OR" : null;
-    if (symbolic) throw err(`write ${symbolic}, not ${input2.slice(pos, pos + 2)}`, logicStart);
+    const symbolic = input3.startsWith("&&", pos) ? "AND" : input3.startsWith("||", pos) ? "OR" : null;
+    if (symbolic) throw err(`write ${symbolic}, not ${input3.slice(pos, pos + 2)}`, logicStart);
     if (peek() === ")") throw err(PARENS, logicStart);
     if (pos === gapStart) throw err("expected whitespace", pos);
     if (consumeKeyword("AND")) pendingLogic = "AND";
@@ -2187,14 +2190,14 @@ function parseConditions(input2, aliases, columns, renames) {
     else throw err("expected AND or OR", logicStart);
     const afterLogic = pos;
     skipWsOptional();
-    if (pos >= input2.length) throw err(`a condition is missing after ${pendingLogic}`, logicStart);
+    if (pos >= input3.length) throw err(`a condition is missing after ${pendingLogic}`, logicStart);
     if (pos === afterLogic) throw err("expected whitespace", pos);
   }
   return conditions;
 }
-function tryParseFilterDsl(input2, aliases) {
+function tryParseFilterDsl(input3, aliases) {
   try {
-    return parseFilterDsl(input2, aliases);
+    return parseFilterDsl(input3, aliases);
   } catch {
     return null;
   }
@@ -2235,9 +2238,9 @@ function columnText(name) {
 function filterClauses(pairs) {
   return pairs.map((p) => filterClause(columnText(p.column), "=", p.value)).join(" AND ");
 }
-function filterDslErrorAt(input2, aliases, columns) {
+function filterDslErrorAt(input3, aliases, columns) {
   try {
-    parseFilterDsl(input2, aliases, columns);
+    parseFilterDsl(input3, aliases, columns);
     return null;
   } catch (e) {
     if (!(e instanceof FilterDslError)) return null;
@@ -3734,9 +3737,9 @@ function canCopyRows() {
 }
 function syncRowsItem() {
   const total = drawn?.columns.length ?? 0;
-  const shown4 = visibleColumns().length;
+  const shown5 = visibleColumns().length;
   const rows = drawn?.rows.length ?? 0;
-  const columns = shown4 === total ? `${total} ${total === 1 ? "column" : "columns"}` : `${shown4} of ${total} columns`;
+  const columns = shown5 === total ? `${total} ${total === 1 ? "column" : "columns"}` : `${shown5} of ${total} columns`;
   $("copy-pop-rows-note").textContent = `${rows} ${rows === 1 ? "row" : "rows"} \xB7 ${columns}`;
   $("copy-pop-rows").disabled = !canCopyRows();
 }
@@ -3867,12 +3870,12 @@ function buildFallbackNote(swaps, table, label2) {
     { text: " " },
     ...placeSegments(label2)
   ];
-  const shown4 = named.flatMap((s) => s.got === null ? [] : [[{ code: s.got }]]);
-  if (shown4.length === 0) {
+  const shown5 = named.flatMap((s) => s.got === null ? [] : [[{ code: s.got }]]);
+  if (shown5.length === 0) {
     out.push({ text: filterDropped ? ". Your filter was removed." : "." });
     return out;
   }
-  out.push({ text: ". Showing " }, ...joinWith(shown4, " / "), {
+  out.push({ text: ". Showing " }, ...joinWith(shown5, " / "), {
     text: filterDropped ? " instead, without your filter." : " instead."
   });
   return out;
@@ -4331,7 +4334,7 @@ function endsInUnfinishedWord(text) {
 }
 
 // src/features/overlay-highlight.ts
-function attachOverlayHighlight(field, render8) {
+function attachOverlayHighlight(field, render9) {
   const proto = field instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
   const valueProp = Object.getOwnPropertyDescriptor(proto, "value");
   if (valueProp?.get && valueProp.set) {
@@ -4343,13 +4346,13 @@ function attachOverlayHighlight(field, render8) {
       },
       set(v) {
         set.call(this, v);
-        render8();
+        render9();
       }
     });
   }
-  field.addEventListener("input", render8);
-  new ResizeObserver(render8).observe(field);
-  render8();
+  field.addEventListener("input", render9);
+  new ResizeObserver(render9).observe(field);
+  render9();
 }
 function tokenSpans(text, tokens, isError) {
   return tokens.map((t) => {
@@ -4774,9 +4777,9 @@ function closeMenu3() {
 var search = () => $("dd-pop-search");
 function renderRows(opts, query) {
   const list = $("dd-pop-list");
-  const shown4 = query.trim() ? fuzzyFilter(query, opts.options, (o) => o.label) : opts.options;
+  const shown5 = query.trim() ? fuzzyFilter(query, opts.options, (o) => o.label) : opts.options;
   list.replaceChildren(
-    ...shown4.map((o) => {
+    ...shown5.map((o) => {
       const row2 = el("button");
       row2.type = "button";
       row2.className = "dd-row";
@@ -4802,7 +4805,7 @@ function renderRows(opts, query) {
       return row2;
     })
   );
-  if (shown4.length === 0) {
+  if (shown5.length === 0) {
     const none = el("p", "dd-none", `Nothing matches ${query.trim()}.`);
     list.appendChild(none);
   }
@@ -5006,8 +5009,8 @@ var masthead = $("masthead");
 var panelHeight = -1;
 function fitPanel() {
   const mainBox = main.getBoundingClientRect();
-  const shown4 = Math.max(0, masthead.getBoundingClientRect().bottom - mainBox.top);
-  const height = Math.max(0, Math.floor(main.clientHeight - shown4));
+  const shown5 = Math.max(0, masthead.getBoundingClientRect().bottom - mainBox.top);
+  const height = Math.max(0, Math.floor(main.clientHeight - shown5));
   if (height === panelHeight) return;
   panelHeight = height;
   root.style.setProperty("--tables-panel-h", `${height}px`);
@@ -5068,10 +5071,10 @@ function updateTablesCap() {
   }
   for (const e of hidden) e.li.hidden = true;
   active?.li.classList.add("pulled");
-  const shown4 = entries.filter((e) => !hidden.has(e) && !kept(e));
+  const shown5 = entries.filter((e) => !hidden.has(e) && !kept(e));
   tablesMore.textContent = `+ ${hidden.size} more`;
-  while (tablesMoreItem.offsetTop > lastLineTop && shown4.length) {
-    const last = shown4.pop();
+  while (tablesMoreItem.offsetTop > lastLineTop && shown5.length) {
+    const last = shown5.pop();
     last.li.hidden = true;
     hidden.add(last);
     tablesMore.textContent = `+ ${hidden.size} more`;
@@ -5263,12 +5266,12 @@ function row(text, detail) {
   return div;
 }
 function section(label2, rows, emptyText) {
-  const wrap3 = el("div", "structure-section");
+  const wrap4 = el("div", "structure-section");
   const heading = el("span", "section-label", label2);
   const list = el("div");
   list.replaceChildren(...rows.length ? rows : [msg(emptyText)]);
-  wrap3.append(heading, list);
-  return wrap3;
+  wrap4.append(heading, list);
+  return wrap4;
 }
 function fkRow(fk) {
   const from = fk.columns.map((c) => c.from).join(", ");
@@ -5508,13 +5511,13 @@ function mountJoinForm(root2, onChange) {
       const fk = first && first.leftColumn === "" && first.rightColumn === "" ? foreignKey(i + 1) : null;
       if (fk) j.on[0] = fk;
     });
-    render8();
+    render9();
     onChange();
   }
   const changed = (fromMenu = false) => {
     const active = document.activeElement;
     const focused2 = fromMenu ? lastDropdownLabel() : root2.contains(active) ? active?.getAttribute("aria-label") : null;
-    render8();
+    render9();
     if (focused2) root2.querySelector(`[aria-label="${CSS.escape(focused2)}"]`)?.focus();
     onChange();
   };
@@ -5571,17 +5574,17 @@ function mountJoinForm(root2, onChange) {
     return [schemas, el("span", "jmuted", "."), table];
   };
   const aliasInput = (value, label2, set) => {
-    const input2 = el("input", "j-alias");
-    input2.value = value;
-    input2.placeholder = "alias";
-    input2.spellcheck = false;
-    input2.autocomplete = "off";
-    input2.setAttribute("aria-label", label2);
-    input2.oninput = () => {
-      set(input2.value);
+    const input3 = el("input", "j-alias");
+    input3.value = value;
+    input3.placeholder = "alias";
+    input3.spellcheck = false;
+    input3.autocomplete = "off";
+    input3.setAttribute("aria-label", label2);
+    input3.oninput = () => {
+      set(input3.value);
       onChange();
     };
-    return input2;
+    return input3;
   };
   function pairParts(join, pos, pair, k) {
     const first = k === 0;
@@ -5771,13 +5774,13 @@ function mountJoinForm(root2, onChange) {
       cards.push(card);
     }
     if (cards.length === 0) return null;
-    const wrap3 = el("div");
+    const wrap4 = el("div");
     const grid = el("div", "j-cols");
     grid.append(...cards);
-    wrap3.append(el("div", "jlab", `Columns \xB7 ${picked} of ${total}`), grid);
-    return wrap3;
+    wrap4.append(el("div", "jlab", `Columns \xB7 ${picked} of ${total}`), grid);
+    return wrap4;
   }
-  function render8() {
+  function render9() {
     const parts = [];
     parts.push(el("div", "jlab", "Start from"));
     const start = el("div", "j-start");
@@ -5819,7 +5822,7 @@ function mountJoinForm(root2, onChange) {
   return {
     setDraft(next) {
       draft = next;
-      render8();
+      render9();
     },
     draft: () => draft,
     problem() {
@@ -6038,7 +6041,7 @@ function copyButton(raw) {
 
 // src/features/suggest-list.ts
 function createSuggestList(opts) {
-  const { input: input2, popup, list, idPrefix } = opts;
+  const { input: input3, popup, list, idPrefix } = opts;
   let matches = [];
   let index = -1;
   let head = "";
@@ -6048,14 +6051,14 @@ function createSuggestList(opts) {
     matches = [];
     index = -1;
     head = "";
-    input2.setAttribute("aria-expanded", "false");
-    input2.removeAttribute("aria-activedescendant");
+    input3.setAttribute("aria-expanded", "false");
+    input3.removeAttribute("aria-activedescendant");
     popup.hidden = true;
   };
   const accept = (i) => {
     if (matches[i] && !matches[i].blocked) opts.accept(matches[i], head);
   };
-  const render8 = () => {
+  const render9 = () => {
     list.replaceChildren(
       ...matches.map((suggestion, i) => {
         const btn2 = el("button");
@@ -6084,21 +6087,21 @@ function createSuggestList(opts) {
       })
     );
     list.children[index]?.scrollIntoView({ block: "nearest" });
-    if (index >= 0) input2.setAttribute("aria-activedescendant", `${idPrefix}-${index}`);
-    else input2.removeAttribute("aria-activedescendant");
+    if (index >= 0) input3.setAttribute("aria-activedescendant", `${idPrefix}-${index}`);
+    else input3.removeAttribute("aria-activedescendant");
   };
-  const field = input2;
+  const field = input3;
   field.addEventListener("keydown", (e) => {
     if (matches.length === 0) return;
     const count2 = matches.length;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       index = (index + 1) % count2;
-      render8();
+      render9();
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       index = index <= 0 ? count2 - 1 : index - 1;
-      render8();
+      render9();
     } else if (e.key === "Enter" && index >= 0) {
       e.preventDefault();
       accept(index);
@@ -6112,7 +6115,7 @@ function createSuggestList(opts) {
   });
   field.addEventListener("blur", close);
   document.addEventListener("pointerdown", (e) => {
-    if (matches.length > 0 && !input2.contains(e.target) && !popup.contains(e.target)) close();
+    if (matches.length > 0 && !input3.contains(e.target) && !popup.contains(e.target)) close();
   });
   return {
     show(next, nextHead, heading) {
@@ -6123,10 +6126,10 @@ function createSuggestList(opts) {
         opts.heading.hidden = !heading;
       }
       index = -1;
-      render8();
+      render9();
       popup.hidden = false;
       opts.place?.();
-      input2.setAttribute("aria-expanded", "true");
+      input3.setAttribute("aria-expanded", "true");
     },
     close,
     token: () => token
@@ -6203,7 +6206,7 @@ function mountJoinSql(onChange) {
     }
     return memo.result;
   };
-  function render8() {
+  function render9() {
     const text = field.value;
     field.style.height = "";
     if (field.scrollHeight > field.clientHeight) field.style.height = `${field.scrollHeight}px`;
@@ -6211,11 +6214,11 @@ function mountJoinSql(onChange) {
     const error = result2 && "error" in result2 && result2.error.index < text.trimEnd().length ? result2.error : null;
     const tokens = tokenizeJoinText(text);
     const [from, to] = error ? errorSpan(text, tokens, error.index, error.code) : [-1, -1];
-    const shown4 = tokens.map((t) => t.kind === "punct" ? { ...t, kind: "op" } : t);
-    hlText.replaceChildren(...tokenSpans(text, shown4, (t) => t.kind !== "space" && t.start >= from && t.start < to));
+    const shown5 = tokens.map((t) => t.kind === "punct" ? { ...t, kind: "op" } : t);
+    hlText.replaceChildren(...tokenSpans(text, shown5, (t) => t.kind !== "space" && t.start >= from && t.start < to));
     hlText.append("\n");
   }
-  attachOverlayHighlight(field, render8);
+  attachOverlayHighlight(field, render9);
   const place2 = () => {
     const before = field.value.slice(0, field.selectionStart);
     const line = before.split("\n").length;
@@ -6355,7 +6358,7 @@ function mountJoinSql(onChange) {
       tablesIn(schemaRefFor(schema)).then(
         () => {
           prefetch2();
-          render8();
+          render9();
           onChange();
         },
         () => {
@@ -6368,7 +6371,7 @@ function mountJoinSql(onChange) {
     if (wanted.length === 0) return;
     void Promise.allSettled(wanted.map(tableColumns)).then((results) => {
       if (!anyRead(results)) return;
-      render8();
+      render9();
       onChange();
     });
   }
@@ -7253,9 +7256,9 @@ var CARET_MIRROR_PROPS = [
   "textTransform",
   "wordSpacing"
 ];
-function measureCaretX(input2) {
+function measureCaretX(input3) {
   const mirror = el("div");
-  const computed = getComputedStyle(input2);
+  const computed = getComputedStyle(input3);
   Object.assign(mirror.style, {
     position: "absolute",
     visibility: "hidden",
@@ -7266,13 +7269,13 @@ function measureCaretX(input2) {
   const mirrorStyle = mirror.style;
   const computedStyle = computed;
   for (const prop of CARET_MIRROR_PROPS) mirrorStyle[prop] = computedStyle[prop];
-  mirror.textContent = input2.value.slice(0, input2.selectionStart ?? 0);
+  mirror.textContent = input3.value.slice(0, input3.selectionStart ?? 0);
   const marker = el("span");
   marker.textContent = "\u200B";
   mirror.appendChild(marker);
   document.body.appendChild(mirror);
   try {
-    return marker.getBoundingClientRect().left - mirror.getBoundingClientRect().left - input2.scrollLeft;
+    return marker.getBoundingClientRect().left - mirror.getBoundingClientRect().left - input3.scrollLeft;
   } finally {
     mirror.remove();
   }
@@ -7377,12 +7380,12 @@ function suggestPathKeys(ctx) {
   showFilterSuggestions(ctx, rows, heading);
 }
 function updateFilterSuggestions() {
-  const input2 = filterInput;
-  if (input2.selectionStart !== input2.value.length) {
+  const input3 = filterInput;
+  if (input3.selectionStart !== input3.value.length) {
     suggest.close();
     return;
   }
-  const ctx = completionAt(input2.value);
+  const ctx = completionAt(input3.value);
   suggest.close();
   const token = suggest.token();
   const plain = (labels) => labels.map((label2) => ({ label: label2, insert: label2 }));
@@ -7422,7 +7425,7 @@ function updateFilterSuggestions() {
     const source = col && commonValueSource(col);
     if (source) {
       commonValuesFor(source.table, source.column).then((values) => {
-        if (token !== suggest.token() || document.activeElement !== input2) return;
+        if (token !== suggest.token() || document.activeElement !== input3) return;
         const rows = values.map((value) => ({ label: value, insert: quoteFilterValue(value, col.class) }));
         showFilterSuggestions(ctx, rows);
       });
@@ -7931,6 +7934,24 @@ function opensWithStoredSort() {
   return state.sort === null && navType !== "reload" && navType !== "back_forward";
 }
 
+// src/features/filter-applied.ts
+var wrap2 = $("filter-wrap");
+var input2 = $("filter");
+var syntaxHelp = input2.title;
+var shown3 = null;
+function render7() {
+  const applied = shown3?.filter.trim() ?? "";
+  const unapplied = shown3 !== null && input2.value.trim() !== applied;
+  wrap2.classList.toggle("unapplied", unapplied);
+  input2.title = unapplied ? `not applied: press Enter to apply
+showing: ${applied || "all rows, no filter"}` : syntaxHelp;
+}
+function syncFilterApplied(req) {
+  shown3 = req;
+  render7();
+}
+input2.addEventListener("input", render7);
+
 // src/core/platform.ts
 var platform = navigator.userAgentData?.platform || navigator.platform;
 var isMac = /mac|iphone|ipad/i.test(platform);
@@ -8114,7 +8135,7 @@ function jsonTreeOf(col, raw, leafActions) {
   if (!doc) throw new SyntaxError("not JSON the tree can draw");
   return renderJsonTree(foldDoc(doc), { leafActions, isMatched: matchedPath(col, doc) });
 }
-function jsonLeafActions(col, filterName2, wrap3) {
+function jsonLeafActions(col, filterName2, wrap4) {
   if (col.class !== "json") return void 0;
   return (path, value, scalar) => {
     if (path.length === 0) return [];
@@ -8124,7 +8145,7 @@ function jsonLeafActions(col, filterName2, wrap3) {
     if (clause !== null) {
       const eq = eqButton(
         value === null,
-        wrap3(() => applyFilter(clause))
+        wrap4(() => applyFilter(clause))
       );
       eq.title = clause;
       eq.setAttribute("aria-label", `filter by ${clause}`);
@@ -8283,7 +8304,7 @@ var result = $("count-result");
 var again = $("count-again");
 var numberFormat2 = new Intl.NumberFormat("en");
 var phase = "idle";
-var shown3 = null;
+var shown4 = null;
 var key2 = null;
 var count = 0;
 var countedAt = /* @__PURE__ */ new Date(0);
@@ -8309,7 +8330,7 @@ async function countPath(req) {
   return `/tables/count?${params}`;
 }
 function filterEdited() {
-  return shown3 !== null && filterInput2.value.trim() !== shown3.filter.trim();
+  return shown4 !== null && filterInput2.value.trim() !== shown4.filter.trim();
 }
 function dropIfEdited() {
   if (phase === "idle" || !filterEdited()) return false;
@@ -8317,13 +8338,13 @@ function dropIfEdited() {
   setPhase("idle");
   return true;
 }
-var filtered = () => Boolean(shown3?.filter);
+var filtered = () => Boolean(shown4?.filter);
 function setPhase(next) {
   phase = next;
-  render7();
+  render8();
   listener?.();
 }
-function render7() {
+function render8() {
   const counted = phase === "done" || phase === "stale";
   button.hidden = counted || phase === "slow";
   result.hidden = phase === "idle" || phase === "counting";
@@ -8376,7 +8397,7 @@ function keepFocus(had) {
   target.focus({ preventScroll: true });
 }
 async function runCount() {
-  const req = shown3;
+  const req = shown4;
   if (phase === "counting" || req === null || !scopeSettled() || filterEdited()) return;
   const hadFocus = $("row-count").contains(document.activeElement);
   dropCount();
@@ -8397,7 +8418,7 @@ async function runCount() {
     inFlight3 = null;
     count = n;
     countedAt = /* @__PURE__ */ new Date();
-    settled(shown3?.refreshes === req.refreshes ? "done" : "stale");
+    settled(shown4?.refreshes === req.refreshes ? "done" : "stale");
     setStatus(announcement(n));
   } catch (e) {
     if (mine !== seq2) return;
@@ -8412,8 +8433,8 @@ async function runCount() {
   }
 }
 function syncRowCount(req) {
-  const refreshed = req !== null && shown3 !== null && req.refreshes !== shown3.refreshes;
-  shown3 = req;
+  const refreshed = req !== null && shown4 !== null && req.refreshes !== shown4.refreshes;
+  shown4 = req;
   const next = req === null ? null : countKey(req);
   if (next !== key2) {
     key2 = next;
@@ -8423,7 +8444,7 @@ function syncRowCount(req) {
   }
   if (dropIfEdited()) return;
   if (refreshed && phase === "done") setPhase("stale");
-  else render7();
+  else render8();
 }
 function knownCount() {
   return phase === "done" || phase === "stale" ? count : null;
@@ -8434,7 +8455,7 @@ function onCountChange(fn) {
 button.addEventListener("click", () => void runCount());
 again.addEventListener("click", () => void runCount());
 filterInput2.addEventListener("input", () => {
-  if (!dropIfEdited() && phase === "idle") render7();
+  if (!dropIfEdited() && phase === "idle") render8();
 });
 
 // src/features/value-dialog.ts
@@ -8442,11 +8463,11 @@ function fillValue(pre, tree, text, col, close) {
   let isJson = rendersAsJson(col, text);
   if (isJson) {
     try {
-      const wrap3 = (run) => () => {
+      const wrap4 = (run) => () => {
         close();
         run();
       };
-      tree.replaceChildren(jsonTreeOf(col, text, jsonLeafActions(col, filterColumn(col), wrap3)));
+      tree.replaceChildren(jsonTreeOf(col, text, jsonLeafActions(col, filterColumn(col), wrap4)));
     } catch (err) {
       isJson = false;
       warnBadJsonCell(col, err);
@@ -8687,8 +8708,8 @@ function hideColumnNotes() {
   $("all-hidden").hidden = true;
 }
 function syncColumnChrome() {
-  const { hidden, shown: shown4, total } = counts;
-  $("columns-btn").textContent = shown4 < total ? `${shown4} of ${total} columns` : `${total} columns`;
+  const { hidden, shown: shown5, total } = counts;
+  $("columns-btn").textContent = shown5 < total ? `${shown5} of ${total} columns` : `${total} columns`;
   const sorted = sortedColumn();
   for (const item of $("columns-pop-list").querySelectorAll("label[data-name]")) {
     const name = item.dataset.name;
@@ -8708,10 +8729,10 @@ function syncColumnChrome() {
     $("sort-note-dir").textContent = sortArrow();
     $("sort-note-show").hidden = !hidden.has(sorted.name);
   }
-  $("all-hidden").hidden = total === 0 || shown4 > 0;
+  $("all-hidden").hidden = total === 0 || shown5 > 0;
   $("all-hidden-text").textContent = `All ${total} columns are hidden.`;
   const emptyCell = $("tbody").querySelector("tr.empty > td");
-  if (emptyCell) emptyCell.colSpan = shown4 + 1;
+  if (emptyCell) emptyCell.colSpan = shown5 + 1;
 }
 $("sort-note-clear").onclick = () => {
   setSort(null);
@@ -8739,17 +8760,17 @@ function groupButton(action, label2, names) {
 function buildMenuItem(col, key3) {
   const label2 = el("label");
   label2.dataset.name = col.name;
-  const input2 = el("input");
-  input2.type = "checkbox";
-  input2.onchange = () => setColumnHidden(col.name, !input2.checked);
+  const input3 = el("input");
+  input3.type = "checkbox";
+  input3.onchange = () => setColumnHidden(col.name, !input3.checked);
   const fullName = columnKey(col);
   if (fullName !== displayName(col) || key3)
-    input2.setAttribute("aria-label", key3 ? `${fullName}, ${key3.label}` : fullName);
+    input3.setAttribute("aria-label", key3 ? `${fullName}, ${key3.label}` : fullName);
   const text = el("span", "cols-name", displayName(col));
   text.title = fullName;
   const type = el("span", "cols-type", col.type);
   type.title = col.type;
-  label2.append(input2, keyIcon(key3), text, type, el("span", "cols-sorted"));
+  label2.append(input3, keyIcon(key3), text, type, el("span", "cols-sorted"));
   return label2;
 }
 function buildMenuGroup(group, keys) {
@@ -8791,9 +8812,9 @@ function buildRowActionCell(columns, rows, index) {
 }
 function renderRows2(data, { newRowKeys, changedCells, pkNames } = { pkNames: [] }) {
   noteDrawnPage(data);
-  const { hidden, shown: shown4 } = counts;
+  const { hidden, shown: shown5 } = counts;
   if (data.rows.length === 0) {
-    renderEmptyState(shown4 + 1);
+    renderEmptyState(shown5 + 1);
     return;
   }
   const ctx = { hidden, meta: tableMeta(tableInView()) };
@@ -8822,20 +8843,20 @@ function markOverflowCells() {
 var paged = null;
 function writePageLabel() {
   if (paged === null) return;
-  const { data, shown: shown4 } = paged;
-  const page = Math.floor(shown4.offset / shown4.limit) + 1;
+  const { data, shown: shown5 } = paged;
+  const page = Math.floor(shown5.offset / shown5.limit) + 1;
   const count2 = knownCount();
-  const pages = count2 === null ? 0 : Math.max(1, Math.ceil(count2 / shown4.limit));
+  const pages = count2 === null ? 0 : Math.max(1, Math.ceil(count2 / shown5.limit));
   if (count2 !== null && page <= pages) $("page").textContent = `page ${page} of ${pages}`;
-  else if (shown4.view.kind === "join")
+  else if (shown5.view.kind === "join")
     $("page").textContent = `page ${page} \xB7 ${data.has_more ? "more rows available" : "last page"}`;
   else $("page").textContent = `page ${page}`;
 }
 onCountChange(writePageLabel);
-function updatePager(data, shown4) {
-  paged = { data, shown: shown4 };
-  $("prev").disabled = shown4.offset === 0;
-  $("next").disabled = shown4.view.kind === "join" ? !data.has_more : data.rows.length < shown4.limit;
+function updatePager(data, shown5) {
+  paged = { data, shown: shown5 };
+  $("prev").disabled = shown5.offset === 0;
+  $("next").disabled = shown5.view.kind === "join" ? !data.has_more : data.rows.length < shown5.limit;
   writePageLabel();
 }
 
@@ -8976,6 +8997,7 @@ async function runLoad({
   syncGridLock();
   if (req === null) {
     syncRowCount(null);
+    syncFilterApplied(null);
     syncValueCounts(null);
     updateViewChrome();
     hideColumnNotes();
@@ -8994,6 +9016,7 @@ async function runLoad({
   } catch (e) {
     if (superseded()) return;
     syncRowCount(shownRequest());
+    syncFilterApplied(shownRequest());
     syncValueCounts(shownRequest());
     if (auto) {
       noteTickFailed(plainError(e, view));
@@ -9015,7 +9038,7 @@ async function runLoad({
   if (next) commitRequest(next);
   markStoredSortVerified();
   markFilterVerified();
-  const shown4 = markShown(req, reason === "refresh" || reason === "auto");
+  const shown5 = markShown(req, reason === "refresh" || reason === "auto");
   if (view.kind === "table") seedColumns(metaTables[0], data.columns);
   pruneHiddenColumns(data.columns.map((c) => c.name));
   updateViewChrome();
@@ -9047,9 +9070,10 @@ async function runLoad({
     releaseBusy();
   }
   if (superseded()) return;
-  syncRowCount(shown4);
-  syncValueCounts(shown4);
-  updatePager(data, shown4);
+  syncRowCount(shown5);
+  syncFilterApplied(shown5);
+  syncValueCounts(shown5);
+  updatePager(data, shown5);
   markTiming("rows-rendered", reason);
   (tableMetaLoad ?? Promise.all(metaTables.map((t) => loadTableMeta(t)))).then(() => {
     if (!superseded() && metaInView().some((m, i) => m !== drawnMeta[i])) renderTable();
@@ -9090,7 +9114,7 @@ $("theme-toggle").onclick = () => {
 };
 
 // src/features/mod-hints.ts
-var wrap2 = $("mod-hints");
+var wrap3 = $("mod-hints");
 var btn = $("mod-hints-btn");
 var note = $("mod-hints-note");
 btn.textContent = modKeyLabel;
@@ -9105,11 +9129,11 @@ function sync() {
   if (show) markOverflowCells();
   note.togglePopover(show);
 }
-wrap2.addEventListener("pointerenter", () => {
+wrap3.addEventListener("pointerenter", () => {
   hovered = true;
   sync();
 });
-wrap2.addEventListener("pointerleave", () => {
+wrap3.addEventListener("pointerleave", () => {
   hovered = false;
   sync();
 });

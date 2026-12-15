@@ -32,6 +32,7 @@ import {
 import type { JoinDef, View, ViewData } from "../core/types.js";
 import { noteLoadOk, noteTickFailed, setFetching, setRowChangeChips } from "../features/auto-refresh.js";
 import { rememberColumnWidths, useWidthScope, widthScopeOf } from "../features/column-widths.js";
+import { syncFilterApplied } from "../features/filter-applied.js";
 import { hideColumnNotes, renderColumnMenu, renderHeader, renderRows, updatePager } from "../features/grid.js";
 import { followGridAnchors } from "../features/grid-anchor.js";
 import { gridIsStale, syncGridLock } from "../features/grid-lock.js";
@@ -241,6 +242,7 @@ async function runLoad({
   syncGridLock();
   if (req === null) {
     syncRowCount(null);
+    syncFilterApplied(null);
     syncValueCounts(null);
     updateViewChrome();
     hideColumnNotes();
@@ -263,6 +265,7 @@ async function runLoad({
     if (superseded()) return;
     // The rows on screen are unchanged, but a filter submitted for this load may now differ from theirs.
     syncRowCount(shownRequest());
+    syncFilterApplied(shownRequest());
     syncValueCounts(shownRequest());
     if (auto) {
       noteTickFailed(plainError(e, view));
@@ -339,6 +342,7 @@ async function runLoad({
   // this load, and its pager/#status must not overwrite the newer one's.
   if (superseded()) return;
   syncRowCount(shown);
+  syncFilterApplied(shown);
   syncValueCounts(shown);
   updatePager(data, shown);
   markTiming("rows-rendered", reason);

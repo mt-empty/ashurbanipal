@@ -409,6 +409,9 @@ mark.json-match { background: var(--json-match-bg); color: inherit; border-radiu
 /* The ring goes round the whole field, so the count at its end reads as part of it. */
 #filter:focus-visible { outline: none; }
 #filter-wrap:has(#filter:focus-visible) { outline: 2px solid var(--chip-active-bg); outline-offset: 1px; }
+/* Dashed, as an unsaved join is: the text is not the filter behind the rows (features/filter-applied.ts). */
+#filter-wrap.unapplied { outline: 1px dashed var(--border-strong); outline-offset: 1px; }
+#filter-wrap.unapplied:has(#filter:focus-visible) { outline: 2px dashed var(--chip-active-bg); }
 #filter::selection { color: transparent; background: color-mix(in srgb, Highlight 40%, transparent); }
 #filter-hl { position: absolute; inset: 0; overflow: hidden; pointer-events: none;
              display: flex; align-items: center; white-space: pre; }

@@ -1,5 +1,5 @@
 import { expect, test } from "./support/fixtures";
-import { applyFilter, clearFilterViaSearchEvent, gotoApp, selectTable, urlParam } from "./support/helpers";
+import { applyFilter, clearFilterViaSearchEvent, gotoApp, selectTable, urlParam, waitForIdle } from "./support/helpers";
 
 // total_approx is the whole table's estimate whatever the filter, so these
 // assert on actual row content, not a count.
@@ -204,4 +204,31 @@ test("a value that does not fit a number column shows the server's rejection", a
   await selectTable(page, "users");
   await applyFilter(page, "age > 'abc'");
   await expect(page.locator("#error")).toHaveText(/abc.*age/);
+});
+
+test("the field is marked while its text is not the filter behind the rows", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "orders");
+  const wrap = page.locator("#filter-wrap");
+  const filter = page.locator("#filter");
+  await applyFilter(page, "status = 'completed'");
+  await expect(wrap).not.toHaveClass(/\bunapplied\b/);
+
+  await filter.fill("status = 'pending'");
+  await expect(wrap).toHaveClass(/\bunapplied\b/);
+  await expect(filter).toHaveAttribute("title", /showing: status = 'completed'/);
+  await filter.fill("status = 'completed'");
+  await expect(wrap).not.toHaveClass(/\bunapplied\b/);
+
+  // A refused filter leaves the earlier rows, and sorting keeps the mark.
+  await applyFilter(page, "status = pending");
+  await expect(page.locator("#error")).toHaveText(/single quotes/);
+  await page.locator('th[data-col="total_cents"] .sort-btn').click();
+  await waitForIdle(page);
+  await expect(wrap).toHaveClass(/\bunapplied\b/);
+  await expect(statusCells(page).first()).toHaveText("completed");
+
+  await filter.press("Escape");
+  await clearFilterViaSearchEvent(page);
+  await expect(wrap).not.toHaveClass(/\bunapplied\b/);
 });
