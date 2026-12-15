@@ -8,7 +8,7 @@ import { gotoApp, selectTable, tableData, tableList, VIEW_KEY, waitForIdle } fro
 const note = (page: Page) => page.locator("#view-notice");
 
 test("a missing table and its filter are both named in the note", async ({ page }) => {
-  await gotoApp(page, `#table=nosuchtable&filter=${encodeURIComponent("status = completed")}`);
+  await gotoApp(page, `#table=nosuchtable&filter=${encodeURIComponent("status = 'completed'")}`);
   const shown = (await page.locator("#current").textContent()) ?? "";
   // The filter was written against the missing table's columns, so it must not ride along.
   await expect(page.locator("#filter")).toHaveValue("");

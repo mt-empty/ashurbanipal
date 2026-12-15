@@ -312,7 +312,7 @@ function buildApiReference() {
         "an empty condition array is treated identically to an absent `filter` param.",
         "on GET /tables/join a condition may carry `join` (the table position, default 0); on GET /tables/data any `join` is a 400.",
         "at most 10 conditions — more is a 400. There is no length limit of ours, but the host's server, or a proxy in front of it, may refuse a long request with a 414, a 431 or a 400; such a refusal lacks the `x-ashurbanipal-protocol` header.",
-        "this UI's filter box is a convenience that accepts `[NOT] column OP value [AND|OR ...]` text (plus `column [NOT] IN (a, b)`, `column [NOT] BETWEEN lo AND hi`, and `column->key->0` for a path) and compiles it to this AST client-side — DSL text sent as the `filter` param is a 400.",
+        "this UI's filter box is a convenience that accepts `[NOT] column OP value [AND|OR ...]` text, with text values in single quotes (plus `column [NOT] IN ('a', 'b')`, `column [NOT] BETWEEN lo AND hi`, `column NOT LIKE 'a%'`, and `column->key->0` for a path) and compiles it to this AST client-side — DSL text sent as the `filter` param is a 400.",
       ],
       example: [
         { column: "status", op: "=", value: "completed" },

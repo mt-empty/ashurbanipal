@@ -43,7 +43,7 @@ export function fkLink(col: Column, raw: string, row: Row, meta: TableMeta | und
   const owner = columnTable(col);
   if (owner === null) return null;
   if (ref) {
-    const clause = filterClause(columnText(ref.column), "=", raw);
+    const clause = filterClause(columnText(ref.column), "=", raw, col.class);
     return { title: `go to ${refTarget(ref)} = ${raw}`, target: near(owner, ref.schema, ref.table), clause };
   }
   if (!fk?.columns.every((c) => row[c.from] != null)) return null;

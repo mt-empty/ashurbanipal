@@ -60,7 +60,7 @@ test("a filter clears the count, and the button counts the matches", async ({ pa
   await count(page);
 
   const status = (await page.locator('#tbody tr td[data-col="status"] .cell-text').first().textContent()) ?? "";
-  await applyFilter(page, `status = ${status}`);
+  await applyFilter(page, `status = '${status}'`);
   await expect(result(page)).toBeHidden();
   await expect(button(page)).toHaveText("count matches");
 
@@ -92,7 +92,7 @@ test("a filter whose rows fail to load leaves the pager and count on the rows in
   await expect(page.locator("#page")).toHaveText(`page 3 of ${pages}`);
 
   await page.route(tableData, (route) => route.fulfill(problem(500, "the database went away", "internal")));
-  await page.locator("#filter").fill("status = paid");
+  await page.locator("#filter").fill("status = 'paid'");
   await page.locator("#filter").press("Enter");
   await expect(page.locator("#error")).toContainText("the database went away");
   // The field no longer names the filter on screen, so it has no count.

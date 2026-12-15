@@ -116,7 +116,9 @@ export function renderHeader(columns: Column[]): void {
         col.join === undefined &&
         ((col.key === "pk" && singlePk) || tableMeta(source.table)?.uniqueColumns.has(source.column));
       if (!unique)
-        head.appendChild(commonValuesButton(source.table, source.column, filterColumn(col), fullName, col.join));
+        head.appendChild(
+          commonValuesButton(source.table, source.column, filterColumn(col), fullName, col.join, col.class),
+        );
     }
     th.append(head, typeChip(col));
     tr.appendChild(th);
@@ -231,7 +233,7 @@ function buildCell(col: Column, row: Row, { hidden, meta }: CellContext, changed
     e.stopPropagation();
     copyText(raw, btn);
   };
-  const eq = eqClause(filterColumn(col), raw);
+  const eq = eqClause(filterColumn(col), raw, col.class);
   filterBtn.onclick = (e) => {
     e.stopPropagation();
     applyFilter(eq);

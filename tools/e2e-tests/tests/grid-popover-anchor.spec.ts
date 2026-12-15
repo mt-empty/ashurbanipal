@@ -37,7 +37,7 @@ test("the ▾ popover follows its column's ▾ across a refresh", async ({ page 
 test("a cell preview follows its row's cell across a refresh", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "payments");
-  await applyFilter(page, "status = failed");
+  await applyFilter(page, "status = 'failed'");
   const cell = page.locator("#tbody tr").first().locator('td[data-col="gateway_response"] .cell-text');
   await cell.click();
   await expectBeside(page.locator("#cell-pop"), cell);
@@ -58,7 +58,7 @@ test("a primary key's popover follows its row's cell across a refresh", async ({
 test("a cell preview closes when a refresh changes its row", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "payments");
-  await applyFilter(page, "status = failed");
+  await applyFilter(page, "status = 'failed'");
   const cell = page.locator("#tbody tr").first().locator('td[data-col="gateway_response"] .cell-text');
   await cell.click();
   await expect(page.locator("#cell-pop")).toBeVisible();

@@ -38,11 +38,11 @@ test("corrupted localStorage is discarded and falls back to the default view", a
 test("the applied filter persists to the URL, never localStorage", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "orders");
-  await applyFilter(page, "status = completed");
+  await applyFilter(page, "status = 'completed'");
 
   const state = await uiState(page);
   expect(state).not.toHaveProperty("filter");
-  expect(urlParam(page, "filter")).toBe("status = completed");
+  expect(urlParam(page, "filter")).toBe("status = 'completed'");
 
   await gotoApp(page); // bare URL — no filter param, restore-from-localStorage only
   await page.locator("#current").getByText("orders", { exact: true }).waitFor();
@@ -61,9 +61,9 @@ test("a malformed filter URL param resets to no filter with a note", async ({ pa
 });
 
 test("a filter URL param restores the filtered view on load", async ({ page }) => {
-  await gotoApp(page, `#table=orders&filter=${encodeURIComponent("status = completed")}`);
+  await gotoApp(page, `#table=orders&filter=${encodeURIComponent("status = 'completed'")}`);
   await page.locator("#current").getByText("orders", { exact: true }).waitFor();
-  await expect(page.locator("#filter")).toHaveValue("status = completed");
+  await expect(page.locator("#filter")).toHaveValue("status = 'completed'");
   await expect
     .poll(async () => {
       const values = await statusCells(page).allTextContents();
