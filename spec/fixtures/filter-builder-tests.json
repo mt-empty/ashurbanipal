@@ -1613,8 +1613,8 @@
       "conditions": [{"column": "is_active", "op": "=", "value": "true"}],
       "expect": {
         "postgres": {"where": "(\"is_active\" = $3::\"pg_catalog\".\"bool\")", "values": ["true"]},
-        "mysql": {"error": "invalid_value"},
-        "sqlite": {"where": "(\"is_active\" = ?)", "values": ["true"]}
+        "mysql": {"where": "(`is_active` = CAST(? AS DECIMAL(65,30)))", "values": ["1"]},
+        "sqlite": {"where": "(\"is_active\" = ?)", "values": ["1"]}
       }
     },
     {
@@ -1625,6 +1625,61 @@
         "postgres": {"where": "(\"is_active\" = $3::\"pg_catalog\".\"bool\")", "values": ["1"]},
         "mysql": {"where": "(`is_active` = CAST(? AS DECIMAL(65,30)))", "values": ["1"]},
         "sqlite": {"where": "(\"is_active\" = ?)", "values": ["1"]}
+      }
+    },
+    {
+      "name": "boolean-compare-any-case",
+      "table": "users",
+      "conditions": [{"column": "is_active", "op": "=", "value": "FALSE"}],
+      "expect": {
+        "postgres": {"where": "(\"is_active\" = $3::\"pg_catalog\".\"bool\")", "values": ["FALSE"]},
+        "mysql": {"where": "(`is_active` = CAST(? AS DECIMAL(65,30)))", "values": ["0"]},
+        "sqlite": {"where": "(\"is_active\" = ?)", "values": ["0"]}
+      }
+    },
+    {
+      "name": "boolean-in-list",
+      "table": "users",
+      "conditions": [{"column": "is_active", "op": "IN", "value": ["true", "0"]}],
+      "expect": {
+        "postgres": {"where": "(\"is_active\" IN ($3::\"pg_catalog\".\"bool\", $4::\"pg_catalog\".\"bool\"))", "values": ["true", "0"]},
+        "mysql": {"where": "(`is_active` IN (CAST(? AS DECIMAL(65,30)), CAST(? AS DECIMAL(65,30))))", "values": ["1", "0"]},
+        "sqlite": {"where": "(\"is_active\" IN (?, ?))", "values": ["1", "0"]}
+      }
+    },
+    {
+      "name": "boolean-refuses-other-spellings",
+      "table": "users",
+      "conditions": [{"column": "is_active", "op": "=", "value": "yes"}],
+      "expect": {
+        "postgres": {"error": "invalid_value"},
+        "mysql": {"error": "invalid_value"},
+        "sqlite": {"where": "(\"is_active\" = ?)", "values": ["yes"]}
+      }
+    },
+    {
+      "name": "boolean-words-only-on-tinyint-1",
+      "table": "typed_samples",
+      "conditions": [{"column": "tinyint_v", "op": "=", "value": "true"}],
+      "expect": {
+        "mysql": {"error": "invalid_value"}
+      }
+    },
+    {
+      "name": "enum-refuses-unknown-label",
+      "table": "orders",
+      "conditions": [{"column": "status", "op": "=", "value": "complete"}],
+      "expect": {
+        "mysql": {"error": "invalid_value"},
+        "sqlite": {"where": "(CAST(\"status\" AS TEXT) = ?)", "values": ["complete"]}
+      }
+    },
+    {
+      "name": "enum-label-ignores-case-under-ci-collation",
+      "table": "orders",
+      "conditions": [{"column": "status", "op": "IN", "value": ["COMPLETED", ""]}],
+      "expect": {
+        "mysql": {"where": "(`status` IN (?, ?))", "values": ["COMPLETED", ""]}
       }
     },
     {

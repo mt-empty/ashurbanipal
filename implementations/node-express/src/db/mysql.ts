@@ -13,6 +13,7 @@ import {
   type ColumnClass,
   columnInfo,
   countJoinOpts,
+  type EnumLabels,
   groupUniqueKeys,
   type JoinData,
   type JoinDialect,
@@ -162,10 +163,11 @@ export const JOIN_DIALECT: JoinDialect = {
 };
 
 /**
- * The typed filter comparison for an information_schema.COLUMNS.DATA_TYPE
- * (spec/protocol.md §5.4.2); the casts are in docs/adapter-decisions.md §5.4.2.
+ * The typed filter comparison for an information_schema.COLUMNS.DATA_TYPE and
+ * COLUMN_TYPE (spec/protocol.md §5.4.2); the casts are in
+ * docs/adapter-decisions.md §5.4.2. A tinyint(1) is MySQL's BOOLEAN.
  */
-export function mysqlTypedCompare(dataType: string): TypedCompare | undefined {
+export function mysqlTypedCompare(dataType: string, columnType: string): TypedCompare | undefined {
   switch (dataType.toLowerCase()) {
     case "tinyint":
     case "smallint":
@@ -175,7 +177,9 @@ export function mysqlTypedCompare(dataType: string): TypedCompare | undefined {
     case "bigint":
     case "decimal":
     case "numeric":
-      return { form: "mysql-decimal", cast: "DECIMAL(65,30)" };
+      return columnType.toLowerCase().startsWith("tinyint(1)")
+        ? { form: "mysql-decimal", cast: "DECIMAL(65,30)", boolWords: true }
+        : { form: "mysql-decimal", cast: "DECIMAL(65,30)" };
     case "float":
       return { form: "mysql-float", cast: "FLOAT" };
     case "double":
@@ -205,9 +209,32 @@ const MARIADB_JSON_COLUMNS_SQL =
   "where constraint_schema = ? and table_name = ? " +
   "and check_clause = concat('json_valid(`', replace(constraint_name, '`', '``'), '`)')";
 
+/**
+ * An ENUM's labels from its COLUMN_TYPE, `enum('a','b')`; undefined if it
+ * can't be read, so the value is not checked.
+ */
+export function mysqlEnumLabels(dataType: string, columnType: string, collation?: string): EnumLabels | undefined {
+  if (dataType.toLowerCase() !== "enum") return undefined;
+  const m = /^enum\((.*)\)$/s.exec(columnType);
+  if (!m) return undefined;
+  const items = /^'((?:[^']|'')*)'(,|$)/s;
+  // MySQL stores '' for a value no label matched, and renders it so.
+  const labels = [""];
+  let rest = m[1] as string;
+  while (rest.length > 0) {
+    const item = items.exec(rest);
+    if (!item) return undefined;
+    labels.push((item[1] as string).replaceAll("''", "'"));
+    rest = rest.slice(item[0].length);
+    if (item[2] === "," && rest.length === 0) return undefined;
+  }
+  if (labels.length === 1) return undefined;
+  return { labels, foldCase: collation?.endsWith("_ci") ?? false };
+}
+
 /** `spec/protocol.md` §5.11.2; the mapping is in `docs/adapter-decisions.md` §5.11. */
 export function mysqlColumnClass(dataType: string, columnType: string): ColumnClass {
-  const typed = typedClass(mysqlTypedCompare(dataType));
+  const typed = typedClass(mysqlTypedCompare(dataType, columnType));
   if (typed) return typed;
   switch (dataType.toLowerCase()) {
     case "char":
@@ -526,8 +553,16 @@ export class MySqlSource implements DbSource {
         ? { name, type: "json", class: { kind: "json" } }
         : // column_type keeps what data_type drops: tinyint(1), int unsigned, an enum's members.
           { name, type: String(r.column_type), class: mysqlColumnClass(r.data_type as string, String(r.column_type)) };
-      const compare = jsonColumns.has(name) ? undefined : mysqlTypedCompare(r.data_type as string);
+      const compare = jsonColumns.has(name)
+        ? undefined
+        : mysqlTypedCompare(r.data_type as string, String(r.column_type));
       if (compare) col.compare = compare;
+      const labels = mysqlEnumLabels(
+        r.data_type as string,
+        String(r.column_type),
+        (r.collation_name as string | null) ?? undefined,
+      );
+      if (labels) col.labels = labels;
       const render = mysqlColumnRender(r.data_type as string, variant === "mariadb");
       if (render) col.render = render;
       if (r.collation_name) col.collation = r.collation_name as string;

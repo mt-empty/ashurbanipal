@@ -126,6 +126,9 @@ enum class ValueForm(val description: String) {
     /** Hours 00-23, or exactly `24:00`. */
     PG_TIME("a time such as 10:30 or 10:30:00.5"),
     PG_TIME_TZ("a time such as 10:30, optionally with an offset such as +02:00"),
+
+    /** `true` or `false` in any case, or `1` or `0`, on every engine. */
+    BOOLEAN("true, false, 1 or 0"),
     ;
 
     fun accepts(v: String): Boolean = when (this) {
@@ -141,7 +144,15 @@ enum class ValueForm(val description: String) {
         PG_TIMESTAMP_TZ -> pgTimestamp(v, PG_TIME_TZ_RE)
         PG_TIME -> PG_TIME_RE.matches(v)
         PG_TIME_TZ -> PG_TIME_TZ_RE.matches(v)
+        BOOLEAN -> boolWord(v) != null || v == "1" || v == "0"
     }
+}
+
+/** `1` or `0` for a value of `true` or `false` in any case. */
+internal fun boolWord(v: String): String? = when {
+    v.equals("true", ignoreCase = true) -> "1"
+    v.equals("false", ignoreCase = true) -> "0"
+    else -> null
 }
 
 private const val TIMESTAMP_DESCRIPTION = "a date such as 2016-01-31, optionally with a time such as 10:30:00"

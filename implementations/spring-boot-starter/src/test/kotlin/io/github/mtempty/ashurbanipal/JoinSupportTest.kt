@@ -10,6 +10,18 @@ import java.sql.SQLTimeoutException
 
 /** Planning and SQL building are covered per engine by `spec/fixtures/join-builder-tests.json` ([JoinBuilderFixtureTest]). */
 class JoinSupportTest {
+    @Test
+    fun `enum labels read the column type`() {
+        assertEquals(listOf("", "a", "it's", "x,y"), mysqlEnumLabels("enum", "enum('a','it''s','x,y')", null)?.labels)
+        assertEquals(null, mysqlEnumLabels("enum", "enum('a'", null))
+        assertEquals(null, mysqlEnumLabels("set", "set('a')", null))
+        val ci = mysqlEnumLabels("enum", "enum('Paid')", "utf8mb4_0900_ai_ci")!!
+        assertTrue(ci.admits("PAID") && ci.admits("") && !ci.admits("paid "))
+        val bin = mysqlEnumLabels("enum", "enum('Paid')", "utf8mb4_bin")!!
+        assertTrue(bin.admits("Paid") && !bin.admits("paid"))
+        assertEquals("one of 'Paid'", bin.describe())
+    }
+
     private fun col(name: String, type: String, columnClass: ColumnClass) = ColMeta(name, type, columnClass)
 
     private fun orders() = TableMeta(

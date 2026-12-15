@@ -70,7 +70,8 @@ internal val SQLITE_DIALECT = JoinDialect(
  * a number numerically and anything else as text.
  */
 internal fun sqliteTypedCompare(columnClass: ColumnClass): TypedCompare? = when (columnClass) {
-    ColumnClass.NUMBER, ColumnClass.FLOAT, ColumnClass.TEMPORAL, ColumnClass.TIME -> TypedCompare(form = null)
+    ColumnClass.NUMBER, ColumnClass.BOOLEAN -> TypedCompare(form = null, boolWords = true)
+    ColumnClass.FLOAT, ColumnClass.TEMPORAL, ColumnClass.TIME -> TypedCompare(form = null)
     else -> null
 }
 

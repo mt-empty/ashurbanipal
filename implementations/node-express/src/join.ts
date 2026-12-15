@@ -10,6 +10,7 @@ import {
 } from "./db/types.js";
 import { FilterError, NotAllowedError } from "./errors.js";
 import {
+  boolWord,
   type Condition,
   checkPath,
   checkValueShape,
@@ -221,6 +222,32 @@ export interface TypedCompare {
    * keeps its index (Postgres compares int = numeric by converting the column).
    */
   intCast?: string;
+  /** The column also takes `true` and `false`, bound as `1` and `0`. */
+  boolWords?: boolean;
+}
+
+/** The value as bound: `true` and `false` become `1` and `0` where `boolWords`. */
+function bound(t: TypedCompare, v: string): string {
+  return (t.boolWords && boolWord(v)) || v;
+}
+
+/** The values a column can hold, as its catalog lists them (MySQL `ENUM`). */
+export interface EnumLabels {
+  labels: string[];
+  /** The column's collation ignores case. */
+  foldCase: boolean;
+}
+
+function admits(l: EnumLabels, v: string): boolean {
+  const lower = v.toLowerCase();
+  return l.labels.some((label) => label === v || (l.foldCase && label.toLowerCase() === lower));
+}
+
+/** Leaves out `''`, MySQL's value for an invalid one, which no one means to type. */
+function describeLabels(l: EnumLabels): string {
+  const SHOWN = 10;
+  const named = l.labels.filter((label) => label !== "").map((label) => `'${label.replaceAll("'", "''")}'`);
+  return `one of ${named.slice(0, SHOWN).join(", ")}${named.length > SHOWN ? ", …" : ""}`;
 }
 
 /**
@@ -245,6 +272,8 @@ export function typedClass(t: TypedCompare | undefined): ColumnClass | undefined
     case "pg-time":
     case "pg-timetz":
       return { kind: "time" };
+    case "boolean":
+      return { kind: "boolean" };
     default:
       return undefined;
   }
@@ -297,6 +326,8 @@ export interface ColMeta {
   compare?: TypedCompare;
   /** Set where two text collations can clash (spec/protocol.md §5.4.1). */
   collation?: string;
+  /** The only values a comparison may name, where the catalog lists them. */
+  labels?: EnumLabels;
   key?: KeyKind;
   references?: ColumnRef;
   comment?: string;
@@ -617,13 +648,14 @@ function checkPathColumn(col: ColMeta, cond: Condition, index: number): void {
 
 /** The column-typed half of the spec/protocol.md §5.4.2 value check. */
 function checkTypedValues(col: ColMeta, cond: Condition): void {
+  if (opIsPattern(cond.op) || cond.path !== undefined) return;
+  const bad = (v: string, expected: string) =>
+    new FilterError(`value ${JSON.stringify(v)} for column ${JSON.stringify(col.name)} must be ${expected}`);
   const form = col.compare?.form;
-  if (!form || opIsPattern(cond.op) || cond.path !== undefined) return;
-  const bad = valueItems(cond).find((v) => !formAccepts(form, v));
-  if (bad !== undefined) {
-    throw new FilterError(
-      `value ${JSON.stringify(bad)} for column ${JSON.stringify(col.name)} must be ${describeForm(form)}`,
-    );
+  for (const v of valueItems(cond)) {
+    if (col.labels && !admits(col.labels, v)) throw bad(v, describeLabels(col.labels));
+    if (!form || formAccepts(form, v) || (col.compare?.boolWords && boolWord(v))) continue;
+    throw bad(v, describeForm(form));
   }
 }
 
@@ -655,7 +687,8 @@ function filterSql(terms: FilterTerm[], d: JoinDialect, firstParam: number): { c
     const items = valueItems(cond);
     const typed =
       cond.path !== undefined || opIsPattern(cond.op) || namesZeroDate(col.compare, items) ? undefined : col.compare;
-    const placeholder = (v: string): string => {
+    const placeholder = (value: string): string => {
+      const v = typed ? bound(typed, value) : value;
       const p = bind(v);
       const target = typed && castFor(typed, v);
       return target ? d.castParam(p, target) : p;

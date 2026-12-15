@@ -301,6 +301,7 @@ const (
 	formPgTimestampTz // may carry a time-zone offset
 	formPgTime        // hours 00-23, or exactly 24:00
 	formPgTimeTz
+	formBoolean // true or false in any case, or 1 or 0, on every engine
 )
 
 const (
@@ -409,8 +410,22 @@ func (f valueForm) accepts(v string) bool {
 		return pgTimeRe.MatchString(v)
 	case formPgTimeTz:
 		return pgTimeTzRe.MatchString(v)
+	case formBoolean:
+		_, word := boolWord(v)
+		return word || v == "1" || v == "0"
 	}
 	return false
+}
+
+// boolWord is "1" or "0" for a value of true or false in any case.
+func boolWord(v string) (string, bool) {
+	switch {
+	case strings.EqualFold(v, "true"):
+		return "1", true
+	case strings.EqualFold(v, "false"):
+		return "0", true
+	}
+	return "", false
 }
 
 // describe names the expected form in an error title.
@@ -436,6 +451,8 @@ func (f valueForm) describe() string {
 		return "a date such as 2016-01-31, optionally with a time such as 10:30:00 and an offset such as +02:00"
 	case formPgTimeTz:
 		return "a time such as 10:30, optionally with an offset such as +02:00"
+	case formBoolean:
+		return "true, false, 1 or 0"
 	default:
 		return "a time such as 10:30 or 10:30:00.5"
 	}

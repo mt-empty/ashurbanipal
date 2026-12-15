@@ -5,6 +5,7 @@ import {
   MySqlSource,
   mysqlColumnClass,
   mysqlColumnRender,
+  mysqlEnumLabels,
   mysqlRender,
   timedSelect,
   type Variant,
@@ -345,6 +346,22 @@ function runSuiteFor(label: string, envVar: "MYSQL_TEST_URL" | "MARIADB_TEST_URL
 
 runSuiteFor("MySQL", "MYSQL_TEST_URL", "mysql");
 runSuiteFor("MariaDB", "MARIADB_TEST_URL", "mariadb");
+
+describe("mysqlEnumLabels", () => {
+  it("reads the labels from the column type", () => {
+    expect(mysqlEnumLabels("enum", "enum('a','it''s','x,y')")?.labels).toEqual(["", "a", "it's", "x,y"]);
+    expect(mysqlEnumLabels("enum", "enum('a'")).toBeUndefined();
+    expect(mysqlEnumLabels("set", "set('a')")).toBeUndefined();
+  });
+
+  it("folds case only under a _ci collation", () => {
+    expect(mysqlEnumLabels("enum", "enum('Paid')", "utf8mb4_0900_ai_ci")).toEqual({
+      labels: ["", "Paid"],
+      foldCase: true,
+    });
+    expect(mysqlEnumLabels("enum", "enum('Paid')", "utf8mb4_bin")).toEqual({ labels: ["", "Paid"], foldCase: false });
+  });
+});
 
 describe("mysqlColumnRender", () => {
   it("gives the types CAST cannot read their own rendering", () => {

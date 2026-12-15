@@ -40,9 +40,10 @@ internal object CatalogFixture {
                 name = c.text("name"),
                 type = c.text("column_type"),
                 columnClass = mysqlColumnClass(c.text("data_type"), c.text("column_type")),
-                compare = mysqlTypedCompare(c.text("data_type")),
+                compare = mysqlTypedCompare(c.text("data_type"), c.text("column_type")),
                 render = mysqlColumnRender(c.text("data_type"), Variant.MYSQL),
                 collation = c["collation"]?.asText(),
+                labels = mysqlEnumLabels(c.text("data_type"), c.text("column_type"), c["collation"]?.asText()),
             )
         },
         Engine("sqlite", SQLITE_DIALECT, false) { c ->

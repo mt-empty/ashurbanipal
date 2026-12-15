@@ -145,9 +145,10 @@ describe("filter AST validation (spec/protocol.md §5.4.2)", () => {
 });
 
 // Columns whose comparison the spec fixes as a text compare whatever the value: any column
-// for LIKE/ILIKE and IS [NOT] NULL, an untyped column for every op, and a json column's path.
+// for LIKE/ILIKE and IS [NOT] NULL, an untyped column without enum labels for every op, and a
+// json column's path.
 function textComparedCondition(col: ColMeta): fc.Arbitrary<WireCondition> {
-  const typed = col.compare !== undefined;
+  const typed = col.compare !== undefined || col.labels !== undefined;
   const ops = typed
     ? (["LIKE", "ILIKE", "IS NULL", "IS NOT NULL"] as const)
     : ([...VALUE_OPS, "IN", "BETWEEN", "IS NULL", "IS NOT NULL"] as const);

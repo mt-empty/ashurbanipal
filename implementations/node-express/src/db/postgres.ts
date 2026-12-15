@@ -137,7 +137,10 @@ export function pgColumnCompare(
   udtName: string,
   typed: boolean,
 ): TypedCompare | undefined {
-  return pgTypedCompare(dataType) ?? (typed ? { cast: `${quoteIdent(udtSchema)}.${quoteIdent(udtName)}` } : undefined);
+  const own = pgTypedCompare(dataType);
+  if (own || !typed) return own;
+  const cast = `${quoteIdent(udtSchema)}.${quoteIdent(udtName)}`;
+  return dataType === "boolean" ? { form: "boolean", cast } : { cast };
 }
 
 /** `spec/protocol.md` §5.11.2; the mapping is in `docs/adapter-decisions.md` §5.11. */
