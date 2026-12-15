@@ -4,11 +4,12 @@ import { test } from "node:test";
 import {
   columnText,
   eqClause,
+  type FilterColumns,
   parseFilterDsl,
+  parseFilterText,
   pathEqClause,
   pathText,
   quoteFilterValue,
-  quoteListItem,
 } from "../src/lib/filter-dsl.ts";
 
 // The single canonical DSL-text -> wire-AST parser (spec/filter-dsl.md). Cases
@@ -20,6 +21,7 @@ interface ParserCase {
   name: string;
   input: string;
   aliases?: string[];
+  columns?: FilterColumns;
   expect?: unknown[];
   expect_error?: { position?: number };
 }
@@ -30,11 +32,11 @@ const cases: ParserCase[] = JSON.parse(readFileSync(fixtureUrl, "utf8")).cases;
 for (const c of cases) {
   test(`${c.name}: ${JSON.stringify(c.input.slice(0, 60))}`, () => {
     if (c.expect) {
-      assert.deepEqual(parseFilterDsl(c.input, c.aliases), c.expect);
+      assert.deepEqual(parseFilterDsl(c.input, c.aliases, c.columns), c.expect);
       return;
     }
     assert.throws(
-      () => parseFilterDsl(c.input, c.aliases),
+      () => parseFilterDsl(c.input, c.aliases, c.columns),
       (err: unknown) => {
         assert.ok(err instanceof Error);
         // Every parse error carries a byte offset (spec/filter-dsl.md §4);
@@ -53,27 +55,71 @@ for (const c of cases) {
 // parser must accept back unchanged — the quoting shapes most likely to
 // silently diverge (spec/filter-dsl.md §6).
 test("quoteFilterValue output round-trips through the parser unchanged", () => {
-  const values = ["it's fine", "AND", "", "NOT", "% smith%", "plain", "NULL", "null"];
-  for (const v of values) {
-    const parsed = parseFilterDsl(`col = ${quoteFilterValue(v)}`);
-    assert.equal(parsed[0].value, v);
-  }
+  const values = ["it's fine", "AND", "", "NOT", "% smith%", "plain", "NULL", "null", "a,b", "(x)", "-1.5e3", "TRUE"];
+  for (const v of values)
+    for (const cls of [undefined, "text", "number"] as const) {
+      const q = quoteFilterValue(v, cls);
+      assert.equal(parseFilterDsl(`col = ${q}`)[0].value, v);
+      assert.deepEqual(parseFilterDsl(`col BETWEEN ${q} AND ${q}`)[0].value, [v, v]);
+      assert.deepEqual(parseFilterDsl(`col IN (${q}, 'z')`)[0].value, [v, "z"]);
+    }
 });
 
-// The filter box's value suggestions quote both BETWEEN bounds with quoteFilterValue.
-test("quoteFilterValue output round-trips as a BETWEEN bound, NULL included", () => {
-  for (const v of ["NULL", "null", "it's", "AND", "", "plain"]) {
-    const parsed = parseFilterDsl(`col BETWEEN ${quoteFilterValue(v)} AND ${quoteFilterValue(v)}`);
-    assert.deepEqual(parsed[0].value, [v, v]);
-  }
+test("quoteFilterValue writes a number or boolean bare only in a column of that class", () => {
+  assert.equal(quoteFilterValue("60", "number"), "60");
+  assert.equal(quoteFilterValue("60", "text"), "'60'");
+  assert.equal(quoteFilterValue("true", "boolean"), "true");
+  assert.equal(quoteFilterValue("NaN", "float"), "'NaN'");
+  assert.equal(quoteFilterValue("2016-01-01", "temporal"), "'2016-01-01'");
+  assert.equal(quoteFilterValue("7"), "7");
+  assert.equal(quoteFilterValue("pending"), "'pending'");
 });
 
-test("quoteListItem output round-trips through an IN list unchanged", () => {
-  const values = ["a,b", "(x)", "NULL", "null", "it's", "AND", "", "plain"];
-  for (const v of values) {
-    const parsed = parseFilterDsl(`col IN (${quoteListItem(v)}, z)`);
-    assert.deepEqual(parsed[0].value, [v, "z"]);
-  }
+// spec/filter-dsl.md fixes only accept or reject; these pin what the box says (story 79 §3, §4).
+test("parse errors name the fix", () => {
+  const messages: [string, string, FilterColumns?][] = [
+    ["status = completed", "put text in single quotes: 'completed' at position 9"],
+    ['email = "a@b.com"', "text takes single quotes: 'a@b.com' at position 8"],
+    ["name = null", "use IS NULL at position 7"],
+    ["name != NULL", "use IS NOT NULL at position 8"],
+    ["age > null", "NULL never matches; use IS NULL or IS NOT NULL at position 6"],
+    ["age == 40", "write =, not == at position 4"],
+    ["age => 60", "write >=, not => at position 4"],
+    ["age !== 1", "write !=, not !== at position 4"],
+    ["a > 1 && a < 5", "write AND, not && at position 6"],
+    ["a = 1 || b = 2", "write OR, not || at position 6"],
+    ["age > 60 AND", "a condition is missing after AND at position 9"],
+    ["age > 60 OR ", "a condition is missing after OR at position 9"],
+    ["(age > 60)", "parentheses aren't supported yet at position 0"],
+    ["age > 60)", "parentheses aren't supported yet at position 8"],
+    ["status NOT = 'x'", "NOT here must be followed by IN, BETWEEN, LIKE or ILIKE at position 7"],
+    [
+      "Name = 'x'",
+      'Name matches "name" and "NAME"; quote the one you mean at position 0',
+      { names: [["name", "NAME"]], complete: true },
+    ],
+    [
+      "emial = 'x'",
+      "unknown column emial; did you mean email? at position 0",
+      { names: [["email", "age"]], complete: true },
+    ],
+    ["zzz = 'x'", "unknown column zzz at position 0", { names: [["email"]], complete: true }],
+  ];
+  for (const [input, message, columns] of messages)
+    assert.throws(() => parseFilterDsl(input, undefined, columns), { message }, input);
+});
+
+test("parseFilterText rewrites a case-matched column to its own spelling", () => {
+  const columns = { names: [["age", "Email"]], complete: true };
+  assert.deepEqual(parseFilterText("AGE > 1 AND email = 'x' AND age < 9", undefined, columns), {
+    ast: [
+      { column: "age", op: ">", value: "1" },
+      { logic: "AND", column: "Email", op: "=", value: "x" },
+      { logic: "AND", column: "age", op: "<", value: "9" },
+    ],
+    text: "age > 1 AND Email = 'x' AND age < 9",
+  });
+  assert.equal(parseFilterText("u.AGE = 1", ["o", "u"], { names: [[], ["age"]], complete: false }).text, "u.age = 1");
 });
 
 // Click-to-filter, FK navigation and the referenced-by drill-in write columns with columnText.
@@ -109,10 +155,11 @@ test("a join alias spelled like a filter keyword parses once quoted", () => {
 });
 
 test("eqClause writes = or IS NULL, for a value of any length", () => {
-  assert.equal(eqClause("status", "pending"), "status = pending");
+  assert.equal(eqClause("status", "pending"), "status = 'pending'");
+  assert.equal(eqClause("age", "60", "number"), "age = 60");
   assert.equal(eqClause("o.note", "two words"), "o.note = 'two words'");
   assert.equal(eqClause("status", null), "status IS NULL");
-  assert.equal(eqClause("status", "x".repeat(5000)), `status = ${"x".repeat(5000)}`);
+  assert.equal(eqClause("status", "x".repeat(5000)), `status = '${"x".repeat(5000)}'`);
 });
 
 test("a filter longer than 1024 bytes parses", () => {
@@ -148,7 +195,8 @@ test("pathText refuses a key the box can't write, and a path past 8 steps", () =
 });
 
 test("pathEqClause writes = or IS NULL on the path", () => {
-  assert.equal(pathEqClause("metadata", ["prefs", "theme"], "dark"), "metadata->prefs->theme = dark");
+  assert.equal(pathEqClause("metadata", ["prefs", "theme"], "dark"), "metadata->prefs->theme = 'dark'");
+  assert.equal(pathEqClause("metadata", ["n"], "5"), "metadata->n = 5");
   assert.equal(
     pathEqClause("metadata", ["beta_features", 0], "new dashboard"),
     "metadata->beta_features->0 = 'new dashboard'",
@@ -166,10 +214,16 @@ test("the parser's path errors point where BU underlines", () => {
     }
     return null;
   };
-  assert.equal(errorAt("metadata -> role = admin"), "remove the spaces around ->: write metadata->role at position 9");
-  assert.equal(errorAt("metadata-> role = admin"), "remove the spaces around ->: write metadata->role at position 11");
+  assert.equal(
+    errorAt("metadata -> role = 'admin'"),
+    "remove the spaces around ->: write metadata->role at position 9",
+  );
+  assert.equal(
+    errorAt("metadata-> role = 'admin'"),
+    "remove the spaces around ->: write metadata->role at position 11",
+  );
   assert.equal(errorAt("p->a->b->c->d->e->f->g->h->i = 1"), "a path has at most 8 steps at position 27");
-  assert.equal(errorAt(`metadata->'say "hi"' = yes`), "a key can't contain \" or \\ at position 10");
+  assert.equal(errorAt(`metadata->'say "hi"' = 'yes'`), "a key can't contain \" or \\ at position 10");
   assert.equal(errorAt('data["k"] = 1'), "write a JSON path with -> at position 4");
   assert.equal(errorAt("NOT NOT status = 1"), "double negation: NOT can't be repeated at position 4");
   assert.equal(errorAt("NOT not = 1"), "double negation: NOT can't be repeated at position 4");

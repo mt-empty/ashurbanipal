@@ -12,21 +12,14 @@ import {
   tableInView,
   tableLabelOf,
 } from "../core/state.js";
-import type { Column, CommonValue, FilterCondition, TableRef } from "../core/types.js";
-import {
-  eqClause,
-  filterClause,
-  parseFilterDsl,
-  pathStepText,
-  quoteFilterValue,
-  quoteListItem,
-} from "../lib/filter-dsl.js";
+import type { Column, ColumnClass, CommonValue, FilterCondition, TableRef } from "../core/types.js";
+import { eqClause, filterClause, parseFilterText, pathStepText, quoteFilterValue } from "../lib/filter-dsl.js";
 import { type Completion, completionAt, expectsValue, nameOf, optionsFor, stepOf } from "../lib/filter-tokens.js";
 import { truncateType } from "../lib/join-types.js";
 import { type Doc, keysAt, valuesAt } from "../lib/json-doc.js";
 import { refKey, tableParams } from "../lib/table-ref.js";
 import { anchorPopover } from "./grid-anchor.js";
-import { columnKey, columnNamed, filterColumn } from "./join-view.js";
+import { columnKey, columnNamed, filterColumn, filterColumnsInView } from "./join-view.js";
 import { docsOf, numberFilterable, pathColumnProblem } from "./json-path.js";
 import { createSuggestList, type Suggestion } from "./suggest-list.js";
 import { keyDescriptionOf, tableMeta } from "./table-meta.js";
@@ -36,7 +29,8 @@ export function submitFilter(text: string): void {
   let ast: FilterCondition[] = [];
   if (text) {
     try {
-      ast = parseFilterDsl(text, joinAliases());
+      ({ ast, text } = parseFilterText(text, joinAliases(), filterColumnsInView()));
+      if (text !== $<HTMLInputElement>("filter").value.trim()) $<HTMLInputElement>("filter").value = text;
     } catch (e) {
       reportError(e);
       return;
@@ -202,6 +196,7 @@ export function commonValuesButton(
   filterName: string,
   label: string,
   join: number | undefined,
+  cls: ColumnClass,
 ): HTMLButtonElement {
   const btn = el("button");
   btn.type = "button";
@@ -210,7 +205,7 @@ export function commonValuesButton(
   btn.textContent = "▾";
   btn.onclick = (e) => {
     e.stopPropagation();
-    showCommonValues(e, { table, column, filterName, label, join });
+    showCommonValues(e, { table, column, filterName, label, join, cls });
   };
   return btn;
 }
@@ -236,13 +231,15 @@ function commonValuesFor(table: TableRef, column: string): Promise<string[]> {
 }
 
 function showFilterSuggestions(ctx: Completion, all: Suggestion[], heading?: string): void {
-  // A quoted key or column is matched on what is inside the quotes.
+  // A quoted key, column or value is matched on what is inside the quotes.
   const typed =
     ctx.expect === "pathKey"
       ? String(stepOf(ctx.partial))
       : ctx.expect === "column"
         ? nameOf(ctx.partial)
-        : ctx.partial;
+        : ctx.partial.startsWith("'")
+          ? String(stepOf(ctx.partial))
+          : ctx.partial;
   const partial = typed.toLowerCase();
   const matches = all.filter((s) => s.label.toLowerCase().startsWith(partial));
   // A column also matches mid-name (`at` finds created_at), after the prefix matches.
@@ -305,7 +302,6 @@ function updateFilterSuggestions(): void {
   }
   const ctx = completionAt(input.value);
   suggest.close();
-  if (ctx.partial.startsWith("'") && ctx.expect !== "pathKey") return; // inside a quoted value
   const token = suggest.token();
   const plain = (labels: readonly string[]): Suggestion[] => labels.map((label) => ({ label, insert: label }));
   if (ctx.expect === "column") {
@@ -329,7 +325,6 @@ function updateFilterSuggestions(): void {
   } else if (ctx.expect === "notTail" || ctx.expect === "boundAnd") {
     showFilterSuggestions(ctx, plain(optionsFor(ctx.expect)));
   } else if (expectsValue(ctx.expect)) {
-    const quote = ctx.expect === "listItem" ? quoteListItem : quoteFilterValue;
     if (ctx.path.length > 0) {
       const loaded = loadedDocs(ctx.column);
       if (!loaded) return;
@@ -337,7 +332,7 @@ function updateFilterSuggestions(): void {
         .filter((v) => !v.number || numberFilterable(v.text))
         .map((v) => ({
           label: v.text,
-          insert: quote(v.text),
+          insert: quoteFilterValue(v.text),
           note: String(v.count),
         }));
       showFilterSuggestions(ctx, rows, `values in ${loaded.rows} loaded rows`);
@@ -348,7 +343,7 @@ function updateFilterSuggestions(): void {
     if (source) {
       commonValuesFor(source.table, source.column).then((values) => {
         if (token !== suggest.token() || document.activeElement !== input) return;
-        const rows = values.map((value) => ({ label: value, insert: quote(value) }));
+        const rows = values.map((value) => ({ label: value, insert: quoteFilterValue(value, col.class) }));
         showFilterSuggestions(ctx, rows);
       });
     }
@@ -367,6 +362,7 @@ interface CvColumn {
   filterName: string;
   label: string;
   join: number | undefined;
+  cls: ColumnClass;
 }
 
 const numberFormat = new Intl.NumberFormat("en");
@@ -397,7 +393,7 @@ function renderCommonValues(values: CommonValue[], cv: CvColumn): void {
   const list = $("cv-pop-list");
   list.replaceChildren(
     ...values.map((v) => {
-      const btn = valueButton(v.value, filterClause(cv.filterName, "=", v.value));
+      const btn = valueButton(v.value, filterClause(cv.filterName, "=", v.value, cv.cls));
       btn.title = v.value;
       btn.append(el("span", "cv-freq", `${Math.round(v.freq * 100)}%`));
       return btn;
@@ -445,7 +441,7 @@ function renderValueCounts(counts: ValueCounts, cv: CvColumn, stale: boolean): v
     return;
   }
   const rows = counts.values.map((v) => {
-    const btn = valueButton(v.value, eqClause(cv.filterName, v.value));
+    const btn = valueButton(v.value, eqClause(cv.filterName, v.value, cv.cls));
     btn.classList.add("cv-counted");
     btn.classList.toggle("stale", stale);
     const share = counts.matching_rows > 0 ? v.count / counts.matching_rows : 0;

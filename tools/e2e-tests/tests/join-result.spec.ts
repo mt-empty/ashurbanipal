@@ -80,7 +80,7 @@ test("sorting and filtering on a joined column send its table position", async (
   await expect(page.locator('th[data-col="full_name"]')).toHaveAttribute("aria-sort", "ascending");
 
   response = nextJoinResponse(page);
-  await page.locator("#filter").fill("u.is_active = true AND status = completed");
+  await page.locator("#filter").fill("u.is_active = true AND status = 'completed'");
   await page.locator("#filter").press("Enter");
   url = new URL((await response).url());
   expect(JSON.parse(url.searchParams.get("filter") as string)).toEqual([
@@ -103,7 +103,7 @@ test("filter by this value on a joined cell writes alias.column", async ({ page 
 
 test("a qualifier that is not in the join is a filter error, not a request", async ({ page }) => {
   await gotoJoin(page, ORDERS_USERS);
-  await page.locator("#filter").fill("z.status = x");
+  await page.locator("#filter").fill("z.status = 'x'");
   await page.locator("#filter").press("Enter");
   await expect(page.locator("#error")).toContainText("unknown table alias z");
 });
@@ -194,7 +194,7 @@ test("leaving a join view for a table chip drops the join, back returns to it", 
 test("a filter on a column the join lacks is reported by the error line, not the join overlay", async ({ page }) => {
   await gotoJoin(page, ORDERS_USERS);
   const response = nextJoinResponse(page);
-  await page.locator("#filter").fill("o.no_such_column = x");
+  await page.locator("#filter").fill("o.no_such_column = 'x'");
   await page.locator("#filter").press("Enter");
   expect((await response).status()).toBe(400);
   await expect(page.locator("#error")).not.toBeEmpty();

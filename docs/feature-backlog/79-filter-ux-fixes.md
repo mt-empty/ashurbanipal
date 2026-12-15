@@ -16,8 +16,7 @@ The frontend never needs to know which engine it talks to.
 
 Current focus (2026-12-15): steps 1–3.
 
-1. §3 and §4, syntax and error messages. Confirm §3's quoting rules first;
-   §1 depends on them.
+1. §3 and §4, syntax and error messages.
 2. §1, wrong results.
 3. Parentheses and column comparisons, after §3, as one wire change:
    [[71-group-filter-conditions]] and
@@ -41,9 +40,9 @@ Current focus (2026-12-15): steps 1–3.
   | SQLite | works | works | `true` matches nothing |
 
   - A boolean value is `true` or `false` in any case, or `1` or `0`, on
-    every engine. Postgres accepting `= 1` is the one leniency. Decide
-    whether Postgres keeps the other spellings its own input takes
-    (`yes`, `on`, `t`), or the server refuses them.
+    every engine. Postgres accepting `= 1` is the one leniency. Postgres
+    refuses the other spellings its own input takes (`yes`, `on`, `t`), so
+    every engine takes the same values (decided 2026-12-15).
   - The server compares a `boolean` column typed and rejects any other
     value with a 400. On MySQL and MariaDB a `tinyint(1)` column, class
     `number`, accepts `true` and `false` too, as MySQL does.
@@ -98,7 +97,7 @@ not change.
 `not: true` on the same operator. This reverses the spec's "no
 mid-predicate `NOT`" rule (§2, the `NOT` bullet), which must be rewritten.
 
-**Quoting, as SQL does it.** Proposed; confirm before starting. A bare word
+**Quoting, as SQL does it.** Confirmed 2026-12-15. A bare word
 in SQL names a column, and today `full_name = email` silently searches for
 the text "email".
 
@@ -135,10 +134,10 @@ the text "email".
 | `(age > 60)` | expected column name | parentheses are not supported (until story 71) |
 
 An unquoted name in SQL ignores case on MySQL and SQLite and means its
-lowercase form on Postgres. Proposed: when an unquoted column matches
-exactly one column of the table, ignoring case, the frontend sends that
-column. Otherwise it says the column is unknown and suggests the closest
-one. A quoted name stays exact.
+lowercase form on Postgres. Confirmed 2026-12-15: when an unquoted column
+matches exactly one column of the table, ignoring case, the frontend sends
+that column. Otherwise it says the column is unknown and suggests the
+closest one. A quoted name stays exact.
 
 `name = Jo Smith` is covered by §3: `Jo` is a bare word.
 

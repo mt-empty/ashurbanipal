@@ -1121,7 +1121,7 @@ thead tr.bands + tr th { top: var(--band-h); }
         <form id="filter-form">
           <div id="filter-wrap">
             <div id="filter-hl" aria-hidden="true"><span id="filter-hl-text"></span></div>
-            <input id="filter" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="filter-suggest-list" spellcheck="false" enterkeyhint="search" placeholder="filter: col OP val AND … — OP: = != > < >= <= LIKE ILIKE (or col IS [NOT] NULL)" title="filter: col OP val AND … — OP: = != > < >= <= LIKE ILIKE (or col IS [NOT] NULL)" autocomplete="off">
+            <input id="filter" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="filter-suggest-list" spellcheck="false" enterkeyhint="search" placeholder="filter: col = 'text' AND n > 5 … — OP: = != > < >= <= LIKE ILIKE (or col IS [NOT] NULL)" title="filter: col = 'text' AND n > 5 … — OP: = != > < >= <= LIKE ILIKE (or col IS [NOT] NULL)" autocomplete="off">
             <div id="filter-suggest" hidden><div id="filter-suggest-heading" class="section-label" hidden></div><div id="filter-suggest-list" role="listbox" aria-label="filter suggestions"></div></div>
             <span id="row-count"><button id="count-btn" type="button" disabled>count rows</button><span id="count-result" tabindex="-1" hidden></span><button id="count-again" type="button" hidden aria-label="count again" title="count again">↻</button></span>
           </div>
@@ -1783,7 +1783,7 @@ function buildApiReference() {
         "an empty condition array is treated identically to an absent `filter` param.",
         "on GET /tables/join a condition may carry `join` (the table position, default 0); on GET /tables/data any `join` is a 400.",
         "at most 10 conditions \u2014 more is a 400. There is no length limit of ours, but the host's server, or a proxy in front of it, may refuse a long request with a 414, a 431 or a 400; such a refusal lacks the `x-ashurbanipal-protocol` header.",
-        "this UI's filter box is a convenience that accepts `[NOT] column OP value [AND|OR ...]` text (plus `column [NOT] IN (a, b)`, `column [NOT] BETWEEN lo AND hi`, and `column->key->0` for a path) and compiles it to this AST client-side \u2014 DSL text sent as the `filter` param is a 400."
+        "this UI's filter box is a convenience that accepts `[NOT] column OP value [AND|OR ...]` text, with text values in single quotes (plus `column [NOT] IN ('a', 'b')`, `column [NOT] BETWEEN lo AND hi`, `column NOT LIKE 'a%'`, and `column->key->0` for a path) and compiles it to this AST client-side \u2014 DSL text sent as the `filter` param is a 400."
       ],
       example: [
         { column: "status", op: "=", value: "completed" },
@@ -1809,6 +1809,14 @@ var PATH_MAX_KEY_BYTES = 255;
 var PATH_MAX_INDEX = 2 ** 31 - 1;
 var utf8 = new TextEncoder();
 var RESERVED_WORD_RE = /^(AND|OR|NOT)$/i;
+var BARE_VALUE_RE = /^(?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|true|false)$/i;
+var PARENS = "parentheses aren't supported yet";
+var OPERATOR_TYPOS = [
+  ["!==", "!="],
+  ["==", "="],
+  ["=>", ">="],
+  ["=<", "<="]
+];
 var FilterDslError = class extends Error {
   position;
   // `position` is a UTF-8 byte offset (the wire contract); `index` is the same spot as a string index.
@@ -1830,7 +1838,37 @@ function arrowAt(text, i) {
   if (text.startsWith("->>", i)) return 3;
   return text.startsWith("->", i) ? 2 : 0;
 }
-function parseFilterDsl(input2, aliases) {
+function closestName(name, known) {
+  const a = name.toLowerCase();
+  let best = null;
+  let bestDistance = Math.max(2, Math.floor(a.length / 3)) + 1;
+  for (const k of known) {
+    const b = k.toLowerCase();
+    let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+    for (let i = 1; i <= a.length; i++) {
+      const row2 = [i];
+      for (let j = 1; j <= b.length; j++)
+        row2[j] = Math.min(prev[j] + 1, row2[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = row2;
+    }
+    if (prev[b.length] < bestDistance) {
+      best = k;
+      bestDistance = prev[b.length];
+    }
+  }
+  return best;
+}
+function parseFilterDsl(input2, aliases, columns) {
+  return parseFilterText(input2, aliases, columns).ast;
+}
+function parseFilterText(input2, aliases, columns) {
+  const renames = [];
+  const ast = parseConditions(input2, aliases, columns, renames);
+  let text = input2;
+  for (const r of renames.reverse()) text = text.slice(0, r.start) + columnText(r.name) + text.slice(r.end);
+  return { ast, text };
+}
+function parseConditions(input2, aliases, columns, renames) {
   const err = (message, index) => {
     const position = new TextEncoder().encode(input2.slice(0, index)).length;
     return new FilterDslError(message, position, index);
@@ -1904,24 +1942,44 @@ function parseFilterDsl(input2, aliases) {
     return name;
   };
   const parseNamePart = () => {
-    if (peek() === '"') return parseQuotedName();
     const start = pos;
+    if (peek() === '"') return { name: parseQuotedName(), quoted: true, start };
     const name = parseName();
     if (/^NOT$/i.test(name))
       throw err(`bare ${name} is always a keyword; quote it to use it as a column: "${name}"`, start);
-    return name;
+    return { name, quoted: false, start };
+  };
+  const resolveColumn = (part, join) => {
+    const known = columns?.names[join];
+    if (!known || known.includes(part.name)) return part.name;
+    if (!part.quoted) {
+      const folded = part.name.toLowerCase();
+      const matches = columns?.complete ? known.filter((k) => k.toLowerCase() === folded) : known.filter((k) => k === folded);
+      if (matches.length === 1) {
+        renames.push({ start: part.start, end: pos, name: matches[0] });
+        return matches[0];
+      }
+      if (matches.length > 1)
+        throw err(
+          `${part.name} matches ${matches.map((m) => `"${m}"`).join(" and ")}; quote the one you mean`,
+          part.start
+        );
+    }
+    if (!columns?.complete) return part.name;
+    const near2 = closestName(part.name, known);
+    throw err(`unknown column ${part.name}${near2 ? `; did you mean ${columnText(near2)}?` : ""}`, part.start);
   };
   const parseColumnName = () => {
     const start = pos;
     const first = parseNamePart();
-    if (peek() !== ".") return { column: first, ...aliases ? { join: 0 } : {} };
+    if (peek() !== ".") return { column: resolveColumn(first, 0), ...aliases ? { join: 0 } : {} };
     if (!aliases) throw err("qualified column names are only allowed in a join view; a JSON key takes ->", start);
     pos += 1;
-    const column = parseNamePart();
+    const part = parseNamePart();
     if (peek() === ".") throw err("a column takes one table alias only", pos);
-    const join = aliases.indexOf(first);
-    if (join < 0) throw err(`unknown table alias ${first}`, start);
-    return { column, join };
+    const join = aliases.indexOf(first.name);
+    if (join < 0) throw err(`unknown table alias ${first.name}`, start);
+    return { column: resolveColumn(part, join), join };
   };
   const parseQuotedValue = () => {
     const start = pos;
@@ -1993,29 +2051,30 @@ function parseFilterDsl(input2, aliases) {
     }
     return path.length > 0 ? { ...ref, path } : ref;
   };
-  const parseBareValue = (stop2 = "") => {
+  const parseValue = (nullMessage) => {
+    if (peek() === "'") return parseQuotedValue();
     const start = pos;
     let c = peek();
-    while (c !== null && !isWs(c) && c !== "'" && !stop2.includes(c)) {
+    while (c !== null && !isWs(c) && !"'(),".includes(c)) {
       pos += c.length;
       c = peek();
     }
     const value = input2.slice(start, pos);
-    if (value === "") throw err("expected value", start);
+    if (value === "") throw err(c === "(" ? PARENS : "expected value", start);
+    if (BARE_VALUE_RE.test(value)) return value;
     if (RESERVED_WORD_RE.test(value))
       throw err(`bare ${value} is always a keyword here; quote it to use as a value`, start);
-    return value;
-  };
-  const parseValue = () => peek() === "'" ? parseQuotedValue() : parseBareValue();
-  const parseNonNullValue = (stop2, nullMessage) => {
-    if (peek() === "'") return parseQuotedValue();
-    const start = pos;
-    const value = parseBareValue(stop2);
     if (/^NULL$/i.test(value)) throw err(nullMessage, start);
-    return value;
+    if (value.startsWith('"')) {
+      const close = input2.indexOf('"', start + 1);
+      const text = close < 0 ? value.slice(1) : input2.slice(start + 1, close);
+      throw err(`text takes single quotes: '${text.replace(/'/g, "''")}'`, start);
+    }
+    throw err(`put text in single quotes: '${value}'`, start);
   };
-  const parseListItem = () => parseNonNullValue(",()", "NULL cannot be in a list; use IS NULL");
-  const parseBound = () => parseNonNullValue("", "NULL cannot be a BETWEEN bound; use IS NULL");
+  const comparisonNull = (op) => op === "=" ? "use IS NULL" : op === "!=" ? "use IS NOT NULL" : "NULL never matches; use IS NULL or IS NOT NULL";
+  const parseListItem = () => parseValue("NULL cannot be in a list; use IS NULL");
+  const parseBound = () => parseValue("NULL cannot be a BETWEEN bound; use IS NULL");
   const parseList = () => {
     skipWsOptional();
     if (peek() !== "(") throw err("expected ( to start the list", pos);
@@ -2038,10 +2097,12 @@ function parseFilterDsl(input2, aliases) {
     const start = pos;
     if (consumeKeyword("ILIKE")) return "ILIKE";
     if (consumeKeyword("LIKE")) return "LIKE";
-    for (const sym of [">=", "<=", "!=", ">", "<", "="]) {
+    for (const [typo, fix] of OPERATOR_TYPOS)
+      if (input2.startsWith(typo, pos)) throw err(`write ${fix}, not ${typo}`, start);
+    for (const sym of [">=", "<=", "<>", "!=", ">", "<", "="]) {
       if (input2.startsWith(sym, pos)) {
         pos += sym.length;
-        return sym;
+        return sym === "<>" ? "!=" : sym;
       }
     }
     throw err("expected operator (one of = != >= <= > < LIKE ILIKE IN BETWEEN, or IS [NOT] NULL)", start);
@@ -2074,13 +2135,18 @@ function parseFilterDsl(input2, aliases) {
       };
       const simple = wordOp();
       if (simple) return negated ? { ...simple, not: true } : simple;
-      if (negated) throw err("NOT here must be followed by IN or BETWEEN", notStart);
+      if (negated) {
+        const like = consumeKeyword("ILIKE") ? "ILIKE" : consumeKeyword("LIKE") ? "LIKE" : null;
+        if (!like) throw err("NOT here must be followed by IN, BETWEEN, LIKE or ILIKE", notStart);
+        skipWsOptional();
+        return { ...ref, op: like, value: parseValue(comparisonNull(like)), not: true };
+      }
       pos = afterColumn;
     }
     skipWsOptional();
     const op = parseOperator();
     skipWsOptional();
-    return { ...ref, op, value: parseValue() };
+    return { ...ref, op, value: parseValue(comparisonNull(op)) };
   };
   const conditions = [];
   let pendingLogic = null;
@@ -2093,6 +2159,7 @@ function parseFilterDsl(input2, aliases) {
       not = true;
       if (matchKeyword("NOT")) throw err("double negation: NOT can't be repeated", pos);
     }
+    if (peek() === "(") throw err(PARENS, pos);
     const simple = parseSimpleCondition();
     if (not && simple.not) throw err("double negation", notStart);
     not = not || simple.not === true;
@@ -2107,14 +2174,21 @@ function parseFilterDsl(input2, aliases) {
     };
     conditions.push(condition);
     if (conditions.length > FILTER_MAX_CONDITIONS) throw err(`too many conditions (max ${FILTER_MAX_CONDITIONS})`, pos);
-    if (pos >= input2.length) break;
-    skipWsRequired();
+    const gapStart = pos;
+    skipWsOptional();
     if (pos >= input2.length) break;
     const logicStart = pos;
+    const symbolic = input2.startsWith("&&", pos) ? "AND" : input2.startsWith("||", pos) ? "OR" : null;
+    if (symbolic) throw err(`write ${symbolic}, not ${input2.slice(pos, pos + 2)}`, logicStart);
+    if (peek() === ")") throw err(PARENS, logicStart);
+    if (pos === gapStart) throw err("expected whitespace", pos);
     if (consumeKeyword("AND")) pendingLogic = "AND";
     else if (consumeKeyword("OR")) pendingLogic = "OR";
     else throw err("expected AND or OR", logicStart);
-    skipWsRequired();
+    const afterLogic = pos;
+    skipWsOptional();
+    if (pos >= input2.length) throw err(`a condition is missing after ${pendingLogic}`, logicStart);
+    if (pos === afterLogic) throw err("expected whitespace", pos);
   }
   return conditions;
 }
@@ -2126,18 +2200,15 @@ function tryParseFilterDsl(input2, aliases) {
   }
 }
 var quoted = (value) => `'${value.replace(/'/g, "''")}'`;
-function quoteFilterValue(value) {
-  if (value !== "" && !/[\s']/.test(value) && !RESERVED_WORD_RE.test(value) && !/^NULL$/i.test(value)) return value;
-  return quoted(value);
+function quoteFilterValue(value, cls) {
+  const bareClass = cls === void 0 || cls === "number" || cls === "float" || cls === "boolean";
+  return bareClass && BARE_VALUE_RE.test(value) ? value : quoted(value);
 }
-function quoteListItem(value) {
-  return /[,()]/.test(value) ? quoted(value) : quoteFilterValue(value);
+function filterClause(column, op, value, cls) {
+  return value === void 0 ? `${column} ${op}` : `${column} ${op} ${quoteFilterValue(value, cls)}`;
 }
-function filterClause(column, op, value) {
-  return value === void 0 ? `${column} ${op}` : `${column} ${op} ${quoteFilterValue(value)}`;
-}
-function eqClause(column, raw) {
-  return raw == null ? filterClause(column, "IS NULL") : filterClause(column, "=", raw);
+function eqClause(column, raw, cls) {
+  return raw == null ? filterClause(column, "IS NULL") : filterClause(column, "=", raw, cls);
 }
 function pathText(column, path) {
   if (path.length > PATH_MAX_STEPS) return null;
@@ -2164,9 +2235,9 @@ function columnText(name) {
 function filterClauses(pairs) {
   return pairs.map((p) => filterClause(columnText(p.column), "=", p.value)).join(" AND ");
 }
-function filterDslErrorAt(input2, aliases) {
+function filterDslErrorAt(input2, aliases, columns) {
   try {
-    parseFilterDsl(input2, aliases);
+    parseFilterDsl(input2, aliases, columns);
     return null;
   } catch (e) {
     if (!(e instanceof FilterDslError)) return null;
@@ -3542,6 +3613,14 @@ function columnNamed(name) {
   const [c] = tryParseFilterDsl(`${name} IS NULL`, joinInView()?.def.tables.map(effectiveName)) ?? [];
   return c === void 0 ? void 0 : conditionColumn(c);
 }
+function filterColumnsInView() {
+  const columns = columnsInView();
+  if (!columns) return void 0;
+  const def = joinInView()?.def;
+  if (!def) return { names: [columns.map((c) => c.name)], complete: true };
+  const names = def.tables.map((_, j) => columns.filter((c) => c.join === j).map((c) => c.column ?? c.name));
+  return { names, complete: false };
+}
 function conditionNames(c, col) {
   return c.join === void 0 ? col.join === void 0 && col.name === c.column : col.join === c.join && col.column === c.column;
 }
@@ -4054,7 +4133,7 @@ function resetColumnWidths() {
 function expectsValue(expect) {
   return expect === "value" || expect === "listItem" || expect === "lowBound";
 }
-var SYMBOLS = [">=", "<=", "!=", ">", "<", "="];
+var SYMBOLS = [">=", "<=", "<>", "!=", ">", "<", "="];
 var IDENT = /(?:[A-Za-z_][A-Za-z0-9_]*|"(?:[^"]|"")*")\.(?:"(?:[^"]|"")*"?|[A-Za-z0-9_]*)|[A-Za-z_][A-Za-z0-9_]*|"(?:[^"]|"")*"?/y;
 var WORD_CHAR = /[\p{L}\p{N}_]/u;
 var STEP = /[A-Za-z_][A-Za-z0-9_]*|[0-9]+|'(?:[^']|'')*'?/y;
@@ -4147,9 +4226,9 @@ function tokenizeFilterDsl(text) {
         continue;
       }
     }
-    if (expect === "operator") {
+    if (expect === "operator" || expect === "notTail") {
       const word = keywordAt(text, i, "ILIKE") ? "ILIKE" : keywordAt(text, i, "LIKE") ? "LIKE" : null;
-      const symbol = SYMBOLS.find((sym) => text.startsWith(sym, i));
+      const symbol = expect === "operator" ? SYMBOLS.find((sym) => text.startsWith(sym, i)) : void 0;
       const op = word ?? symbol;
       if (op) {
         push("op", s, i + op.length, "value");
@@ -4173,7 +4252,7 @@ function tokenizeFilterDsl(text) {
     } else if (expect === "boundAnd" && keywordAt(text, i, "AND")) {
       push("keyword", s, i + 3, "value");
       continue;
-    } else if (expectsValue(expect) && !(expect === "listItem" && isListStop(text[i]))) {
+    } else if (expectsValue(expect) && !isListStop(text[i])) {
       const inList = expect === "listItem";
       let j2 = i;
       if (text[i] === "'") {
@@ -4187,7 +4266,7 @@ function tokenizeFilterDsl(text) {
           }
         }
       } else {
-        while (j2 < text.length && !isSpace(text[j2]) && text[j2] !== "'" && !(inList && isListStop(text[j2]))) j2++;
+        while (j2 < text.length && !isSpace(text[j2]) && text[j2] !== "'" && !isListStop(text[j2])) j2++;
       }
       push("value", s, j2, inList ? "listNext" : expect === "lowBound" ? "boundAnd" : "joiner");
       continue;
@@ -4235,10 +4314,10 @@ var FILTER_OPERATORS = [
   "IS NOT NULL"
 ];
 function optionsFor(expect) {
-  if (expect === "operator") return [...FILTER_OPERATORS, "NOT IN", "NOT BETWEEN"];
+  if (expect === "operator") return [...FILTER_OPERATORS, "NOT IN", "NOT BETWEEN", "NOT LIKE", "NOT ILIKE"];
   if (expect === "joiner") return ["AND", "OR"];
   if (expect === "isTail") return ["NULL", "NOT NULL"];
-  if (expect === "notTail") return ["IN", "BETWEEN"];
+  if (expect === "notTail") return ["IN", "BETWEEN", "LIKE", "ILIKE"];
   if (expect === "boundAnd") return ["AND"];
   return [];
 }
@@ -4246,6 +4325,8 @@ function endsInUnfinishedWord(text) {
   const { expect, partial } = completionAt(text);
   if (partial === "") return false;
   const word = partial.toLowerCase();
+  if (expectsValue(expect) && (["true", "false"].some((w) => w.startsWith(word)) || /^[+-]?\d*\.?\d*(e[+-]?)?$/.test(word)))
+    return true;
   return optionsFor(expect).some((o) => o.toLowerCase().startsWith(word));
 }
 
@@ -4282,6 +4363,11 @@ var input = $("filter");
 var wrap = $("filter-wrap");
 var textEl = $("filter-hl-text");
 var MAX_HIGHLIGHT_CHARS = 1024;
+function startsAColumn(t, text, columns) {
+  if (t.kind !== "column" || !columns) return false;
+  const typed = nameOf(text.slice(t.start, t.end)).split(".").at(-1)?.toLowerCase() ?? "";
+  return columns.names.some((names) => names.some((n) => n.toLowerCase().startsWith(typed)));
+}
 function render4() {
   const text = input.value;
   if (text.length > MAX_HIGHLIGHT_CHARS) {
@@ -4292,10 +4378,12 @@ function render4() {
   const { tokens } = tokenizeFilterDsl(text);
   const lead = text.length - text.trimStart().length;
   const trimmed = text.trim();
-  const error = filterDslErrorAt(trimmed, joinAliases());
+  const columns = filterColumnsInView();
+  const error = filterDslErrorAt(trimmed, joinAliases(), columns);
   let at = error && error.index < trimmed.length && !error.message.startsWith("unterminated") ? error.index + lead : -1;
   const bad = tokens.find((t) => t.start <= at && at < t.end);
-  if (bad && bad.end >= lead + trimmed.length && endsInUnfinishedWord(text)) at = -1;
+  if (bad && bad.end >= lead + trimmed.length && (endsInUnfinishedWord(text) || startsAColumn(bad, text, columns)))
+    at = -1;
   const notJson = (t) => (t.kind === "arrow" || t.kind === "key") && (columnNamed(t.column)?.class ?? "json") !== "json";
   textEl.replaceChildren(...tokenSpans(text, tokens, (t) => t.start <= at && at < t.end || notJson(t)));
   wrap.classList.toggle("plain", input.scrollWidth > input.clientWidth);
@@ -5922,7 +6010,7 @@ function fkLink(col, raw, row2, meta) {
   const owner = columnTable(col);
   if (owner === null) return null;
   if (ref) {
-    const clause2 = filterClause(columnText(ref.column), "=", raw);
+    const clause2 = filterClause(columnText(ref.column), "=", raw, col.class);
     return { title: `go to ${refTarget(ref)} = ${raw}`, target: near(owner, ref.schema, ref.table), clause: clause2 };
   }
   if (!fk?.columns.every((c) => row2[c.from] != null)) return null;
@@ -7105,7 +7193,8 @@ function submitFilter(text) {
   let ast = [];
   if (text) {
     try {
-      ast = parseFilterDsl(text, joinAliases());
+      ({ ast, text } = parseFilterText(text, joinAliases(), filterColumnsInView()));
+      if (text !== $("filter").value.trim()) $("filter").value = text;
     } catch (e) {
       reportError(e);
       return;
@@ -7220,7 +7309,7 @@ function commonValueSource(col) {
   const column = col.join === void 0 ? col.name : col.column;
   return table === null || column === void 0 ? null : { table, column };
 }
-function commonValuesButton(table, column, filterName2, label2, join) {
+function commonValuesButton(table, column, filterName2, label2, join, cls) {
   const btn2 = el("button");
   btn2.type = "button";
   btn2.className = "common-values-btn";
@@ -7228,7 +7317,7 @@ function commonValuesButton(table, column, filterName2, label2, join) {
   btn2.textContent = "\u25BE";
   btn2.onclick = (e) => {
     e.stopPropagation();
-    showCommonValues(e, { table, column, filterName: filterName2, label: label2, join });
+    showCommonValues(e, { table, column, filterName: filterName2, label: label2, join, cls });
   };
   return btn2;
 }
@@ -7249,7 +7338,7 @@ function commonValuesFor(table, column) {
   return values;
 }
 function showFilterSuggestions(ctx, all, heading) {
-  const typed = ctx.expect === "pathKey" ? String(stepOf(ctx.partial)) : ctx.expect === "column" ? nameOf(ctx.partial) : ctx.partial;
+  const typed = ctx.expect === "pathKey" ? String(stepOf(ctx.partial)) : ctx.expect === "column" ? nameOf(ctx.partial) : ctx.partial.startsWith("'") ? String(stepOf(ctx.partial)) : ctx.partial;
   const partial = typed.toLowerCase();
   const matches = all.filter((s) => s.label.toLowerCase().startsWith(partial));
   if (ctx.expect === "column" && partial !== "") {
@@ -7295,7 +7384,6 @@ function updateFilterSuggestions() {
   }
   const ctx = completionAt(input2.value);
   suggest.close();
-  if (ctx.partial.startsWith("'") && ctx.expect !== "pathKey") return;
   const token = suggest.token();
   const plain = (labels) => labels.map((label2) => ({ label: label2, insert: label2 }));
   if (ctx.expect === "column") {
@@ -7319,13 +7407,12 @@ function updateFilterSuggestions() {
   } else if (ctx.expect === "notTail" || ctx.expect === "boundAnd") {
     showFilterSuggestions(ctx, plain(optionsFor(ctx.expect)));
   } else if (expectsValue(ctx.expect)) {
-    const quote = ctx.expect === "listItem" ? quoteListItem : quoteFilterValue;
     if (ctx.path.length > 0) {
       const loaded = loadedDocs(ctx.column);
       if (!loaded) return;
       const rows = valuesAt(loaded.docs, ctx.path).filter((v) => !v.number || numberFilterable(v.text)).map((v) => ({
         label: v.text,
-        insert: quote(v.text),
+        insert: quoteFilterValue(v.text),
         note: String(v.count)
       }));
       showFilterSuggestions(ctx, rows, `values in ${loaded.rows} loaded rows`);
@@ -7336,7 +7423,7 @@ function updateFilterSuggestions() {
     if (source) {
       commonValuesFor(source.table, source.column).then((values) => {
         if (token !== suggest.token() || document.activeElement !== input2) return;
-        const rows = values.map((value) => ({ label: value, insert: quote(value) }));
+        const rows = values.map((value) => ({ label: value, insert: quoteFilterValue(value, col.class) }));
         showFilterSuggestions(ctx, rows);
       });
     }
@@ -7366,7 +7453,7 @@ function renderCommonValues(values, cv) {
   const list = $("cv-pop-list");
   list.replaceChildren(
     ...values.map((v) => {
-      const btn2 = valueButton(v.value, filterClause(cv.filterName, "=", v.value));
+      const btn2 = valueButton(v.value, filterClause(cv.filterName, "=", v.value, cv.cls));
       btn2.title = v.value;
       btn2.append(el("span", "cv-freq", `${Math.round(v.freq * 100)}%`));
       return btn2;
@@ -7407,7 +7494,7 @@ function renderValueCounts(counts2, cv, stale) {
     return;
   }
   const rows = counts2.values.map((v) => {
-    const btn2 = valueButton(v.value, eqClause(cv.filterName, v.value));
+    const btn2 = valueButton(v.value, eqClause(cv.filterName, v.value, cv.cls));
     btn2.classList.add("cv-counted");
     btn2.classList.toggle("stale", stale);
     const share = counts2.matching_rows > 0 ? v.count / counts2.matching_rows : 0;
@@ -8083,7 +8170,7 @@ function nullValue() {
 function fieldActions(col, raw, { def, act }) {
   const acts = el("span", "record-acts");
   const fromTree = raw != null && col.class === "json" && /^\s*[[{]\s*[^\s\]}]/.test(raw);
-  const eq = fromTree ? null : eqClause(filterColumn(col, def), raw);
+  const eq = fromTree ? null : eqClause(filterColumn(col, def), raw, col.class);
   if (eq !== null)
     acts.appendChild(
       eqButton(
@@ -8445,7 +8532,9 @@ function renderHeader(columns) {
     if (source) {
       const unique = col.join === void 0 && (col.key === "pk" && singlePk || tableMeta(source.table)?.uniqueColumns.has(source.column));
       if (!unique)
-        head.appendChild(commonValuesButton(source.table, source.column, filterColumn(col), fullName, col.join));
+        head.appendChild(
+          commonValuesButton(source.table, source.column, filterColumn(col), fullName, col.join, col.class)
+        );
     }
     th.append(head, typeChip(col));
     tr.appendChild(th);
@@ -8534,7 +8623,7 @@ function buildCell(col, row2, { hidden, meta }, changed = false) {
     e.stopPropagation();
     copyText(raw, btn2);
   };
-  const eq = eqClause(filterColumn(col), raw);
+  const eq = eqClause(filterColumn(col), raw, col.class);
   filterBtn.onclick = (e) => {
     e.stopPropagation();
     applyFilter(eq);

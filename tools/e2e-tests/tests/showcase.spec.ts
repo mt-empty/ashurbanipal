@@ -50,7 +50,7 @@ test("showcase: browse tables from the side panel, filter by a common value, ins
   await beat(page);
 
   // Narrow further, by hand, to a single row.
-  await applyFilter(page, "status = pending AND total_cents = 936");
+  await applyFilter(page, "status = 'pending' AND total_cents = 936");
   await expect(page.locator("#error")).toBeEmpty();
   await expect(page.locator("#tbody tr")).toHaveCount(1);
   await beat(page);

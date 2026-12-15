@@ -31,7 +31,7 @@ Ashurbanipal skips the whole chain by not needing a new connection: it runs insi
 ## What it does
 
 - Browse tables: paginated rows, click-to-sort columns, primary/foreign-key and column-comment hints.
-- Filter rows with a subset of SQL `WHERE` syntax (no subqueries, no CTEs, no DML), including paths into JSON columns (`metadata->status = failed`).
+- Filter rows with a subset of SQL `WHERE` syntax (no subqueries, no CTEs, no DML), including paths into JSON columns (`metadata->status = 'failed'`).
 - See a table's indexes and constraints, and which tables point at it.
 - Highlight cells that changed since the last refresh.
 - Join up to four tables with `INNER` or `LEFT` joins, from a form or typed as SQL.

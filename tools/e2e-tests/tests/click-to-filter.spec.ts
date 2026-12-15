@@ -9,7 +9,7 @@ test("clicking a cell's filter button composes and submits an exact-match filter
   await firstStatusCell.hover();
   await firstStatusCell.locator(".filter-eq").click();
 
-  await expect(page.locator("#filter")).toHaveValue(`status = ${value}`);
+  await expect(page.locator("#filter")).toHaveValue(`status = '${value}'`);
   const statusCells = page.locator('#tbody td[data-col="status"] .cell-text');
   await expect
     .poll(async () => {

@@ -9,7 +9,7 @@ test("clicking an FK cell switches table and filters to the matching row", async
   await firstFkCell.click();
 
   await page.locator("#current").getByText("users", { exact: true }).waitFor();
-  await expect(page.locator("#filter")).toHaveValue(`id = ${userId}`);
+  await expect(page.locator("#filter")).toHaveValue(`id = '${userId}'`);
   const idCells = page.locator('#tbody td[data-col="id"] .cell-text');
   await expect
     .poll(async () => {
@@ -46,7 +46,7 @@ test("a column that is both PK and FK shows both facts and navigates like an FK"
   await firstCell.click();
 
   await page.locator("#current").getByText("orders", { exact: true }).waitFor();
-  await expect(page.locator("#filter")).toHaveValue(`id = ${orderId}`);
+  await expect(page.locator("#filter")).toHaveValue(`id = '${orderId}'`);
 });
 
 // warehouse.shipments.order_id references public.orders(id) — the seed's
@@ -68,7 +68,7 @@ test("clicking a cross-schema FK cell switches schema, table, and filters to the
 
   await waitForTable(page, "orders");
   await expect(page.locator("#schema-select")).toHaveValue("public");
-  await expect(page.locator("#filter")).toHaveValue(`id = ${orderId}`);
+  await expect(page.locator("#filter")).toHaveValue(`id = '${orderId}'`);
   const idCells = page.locator('#tbody td[data-col="id"] .cell-text');
   await expect
     .poll(async () => {
@@ -92,6 +92,6 @@ test("a composite foreign key links each member cell with every column pair", as
   await row.locator('td[data-col="bin_code"] .fk-cell').click();
 
   await waitForTable(page, "inventory_locations");
-  await expect(page.locator("#filter")).toHaveValue(`warehouse_code = ${warehouse} AND bin_code = ${bin}`);
+  await expect(page.locator("#filter")).toHaveValue(`warehouse_code = '${warehouse}' AND bin_code = '${bin}'`);
   await expect(page.locator("#tbody tr")).toHaveCount(1);
 });
