@@ -50,7 +50,7 @@ test("a view reads like a table: rows, filter, and an exact count on request", a
   await selectTable(page, "active_users");
   await expect(page.locator("#count-btn")).toBeEnabled();
   const email = (await page.locator('#tbody tr td[data-col="email"] .cell-text').first().textContent()) ?? "";
-  await applyFilter(page, `email = ${email}`);
+  await applyFilter(page, `email = '${email}'`);
   await expect(page.locator("#tbody tr")).toHaveCount(1);
 });
 

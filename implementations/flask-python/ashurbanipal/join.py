@@ -37,6 +37,7 @@ from .filter import (
     NullCheck,
     PathStep,
     ValueForm,
+    bool_word,
     condition_values,
     describe_form,
     form_accepts,
@@ -241,6 +242,12 @@ class TypedCompare:
     int_cast: str | None = None
     """The target for a whole number that fits 64 bits, so an integer column
     keeps its index (Postgres compares int = numeric by converting the column)."""
+    bool_words: bool = False
+    """The column also takes `true` and `false`, bound as `1` and `0`."""
+
+    def bound(self, value: str) -> str:
+        """The value as bound: `true` and `false` become `1` and `0` where `bool_words`."""
+        return (self.bool_words and bool_word(value)) or value
 
     def cast_for(self, value: str) -> str | None:
         """The cast target for one bound value."""
@@ -271,6 +278,8 @@ def typed_class(t: TypedCompare | None) -> ColumnClass | None:
             return TEMPORAL
         case "mysql-time" | "pg-time" | "pg-timetz":
             return TIME
+        case "boolean":
+            return BOOLEAN
         case _:
             assert_never(t.form)
 
@@ -294,6 +303,24 @@ class CellRender(Enum):
         return self in (CellRender.MARIADB_VECTOR, CellRender.MYSQL_VECTOR)
 
 
+@dataclass(frozen=True)
+class EnumLabels:
+    """The values a column can hold, as its catalog lists them (MySQL `ENUM`)."""
+
+    labels: tuple[str, ...]
+    fold_case: bool  # the column's collation ignores case
+
+    def admits(self, v: str) -> bool:
+        lower = v.lower()
+        return any(label == v or (self.fold_case and label.lower() == lower) for label in self.labels)
+
+    def describe(self) -> str:
+        """Leaves out `''`, MySQL's value for an invalid one, which no one means to type."""
+        shown = 10
+        named = ["'" + label.replace("'", "''") + "'" for label in self.labels if label]
+        return "one of " + ", ".join(named[:shown]) + (", …" if len(named) > shown else "")
+
+
 @dataclass
 class ColMeta:
     """One column as the live catalog reports it."""
@@ -303,6 +330,7 @@ class ColMeta:
     column_class: ColumnClass
     compare: TypedCompare | None = None  # None: filters compare the column's text cast
     collation: str | None = None  # set where two text collations can clash (`spec/protocol.md` §5.4.1)
+    labels: EnumLabels | None = None  # the only values a comparison may name, where the catalog lists them
     key: KeyKind | None = None
     references: ColumnRef | None = None
     comment: str | None = None
@@ -710,13 +738,16 @@ def join_order_keys(
 
 def _check_typed_values(col: ColMeta, cond: Condition) -> None:
     """The column-typed half of the `spec/protocol.md` §5.4.2 value check."""
-    form = col.compare.form if col.compare is not None else None
-    if form is None or cond.op in PATTERN_OPS or cond.path is not None:
+    if cond.op in PATTERN_OPS or cond.path is not None:
         return
+    compare = col.compare
     for v in condition_values(cond):
-        if not form_accepts(form, v):
-            expected = describe_form(form)
-            raise _FilterParseError(f"value {v!r} for column {col.name!r} must be {expected}")
+        if col.labels is not None and not col.labels.admits(v):
+            raise _FilterParseError(f"value {v!r} for column {col.name!r} must be {col.labels.describe()}")
+        if compare is None or compare.form is None or form_accepts(compare.form, v):
+            continue
+        if not (compare.bool_words and bool_word(v)):
+            raise _FilterParseError(f"value {v!r} for column {col.name!r} must be {describe_form(compare.form)}")
 
 
 def _filter_sql(terms: list[tuple[Condition, str, ColMeta]], d: Dialect) -> tuple[str, list[str]]:
@@ -735,7 +766,7 @@ def _filter_sql(terms: list[tuple[Condition, str, ColMeta]], d: Dialect) -> tupl
             typed = None
 
         def ph_for(value: str, typed: TypedCompare | None = typed) -> str:
-            target = typed.cast_for(value) if typed is not None else None
+            target = typed.cast_for(typed.bound(value)) if typed is not None else None
             return d.placeholder if target is None else d.cast_param(d.placeholder, target)
 
         if cond.path is not None:
@@ -761,7 +792,7 @@ def _filter_sql(terms: list[tuple[Condition, str, ColMeta]], d: Dialect) -> tupl
             inner = f"{lhs} IN ({', '.join(ph_for(v) for v in cond.value)})"
         else:
             inner = f"{lhs} BETWEEN {ph_for(cond.value[0])} AND {ph_for(cond.value[1])}"
-        values.extend(condition_values(cond))
+        values.extend(typed.bound(v) if typed is not None else v for v in condition_values(cond))
         if i > 0:
             clause += " OR " if cond.logic == "OR" else " AND "
         clause += f"(NOT ({inner}))" if cond.not_ else f"({inner})"

@@ -242,6 +242,19 @@ pub enum ValueForm {
     /// Hours 00–23, or exactly `24:00`.
     PgTime,
     PgTimeTz,
+    /// `true` or `false` in any case, or `1` or `0`, on every engine.
+    Boolean,
+}
+
+/// `1` or `0` for a value of `true` or `false` in any case.
+pub fn bool_word(v: &str) -> Option<&'static str> {
+    if v.eq_ignore_ascii_case("true") {
+        Some("1")
+    } else if v.eq_ignore_ascii_case("false") {
+        Some("0")
+    } else {
+        None
+    }
 }
 
 impl ValueForm {
@@ -272,6 +285,7 @@ impl ValueForm {
             }
             Self::PgTime => pg_time(b),
             Self::PgTimeTz => without_offset(b, 5).is_some_and(pg_time),
+            Self::Boolean => bool_word(v).is_some() || v == "1" || v == "0",
         }
     }
 
@@ -293,6 +307,7 @@ impl ValueForm {
             }
             Self::PgTime => "a time such as 10:30 or 10:30:00.5",
             Self::PgTimeTz => "a time such as 10:30, optionally with an offset such as +02:00",
+            Self::Boolean => "true, false, 1 or 0",
         }
     }
 }
@@ -596,6 +611,12 @@ mod tests {
     #[test]
     fn value_forms() {
         let cases: &[(ValueForm, &str, bool)] = &[
+            (ValueForm::Boolean, "TRUE", true),
+            (ValueForm::Boolean, "false", true),
+            (ValueForm::Boolean, "0", true),
+            (ValueForm::Boolean, "yes", false),
+            (ValueForm::Boolean, "t", false),
+            (ValueForm::Boolean, "01", false),
             (ValueForm::MysqlDecimal, "-12", true),
             (ValueForm::MysqlDecimal, "+3.25", true),
             (ValueForm::MysqlDecimal, "0.5", true),

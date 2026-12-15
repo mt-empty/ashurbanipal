@@ -4,7 +4,7 @@ import { applyFilter, gotoApp, selectTable } from "./support/helpers";
 async function failedPaymentJson(page: import("@playwright/test").Page) {
   await gotoApp(page);
   await selectTable(page, "payments");
-  await applyFilter(page, "status = failed");
+  await applyFilter(page, "status = 'failed'");
   return page.locator("#tbody tr").first().locator('td[data-col="gateway_response"] .cell-text');
 }
 

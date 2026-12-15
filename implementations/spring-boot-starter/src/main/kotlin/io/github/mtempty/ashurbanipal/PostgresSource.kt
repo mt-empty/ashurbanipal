@@ -60,7 +60,11 @@ internal fun pgTypedCompare(dataType: String): TypedCompare? = when (dataType) {
  * column's catalog type where [PgColumnType.comparesInOwnType] holds.
  */
 internal fun pgColumnCompare(dataType: String, udtSchema: String, udtName: String, typed: Boolean): TypedCompare? =
-    pgTypedCompare(dataType) ?: if (typed) TypedCompare(null, "${quoteIdent(udtSchema)}.${quoteIdent(udtName)}") else null
+    pgTypedCompare(dataType) ?: if (typed) {
+        TypedCompare(ValueForm.BOOLEAN.takeIf { dataType == "boolean" }, "${quoteIdent(udtSchema)}.${quoteIdent(udtName)}")
+    } else {
+        null
+    }
 
 /** `spec/protocol.md` §5.11.2; the mapping is in `docs/adapter-decisions.md` §5.11. */
 internal fun pgColumnClass(dataType: String, udtSchema: String, udtName: String, isEnum: Boolean): ColumnClass =

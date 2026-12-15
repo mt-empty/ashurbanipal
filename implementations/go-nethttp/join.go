@@ -317,6 +317,8 @@ func classOfForm(f valueForm) (columnClass, bool) {
 		return classTemporal, true
 	case formMysqlTime, formPgTime, formPgTimeTz:
 		return classTime, true
+	case formBoolean:
+		return classBoolean, true
 	}
 	return columnClass{}, false
 }
@@ -344,6 +346,48 @@ type typedCompare struct {
 	// integer column keeps its index (Postgres compares int = numeric by
 	// converting the column).
 	intCast string
+	// boolWords: the column also takes true and false, bound as 1 and 0.
+	boolWords bool
+}
+
+// bound is the value as bound: true and false become 1 and 0 where boolWords.
+func (t *typedCompare) bound(v string) string {
+	if n, ok := boolWord(v); ok && t.boolWords {
+		return n
+	}
+	return v
+}
+
+// enumLabels are the values a column can hold, as its catalog lists them (MySQL ENUM).
+type enumLabels struct {
+	labels []string
+	// foldCase: the column's collation ignores case.
+	foldCase bool
+}
+
+func (l *enumLabels) admits(v string) bool {
+	for _, label := range l.labels {
+		if label == v || (l.foldCase && strings.ToLower(label) == strings.ToLower(v)) {
+			return true
+		}
+	}
+	return false
+}
+
+// describe leaves out ”, MySQL's value for an invalid one, which no one means to type.
+func (l *enumLabels) describe() string {
+	const shown = 10
+	var named []string
+	for _, label := range l.labels {
+		if label != "" {
+			named = append(named, "'"+strings.ReplaceAll(label, "'", "''")+"'")
+		}
+	}
+	more := ""
+	if len(named) > shown {
+		named, more = named[:shown], ", …"
+	}
+	return "one of " + strings.Join(named, ", ") + more
 }
 
 // castFor is the cast target for one bound value.
@@ -407,7 +451,8 @@ type colMeta struct {
 	render   cellRender
 	// compare is nil when filters compare the column's text cast.
 	compare    *typedCompare
-	collation  *string // set where two text collations can clash (spec/protocol.md §5.4.1)
+	collation  *string     // set where two text collations can clash (spec/protocol.md §5.4.1)
+	labels     *enumLabels // the only values a comparison may name, where the catalog lists them
 	key        KeyKind
 	references *ColumnRef
 	comment    string
@@ -912,11 +957,18 @@ func checkPathColumn(i int, col colMeta, c Condition) error {
 // checkTypedValues is the column-typed half of the spec/protocol.md §5.4.2
 // value check.
 func checkTypedValues(col colMeta, c Condition) error {
-	if col.compare == nil || col.compare.form == formNone || c.Value == nil || opIsPattern(c.Op) || c.Path != nil {
+	if c.Value == nil || opIsPattern(c.Op) || c.Path != nil {
 		return nil
 	}
 	for _, v := range c.Value.Items {
-		if !col.compare.form.accepts(v) {
+		if col.labels != nil && !col.labels.admits(v) {
+			return filterErr("value %q for column %q must be %s", v, col.name, col.labels.describe())
+		}
+		if col.compare == nil || col.compare.form == formNone {
+			continue
+		}
+		_, word := boolWord(v)
+		if !col.compare.form.accepts(v) && !(col.compare.boolWords && word) {
 			return filterErr("value %q for column %q must be %s", v, col.name, col.compare.form.describe())
 		}
 	}
@@ -965,6 +1017,9 @@ func filterSQL(terms []filterTerm, d joinDialect, firstParam int) (string, []str
 			lhs = d.render(t.expr, t.col.render)
 		}
 		placeholder := func(v string) string {
+			if typed != nil {
+				v = typed.bound(v)
+			}
 			p := bind(v)
 			if typed != nil {
 				if target := typed.castFor(v); target != "" {

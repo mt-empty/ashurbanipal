@@ -14,31 +14,35 @@ The frontend never needs to know which engine it talks to.
 
 ## Order
 
-1. Confirm §3's quoting rules. §1 depends on them.
+Current focus (2026-12-15): steps 1–3.
+
+1. §3 and §4, syntax and error messages.
 2. §1, wrong results.
-3. §2, pop-ups. Frontend only; it can ship on its own.
-4. §3 and §4, syntax and error messages.
-5. Parentheses, if done, after §3: [[71-group-filter-conditions]] (P3).
-6. Add to the filter by click: [[01-click-to-filter-compose-vs-replace]].
-7. §5, the rest.
+3. Parentheses and column comparisons, after §3, as one wire change:
+   [[71-group-filter-conditions]] and
+   [[81-compare-a-column-with-another-column]].
+4. §2, pop-ups. Frontend only; it can ship on its own.
+5. Add to the filter by click: [[01-click-to-filter-compose-vs-replace]].
+6. §5, the rest.
 
 ## 1. Wrong results with no error
 
-- **Booleans and enums.** `is_active = FALSE` matches no row and
-  `is_active != FALSE` matches every non-null row; `status = Completed`
-  behaves the same way. Both classes compare as text
-  (`spec/protocol.md` §5.4.2), so the result depends on how the engine
-  prints the value (`docs/adapter-decisions.md`, "Boolean values in a
-  filter comparison"). In each engine's own SQL:
+- **Booleans and enums.** Before PR #403, `is_active = FALSE` matched no
+  row on Postgres and `status = Completed` matched nothing. #403 compares
+  Postgres booleans and enums in their own type (`spec/protocol.md`
+  §5.4.2), which fixed both there. SQLite booleans still compare as text,
+  and MySQL/MariaDB `ENUM`s compare bare. In each engine's own SQL:
 
   | Engine | `= TRUE` | `= 1` | Today |
   |---|---|---|---|
-  | Postgres | works | error | only lowercase `true`/`false` match |
-  | MySQL, MariaDB | works | works | `true` is a 400 |
+  | Postgres | works | error | fixed: any case of `true`/`false`, and also `1`, `yes`, `on`, `t`; a bad enum label is a 400 |
+  | MySQL, MariaDB | works | works | `true` is a 400; a bad `ENUM` label matches nothing |
   | SQLite | works | works | `true` matches nothing |
 
   - A boolean value is `true` or `false` in any case, or `1` or `0`, on
-    every engine. Postgres accepting `= 1` is the one leniency.
+    every engine. Postgres accepting `= 1` is the one leniency. Postgres
+    refuses the other spellings its own input takes (`yes`, `on`, `t`), so
+    every engine takes the same values (decided 2026-12-15).
   - The server compares a `boolean` column typed and rejects any other
     value with a 400. On MySQL and MariaDB a `tinyint(1)` column, class
     `number`, accepts `true` and `false` too, as MySQL does.
@@ -46,6 +50,13 @@ The frontend never needs to know which engine it talks to.
   - The frontend may reject a bad boolean value before sending, from the
     column's `class`. Suggesting enum values needs
     [[23-inline-column-type-nullable-default-enum]].
+  - Built in step 2 (2026-12-15), in every port: the `boolean` form and
+    the `tinyint(1)` rule as above, and SQLite `number` and `boolean`
+    columns also read `true`/`false` as 1/0. SQLite still checks no value,
+    so `yes` matches only a cell holding that text. A MySQL/MariaDB `ENUM`
+    value that is no label is a 400 listing the labels; it ignores case on
+    a `_ci` collation and accepts `''`, the engine's invalid value
+    (`docs/adapter-decisions.md`). The frontend check is not built.
 - **Double quotes and `null`.** `email != "a@b.com"` and `name != null`
   compare against that literal text and match every row. §3's rules reject
   both.
@@ -53,6 +64,10 @@ The frontend never needs to know which engine it talks to.
   or paging clears the error and leaves the bad text above unfiltered rows.
   An edit that was never submitted does the same. The user must always be
   able to tell which filter produced the rows.
+  - Decided 2026-12-15: the field keeps the typed text and gets a dashed
+    outline while that text is not the filter behind the rows: 1px in
+    `--border-strong` when unfocused, the focus ring turned dashed when
+    focused. Its tooltip names the applied filter.
 
 ## 2. Value list and JSON cell pop-ups
 
@@ -93,7 +108,7 @@ not change.
 `not: true` on the same operator. This reverses the spec's "no
 mid-predicate `NOT`" rule (§2, the `NOT` bullet), which must be rewritten.
 
-**Quoting, as SQL does it.** Proposed; confirm before starting. A bare word
+**Quoting, as SQL does it.** Confirmed 2026-12-15. A bare word
 in SQL names a column, and today `full_name = email` silently searches for
 the text "email".
 
@@ -122,17 +137,18 @@ the text "email".
 
 | Typed | Today | Should say |
 |---|---|---|
-| `age <> 40`, `age == 40`, `age => 60` | expected AND or OR | which operator to use |
+| `age <> 40` | expected AND or OR | no error: `<>` means `!=`, as in SQL |
+| `age == 40`, `age => 60` | expected AND or OR | which operator to use |
 | `a > 1 && a < 5` | expected AND or OR | use `AND` |
 | `age > 60 AND` | expected whitespace | a condition is missing |
 | `AGE > 60` | not allowed: column "AGE" | no error: see below |
 | `(age > 60)` | expected column name | parentheses are not supported (until story 71) |
 
 An unquoted name in SQL ignores case on MySQL and SQLite and means its
-lowercase form on Postgres. Proposed: when an unquoted column matches
-exactly one column of the table, ignoring case, the frontend sends that
-column. Otherwise it says the column is unknown and suggests the closest
-one. A quoted name stays exact.
+lowercase form on Postgres. Confirmed 2026-12-15: when an unquoted column
+matches exactly one column of the table, ignoring case, the frontend sends
+that column. Otherwise it says the column is unknown and suggests the
+closest one. A quoted name stays exact.
 
 `name = Jo Smith` is covered by §3: `Jo` is a bare word.
 

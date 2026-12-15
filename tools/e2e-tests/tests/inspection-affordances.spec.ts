@@ -57,7 +57,7 @@ test("raw JSON dialog also closes on Escape", async ({ page }) => {
 test("cell preview popover pretty-prints a large nested jsonb value and light-dismisses", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "payments");
-  await applyFilter(page, "status = failed");
+  await applyFilter(page, "status = 'failed'");
   const cell = page.locator("#tbody tr").first().locator('td[data-col="gateway_response"] .cell-text');
   await cell.click();
 
@@ -76,7 +76,7 @@ test("cell preview popover pretty-prints a large nested jsonb value and light-di
 test("the value window's copy button copies the value", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "payments");
-  await applyFilter(page, "status = failed");
+  await applyFilter(page, "status = 'failed'");
   const cell = page.locator("#tbody tr").first().locator('td[data-col="gateway_response"] .cell-text');
   const raw = await cell.textContent();
   await cell.click({ modifiers: ["ControlOrMeta"] });
@@ -240,7 +240,7 @@ test("a foreign key value in the record view closes the dialog and opens the ref
   await recordField(page, "user_id").dd.locator(".record-link").click();
   await expect(page.locator("#record-dialog")).toBeHidden();
   await page.locator("#current").getByText("users", { exact: true }).waitFor();
-  await expect(page.locator("#filter")).toHaveValue(`id = ${userId}`);
+  await expect(page.locator("#filter")).toHaveValue(`id = '${userId}'`);
 });
 
 test("a composite foreign key value in the record view filters on every pair", async ({ page }) => {
@@ -252,7 +252,7 @@ test("a composite foreign key value in the record view filters on every pair", a
   await row.locator(".record-btn").click();
   await recordField(page, "bin_code").dd.locator(".record-link").click();
   await page.locator("#current").getByText("inventory_locations", { exact: true }).waitFor();
-  await expect(page.locator("#filter")).toHaveValue(`warehouse_code = ${warehouse} AND bin_code = ${bin}`);
+  await expect(page.locator("#filter")).toHaveValue(`warehouse_code = '${warehouse}' AND bin_code = '${bin}'`);
 });
 
 test("= in the record view closes the dialog and filters on that value", async ({ page }) => {
@@ -262,7 +262,7 @@ test("= in the record view closes the dialog and filters on that value", async (
   await page.locator("#tbody tr").first().locator(".record-btn").click();
   await recordField(page, "status").eq.click();
   await expect(page.locator("#record-dialog")).toBeHidden();
-  await expect(page.locator("#filter")).toHaveValue(`status = ${status}`);
+  await expect(page.locator("#filter")).toHaveValue(`status = '${status}'`);
 });
 
 test("previous and next step through the page's rows and stop at its ends", async ({ page }) => {

@@ -25,11 +25,11 @@ test("a path filter sends the path, keeps it in the URL, and marks the matched m
   await gotoApp(page);
   await selectTable(page, "users");
   const sent = page.waitForRequest(tableData);
-  await applyFilter(page, "metadata->prefs->theme = dark");
+  await applyFilter(page, "metadata->prefs->theme = 'dark'");
   const filter = new URL((await sent).url()).searchParams.get("filter");
   expect(JSON.parse(filter ?? "")).toEqual([{ column: "metadata", path: ["prefs", "theme"], op: "=", value: "dark" }]);
   await expect(rows(page)).toHaveCount(11);
-  expect(urlParam(page, "filter")).toBe("metadata->prefs->theme = dark");
+  expect(urlParam(page, "filter")).toBe("metadata->prefs->theme = 'dark'");
   const marks = page.locator('#tbody td[data-col="metadata"] mark.json-match');
   await expect(marks).toHaveCount(11);
   await expect(marks.first()).toHaveText('"theme": "dark"');
@@ -86,7 +86,7 @@ test("a path on a column that isn't JSON is stopped before sending", async ({ pa
   await gotoApp(page);
   await selectTable(page, "users");
   const sent = recordRequests(page, (r) => tableData(r));
-  await page.locator("#filter").fill("email->domain = example.net");
+  await page.locator("#filter").fill("email->domain = 'example.net'");
   await expect(page.locator("#filter-hl .t-err")).toHaveText(["->", "domain"]);
   await page.locator("#filter").press("Enter");
   await expect(page.locator("#error")).toHaveText("email is text. Only json and jsonb columns take a path (->).");
@@ -115,14 +115,14 @@ test("the record view's tree filters by a leaf, and the JSON field itself has no
   await expect(metadata.dd.locator(".json-node > .json-line .json-acts")).toHaveCount(0);
   const theme = metadata.dd.locator(".json-line", { hasText: '"theme"' });
   const eq = theme.locator(".filter-eq");
-  await expect(eq).toHaveAttribute("title", /^metadata->prefs->theme = (dark|light)$/);
+  await expect(eq).toHaveAttribute("title", /^metadata->prefs->theme = '(dark|light)'$/);
   const clause = await eq.getAttribute("title");
   await theme.hover();
   await eq.click();
   await waitForIdle(page);
   await expect(page.locator("#record-dialog")).toBeHidden();
   await expect(page.locator("#filter")).toHaveValue(clause ?? "");
-  await expect(rows(page)).toHaveCount(clause?.endsWith("dark") ? 11 : 18);
+  await expect(rows(page)).toHaveCount(clause?.endsWith("dark'") ? 11 : 18);
 });
 
 test("an array item in the tree filters by its index", async ({ page }) => {
@@ -142,7 +142,7 @@ test("the cell popup's tree filters by a leaf too", async ({ page }) => {
   await expect(page.locator("#cell-pop")).toBeVisible();
   const role = page.locator("#cell-json .json-line", { hasText: '"role"' });
   const eq = role.locator(".filter-eq");
-  await expect(eq).toHaveAttribute("title", /^metadata->role = \w+$/);
+  await expect(eq).toHaveAttribute("title", /^metadata->role = '\w+'$/);
   const clause = await eq.getAttribute("title");
   await role.hover();
   await eq.click();
@@ -164,7 +164,7 @@ test("an order comparison against a number on a path says it compares as text", 
 test("an empty result names a value that differs only by case and points to ILIKE", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "users");
-  await applyFilter(page, "metadata->role = Admin");
+  await applyFilter(page, "metadata->role = 'Admin'");
   await expect(page.locator("#tbody tr.empty td")).toHaveText(
     "No rows match. Text inside JSON is matched exactly, so Admin is not admin. The loaded rows have role = admin. Use ILIKE to ignore case.",
   );
@@ -177,7 +177,7 @@ test("a server from before paths gets a message that says so", async ({ page }) 
     (url) => tableData(url) && (url.searchParams.get("filter") ?? "").includes('"path"'),
     (route) => route.fulfill(problem(400, 'condition 0 has unknown field "path"', "invalid_filter")),
   );
-  await applyFilter(page, "metadata->role = admin");
+  await applyFilter(page, "metadata->role = 'admin'");
   await expect(page.locator("#error")).toHaveText(
     "This server doesn't support JSON paths yet. Update ashurbanipal on the host to use them.",
   );
@@ -237,7 +237,7 @@ test("under OR, a condition the page can't check marks nothing", async ({ page }
 test("the cell popup and record view mark the member the path filter matched", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "users");
-  await applyFilter(page, "metadata->prefs->theme = dark");
+  await applyFilter(page, "metadata->prefs->theme = 'dark'");
   await rows(page).first().locator('td[data-col="metadata"] .cell-text').click();
   await expect(page.locator("#cell-pop")).toBeVisible();
   await expect(page.locator("#cell-json .json-match")).toHaveCount(1);

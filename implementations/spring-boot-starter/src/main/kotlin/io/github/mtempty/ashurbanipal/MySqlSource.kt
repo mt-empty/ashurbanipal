@@ -134,15 +134,36 @@ internal val MYSQL_DIALECT = JoinDialect(
  * The typed filter comparison for an `information_schema.COLUMNS.DATA_TYPE`
  * (`spec/protocol.md` §5.4.2); the casts are in `docs/adapter-decisions.md` §5.4.2.
  */
-internal fun mysqlTypedCompare(dataType: String): TypedCompare? = when (dataType.lowercase()) {
+internal fun mysqlTypedCompare(dataType: String, columnType: String): TypedCompare? = when (dataType.lowercase()) {
+    // A tinyint(1) is MySQL's BOOLEAN.
     "tinyint", "smallint", "mediumint", "int", "integer", "bigint", "decimal", "numeric" ->
-        TypedCompare(ValueForm.MYSQL_DECIMAL, "DECIMAL(65,30)")
+        TypedCompare(ValueForm.MYSQL_DECIMAL, "DECIMAL(65,30)", boolWords = columnType.lowercase().startsWith("tinyint(1)"))
     "float" -> TypedCompare(ValueForm.MYSQL_FLOAT, "FLOAT")
     "double" -> TypedCompare(ValueForm.MYSQL_FLOAT, "DOUBLE")
     "date" -> TypedCompare(ValueForm.MYSQL_DATE)
     "datetime", "timestamp" -> TypedCompare(ValueForm.MYSQL_DATETIME)
     "time" -> TypedCompare(ValueForm.MYSQL_TIME)
     else -> null
+}
+
+private val ENUM_LABEL_RE = Regex("'((?:[^']|'')*)'(,|$)", RegexOption.DOT_MATCHES_ALL)
+
+/** An `ENUM`'s labels from its `COLUMN_TYPE`, `enum('a','b')`; null if it can't be read, so the value is not checked. */
+internal fun mysqlEnumLabels(dataType: String, columnType: String, collation: String?): EnumLabels? {
+    if (!dataType.equals("enum", ignoreCase = true) || !columnType.startsWith("enum(") || !columnType.endsWith(")")) {
+        return null
+    }
+    var rest = columnType.substring("enum(".length, columnType.length - 1)
+    // MySQL stores '' for a value no label matched, and renders it so.
+    val labels = mutableListOf("")
+    while (rest.isNotEmpty()) {
+        val m = ENUM_LABEL_RE.matchAt(rest, 0) ?: return null
+        labels += m.groupValues[1].replace("''", "'")
+        rest = rest.substring(m.range.last + 1)
+        if (m.groupValues[2] == "," && rest.isEmpty()) return null
+    }
+    if (labels.size == 1) return null
+    return EnumLabels(labels, foldCase = collation?.endsWith("_ci") == true)
 }
 
 /**
@@ -162,7 +183,7 @@ private const val MARIADB_JSON_COLUMNS_SQL =
 
 /** `spec/protocol.md` §5.11.2; the mapping is in `docs/adapter-decisions.md` §5.11. */
 internal fun mysqlColumnClass(dataType: String, columnType: String): ColumnClass =
-    typedClass(mysqlTypedCompare(dataType)) ?: when (dataType.lowercase()) {
+    typedClass(mysqlTypedCompare(dataType, columnType)) ?: when (dataType.lowercase()) {
         "char", "varchar", "tinytext", "text", "mediumtext", "longtext" -> ColumnClass.TEXT
         "binary", "varbinary", "tinyblob", "blob", "mediumblob", "longblob" -> ColumnClass.BINARY
         "uuid" -> ColumnClass.UUID
@@ -405,7 +426,8 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
                 // column_type keeps what data_type drops: tinyint(1), int unsigned, an enum's members.
                 type = if (isJson) "json" else c.columnType,
                 columnClass = if (isJson) ColumnClass.JSON else mysqlColumnClass(c.type, c.columnType),
-                compare = if (isJson) null else mysqlTypedCompare(c.type),
+                compare = if (isJson) null else mysqlTypedCompare(c.type, c.columnType),
+                labels = mysqlEnumLabels(c.type, c.columnType, c.collation?.takeIf { it.isNotEmpty() }),
                 render = mysqlColumnRender(c.type, variant),
                 collation = c.collation?.takeIf { it.isNotEmpty() },
                 key = columnKey(c.name, pkColumns, fkColumns),

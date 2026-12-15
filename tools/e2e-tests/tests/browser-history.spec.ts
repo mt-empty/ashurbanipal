@@ -127,12 +127,12 @@ test("navigating to a different table from a back-stepped position truncates the
 test("back returns to the unfiltered table after filtering and switching away", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "orders");
-  await applyFilter(page, "status = completed");
+  await applyFilter(page, "status = 'completed'");
   await selectTable(page, "products");
 
   await goBack(page);
   await expectTable(page, "orders");
-  await expect(page.locator("#filter")).toHaveValue("status = completed");
+  await expect(page.locator("#filter")).toHaveValue("status = 'completed'");
 
   await goBack(page);
   await expectParam(page, "filter", null);
@@ -144,7 +144,7 @@ test("filter, sort and page each add an entry that back steps through", async ({
   await gotoApp(page);
   await selectTable(page, "orders");
   const entries = await historyLength(page);
-  await applyFilter(page, "status = completed");
+  await applyFilter(page, "status = 'completed'");
   expect(await historyLength(page)).toBe(entries + 1);
   await page
     .locator("thead th[data-col]")
@@ -165,7 +165,7 @@ test("filter, sort and page each add an entry that back steps through", async ({
   expect(urlParam(page, "sort")).toBe(sort);
   await goBack(page);
   await expectParam(page, "sort", null);
-  await expect(page.locator("#filter")).toHaveValue("status = completed");
+  await expect(page.locator("#filter")).toHaveValue("status = 'completed'");
   await goBack(page);
   await expectParam(page, "filter", null);
   await expect(page.locator("#filter")).toHaveValue("");
@@ -175,29 +175,29 @@ test("filter, sort and page each add an entry that back steps through", async ({
   await goForward(page);
   await expectParam(page, "offset", offset);
   expect(urlParam(page, "sort")).toBe(sort);
-  await expect(page.locator("#filter")).toHaveValue("status = completed");
+  await expect(page.locator("#filter")).toHaveValue("status = 'completed'");
 });
 
 test("clearing a filter adds an entry, and back brings the filter back", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "orders");
-  await applyFilter(page, "status = completed");
+  await applyFilter(page, "status = 'completed'");
   const entries = await historyLength(page);
   await clearFilterViaSearchEvent(page);
   expect(await historyLength(page)).toBe(entries + 1);
   expect(urlParam(page, "filter")).toBeNull();
 
   await goBack(page);
-  await expectParam(page, "filter", "status = completed");
-  await expect(page.locator("#filter")).toHaveValue("status = completed");
+  await expectParam(page, "filter", "status = 'completed'");
+  await expect(page.locator("#filter")).toHaveValue("status = 'completed'");
 });
 
 test("a load that changes nothing adds no entry", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "orders");
-  await applyFilter(page, "status = completed");
+  await applyFilter(page, "status = 'completed'");
   const entries = await historyLength(page);
-  await applyFilter(page, "status = completed");
+  await applyFilter(page, "status = 'completed'");
   await page.locator("#refresh").click();
   await waitForIdle(page);
   expect(await historyLength(page)).toBe(entries);
@@ -259,11 +259,11 @@ test("a reload reopens an unsorted entry unsorted, though the table has a rememb
 });
 
 test("a view link in the fragment opens cold and survives a reload", async ({ page }) => {
-  await gotoApp(page, "#table=orders&filter=status+%3D+completed");
-  await expect(page.locator("#filter")).toHaveValue("status = completed");
+  await gotoApp(page, "#table=orders&filter=status+%3D+%27completed%27");
+  await expect(page.locator("#filter")).toHaveValue("status = 'completed'");
   await expectTable(page, "orders");
   await reloadApp(page);
-  await expect(page.locator("#filter")).toHaveValue("status = completed");
+  await expect(page.locator("#filter")).toHaveValue("status = 'completed'");
   await expectTable(page, "orders");
 });
 

@@ -234,7 +234,12 @@ data class TypedCompare(
      * keeps its index (Postgres compares int = numeric by converting the column).
      */
     val intCast: String? = null,
+    /** The column also takes `true` and `false`, bound as `1` and `0`. */
+    val boolWords: Boolean = false,
 ) {
+    /** The value as bound: `true` and `false` become `1` and `0` where [boolWords]. */
+    fun bound(value: String): String = boolWord(value)?.takeIf { boolWords } ?: value
+
     /** The cast target for one bound value. */
     fun castFor(value: String): String? =
         if (intCast != null && value.toLongOrNull() != null) intCast else cast
@@ -252,6 +257,22 @@ internal fun typedClass(t: TypedCompare?): ColumnClass? = when (t?.form) {
     ValueForm.MYSQL_DATE, ValueForm.MYSQL_DATETIME, ValueForm.PG_DATE, ValueForm.PG_TIMESTAMP, ValueForm.PG_TIMESTAMP_TZ ->
         ColumnClass.TEMPORAL
     ValueForm.MYSQL_TIME, ValueForm.PG_TIME, ValueForm.PG_TIME_TZ -> ColumnClass.TIME
+    ValueForm.BOOLEAN -> ColumnClass.BOOLEAN
+}
+
+/** The values a column can hold, as its catalog lists them (MySQL `ENUM`); [foldCase]: its collation ignores case. */
+data class EnumLabels(val labels: List<String>, val foldCase: Boolean) {
+    fun admits(v: String): Boolean = labels.any { it == v || (foldCase && it.lowercase() == v.lowercase()) }
+
+    /** Leaves out `''`, MySQL's value for an invalid one, which no one means to type. */
+    fun describe(): String {
+        val named = labels.filter { it.isNotEmpty() }.map { "'" + it.replace("'", "''") + "'" }
+        return "one of " + named.take(SHOWN_LABELS).joinToString(", ") + if (named.size > SHOWN_LABELS) ", …" else ""
+    }
+
+    private companion object {
+        const val SHOWN_LABELS = 10
+    }
 }
 
 /** How a column is read as text (`spec/protocol.md` §5.4.3); each dialect spells every value. */
@@ -288,6 +309,8 @@ data class ColMeta(
     /** Null: filters compare the column's text cast. */
     val compare: TypedCompare? = null,
     val render: CellRender = CellRender.CAST,
+    /** The only values a comparison may name, where the catalog lists them. */
+    val labels: EnumLabels? = null,
 ) {
     /** The §5.4.1 shape of this column. */
     fun columnInfo() = ColumnInfo(
@@ -554,10 +577,13 @@ private fun checkPathColumn(i: Int, col: ColMeta, cond: Condition): List<Any>? {
 
 /** The column-typed half of the `spec/protocol.md` §5.4.2 value check. */
 private fun checkTypedValues(col: ColMeta, cond: Condition) {
-    val form = col.compare?.form ?: return
     if (cond.op in PATTERN_OPS || cond.path != null) return
-    cond.items().firstOrNull { !form.accepts(it) }?.let { bad ->
-        throw FilterException("value \"$bad\" for column \"${col.name}\" must be ${form.description}")
+    fun bad(v: String, expected: String) = FilterException("value \"$v\" for column \"${col.name}\" must be $expected")
+    for (v in cond.items()) {
+        col.labels?.takeIf { !it.admits(v) }?.let { throw bad(v, it.describe()) }
+        val compare = col.compare ?: continue
+        val form = compare.form ?: continue
+        if (!form.accepts(v) && !(compare.boolWords && boolWord(v) != null)) throw bad(v, form.description)
     }
 }
 
@@ -574,7 +600,7 @@ private fun filterSql(terms: List<FilterTerm>, d: JoinDialect): Pair<String, Lis
         val typed = t.col.compare.takeIf {
             t.path == null && cond.op !in PATTERN_OPS && it?.namesZeroDate(items) != true
         }
-        fun ph(value: String) = typed?.castFor(value)?.let { d.castParam("?", it) } ?: "?"
+        fun ph(value: String) = typed?.castFor(typed.bound(value))?.let { d.castParam("?", it) } ?: "?"
         val lhs = when {
             t.path != null -> d.jsonPath(t.expr, t.path).let { (sql, pathValues) -> values.addAll(pathValues); sql }
             typed != null -> t.expr
@@ -592,7 +618,7 @@ private fun filterSql(terms: List<FilterTerm>, d: JoinDialect): Pair<String, Lis
             }
             else -> "$lhs ${opSqlKeyword(cond.op)} ${ph(items[0])}"
         }
-        values.addAll(items)
+        values.addAll(if (typed == null) items else items.map(typed::bound))
         if (i > 0) clause.append(if (cond.logic == "OR") " OR " else " AND ")
         clause.append(if (cond.not) "(NOT ($inner))" else "($inner)")
     }

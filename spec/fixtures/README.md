@@ -23,6 +23,9 @@ Each entry in `cases`:
   parser runs in join mode (`spec/filter-dsl.md` §3), so qualified names
   resolve and every condition in `expect` carries `join`. Absent means a
   single-table view.
+- `columns` — optional. `{names, complete}`: the view's column names by
+  table position, and whether they are every column (`spec/filter-dsl.md`
+  §2, column case). Absent means the parser is given no names.
 - `expect` — the exact AST array the parser must emit
   (`spec/protocol.md` §5.4.2 conditions), compared by deep equality:
   optional fields (`logic` on the first condition, `not` when false,

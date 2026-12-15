@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import type { FilterCondition, FilterOp, PathStep } from "../../src/core/types.ts";
-import { columnText, pathStepText, pathText, quoteFilterValue, quoteListItem } from "../../src/lib/filter-dsl.ts";
+import { columnText, pathStepText, pathText, quoteFilterValue } from "../../src/lib/filter-dsl.ts";
 import { fc, keywordSpelling, TRICKY_CHARS } from "../support/property.ts";
 
 // Generators for spec/filter-dsl.md text and the wire AST it parses to (spec/protocol.md §5.4.2).
@@ -15,7 +15,10 @@ export const name = fc.oneof(
 export const value = fc.oneof(
   { weight: 4, arbitrary: fc.string({ unit: "binary", maxLength: 12 }) },
   { weight: 1, arbitrary: filterKeyword },
-  { weight: 1, arbitrary: fc.constantFrom("", "'", "''", "a b", ",", "(x)", "->", "-1", "%_", ...TRICKY_CHARS) },
+  {
+    weight: 1,
+    arbitrary: fc.constantFrom("", "'", "''", "a b", ",", "(x)", "->", "-1", "1.5e3", "TRUE", "%_", ...TRICKY_CHARS),
+  },
 );
 
 // Any column name, including ones the box must double-quote.
@@ -88,7 +91,7 @@ export function printFilter(conditions: FilterCondition[], aliasNames?: readonly
       const lhs = qualifier + column;
       const v = c.value;
       let clause: string;
-      if (c.op === "IN") clause = `${lhs} IN (${(v as string[]).map(quoteListItem).join(", ")})`;
+      if (c.op === "IN") clause = `${lhs} IN (${(v as string[]).map((item) => quoteFilterValue(item)).join(", ")})`;
       else if (c.op === "BETWEEN") {
         const [lo, hi] = v as string[];
         clause = `${lhs} BETWEEN ${quoteFilterValue(lo)} AND ${quoteFilterValue(hi)}`;

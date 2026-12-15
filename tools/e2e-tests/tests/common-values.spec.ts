@@ -42,7 +42,7 @@ test("clicking a common value applies it as a filter", async ({ page }) => {
   await firstValue.click();
 
   await expect(page.locator("#cv-pop")).toBeHidden();
-  await expect(page.locator("#filter")).toHaveValue(`status = ${value}`);
+  await expect(page.locator("#filter")).toHaveValue(`status = '${value}'`);
   const statusCells = page.locator('#tbody td[data-col="status"] .cell-text');
   await expect
     .poll(async () => {
@@ -91,7 +91,7 @@ test("each side of a self-join filters under its own alias", async ({ page }) =>
   const firstValue = page.locator("#cv-pop-list button.cv-value").first();
   const value = await firstValue.locator("span").first().textContent();
   await firstValue.click();
-  await expect(page.locator("#filter")).toHaveValue(`b.status = ${value}`);
+  await expect(page.locator("#filter")).toHaveValue(`b.status = '${value}'`);
   await waitForIdle(page);
   await expect(cvButton(page, "a.status")).toHaveCount(1);
   expect(structure).toHaveLength(1);
@@ -107,7 +107,7 @@ test("a quoted alias filters and suggests under its quoted name", async ({ page 
   const firstValue = page.locator("#cv-pop-list button.cv-value").first();
   const value = await firstValue.locator("span").first().textContent();
   await firstValue.click();
-  await expect(page.locator("#filter")).toHaveValue(`"and".status = ${value}`);
+  await expect(page.locator("#filter")).toHaveValue(`"and".status = '${value}'`);
   await waitForIdle(page);
   await expect(page.locator("#error")).toBeEmpty();
 });

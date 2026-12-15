@@ -1,10 +1,11 @@
 # Group filter conditions with parentheses
 
-> **Status:** OPEN · **Priority:** P3 · **Area:** spec, ports, conformance, frontend
+> **Status:** OPEN · **Priority:** P1 · **Area:** spec, ports, conformance, frontend
 
 Let a filter say `a AND (b OR c)`.
 
-From story 33, item S2.
+From story 33, item S2. Ship it with [[81-compare-a-column-with-another-column]],
+after [[79-filter-ux-fixes]] §3, so the wire AST changes once.
 
 ## 1. What exists today
 

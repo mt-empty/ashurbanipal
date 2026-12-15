@@ -133,11 +133,11 @@ test("a stale remembered sort is dropped without discarding a shared link's filt
   );
   await rejectSort(page, "ghost_col");
 
-  await gotoApp(page, `#table=orders&filter=${encodeURIComponent("status = completed")}`);
+  await gotoApp(page, `#table=orders&filter=${encodeURIComponent("status = 'completed'")}`);
   await page.locator("#current").getByText("orders", { exact: true }).waitFor();
 
   await expect(page.locator("#error")).toBeEmpty();
-  await expect(page.locator("#filter")).toHaveValue("status = completed");
+  await expect(page.locator("#filter")).toHaveValue("status = 'completed'");
   await expect(page.locator('thead th[data-col]:not([aria-sort="none"])')).toHaveCount(0);
   // The filter is actually applied, not merely left sitting in the box.
   await expect

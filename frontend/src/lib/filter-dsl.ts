@@ -1,4 +1,4 @@
-import type { FilterCondition, FilterOp, PathStep } from "../core/types.js";
+import type { ColumnClass, FilterCondition, FilterOp, PathStep } from "../core/types.js";
 
 // ==== Filter DSL parser (box text → wire AST) ====
 // The single canonical implementation of spec/filter-dsl.md — no backend
@@ -15,10 +15,26 @@ const PATH_MAX_INDEX = 2 ** 31 - 1;
 
 const utf8 = new TextEncoder();
 
-// The one place that decides what counts as a reserved word: the parser
-// rejects it bare, and quoteFilterValue quotes it so a value spelled like
-// one still round-trips.
+// AND/OR/NOT are always keywords where a value could stand.
 const RESERVED_WORD_RE = /^(AND|OR|NOT)$/i;
+// What a value may be without quotes, as in SQL: a number, true or false.
+const BARE_VALUE_RE = /^(?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|true|false)$/i;
+const PARENS = "parentheses aren't supported yet";
+// Operators from other languages, checked before the real ones so `!==` isn't read as `!=`.
+const OPERATOR_TYPOS = [
+  ["!==", "!="],
+  ["==", "="],
+  ["=>", ">="],
+  ["=<", "<="],
+] as const;
+
+// The view's column names by join position (one list in a table view), for
+// matching an unquoted name without regard to case. `complete` says the lists
+// hold every column, so a name in none of them is unknown.
+export interface FilterColumns {
+  names: readonly (readonly string[])[];
+  complete: boolean;
+}
 
 // frontend/test/filter-dsl.test.ts asserts `.position` off a caught error —
 // it must stay a real own property on the thrown object, not just baked into
@@ -52,10 +68,55 @@ function arrowAt(text: string, i: number): number {
   return text.startsWith("->", i) ? 2 : 0;
 }
 
+// The known name closest to `name` by edit distance, ignoring case; null when none is close.
+function closestName(name: string, known: readonly string[]): string | null {
+  const a = name.toLowerCase();
+  let best: string | null = null;
+  let bestDistance = Math.max(2, Math.floor(a.length / 3)) + 1;
+  for (const k of known) {
+    const b = k.toLowerCase();
+    let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+    for (let i = 1; i <= a.length; i++) {
+      const row = [i];
+      for (let j = 1; j <= b.length; j++)
+        row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = row;
+    }
+    if (prev[b.length] < bestDistance) {
+      best = k;
+      bestDistance = prev[b.length];
+    }
+  }
+  return best;
+}
+
 // `aliases` are a join view's table aliases in position order (spec/filter-dsl.md
 // §3): qualified columns resolve against them and every condition carries its
 // `join`. Without it a qualified column is a parse error.
-export function parseFilterDsl(input: string, aliases?: readonly string[]): FilterCondition[] {
+export function parseFilterDsl(input: string, aliases?: readonly string[], columns?: FilterColumns): FilterCondition[] {
+  return parseFilterText(input, aliases, columns).ast;
+}
+
+// parseFilterDsl, plus the input with each unquoted column that matched by case
+// rewritten to the column's own spelling, so the text reads back without `columns`.
+export function parseFilterText(
+  input: string,
+  aliases?: readonly string[],
+  columns?: FilterColumns,
+): { ast: FilterCondition[]; text: string } {
+  const renames: { start: number; end: number; name: string }[] = [];
+  const ast = parseConditions(input, aliases, columns, renames);
+  let text = input;
+  for (const r of renames.reverse()) text = text.slice(0, r.start) + columnText(r.name) + text.slice(r.end);
+  return { ast, text };
+}
+
+function parseConditions(
+  input: string,
+  aliases: readonly string[] | undefined,
+  columns: FilterColumns | undefined,
+  renames: { start: number; end: number; name: string }[],
+): FilterCondition[] {
   const err = (message: string, index: number): FilterDslError => {
     const position = new TextEncoder().encode(input.slice(0, index)).length;
     return new FilterDslError(message, position, index);
@@ -134,25 +195,50 @@ export function parseFilterDsl(input: string, aliases?: readonly string[]): Filt
     return name;
   };
   // A bare NOT is the condition prefix wherever a column could start, so it is never a column.
-  const parseNamePart = (): string => {
-    if (peek() === '"') return parseQuotedName();
+  const parseNamePart = (): { name: string; quoted: boolean; start: number } => {
     const start = pos;
+    if (peek() === '"') return { name: parseQuotedName(), quoted: true, start };
     const name = parseName();
     if (/^NOT$/i.test(name))
       throw err(`bare ${name} is always a keyword; quote it to use it as a column: "${name}"`, start);
-    return name;
+    return { name, quoted: false, start };
+  };
+  // An unquoted name matches a column ignoring case, as SQL engines read it; a quoted one matches exactly.
+  const resolveColumn = (part: { name: string; quoted: boolean; start: number }, join: number): string => {
+    const known = columns?.names[join];
+    if (!known || known.includes(part.name)) return part.name;
+    if (!part.quoted) {
+      const folded = part.name.toLowerCase();
+      // A list of only the shown columns may lack an exact match, so it folds only to the
+      // lowercase form, as Postgres reads the name; MySQL and SQLite can't hold both.
+      const matches = columns?.complete
+        ? known.filter((k) => k.toLowerCase() === folded)
+        : known.filter((k) => k === folded);
+      if (matches.length === 1) {
+        renames.push({ start: part.start, end: pos, name: matches[0] });
+        return matches[0];
+      }
+      if (matches.length > 1)
+        throw err(
+          `${part.name} matches ${matches.map((m) => `"${m}"`).join(" and ")}; quote the one you mean`,
+          part.start,
+        );
+    }
+    if (!columns?.complete) return part.name;
+    const near = closestName(part.name, known);
+    throw err(`unknown column ${part.name}${near ? `; did you mean ${columnText(near)}?` : ""}`, part.start);
   };
   const parseColumnName = (): ColumnRef => {
     const start = pos;
     const first = parseNamePart();
-    if (peek() !== ".") return { column: first, ...(aliases ? { join: 0 } : {}) };
+    if (peek() !== ".") return { column: resolveColumn(first, 0), ...(aliases ? { join: 0 } : {}) };
     if (!aliases) throw err("qualified column names are only allowed in a join view; a JSON key takes ->", start);
     pos += 1;
-    const column = parseNamePart();
+    const part = parseNamePart();
     if (peek() === ".") throw err("a column takes one table alias only", pos);
-    const join = aliases.indexOf(first);
-    if (join < 0) throw err(`unknown table alias ${first}`, start);
-    return { column, join };
+    const join = aliases.indexOf(first.name);
+    if (join < 0) throw err(`unknown table alias ${first.name}`, start);
+    return { column: resolveColumn(part, join), join };
   };
   // A doubled '' decodes to a single literal '.
   const parseQuotedValue = (): string => {
@@ -227,34 +313,34 @@ export function parseFilterDsl(input: string, aliases?: readonly string[]): Filt
     }
     return path.length > 0 ? { ...ref, path } : ref;
   };
-  // AND/OR/NOT are always keywords, never bare values — quote them to use
-  // as a literal.
-  const parseBareValue = (stop = ""): string => {
+  // A bare token runs to whitespace, a quote, a comma or a parenthesis; only a
+  // number, true or false may stand bare. A bare NULL never matches in SQL, so
+  // `nullMessage` points to IS NULL instead.
+  const parseValue = (nullMessage: string): string => {
+    if (peek() === "'") return parseQuotedValue();
     const start = pos;
     let c = peek();
-    while (c !== null && !isWs(c) && c !== "'" && !stop.includes(c)) {
+    while (c !== null && !isWs(c) && !"'(),".includes(c)) {
       pos += c.length;
       c = peek();
     }
     const value = input.slice(start, pos);
-    if (value === "") throw err("expected value", start);
+    if (value === "") throw err(c === "(" ? PARENS : "expected value", start);
+    if (BARE_VALUE_RE.test(value)) return value;
     if (RESERVED_WORD_RE.test(value))
       throw err(`bare ${value} is always a keyword here; quote it to use as a value`, start);
-    return value;
-  };
-  const parseValue = (): string => (peek() === "'" ? parseQuotedValue() : parseBareValue());
-  // A bare NULL is rejected where SQL could never match it: x NOT IN (1, NULL)
-  // is never true, and neither is x BETWEEN NULL AND 5.
-  const parseNonNullValue = (stop: string, nullMessage: string): string => {
-    if (peek() === "'") return parseQuotedValue();
-    const start = pos;
-    const value = parseBareValue(stop);
     if (/^NULL$/i.test(value)) throw err(nullMessage, start);
-    return value;
+    if (value.startsWith('"')) {
+      const close = input.indexOf('"', start + 1);
+      const text = close < 0 ? value.slice(1) : input.slice(start + 1, close);
+      throw err(`text takes single quotes: '${text.replace(/'/g, "''")}'`, start);
+    }
+    throw err(`put text in single quotes: '${value}'`, start);
   };
-  // A bare list item also stops at , ( and ).
-  const parseListItem = (): string => parseNonNullValue(",()", "NULL cannot be in a list; use IS NULL");
-  const parseBound = (): string => parseNonNullValue("", "NULL cannot be a BETWEEN bound; use IS NULL");
+  const comparisonNull = (op: FilterOp): string =>
+    op === "=" ? "use IS NULL" : op === "!=" ? "use IS NOT NULL" : "NULL never matches; use IS NULL or IS NOT NULL";
+  const parseListItem = (): string => parseValue("NULL cannot be in a list; use IS NULL");
+  const parseBound = (): string => parseValue("NULL cannot be a BETWEEN bound; use IS NULL");
   const parseList = (): string[] => {
     skipWsOptional();
     if (peek() !== "(") throw err("expected ( to start the list", pos);
@@ -279,10 +365,12 @@ export function parseFilterDsl(input: string, aliases?: readonly string[]): Filt
     const start = pos;
     if (consumeKeyword("ILIKE")) return "ILIKE";
     if (consumeKeyword("LIKE")) return "LIKE";
-    for (const sym of [">=", "<=", "!=", ">", "<", "="] as const) {
+    for (const [typo, fix] of OPERATOR_TYPOS)
+      if (input.startsWith(typo, pos)) throw err(`write ${fix}, not ${typo}`, start);
+    for (const sym of [">=", "<=", "<>", "!=", ">", "<", "="] as const) {
       if (input.startsWith(sym, pos)) {
         pos += sym.length;
-        return sym;
+        return sym === "<>" ? "!=" : sym;
       }
     }
     throw err("expected operator (one of = != >= <= > < LIKE ILIKE IN BETWEEN, or IS [NOT] NULL)", start);
@@ -317,13 +405,18 @@ export function parseFilterDsl(input: string, aliases?: readonly string[]): Filt
       };
       const simple = wordOp();
       if (simple) return negated ? { ...simple, not: true } : simple;
-      if (negated) throw err("NOT here must be followed by IN or BETWEEN", notStart);
+      if (negated) {
+        const like = consumeKeyword("ILIKE") ? "ILIKE" : consumeKeyword("LIKE") ? "LIKE" : null;
+        if (!like) throw err("NOT here must be followed by IN, BETWEEN, LIKE or ILIKE", notStart);
+        skipWsOptional();
+        return { ...ref, op: like, value: parseValue(comparisonNull(like)), not: true };
+      }
       pos = afterColumn;
     }
     skipWsOptional();
     const op = parseOperator();
     skipWsOptional();
-    return { ...ref, op, value: parseValue() };
+    return { ...ref, op, value: parseValue(comparisonNull(op)) };
   };
 
   const conditions: FilterCondition[] = [];
@@ -337,6 +430,7 @@ export function parseFilterDsl(input: string, aliases?: readonly string[]): Filt
       not = true;
       if (matchKeyword("NOT")) throw err("double negation: NOT can't be repeated", pos);
     }
+    if (peek() === "(") throw err(PARENS, pos);
     const simple = parseSimpleCondition();
     if (not && simple.not) throw err("double negation", notStart);
     not = not || simple.not === true;
@@ -352,14 +446,21 @@ export function parseFilterDsl(input: string, aliases?: readonly string[]): Filt
     };
     conditions.push(condition);
     if (conditions.length > FILTER_MAX_CONDITIONS) throw err(`too many conditions (max ${FILTER_MAX_CONDITIONS})`, pos);
-    if (pos >= input.length) break;
-    skipWsRequired();
+    const gapStart = pos;
+    skipWsOptional();
     if (pos >= input.length) break;
     const logicStart = pos;
+    const symbolic = input.startsWith("&&", pos) ? "AND" : input.startsWith("||", pos) ? "OR" : null;
+    if (symbolic) throw err(`write ${symbolic}, not ${input.slice(pos, pos + 2)}`, logicStart);
+    if (peek() === ")") throw err(PARENS, logicStart);
+    if (pos === gapStart) throw err("expected whitespace", pos);
     if (consumeKeyword("AND")) pendingLogic = "AND";
     else if (consumeKeyword("OR")) pendingLogic = "OR";
     else throw err("expected AND or OR", logicStart);
-    skipWsRequired();
+    const afterLogic = pos;
+    skipWsOptional();
+    if (pos >= input.length) throw err(`a condition is missing after ${pendingLogic}`, logicStart);
+    if (pos === afterLogic) throw err("expected whitespace", pos);
   }
   return conditions;
 }
@@ -381,27 +482,23 @@ export function tryParseFilterDsl(input: string, aliases?: readonly string[]): F
 // without reshaping.
 const quoted = (value: string): string => `'${value.replace(/'/g, "''")}'`;
 
-// NULL is quoted too: a list item or a BETWEEN bound refuses it bare, and quoted it means the same string everywhere.
-export function quoteFilterValue(value: string): string {
-  if (value !== "" && !/[\s']/.test(value) && !RESERVED_WORD_RE.test(value) && !/^NULL$/i.test(value)) return value;
-  return quoted(value);
-}
-
-// An IN list item also stops at , ( and ).
-export function quoteListItem(value: string): string {
-  return /[,()]/.test(value) ? quoted(value) : quoteFilterValue(value);
+// Bare only for a number or boolean in a column of that class, as SQL writes it; text,
+// dates and the rest take quotes. Without a class the value's shape alone decides.
+export function quoteFilterValue(value: string, cls?: ColumnClass): string {
+  const bareClass = cls === undefined || cls === "number" || cls === "float" || cls === "boolean";
+  return bareClass && BARE_VALUE_RE.test(value) ? value : quoted(value);
 }
 
 // `column` is already as the box writes it (columnText, or the join view's
 // filterColumn); value is omitted for a valueless predicate (IS NULL).
 // quoteFilterValue guarantees the clause parses like a hand-typed one.
-export function filterClause(column: string, op: FilterOp, value?: string): string {
-  return value === undefined ? `${column} ${op}` : `${column} ${op} ${quoteFilterValue(value)}`;
+export function filterClause(column: string, op: FilterOp, value?: string, cls?: ColumnClass): string {
+  return value === undefined ? `${column} ${op}` : `${column} ${op} ${quoteFilterValue(value, cls)}`;
 }
 
 // What an `=` button writes for this value (IS NULL for null).
-export function eqClause(column: string, raw: string | null): string {
-  return raw == null ? filterClause(column, "IS NULL") : filterClause(column, "=", raw);
+export function eqClause(column: string, raw: string | null, cls?: ColumnClass): string {
+  return raw == null ? filterClause(column, "IS NULL") : filterClause(column, "=", raw, cls);
 }
 
 // A column with its path as the box writes it: a bare name, digits for an
@@ -444,9 +541,10 @@ export function filterClauses(pairs: { column: string; value: string }[]): strin
 export function filterDslErrorAt(
   input: string,
   aliases?: readonly string[],
+  columns?: FilterColumns,
 ): { index: number; message: string } | null {
   try {
-    parseFilterDsl(input, aliases);
+    parseFilterDsl(input, aliases, columns);
     return null;
   } catch (e) {
     if (!(e instanceof FilterDslError)) return null;

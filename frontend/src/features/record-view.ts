@@ -118,7 +118,7 @@ function fieldActions(col: Column, raw: string | null, { def, act }: RecordConte
   const acts = el("span", "record-acts");
   // A json object or array with members filters from its tree's leaves; any other value keeps the field's own =.
   const fromTree = raw != null && col.class === "json" && /^\s*[[{]\s*[^\s\]}]/.test(raw);
-  const eq = fromTree ? null : eqClause(filterColumn(col, def), raw);
+  const eq = fromTree ? null : eqClause(filterColumn(col, def), raw, col.class);
   if (eq !== null)
     acts.appendChild(
       eqButton(

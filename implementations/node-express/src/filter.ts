@@ -250,7 +250,15 @@ export type ValueForm =
   | "pg-timestamp"
   | "pg-timestamptz"
   | "pg-time"
-  | "pg-timetz";
+  | "pg-timetz"
+  /** `true` or `false` in any case, or `1` or `0`, on every engine. */
+  | "boolean";
+
+/** `1` or `0` for a value of `true` or `false` in any case. */
+export function boolWord(v: string): "1" | "0" | undefined {
+  const lower = v.toLowerCase();
+  return lower === "true" ? "1" : lower === "false" ? "0" : undefined;
+}
 
 // Each form is the common one widened to every value its engine stores and
 // renders (spec/protocol.md §5.4.2), so a cell's own text always filters
@@ -338,6 +346,8 @@ export function formAccepts(form: ValueForm, v: string): boolean {
       return PG_TIME_RE.test(v);
     case "pg-timetz":
       return PG_TIME_TZ_RE.test(v);
+    case "boolean":
+      return boolWord(v) !== undefined || v === "1" || v === "0";
   }
 }
 
@@ -367,5 +377,7 @@ export function describeForm(form: ValueForm): string {
       return "a time such as 10:30 or 10:30:00.5";
     case "pg-timetz":
       return "a time such as 10:30, optionally with an offset such as +02:00";
+    case "boolean":
+      return "true, false, 1 or 0";
   }
 }

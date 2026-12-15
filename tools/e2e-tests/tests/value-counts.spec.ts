@@ -53,7 +53,7 @@ test("counting a column lists each value with its count, and a click filters on 
   const second = expected.values[1];
   await counted(page).nth(1).click();
   await expect(page.locator("#cv-pop")).toBeHidden();
-  await expect(page.locator("#filter")).toHaveValue(`status = ${second.value}`);
+  await expect(page.locator("#filter")).toHaveValue(`status = '${second.value}'`);
   await waitForIdle(page);
   const cells = await page.locator('#tbody td[data-col="status"] .cell-text').allTextContents();
   expect(new Set(cells)).toEqual(new Set([second.value]));
@@ -66,7 +66,7 @@ test("a click replaces the filter that is already applied", async ({ page }) => 
   await countValues(page, "status");
   const value = await counted(page).first().locator(".cv-text").textContent();
   await counted(page).first().click();
-  await expect(page.locator("#filter")).toHaveValue(`status = ${value}`);
+  await expect(page.locator("#filter")).toHaveValue(`status = '${value}'`);
 });
 
 test("the counts are of the rows the filter matches", async ({ page }) => {
@@ -74,7 +74,7 @@ test("the counts are of the rows the filter matches", async ({ page }) => {
   const expected = await serverCounts(page, "/tables/value-counts", { table: "orders", column: "status", filter });
   await gotoApp(page);
   await selectTable(page, "orders");
-  await applyFilter(page, "status = refunded");
+  await applyFilter(page, "status = 'refunded'");
   const asked = page.waitForRequest((r) => apiCall("/tables/value-counts")(new URL(r.url())));
   await countValues(page, "status");
   expect(JSON.parse(new URL((await asked).url()).searchParams.get("filter") ?? "")).toEqual(JSON.parse(filter));
@@ -111,7 +111,7 @@ test("in a join every column counts the join's rows, its table named by position
 
   const value = await counted(page).first().locator(".cv-text").textContent();
   await counted(page).first().click();
-  await expect(page.locator("#filter")).toHaveValue(`u.id = ${value}`);
+  await expect(page.locator("#filter")).toHaveValue(`u.id = '${value}'`);
 });
 
 test("a count over the time limit says so, and ↻ asks again", async ({ page }) => {

@@ -252,7 +252,8 @@ export const JOIN_DIALECT: JoinDialect = {
  * a number numerically and anything else as text.
  */
 export function sqliteTypedCompare(cls: ColumnClass): TypedCompare | undefined {
-  return ["number", "float", "temporal", "time"].includes(cls.kind) ? {} : undefined;
+  if (cls.kind === "number" || cls.kind === "boolean") return { boolWords: true };
+  return ["float", "temporal", "time"].includes(cls.kind) ? {} : undefined;
 }
 
 /** Recognised names first, then SQLite's own affinity rules (`docs/adapter-decisions.md` §5.11). */

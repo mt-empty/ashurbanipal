@@ -24,7 +24,7 @@ test("browses, filters and inspects both sources", async ({ page }) => {
   await expect(page.locator("#source-select")).toHaveValue("shop");
 
   await selectTable(page, "orders");
-  await applyFilter(page, "status = shipped");
+  await applyFilter(page, "status = 'shipped'");
   const statuses = await page.locator('#tbody td[data-col="status"] .cell-text').allTextContents();
   expect(statuses.length).toBeGreaterThan(0);
   expect(new Set(statuses)).toEqual(new Set(["shipped"]));
