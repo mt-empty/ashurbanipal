@@ -238,13 +238,10 @@ async fn equality_filter_narrows_rows() {
 #[tokio::test]
 async fn and_binds_tighter_than_or() {
     let srv = TestServer::spawn().await;
-    // `in_stock` is a boolean; a text-compared filter value renders it
-    // `true`/`false` on Postgres but `1`/`0` on MySQL/SQLite
-    // (docs/adapter-decisions.md §5.4.2).
     let ast = serde_json::json!([
         {"column": "category", "op": "=", "value": "electronics"},
         {"logic": "AND", "column": "created_on", "op": ">", "value": "2016-01-01"},
-        {"logic": "OR", "column": "in_stock", "op": "=", "value": Backend::current().bool_true_literal()},
+        {"logic": "OR", "column": "in_stock", "op": "=", "value": "true"},
     ]);
     let body = assert_ast_accepted(&srv, "precedence", "products", ast).await;
     let rows = body["rows"].as_array().unwrap();
@@ -578,6 +575,48 @@ async fn a_value_that_does_not_fit_a_typed_column_is_invalid_filter() {
         } else {
             assert_status(&resp, 200, &ast.to_string());
         }
+    }
+}
+
+/// A boolean column takes `true` and `false` in any case, or `1` and `0`, on
+/// every engine (spec/protocol.md §5.4.2): each spelling matches the same rows.
+/// Another spelling is `invalid_filter` where the engine checks values.
+#[tokio::test]
+async fn a_boolean_column_takes_true_false_1_and_0() {
+    let srv = TestServer::spawn().await;
+    let rows = |v: &'static str| {
+        let ast = serde_json::json!([{"column": "in_stock", "op": "=", "value": v}]);
+        let srv = &srv;
+        async move { texts(&all_rows(srv, "products", &ast).await, "sku") }
+    };
+    let (yes, no) = (rows("1").await, rows("0").await);
+    assert!(
+        !yes.is_empty() && !no.is_empty(),
+        "the seed has products in and out of stock"
+    );
+    assert_eq!(rows("true").await, yes);
+    assert_eq!(rows("TRUE").await, yes);
+    assert_eq!(rows("False").await, no);
+    let ast = serde_json::json!([{"column": "in_stock", "op": "=", "value": "yes"}]);
+    let resp = fetch(&srv, "products", &ast.to_string()).await;
+    if Backend::current().typed_value_check() == TypedValueCheck::Enforced {
+        assert_problem_code(resp, 400, "invalid_filter", &ast.to_string()).await;
+    } else {
+        assert_status(&resp, 200, &ast.to_string());
+    }
+}
+
+/// A value that is no label of an enum column is `invalid_filter` where the
+/// engine checks values (spec/protocol.md §5.4.2), not a filter that matches nothing.
+#[tokio::test]
+async fn an_enum_value_that_is_no_label_is_invalid_filter() {
+    let srv = TestServer::spawn().await;
+    let ast = serde_json::json!([{"column": "status", "op": "=", "value": "complete"}]);
+    let resp = fetch(&srv, "orders", &ast.to_string()).await;
+    if Backend::current().typed_value_check() == TypedValueCheck::Enforced {
+        assert_problem_code(resp, 400, "invalid_filter", &ast.to_string()).await;
+    } else {
+        assert_status(&resp, 200, &ast.to_string());
     }
 }
 

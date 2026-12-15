@@ -246,3 +246,14 @@ spaces, an uppercase UUID matches, and a value the type cannot read is a
 differently, so only the 25 returned groups are rendered. Neither change
 is additive. Both land under §7's alpha exception, with every port, the
 conformance runner and the bundled UI changed together.
+
+A filter value for a boolean is `true` or `false` in any case, or `1` or
+`0`, on every engine (§5.4.2). A Postgres `boolean` column refuses the
+other spellings Postgres reads (`yes`, `on`, `t`) with a 400
+`invalid_filter`. A MySQL/MariaDB `tinyint(1)` column and a SQLite
+`number` or `boolean` column read `true` and `false` as `1` and `0`; before,
+MySQL refused them and SQLite matched nothing. A value that is not one of a
+MySQL/MariaDB `ENUM` column's labels is a 400 `invalid_filter` instead of a
+filter that matches nothing. Changing what an existing filter returns is
+not additive, so this lands under §7's alpha exception, with every port and
+the conformance runner changed together.

@@ -234,6 +234,7 @@ impl ColumnClass {
             | ValueForm::PgTimestamp
             | ValueForm::PgTimestampTz => ColumnClass::Temporal,
             ValueForm::MysqlTime | ValueForm::PgTime | ValueForm::PgTimeTz => ColumnClass::Time,
+            ValueForm::Boolean => ColumnClass::Boolean,
         }
     }
 }
@@ -258,9 +259,19 @@ pub struct TypedCompare {
     /// column keeps its index (Postgres compares `int = numeric` by
     /// converting the column).
     pub int_cast: Option<&'static str>,
+    /// The column also takes `true` and `false`, bound as `1` and `0`.
+    pub bool_words: bool,
 }
 
 impl TypedCompare {
+    /// The value as bound: `true` and `false` become `1` and `0` where [`Self::bool_words`].
+    pub fn bound<'v>(&self, value: &'v str) -> &'v str {
+        match crate::filter::bool_word(value) {
+            Some(n) if self.bool_words => n,
+            _ => value,
+        }
+    }
+
     /// The cast target for one bound value.
     pub fn cast_for(&self, value: &str) -> Option<&str> {
         match self.int_cast {
@@ -315,6 +326,44 @@ fn order_expr(d: &Dialect, expr: String, render: Render) -> String {
     }
 }
 
+/// The values a column can hold, as its catalog lists them (MySQL `ENUM`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Labels {
+    pub labels: Vec<String>,
+    /// The column's collation ignores case.
+    pub fold_case: bool,
+}
+
+impl Labels {
+    pub fn admits(&self, v: &str) -> bool {
+        if self.fold_case {
+            let v = v.to_lowercase();
+            self.labels.iter().any(|l| l.to_lowercase() == v)
+        } else {
+            self.labels.iter().any(|l| l == v)
+        }
+    }
+
+    /// Leaves out `''`, MySQL's value for an invalid one, which no one means to type.
+    pub fn describe(&self) -> String {
+        const SHOWN: usize = 10;
+        let named: Vec<&String> = self.labels.iter().filter(|l| !l.is_empty()).collect();
+        let mut out = String::from("one of ");
+        for (i, l) in named.iter().take(SHOWN).enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            out.push('\'');
+            out.push_str(&l.replace('\'', "''"));
+            out.push('\'');
+        }
+        if named.len() > SHOWN {
+            out.push_str(", …");
+        }
+        out
+    }
+}
+
 /// One column as the live catalog reports it.
 #[derive(Debug, Clone)]
 pub struct ColMeta {
@@ -326,6 +375,8 @@ pub struct ColMeta {
     pub compare: Option<TypedCompare>,
     /// Set where two text collations can clash (`spec/protocol.md` §5.4.1).
     pub collation: Option<String>,
+    /// The only values a comparison may name, where the catalog lists them.
+    pub labels: Option<Labels>,
     pub key: Option<KeyKind>,
     pub references: Option<ColumnRef>,
     pub comment: Option<String>,
@@ -934,21 +985,32 @@ fn check_path_column(i: usize, col: &ColMeta, path: Option<&[PathStep]>) -> Resu
 
 /// The column-typed half of the `spec/protocol.md` §5.4.2 value check.
 fn check_typed_values(col: &ColMeta, c: &Condition) -> Result<(), DbError> {
-    let (Some(form), Some(value)) = (col.compare.as_ref().and_then(|c| c.form), c.value.as_ref())
-    else {
+    let Some(value) = c.value.as_ref() else {
         return Ok(());
     };
     if c.op.is_pattern() || c.path.is_some() {
         return Ok(());
     }
-    match value.items().iter().find(|v| !form.accepts(v)) {
-        Some(bad) => Err(DbError::FilterParse(format!(
-            "value {bad:?} for column {:?} must be {}",
-            col.name.as_str(),
-            form.describe()
-        ))),
-        None => Ok(()),
+    let bad = |v: &str, expected: &str| {
+        DbError::FilterParse(format!(
+            "value {v:?} for column {:?} must be {expected}",
+            col.name.as_str()
+        ))
+    };
+    for v in value.items() {
+        if let Some(labels) = col.labels.as_ref().filter(|l| !l.admits(v)) {
+            return Err(bad(v, &labels.describe()));
+        }
+        let Some(compare) = col.compare.as_ref() else {
+            continue;
+        };
+        let Some(form) = compare.form else { continue };
+        let bool_word = compare.bool_words && crate::filter::bool_word(v).is_some();
+        if !(form.accepts(v) || bool_word) {
+            return Err(bad(v, form.describe()));
+        }
     }
+    Ok(())
 }
 
 /// One condition with its column resolved; `expr` is the column as SQL.
@@ -996,6 +1058,7 @@ fn filter_sql(terms: &[FilterTerm], d: &Dialect, first_param: usize) -> (String,
             (None, None) => (d.render)(&t.expr, t.col.render),
         };
         let mut placeholder = |value: &str| {
+            let value = typed.map_or(value, |c| c.bound(value));
             let p = bind(value.to_string());
             match typed.and_then(|c| c.cast_for(value)) {
                 Some(target) => (d.cast_param)(&p, target),
@@ -1353,6 +1416,7 @@ mod tests {
             render: Render::Cast,
             compare: None,
             collation: None,
+            labels: None,
             key: None,
             references: None,
             comment: None,
@@ -1481,6 +1545,7 @@ mod tests {
             name: Ident::for_test("t"),
             columns: vec![ColMeta {
                 compare: Some(TypedCompare {
+                    bool_words: false,
                     form: Some(ValueForm::MysqlDate),
                     cast: None,
                     int_cast: None,

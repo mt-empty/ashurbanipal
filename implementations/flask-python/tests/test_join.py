@@ -443,3 +443,17 @@ def test_a_mysql_zero_date_compares_the_columns_text_on_the_table_route() -> Non
         ),
     ):
         assert table_where_clause([cond], table, pg_join_dialect)[0] == want
+
+
+def test_enum_labels_read_the_column_type() -> None:
+    from ashurbanipal.db import mysql as mysql_db
+
+    labels = mysql_db.enum_labels("enum", "enum('a','it''s','x,y')", None)
+    assert labels is not None and labels.labels == ("", "a", "it's", "x,y")
+    assert mysql_db.enum_labels("enum", "enum('a'", None) is None
+    assert mysql_db.enum_labels("set", "set('a')", None) is None
+    ci = mysql_db.enum_labels("enum", "enum('Paid')", "utf8mb4_0900_ai_ci")
+    assert ci is not None and ci.admits("PAID") and ci.admits("") and not ci.admits("paid ")
+    binary = mysql_db.enum_labels("enum", "enum('Paid')", "utf8mb4_bin")
+    assert binary is not None and binary.admits("Paid") and not binary.admits("paid")
+    assert binary.describe() == "one of 'Paid'"

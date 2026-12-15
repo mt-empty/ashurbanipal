@@ -5,6 +5,7 @@ import {
   mysqlColumnClass,
   mysqlColumnRender,
   JOIN_DIALECT as mysqlDialect,
+  mysqlEnumLabels,
   mysqlTypedCompare,
 } from "../src/db/mysql.js";
 import { pgColumnClass, pgColumnCompare, JOIN_DIALECT as pgDialect } from "../src/db/postgres.js";
@@ -46,9 +47,15 @@ function withRender(render: ColMeta["render"]): Pick<ColMeta, "render"> {
   return render === undefined ? {} : { render };
 }
 
-function withOptional(col: ColMeta, compare: ColMeta["compare"], collation: unknown): ColMeta {
+function withOptional(
+  col: ColMeta,
+  compare: ColMeta["compare"],
+  collation: unknown,
+  labels?: ColMeta["labels"],
+): ColMeta {
   if (compare) col.compare = compare;
   if (typeof collation === "string") col.collation = collation;
+  if (labels) col.labels = labels;
   return col;
 }
 
@@ -80,8 +87,9 @@ export const engines: Engine[] = [
           class: mysqlColumnClass(str(c, "data_type"), str(c, "column_type")),
           ...withRender(mysqlColumnRender(str(c, "data_type"), false)),
         },
-        mysqlTypedCompare(str(c, "data_type")),
+        mysqlTypedCompare(str(c, "data_type"), str(c, "column_type")),
         c.collation,
+        mysqlEnumLabels(str(c, "data_type"), str(c, "column_type"), c.collation as string | undefined),
       ),
   },
   {

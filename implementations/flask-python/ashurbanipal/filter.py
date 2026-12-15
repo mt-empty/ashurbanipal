@@ -258,7 +258,14 @@ type ValueForm = Literal[
     "pg-timestamptz",
     "pg-time",
     "pg-timetz",
+    "boolean",  # true or false in any case, or 1 or 0, on every engine
 ]
+
+
+def bool_word(v: str) -> str | None:
+    """`1` or `0` for a value of `true` or `false` in any case."""
+    return {"true": "1", "false": "0"}.get(v.lower())
+
 
 # Each form is the common one widened to every value its engine stores and
 # renders (spec/protocol.md §5.4.2), so a cell's own text always filters back
@@ -342,6 +349,8 @@ def form_accepts(form: ValueForm, v: str) -> bool:
             return _PG_TIME_RE.fullmatch(v) is not None
         case "pg-timetz":
             return _PG_TIME_TZ_RE.fullmatch(v) is not None
+        case "boolean":
+            return bool_word(v) is not None or v in ("1", "0")
 
 
 _TIMESTAMP_FORM = "a date such as 2016-01-31, optionally with a time such as 10:30:00"
@@ -362,4 +371,5 @@ def describe_form(form: ValueForm) -> str:
         "pg-timestamptz": f"{_TIMESTAMP_FORM} and an offset such as +02:00",
         "pg-time": "a time such as 10:30 or 10:30:00.5",
         "pg-timetz": "a time such as 10:30, optionally with an offset such as +02:00",
+        "boolean": "true, false, 1 or 0",
     }[form]

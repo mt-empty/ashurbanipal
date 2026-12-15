@@ -490,7 +490,8 @@ Evaluation rules:
       `temporal` and `time` columns use the conversions in
       `docs/adapter-decisions.md`.
     - MySQL/MariaDB and SQLite: a `number`, `float`, `temporal` or `time`
-      column, converted as `docs/adapter-decisions.md` records.
+      column, and on SQLite a `boolean` column, converted as
+      `docs/adapter-decisions.md` records.
   - **Bare** (MySQL/MariaDB) — a `text`-class column (`char`, `varchar`,
     `*text`), an `ENUM` or a `SET` whose character set is `utf8mb4`, and a
     MariaDB `UUID` column, are compared as stored, with the value bound
@@ -535,7 +536,7 @@ Evaluation rules:
   - An engine that cannot evaluate a path (SQLite built without JSON
     functions) → 400 `invalid_filter`, never a 5xx.
 - Before binding, every value compared typed on a `number`, `float`,
-  `temporal` or `time` column MUST match its class's form below; otherwise
+  `temporal`, `time` or `boolean` column MUST match its class's form below; otherwise
   → 400 `invalid_filter`, whose `title` names the column and the expected
   form. On Postgres a value for any other typed column is read by the
   engine, which rejects one its type cannot read (SQLSTATE `22P02`), and
@@ -556,6 +557,9 @@ Evaluation rules:
     exist (`2016-02-30` → 400).
   - `time`: `HH:MM`, optionally `:SS`, optionally `.` and 1–6 fraction
     digits; hours 00–23, minutes and seconds 00–59.
+  - `boolean`: `true` or `false` in any case, or `1` or `0`. Postgres
+    reads other spellings (`yes`, `on`, `t`), and they → 400 all the same,
+    so every engine takes the same values.
   - A time-zone offset (`Z`, `±HH`, `±HHMM`, `±HH:MM` or `±HH:MM:SS`)
     MAY end a value with a time part only on a column whose type carries
     a time zone (Postgres `timestamptz`, `timetz`), and is honored there;
@@ -573,6 +577,16 @@ Evaluation rules:
   - A Postgres port MUST render and read dates in ISO form for the
     operation (`DateStyle` ISO), whatever the server's default, so a
     cell's text has one of these forms.
+- Where an engine reads `TRUE` and `FALSE` as `1` and `0` (a MySQL/MariaDB
+  `tinyint(1)` column, its `BOOLEAN`; a SQLite `number` or `boolean`
+  column), a value of `true` or `false` in any case compared typed there
+  MUST be bound as `1` or `0`, and the `number` form check accepts it.
+- On MySQL/MariaDB a value compared by a comparison op against an `ENUM`
+  column MUST be one of its labels, matched ignoring case where the
+  column's collation ends in `_ci`, or `''`, which the engine stores for a
+  value no label matched; otherwise → 400 `invalid_filter`, whose `title`
+  names the column and its labels. A Postgres enum reads its own value and
+  rejects one that is not a label (`22P02`, below).
 - An engine error that reports a bad value in a filtered query (SQLSTATE
   `22P02`, `22003`, `22007`, `22008`, `22021`, `22025` or `22P05`, such as
   a MySQL cast out of range, or a Postgres `LIKE` pattern ending in `\`)

@@ -345,6 +345,7 @@ fn typed_compare(data_type: &str) -> Option<TypedCompare> {
         form: Some(form),
         cast: Some(Cow::Borrowed(cast)),
         int_cast,
+        bool_words: false,
     })
 }
 
@@ -360,13 +361,14 @@ fn column_compare(
 ) -> Option<TypedCompare> {
     typed_compare(data_type).or_else(|| {
         typed.then(|| TypedCompare {
-            form: None,
+            form: (data_type == "boolean").then_some(ValueForm::Boolean),
             cast: Some(Cow::Owned(format!(
                 "{}.{}",
                 quote_ident(&Ident::from_catalog(udt_schema)),
                 quote_ident(&Ident::from_catalog(udt_name))
             ))),
             int_cast: None,
+            bool_words: false,
         })
     })
 }
@@ -565,6 +567,7 @@ impl PgPoolSource {
                         ty.compares_in_own_type(),
                     ),
                     collation: c.collation,
+                    labels: None,
                     comment: c.comment,
                     key,
                     references,
@@ -1770,6 +1773,7 @@ mod tests {
                 .get("collation")
                 .and_then(|v| v.as_str())
                 .map(String::from),
+            labels: None,
             key: None,
             references: None,
             comment: None,
