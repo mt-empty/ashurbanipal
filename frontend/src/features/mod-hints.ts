@@ -12,7 +12,13 @@ const note = $("mod-hints-note");
 btn.textContent = modKeyLabel;
 btn.classList.toggle("mod-word", !isMac);
 btn.setAttribute("aria-label", `show where ${modKeyLabel}-click does more`);
-note.append(`${modKeyLabel}-click a `, el("span", "mod-hints-swatch"), " cell to open its value in a window.");
+note.append(
+  `${modKeyLabel}-click a `,
+  el("span", "mod-hints-swatch"),
+  " cell to open its value in a window.",
+  el("br"),
+  `Hold Shift (&), ${modKeyLabel} (|) or both (≠) over = or a listed value to add it to the filter with AND, OR or AND !=.`,
+);
 
 let hovered = false;
 let focused = false;

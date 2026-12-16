@@ -53,11 +53,12 @@ export function fkLink(col: Column, raw: string, row: Row, meta: TableMeta | und
 
 // The `=` and copy buttons beside a value; the grid's non-null cells clone
 // the same markup from #cell-template.
-export function eqButton(isNull: boolean, onClick: (e: MouseEvent) => void): HTMLButtonElement {
-  const btn = el("button", "filter-eq", "=");
+// Its click is bound by bindCompose (filter-ui.ts); a held key swaps the `=` (styles.css).
+export function eqButton(isNull: boolean): HTMLButtonElement {
+  const btn = el("button", "filter-eq");
   btn.type = "button";
   btn.setAttribute("aria-label", isNull ? "filter by null" : "filter by this value");
-  btn.onclick = onClick;
+  btn.append(el("span", "eq-glyph", "="));
   return btn;
 }
 

@@ -4,12 +4,14 @@ import { test } from "node:test";
 import type { FilterCondition } from "../src/core/types.ts";
 import {
   columnText,
+  composeFilter,
   eqClause,
   type FilterColumns,
   isFilterGroup,
+  neClause,
   parseFilterDsl,
   parseFilterText,
-  pathEqClause,
+  pathClickClauses,
   pathText,
   quoteFilterValue,
 } from "../src/lib/filter-dsl.ts";
@@ -205,15 +207,69 @@ test("pathText refuses a key the box can't write, and a path past 8 steps", () =
   assert.equal(pathText("doc", ["a", "b", "c", "d", "e", "f", "g", "h", "i"]), null);
 });
 
-test("pathEqClause writes = or IS NULL on the path", () => {
-  assert.equal(pathEqClause("metadata", ["prefs", "theme"], "dark"), "metadata->prefs->theme = 'dark'");
-  assert.equal(pathEqClause("metadata", ["n"], "5"), "metadata->n = 5");
+test("neClause writes != or IS NOT NULL", () => {
+  assert.equal(neClause("status", "pending"), "status != 'pending'");
+  assert.equal(neClause("age", "60", "number"), "age != 60");
+  assert.equal(neClause("status", null), "status IS NOT NULL");
+});
+
+test("pathClickClauses writes both clauses on the path, or null where pathText can't", () => {
+  assert.deepEqual(pathClickClauses("metadata", ["prefs", "theme"], "dark"), {
+    eq: "metadata->prefs->theme = 'dark'",
+    ne: "metadata->prefs->theme != 'dark'",
+  });
+  assert.deepEqual(pathClickClauses("metadata", ["x"], null), {
+    eq: "metadata->x IS NULL",
+    ne: "metadata->x IS NOT NULL",
+  });
+  assert.equal(pathClickClauses("doc", ['"'], "v"), null);
+});
+
+test("composeFilter appends the clause, wrapping a top-level OR before AND", () => {
+  const v = { eq: "region = 'us'", ne: "region != 'us'" };
+  const cases: [string, "and" | "or" | "not", string][] = [
+    ["", "and", "region = 'us'"],
+    ["  ", "or", "region = 'us'"],
+    ["", "not", "region != 'us'"],
+    ["status = 'a'", "and", "status = 'a' AND region = 'us'"],
+    ["status = 'a'", "or", "status = 'a' OR region = 'us'"],
+    ["status = 'a'", "not", "status = 'a' AND region != 'us'"],
+    [" status = 'a' ", "and", "status = 'a' AND region = 'us'"],
+    ["a = 1 OR b = 2", "and", "(a = 1 OR b = 2) AND region = 'us'"],
+    ["a = 1 OR b = 2", "not", "(a = 1 OR b = 2) AND region != 'us'"],
+    ["a = 1 OR b = 2", "or", "a = 1 OR b = 2 OR region = 'us'"],
+    ["a = 1 AND b = 2 or c = 3", "and", "(a = 1 AND b = 2 or c = 3) AND region = 'us'"],
+    ["(a = 1 OR b = 2) AND c = 3", "and", "(a = 1 OR b = 2) AND c = 3 AND region = 'us'"],
+    ["NOT (a = 1 OR b = 2)", "and", "NOT (a = 1 OR b = 2) AND region = 'us'"],
+    ["a = 1 OR b =< 2", "and", "(a = 1 OR b =< 2) AND region = 'us'"],
+    ["a = 1 OR b =< 2", "or", "a = 1 OR b =< 2 OR region = 'us'"],
+  ];
+  for (const [base, mode, want] of cases) assert.equal(composeFilter(base, v, mode), want, `${mode} on ${base}`);
+});
+
+test("composeFilter reads a join view's qualified columns", () => {
+  const v = { eq: "u.region = 'us'", ne: "u.region != 'us'" };
+  assert.equal(composeFilter("o.a = 1 OR u.b = 2", v, "and", ["o", "u"]), "(o.a = 1 OR u.b = 2) AND u.region = 'us'");
+});
+
+test("composeFilter output parses, for every mode on a parseable base", () => {
+  const bases = ["", "status = 'a'", "a = 1 OR b = 2", "(a = 1 OR b = 2) AND c = 3", "NOT (a = 1 OR b = 2)"];
+  const v = { eq: eqClause("note", "it's AND"), ne: neClause("note", null) };
+  for (const base of bases)
+    for (const mode of ["and", "or", "not"] as const)
+      assert.doesNotThrow(() => parseFilterDsl(composeFilter(base, v, mode)), `${mode} on ${base}`);
+});
+
+test("pathClickClauses writes = or IS NULL on the path", () => {
+  const pathEq = (c: string, p: (string | number)[], raw: string | null) => pathClickClauses(c, p, raw)?.eq ?? null;
+  assert.equal(pathEq("metadata", ["prefs", "theme"], "dark"), "metadata->prefs->theme = 'dark'");
+  assert.equal(pathEq("metadata", ["n"], "5"), "metadata->n = 5");
   assert.equal(
-    pathEqClause("metadata", ["beta_features", 0], "new dashboard"),
+    pathEq("metadata", ["beta_features", 0], "new dashboard"),
     "metadata->beta_features->0 = 'new dashboard'",
   );
-  assert.equal(pathEqClause("o.metadata", ["x"], null), "o.metadata->x IS NULL");
-  assert.equal(pathEqClause("doc", ['"'], "v"), null);
+  assert.equal(pathEq("o.metadata", ["x"], null), "o.metadata->x IS NULL");
+  assert.equal(pathEq("doc", ['"'], "v"), null);
 });
 
 test("the parser's path errors point where BU underlines", () => {

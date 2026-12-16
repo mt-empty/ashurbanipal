@@ -14,12 +14,21 @@ import {
   tableLabelOf,
 } from "../core/state.js";
 import type { Column, ColumnClass, CommonValue, FilterItem, TableRef } from "../core/types.js";
-import { eqClause, filterClause, parseFilterText, pathStepText, quoteFilterValue } from "../lib/filter-dsl.js";
+import {
+  type ClickClauses,
+  type ComposeMode,
+  eqClause,
+  neClause,
+  parseFilterText,
+  pathStepText,
+  quoteFilterValue,
+} from "../lib/filter-dsl.js";
 import { type Completion, completionAt, expectsValue, nameOf, optionsFor, stepOf } from "../lib/filter-tokens.js";
 import { shareLabel } from "../lib/format.js";
 import { truncateType } from "../lib/join-types.js";
 import { type Doc, keysAt, valuesAt } from "../lib/json-doc.js";
 import { refKey, tableParams } from "../lib/table-ref.js";
+import { composedText, composeModeOf } from "./compose-keys.js";
 import { anchorPopover } from "./grid-anchor.js";
 import { columnKey, columnNamed, filterColumn, filterColumnsInView } from "./join-view.js";
 import { docsOf, numberFilterable, pathColumnProblem } from "./json-path.js";
@@ -54,6 +63,34 @@ export function submitFilter(text: string): void {
 export function applyFilter(clause: string): void {
   $<HTMLInputElement>("filter").value = clause;
   submitFilter(clause);
+}
+
+// A click-to-filter button. A plain click replaces the filter with `clauses.eq`;
+// with a key held (compose-keys.ts) it adds to the box's text. `wrap` runs the
+// filter the way the button's container needs (closing it first).
+export function bindCompose(
+  btn: HTMLElement,
+  clauses: ClickClauses,
+  wrap: (run: () => void) => () => void = (run) => run,
+): void {
+  const go = (mode: ComposeMode | null) => wrap(() => applyFilter(composedText(clauses, mode)))();
+  // A keyboard-activated click (detail 0) carries modifier flags in Chromium
+  // only, so it always replaces; Shift/⌘/Ctrl+Enter is caught in keydown instead.
+  btn.onclick = (e) => {
+    e.stopPropagation();
+    go(e.detail === 0 ? null : composeModeOf(e));
+  };
+  btn.onkeydown = (e) => {
+    const mode = e.key === "Enter" ? composeModeOf(e) : null;
+    if (mode === null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    go(mode);
+  };
+  // Shift-click would extend the text selection, and Firefox's Ctrl-click selects table cells.
+  btn.onmousedown = (e) => {
+    if (composeModeOf(e) !== null) e.preventDefault();
+  };
 }
 
 $<HTMLFormElement>("filter-form").onsubmit = (e) => {
@@ -384,17 +421,18 @@ function showCv(list: Node[] | null, foot: Node[]): void {
   $("cv-pop-foot").replaceChildren(...foot);
 }
 
-// A click on a value replaces the filter with that value; story 01 owns combining.
-function valueButton(value: string | null, clause: string): HTMLButtonElement {
+// A click on a value filters by it, or adds it with a held key (bindCompose).
+function valueButton(value: string | null, cv: CvColumn): HTMLButtonElement {
   const btn = el("button");
   btn.type = "button";
   btn.className = "cv-value";
   const text = value === null ? el("span", "cv-text cell-null", "∅") : el("span", "cv-text", value);
   btn.append(text);
-  btn.onclick = () => {
+  const clauses = { eq: eqClause(cv.filterName, value, cv.cls), ne: neClause(cv.filterName, value, cv.cls) };
+  bindCompose(btn, clauses, (run) => () => {
     $("cv-pop").hidePopover();
-    applyFilter(clause);
-  };
+    run();
+  });
   return btn;
 }
 
@@ -410,7 +448,7 @@ function sharesNote(cv: CvColumn): HTMLElement | null {
 
 function renderCommonValues(values: CommonValue[], cv: CvColumn): void {
   const rows = values.map((v) => {
-    const btn = valueButton(v.value, filterClause(cv.filterName, "=", v.value, cv.cls));
+    const btn = valueButton(v.value, cv);
     btn.title = v.value;
     btn.append(el("span", "cv-freq", shareLabel(v.freq, values.length === 1)));
     return btn;
@@ -450,7 +488,7 @@ function renderValueCounts(counts: ValueCounts, cv: CvColumn, stale: boolean): v
   countsShown = { counts, cv };
   const only = counts.group_count === 1;
   const rows = counts.values.map((v) => {
-    const btn = valueButton(v.value, eqClause(cv.filterName, v.value, cv.cls));
+    const btn = valueButton(v.value, cv);
     btn.classList.add("cv-counted");
     btn.classList.toggle("stale", stale);
     const share = counts.matching_rows > 0 ? v.count / counts.matching_rows : 0;

@@ -171,8 +171,10 @@ misplaced import shows up as a wrong-looking path.
   rule; see the struck-through entry in §7 for why. It stays a distinct
   concern from `quoteFilterValue()`/`applyFilter()` (click-to-filter,
   FK navigation, the common-values dropdown): those *compose* a clause from
-  a column/value the server already gave us, never parsing or judging
-  arbitrary user-typed text — keep that boundary when extending either.
+  a column/value the server already gave us, never judging arbitrary
+  user-typed text — keep that boundary when extending either. The one read
+  allowed is `composeFilter()` asking whether the box's text has a
+  top-level `OR`.
 - **Testing.** A module with no runtime imports and no DOM output — the DSL
   parser is the current example — gets a `node --test` unit in
   `frontend/test/` (`mise run frontend:test-unit`), driven by the same

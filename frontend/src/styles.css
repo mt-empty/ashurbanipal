@@ -357,6 +357,13 @@ td.expandable .cell-text { cursor: zoom-in; }
 .copy, .filter-eq { background: none; border: none; cursor: pointer; font: inherit;
         color: inherit; padding: 0 .15rem; border-radius: 3px; }
 .copy:hover, .filter-eq:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
+/* A held key swaps the = for what the click will add, in the ='s own box (features/compose-keys.ts). */
+.filter-eq { position: relative; }
+:root[data-compose] .filter-eq .eq-glyph { visibility: hidden; }
+:root[data-compose] .filter-eq::after { position: absolute; inset: 0; display: grid; place-items: center; }
+:root[data-compose="and"] .filter-eq::after { content: "&"; }
+:root[data-compose="or"] .filter-eq::after { content: "|"; }
+:root[data-compose="not"] .filter-eq::after { content: "≠"; }
 /* Overlays the cell's right edge on hover/focus instead of reserving
    padding in every cell. Opacity (not display) so the buttons stay
    focusable and the reveal is keyboard-reachable. */
@@ -735,7 +742,6 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
 #mod-hints { display: flex; }
 #mod-hints-btn { anchor-name: --mod-hints-anchor; }
 #mod-hints-btn.mod-word { width: auto; padding: 0 .45rem; font-size: .75rem; font-weight: 600; }
-:root[data-mod-held] #mod-hints-btn { background: var(--active); color: inherit; }
 /* A top-layer popover: #masthead is sticky, so a positioned child could not rise above #chrome. */
 #mod-hints-note { position: fixed; position-anchor: --mod-hints-anchor; inset: auto;
                   top: calc(anchor(bottom) + .4rem); right: anchor(right); margin: 0;
@@ -745,7 +751,7 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
 .mod-hints-swatch { display: inline-block; width: 1.4em; height: .9em; vertical-align: -.1em; border-radius: 3px;
                     outline: 1.5px dashed var(--mod-hint); outline-offset: -2px;
                     background: color-mix(in srgb, var(--mod-hint) 6%, transparent); }
-:root:has(#mod-hints-note:popover-open) td.expandable, :root[data-mod-held] td.expandable {
+:root:has(#mod-hints-note:popover-open) td.expandable {
   outline: 1.5px dashed var(--mod-hint); outline-offset: -3px; border-radius: 6px;
   background-color: color-mix(in srgb, var(--mod-hint) 6%, transparent); }
 

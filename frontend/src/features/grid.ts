@@ -14,13 +14,13 @@ import {
 } from "../core/state.js";
 import type { Column, Row, View, ViewData } from "../core/types.js";
 import type { KeyDescription } from "../lib/column-key.js";
-import { eqClause, filterClause } from "../lib/filter-dsl.js";
+import { eqClause, neClause } from "../lib/filter-dsl.js";
 import { formatCellValue, rendersAsJson } from "../lib/format.js";
 import { type RowChanges, rowKey } from "../lib/row-diff.js";
 import { eqButton, fkLink, keyIcon, typeChip } from "./column-parts.js";
 import { columnMinWidth } from "./column-widths.js";
 import { noteDrawnPage, syncCopyButtons } from "./copy-menu.js";
-import { applyFilter, commonValueSource, commonValuesButton } from "./filter-ui.js";
+import { bindCompose, commonValueSource, commonValuesButton } from "./filter-ui.js";
 import { anchorPopover, sameRowCell } from "./grid-anchor.js";
 import { gridIsStale, markGridDrawn } from "./grid-lock.js";
 import { switchToLeftJoin } from "./join-dialog.js";
@@ -219,14 +219,11 @@ function buildCell(col: Column, row: Row, { hidden, meta }: CellContext, changed
     td.appendChild(span);
     // Nothing to copy or expand for a null cell, but "filter by this
     // value" is still meaningful (IS NULL).
-    const clause = filterClause(filterColumn(col), "IS NULL");
+    const name = filterColumn(col);
     const actions = el("span", "cell-actions");
-    actions.appendChild(
-      eqButton(true, (e) => {
-        e.stopPropagation();
-        applyFilter(clause);
-      }),
-    );
+    const nullBtn = eqButton(true);
+    bindCompose(nullBtn, { eq: eqClause(name, null), ne: neClause(name, null) });
+    actions.appendChild(nullBtn);
     td.appendChild(actions);
     return td;
   }
@@ -238,11 +235,8 @@ function buildCell(col: Column, row: Row, { hidden, meta }: CellContext, changed
     e.stopPropagation();
     copyText(raw, btn);
   };
-  const eq = eqClause(filterColumn(col), raw, col.class);
-  filterBtn.onclick = (e) => {
-    e.stopPropagation();
-    applyFilter(eq);
-  };
+  const name = filterColumn(col);
+  bindCompose(filterBtn, { eq: eqClause(name, raw, col.class), ne: neClause(name, raw, col.class) });
   const link = fkLink(col, raw, row, meta);
   if (link) {
     cellText.classList.add("fk-cell");

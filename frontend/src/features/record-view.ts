@@ -2,13 +2,13 @@ import { $, copyText, el, viewTransition } from "../core/dom.js";
 import { qualifiedTable, state, tableInView, viewKey } from "../core/state.js";
 import type { Column, ConstraintFk, JoinDef, Row, TableRef } from "../core/types.js";
 import { compositeLabel, refTarget } from "../lib/column-key.js";
-import { eqClause, pathEqClause } from "../lib/filter-dsl.js";
+import { eqClause, neClause, pathClickClauses } from "../lib/filter-dsl.js";
 import { columnTypeClass, formatCellValue, rendersAsJson, warnBadJsonCell } from "../lib/format.js";
 import { scanJson } from "../lib/json-doc.js";
 import { recordJson } from "../lib/json-text.js";
 import { foldDoc, type LeafActions, renderJsonTree } from "../lib/json-tree.js";
 import { copyButton, eqButton, fkLink, keyIcon, typeChip } from "./column-parts.js";
-import { applyFilter } from "./filter-ui.js";
+import { bindCompose } from "./filter-ui.js";
 import { columnKey, displayName, filterColumn, tableGroups } from "./join-view.js";
 import { matchedPath, numberFilterable } from "./json-path.js";
 import { renderReferencedBy } from "./referenced-by.js";
@@ -61,14 +61,12 @@ export function jsonLeafActions(
     if (path.length === 0) return [];
     const acts: Node[] = [];
     const reads = scalar !== "number" || value === null || numberFilterable(value);
-    const clause = reads ? pathEqClause(filterName, path, value) : null;
-    if (clause !== null) {
-      const eq = eqButton(
-        value === null,
-        wrap(() => applyFilter(clause)),
-      );
-      eq.title = clause;
-      eq.setAttribute("aria-label", `filter by ${clause}`);
+    const clauses = reads ? pathClickClauses(filterName, path, value) : null;
+    if (clauses !== null) {
+      const eq = eqButton(value === null);
+      bindCompose(eq, clauses, wrap);
+      eq.title = clauses.eq;
+      eq.setAttribute("aria-label", `filter by ${clauses.eq}`);
       acts.push(eq);
     }
     if (value !== null) acts.push(copyButton(value));
@@ -118,14 +116,12 @@ function fieldActions(col: Column, raw: string | null, { def, act }: RecordConte
   const acts = el("span", "record-acts");
   // A json object or array with members filters from its tree's leaves; any other value keeps the field's own =.
   const fromTree = raw != null && col.class === "json" && /^\s*[[{]\s*[^\s\]}]/.test(raw);
-  const eq = fromTree ? null : eqClause(filterColumn(col, def), raw, col.class);
-  if (eq !== null)
-    acts.appendChild(
-      eqButton(
-        raw == null,
-        act(() => applyFilter(eq)),
-      ),
-    );
+  if (!fromTree) {
+    const name = filterColumn(col, def);
+    const eq = eqButton(raw == null);
+    bindCompose(eq, { eq: eqClause(name, raw, col.class), ne: neClause(name, raw, col.class) }, act);
+    acts.appendChild(eq);
+  }
   if (raw != null) acts.appendChild(copyButton(raw));
   return acts;
 }
