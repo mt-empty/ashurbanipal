@@ -5,7 +5,7 @@ import {
   eqClause,
   filterDslErrorAt,
   parseFilterDsl,
-  pathEqClause,
+  pathClickClauses,
   tryParseFilterDsl,
 } from "../src/lib/filter-dsl.ts";
 import {
@@ -73,7 +73,10 @@ const cellValue = fc.oneof(
 test("property: an = button writes a clause that parses to that one condition", () => {
   fc.assert(
     fc.property(columnName, fc.array(pathStep, { maxLength: 8 }), cellValue, (column, path, raw) => {
-      const clause = path.length > 0 ? pathEqClause(columnText(column), path, raw) : eqClause(columnText(column), raw);
+      const clause =
+        path.length > 0
+          ? (pathClickClauses(columnText(column), path, raw)?.eq ?? null)
+          : eqClause(columnText(column), raw);
       assert.ok(clause !== null, "pathStep only makes writable keys");
       assert.deepEqual(parseFilterDsl(clause), [
         {

@@ -530,7 +530,8 @@ export function tryParseFilterDsl(input: string, aliases?: readonly string[]): F
 // ---- click-to-filter: compose "column op value" into #filter and apply ----
 // Every cell value is fetched as text, and a typed column's text compares
 // equal to its own value, so it can be spliced straight into a clause
-// without reshaping.
+// without reshaping. Of the user's own text, only composeFilter reads one
+// fact: whether it has a top-level OR.
 const quoted = (value: string): string => `'${value.replace(/'/g, "''")}'`;
 
 // Bare only for a number or boolean in a column of that class, as SQL writes it; text,
@@ -550,6 +551,38 @@ export function filterClause(column: string, op: FilterOp, value?: string, cls?:
 // What an `=` button writes for this value (IS NULL for null).
 export function eqClause(column: string, raw: string | null, cls?: ColumnClass): string {
   return raw == null ? filterClause(column, "IS NULL") : filterClause(column, "=", raw, cls);
+}
+
+// What the same button writes to exclude the value (IS NOT NULL for null).
+export function neClause(column: string, raw: string | null, cls?: ColumnClass): string {
+  return raw == null ? filterClause(column, "IS NOT NULL") : filterClause(column, "!=", raw, cls);
+}
+
+// The two clauses a click-to-filter button can add: match the value, or exclude it.
+export interface ClickClauses {
+  eq: string;
+  ne: string;
+}
+
+// How a held key adds a click's clause to the filter box's text.
+export type ComposeMode = "and" | "or" | "not";
+
+// Appends the clause to `base` (the box's text, applied or not). AND binds
+// tighter than OR, so an AND after a top-level OR wraps `base` in a group.
+// Text that doesn't parse is wrapped too, so it keeps its meaning once fixed.
+export function composeFilter(
+  base: string,
+  clauses: ClickClauses,
+  mode: ComposeMode,
+  aliases?: readonly string[],
+): string {
+  const clause = mode === "not" ? clauses.ne : clauses.eq;
+  const text = base.trim();
+  if (text === "") return clause;
+  if (mode === "or") return `${text} OR ${clause}`;
+  const items = tryParseFilterDsl(text, aliases);
+  const topLevelOr = items?.some((item) => item.logic === "OR") ?? true;
+  return topLevelOr ? `(${text}) AND ${clause}` : `${text} AND ${clause}`;
 }
 
 // A column with its path as the box writes it: a bare name, digits for an
@@ -572,10 +605,10 @@ export function pathStepText(step: PathStep): string | null {
   return /^[A-Za-z_][A-Za-z0-9_]*$/.test(step) ? step : quoted(step);
 }
 
-// eqClause for a value inside a JSON column.
-export function pathEqClause(column: string, path: readonly PathStep[], raw: string | null): string | null {
+// Both click clauses for a value inside a JSON column; null when pathText can't write the path.
+export function pathClickClauses(column: string, path: readonly PathStep[], raw: string | null): ClickClauses | null {
   const lhs = pathText(column, path);
-  return lhs === null ? null : eqClause(lhs, raw);
+  return lhs === null ? null : { eq: eqClause(lhs, raw), ne: neClause(lhs, raw) };
 }
 
 // A column name as the box writes it: bare when it reads back as that name, else in double quotes.

@@ -439,8 +439,10 @@ the JSON tree's leaves emit the same with a path (`column->key->0 = value`),
 and `pathText()` returns nothing for a key §2 can't write.
 
 This is clause *composition*, not the parser `frontend-style-guide.md` §7
-keeps client-side: it never parses or judges arbitrary user-typed text, only
-formats a known column/value pair it already has from the server. So it's
+keeps client-side: it never judges arbitrary user-typed text, only formats a
+known column/value pair it already has from the server. With a key held, a
+click appends that clause to the box's text, and reads one fact from it:
+whether it has a top-level `OR`, which an added `AND` must wrap. So it's
 not the thing that rule warns against — but its quoting output still has to
 agree with this document. `frontend/test/filter-dsl.test.ts`
 checks that `quoteFilterValue()`'s output round-trips through the parser

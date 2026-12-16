@@ -23,6 +23,7 @@ Current focus (2026-12-15): steps 1–3.
    are additive, so they need no shared wire change.
 4. §2, pop-ups. Frontend only; it can ship on its own.
 5. Add to the filter by click: [[01-click-to-filter-compose-vs-replace]].
+   Built 2026-12-16: Shift adds with AND, ⌘/Ctrl with OR, both with AND !=.
 6. §5, the rest.
 
 ## 1. Wrong results with no error
