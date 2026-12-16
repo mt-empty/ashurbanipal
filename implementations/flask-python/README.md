@@ -65,12 +65,16 @@ app.register_blueprint(bp)
 ## MySQL, MariaDB, or SQLite
 
 ```python
+import pymysql
+from sqlalchemy.pool import QueuePool
+
 from ashurbanipal.db.mysql import MySqlSource, connect_kwargs_from_url
 
-source = MySqlSource(**connect_kwargs_from_url(os.environ["MYSQL_URL"]))  # mysql://user:pass@host:3306/db
+kwargs = connect_kwargs_from_url(os.environ["MYSQL_URL"])  # mysql://user:pass@host:3306/db
+source = MySqlSource(QueuePool(lambda: pymysql.connect(**kwargs), pool_size=5))
 ```
 
-`MySqlSource` also takes `pymysql.connect()` keyword arguments, for example `MySqlSource(host="localhost", user="app", password="...", database="app")`.
+With Flask-SQLAlchemy on a `mysql+pymysql://` URL, pass its pool: `MySqlSource(db.engine.pool)`.
 
 ```python
 from ashurbanipal.db.sqlite import SqliteSource

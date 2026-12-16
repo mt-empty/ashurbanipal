@@ -56,12 +56,16 @@ def _build_source(backend: str):
         path = os.environ.get("ASHURBANIPAL_SQLITE_PATH", "./ashurbanipal-demo.db")
         return SqliteSource(path)
     if backend == "mysql":
+        import pymysql
+        from sqlalchemy.pool import QueuePool
+
         from ashurbanipal.db.mysql import MySqlSource, connect_kwargs_from_url
 
         url = os.environ.get("MYSQL_TEST_URL") or os.environ.get("MARIADB_TEST_URL")
         if not url:
             raise RuntimeError("MYSQL_TEST_URL or MARIADB_TEST_URL must be set for ASHURBANIPAL_BACKEND=mysql")
-        return MySqlSource(**connect_kwargs_from_url(url))
+        kwargs = connect_kwargs_from_url(url)
+        return MySqlSource(QueuePool(lambda: pymysql.connect(**kwargs), pool_size=5, max_overflow=0))
     raise RuntimeError(f"unknown ASHURBANIPAL_BACKEND {backend!r} (expected postgres|sqlite|mysql)")
 
 
