@@ -3,10 +3,13 @@ import type { ClassedColumn, Column, ColumnClass, TableRef } from "../core/types
 // ==== Join pair checks (spec/protocol.md §5.11.2) ====
 // The server reports each column's column class, so the form greys the pairs
 // it would reject by type: a different class, two different enumerated types
-// (`enum_type`), two text columns with different `collation`s, or a class that
+// (`enum_type`), two columns with different `collation`s, or a class that
 // cannot be joined at all.
 
 const NOT_JOINABLE: ReadonlySet<ColumnClass> = new Set(["float", "json", "array", "other"]);
+// A filter's two columns compare in the engine's own types (spec/protocol.md §5.4.2), so float
+// pairs are allowed there; these never compare.
+const NOT_COMPARABLE: ReadonlySet<ColumnClass> = new Set(["json", "array", "other"]);
 
 const LABEL: Record<ColumnClass, string> = {
   number: "number",
@@ -46,14 +49,7 @@ export function joinMismatch(candidate: ClassedColumn, other: ClassedColumn): Jo
   const b = other.class;
   const left = truncateType(candidate.type);
   const right = truncateType(other.type);
-  const [x, y] = [candidate.collation, other.collation];
-  if (a === "text" && b === "text" && x && y && x !== y) {
-    return {
-      note: "different collations",
-      message: `${left} and ${right} use different text collations (${x} and ${y}).`,
-    };
-  }
-  if (a === b && (a !== "enum" || candidate.enum_type === other.enum_type)) return null;
+  if (a === b && (a !== "enum" || candidate.enum_type === other.enum_type)) return collationClash(candidate, other);
   return {
     note: `${left} ≠ ${right}`,
     message:
@@ -61,6 +57,30 @@ export function joinMismatch(candidate: ClassedColumn, other: ClassedColumn): Jo
         ? `${left} cannot be joined to ${right}: they are different enumerated types.`
         : `${LABEL[a]} cannot be joined to ${LABEL[b]}. Pick columns of the same kind.`,
   };
+}
+
+// Two columns that both report a collation, and differ: the engine refuses to compare them,
+// MySQL ENUMs included (spec/protocol.md §5.11.2).
+function collationClash(candidate: ClassedColumn, other: ClassedColumn): JoinMismatch | null {
+  const [x, y] = [candidate.collation, other.collation];
+  if (!x || !y || x === y) return null;
+  const [left, right] = [truncateType(candidate.type), truncateType(other.type)];
+  return {
+    note: "different collations",
+    message: `${left} and ${right} use different text collations (${x} and ${y}).`,
+  };
+}
+
+// Why a filter cannot compare column `candidate` with `other` (spec/protocol.md §5.4.2), or
+// null when it can: one class, or float with number or float; json, array and other never.
+export function compareMismatch(candidate: ClassedColumn, other: ClassedColumn): string | null {
+  const [a, b] = [candidate.class, other.class];
+  const pair = new Set([a, b]);
+  const sameKind = a === b && (a !== "enum" || candidate.enum_type === other.enum_type);
+  const numeric = pair.has("float") && [...pair].every((c) => c === "float" || c === "number");
+  if (NOT_COMPARABLE.has(a) || NOT_COMPARABLE.has(b) || !(sameKind || numeric))
+    return `${truncateType(candidate.type)} ≠ ${truncateType(other.type)}`;
+  return collationClash(candidate, other)?.note ?? null;
 }
 
 // A column that cannot join anything, whatever the other side is.

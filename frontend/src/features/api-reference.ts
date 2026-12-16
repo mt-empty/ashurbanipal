@@ -193,7 +193,7 @@ function buildApiReference() {
             name: "filter",
             required: false,
             notes:
-              "same as GET /tables/data, plus an optional integer `join` (table position, default 0) on each condition",
+              "same as GET /tables/data, plus an optional integer `join` (table position, default 0) on each condition and each `value_column`",
           },
           { name: "limit", required: false, notes: "default 50, max 100" },
           { name: "offset", required: false, notes: "default 0" },
@@ -300,7 +300,7 @@ function buildApiReference() {
     ],
     filter: {
       wire_format:
-        "URL-encoded JSON array of items, each a condition {logic?, not?, column, path?, op, value?} or a group {logic?, not?, group: [items]}",
+        "URL-encoded JSON array of items, each a condition {logic?, not?, column, path?, op, value?, value_column?} or a group {logic?, not?, group: [items]}",
       operators: ["=", "!=", ">", ">=", "<", "<=", "LIKE", "ILIKE", "IN", "BETWEEN", "IS NULL", "IS NOT NULL"],
       limits: { max_conditions: 10 },
       notes: [
@@ -308,13 +308,14 @@ function buildApiReference() {
         "a group's items follow the same rules and are wrapped in parentheses, so a AND (b OR c) can be written. A group holds at least one item, sits at most 3 deep, and carries only logic, not and group. The limit of 10 counts conditions inside groups; a group counts as none.",
         "`not: true` negates its condition or group; optional, defaults to false.",
         "`value` is a JSON string, except: IN takes an array of 1 to 1000 strings, BETWEEN takes [low, high] (inclusive), and IS NULL / IS NOT NULL take none. There is no NOT IN op — use `not: true` with IN.",
+        "`value_column: {column, join?}` replaces `value` on =, !=, >, <, >= and <= to compare two columns of the same row in their own types: {column: resolved_at, op: <, value_column: {column: created_at}}. It takes no `path`. The pair must be of one `class` (two enums of one `enum_type`, and one `collation` where both report one), or float with number; json, array and other never compare. Any other pair is a 400 invalid_filter, an unknown column a 400 unknown_column. A NULL on either side never matches.",
         "a column whose `class` is number, float, temporal or time compares in its own type for every operator except LIKE/ILIKE, so age > 9 includes 10 and price = 1 matches 1.00. Its value must look like one: a decimal number (no exponent; float also allows one), YYYY-MM-DD for a date, an optional HH:MM[:SS[.ffffff]] after it for a timestamp, HH:MM[:SS[.ffffff]] for a time. A value is read in the database session's time zone; an offset (+02:00, Z) is allowed only on a column whose type has a time zone (Postgres timestamptz/timetz), which renders its own values with one — anything else is a 400 invalid_filter. Every value the database itself shows for such a column is also accepted (Postgres NaN, infinity, BC dates, 24:00; MySQL TIME beyond 24 hours, the zero date), so a cell's own text always filters back to its row.",
         "on Postgres every other column whose type has an ordering (text, uuid, enum, boolean, jsonb, arrays of them, ...) also compares in its own type, so an enum orders by its declared labels, an uppercase uuid matches, and a value the type cannot read is a 400 invalid_filter. On MySQL and MariaDB a utf8mb4 text, ENUM or SET column and a MariaDB UUID column compare bare, so the collation decides case: comparisons, IN, BETWEEN and LIKE ignore case on a case-insensitive column but not on a binary one, and ILIKE ignores case on both. Every LIKE/ILIKE and every remaining column (json, geometric, composite, ...) compares as text: the column's text rendering, so a boolean is 1/0 on MySQL and SQLite.",
         '`path` steps into a column whose `class` is json: 1 to 8 steps, each a key (a string of 1 to 255 UTF-8 bytes with no `"`, `\\` or control character) or an array index (an integer 0 to 2147483647). Its value always compares as text, case-sensitively: a string unquoted, a number or object as its JSON text, a boolean as true/false. A missing key, a JSON null and a step into the wrong kind all read as NULL. A path on any other column is a 400 invalid_filter.',
         "an empty condition array is treated identically to an absent `filter` param.",
         "on GET /tables/join a condition may carry `join` (the table position, default 0); on GET /tables/data any `join` is a 400.",
         "at most 10 conditions — more is a 400. There is no length limit of ours, but the host's server, or a proxy in front of it, may refuse a long request with a 414, a 431 or a 400; such a refusal lacks the `x-ashurbanipal-protocol` header.",
-        "this UI's filter box is a convenience that accepts `[NOT] column OP value [AND|OR ...]` text, with text values in single quotes (plus `column [NOT] IN ('a', 'b')`, `column [NOT] BETWEEN lo AND hi`, `column NOT LIKE 'a%'`, and `column->key->0` for a path) and compiles it to this AST client-side — DSL text sent as the `filter` param is a 400.",
+        "this UI's filter box is a convenience that accepts `[NOT] column OP value [AND|OR ...]` text, with text values in single quotes and a bare or double-quoted name on the right read as a column (plus `column [NOT] IN ('a', 'b')`, `column [NOT] BETWEEN lo AND hi`, `column NOT LIKE 'a%'`, and `column->key->0` for a path) and compiles it to this AST client-side — DSL text sent as the `filter` param is a 400.",
       ],
       example: [
         { column: "status", op: "=", value: "completed" },

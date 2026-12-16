@@ -58,14 +58,14 @@ test("an unquoted column matches ignoring case, and the box shows its own spelli
   expect(urlParam(page, "filter")).toBe("status = 'completed'");
 });
 
-test("a bare word asks for quotes and sends no request", async ({ page }) => {
+test("a bare word that is not a value asks for quotes and sends no request", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "orders");
   const dataRequests: string[] = [];
   page.on("request", (r) => {
     if (r.url().includes("/tables/data")) dataRequests.push(r.url());
   });
-  await applyFilter(page, "status = completed");
+  await applyFilter(page, "status LIKE completed");
   await expect(page.locator("#error")).toHaveText(/put text in single quotes: 'completed'/);
   expect(dataRequests).toEqual([]);
 });

@@ -29,7 +29,8 @@ Each entry in `cases`:
 - `expect` — the exact AST array the parser must emit
   (`spec/protocol.md` §5.4.2 conditions), compared by deep equality:
   optional fields (`logic` on the first condition, `not` when false,
-  `value` for `IS [NOT] NULL`) must be *absent*, not null/false-filled.
+  `value` for `IS [NOT] NULL` and beside a `value_column`) must be
+  *absent*, not null/false-filled.
 - `expect_error` — the case must be rejected client-side. When
   `position` is present, the error's byte offset (UTF-8 bytes into
   `input`) must equal it; when absent, only the rejection itself is

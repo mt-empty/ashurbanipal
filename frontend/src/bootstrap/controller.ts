@@ -38,7 +38,13 @@ import { followGridAnchors } from "../features/grid-anchor.js";
 import { gridIsStale, syncGridLock } from "../features/grid-lock.js";
 import { joinWire, seedColumns } from "../features/join-catalog.js";
 import { openJoinDialog, refreshSavedChips } from "../features/join-dialog.js";
-import { clearJoinNotice, showJoinNotice, splitColumnKey, updateJoinChrome } from "../features/join-view.js";
+import {
+  clearJoinNotice,
+  operandTextHint,
+  showJoinNotice,
+  splitColumnKey,
+  updateJoinChrome,
+} from "../features/join-view.js";
 import { olderServerMessage, textOrderNotice } from "../features/json-path.js";
 import { setLoadingBar } from "../features/load-bar.js";
 import { syncRowCount } from "../features/row-count.js";
@@ -194,7 +200,8 @@ function viewTitle(view: View | null): string | null {
 // A switch failed while the grid still shows another view, so the message
 // names the one it could not open; the access message already does.
 function failedLoadError(e: unknown, view: View, next: ViewRequest | undefined): unknown {
-  const older = olderServerMessage(e, (next ?? currentRequest())?.ast ?? []);
+  const ast = (next ?? currentRequest())?.ast ?? [];
+  const older = olderServerMessage(e, ast) ?? operandTextHint(e, ast);
   if (older) return new Error(older);
   const plain = plainError(e, view);
   const switching = (next !== undefined && viewKey(next.view) !== viewKey(state.view)) || gridIsStale();

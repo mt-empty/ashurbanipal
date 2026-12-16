@@ -1,6 +1,6 @@
 # Compare a column with another column
 
-> **Status:** OPEN · **Priority:** P2 · **Area:** spec, ports, conformance, frontend, docs, e2e
+> **Status:** DONE · **Area:** spec, ports, conformance, frontend, docs, e2e · **Ref:** PR #429
 
 Let a filter compare two columns of the same row, as SQL does:
 `resolved_at < created_at`.
@@ -71,8 +71,8 @@ An optional `value_column` in place of `value`.
 - Both columns compare in their native types, as a join's `ON` pair does
   (§5.11.3): no cast, no bound value.
 - The pair must be of one §5.11.2 class, with the same `enum_type` for two
-  enums and the same `collation` for two `text` columns; float also pairs
-  with float and with number. A failing pair → 400 `invalid_filter` whose
+  enums and the same `collation` for two columns that both report one;
+  float also pairs with float and with number. A failing pair → 400 `invalid_filter` whose
   `title` names both columns and types.
 - `json`, `array` and `other` → 400.
 - A NULL on either side never matches, as in SQL.
@@ -100,7 +100,11 @@ as `column` (Rust: `Ident::from_catalog`). No new text reaches SQL.
    (§3, §4, §6). Additive, like 71's group, so protocol v1 stands. Built
    2026-12-16.
 2. Frontend: the parser, the highlight and autocomplete (§2, §5), the API
-   reference and e2e.
+   reference and e2e. Built 2026-12-16. A bare or double-quoted name on the
+   right is a column; `true`, `false` and `NULL` stay values, and
+   `columnText` quotes a column with one of those names. In a join view an
+   unknown right-hand name reaches the server, which answers
+   `unknown_column` without the quotes hint.
 
 ## What "done" means
 

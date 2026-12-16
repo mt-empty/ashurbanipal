@@ -1,7 +1,15 @@
+import { ApiError } from "../core/api.js";
 import { $, el } from "../core/dom.js";
 import { columnsInView, joinInView, state } from "../core/state.js";
-import type { Column, JoinDef } from "../core/types.js";
-import { columnText, type FilterColumns, isFilterGroup, tryParseFilterDsl } from "../lib/filter-dsl.js";
+import type { Column, FilterItem, JoinDef } from "../core/types.js";
+import {
+  columnText,
+  type FilterColumns,
+  filterLeaves,
+  isFilterGroup,
+  quoteFilterValue,
+  tryParseFilterDsl,
+} from "../lib/filter-dsl.js";
 import { labelSchemas, tableLabel } from "../lib/join-def.js";
 import { effectiveName, quoteJoinName } from "../lib/join-dsl.js";
 
@@ -51,6 +59,17 @@ export function conditionNames(c: { column: string; join?: number }, col: Column
 // The column a parsed condition names, among the shown ones by default.
 export function conditionColumn(c: { column: string; join?: number }, columns = columnsInView()): Column | undefined {
   return columns?.find((col) => conditionNames(c, col));
+}
+
+// A join view knows only its shown columns, so a name on the right of a comparison that none of
+// them holds reaches the server; its unknown_column then most likely meant text, as the parser says
+// for a table view.
+export function operandTextHint(e: unknown, ast: readonly FilterItem[]): string | null {
+  if (!(e instanceof ApiError) || e.code !== "unknown_column" || !columnsInView()) return null;
+  const operand = filterLeaves(ast)
+    .map(({ condition }) => condition.value_column)
+    .find((v) => v !== undefined && !conditionColumn(v));
+  return operand ? `${e.message}; text takes single quotes: ${quoteFilterValue(operand.column, "text")}` : null;
 }
 
 // A join's columns under the table each came from, in table order: one group
