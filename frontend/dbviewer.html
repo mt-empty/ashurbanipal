@@ -737,6 +737,7 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
    available space, and break-word's min-content is a single character —
    collapsing the box to a one-letter-wide column. Sizing to max-content
    (still clamped by max-width) fixes that without capping width. */
+/* A flex column, so the hint stays at the bottom while a collapsed tree is shorter than the held size. */
 #cell-pop { position: fixed; position-anchor: --cell-anchor;
             position-try-fallbacks: flip-block, flip-inline;
             inset: auto; top: calc(anchor(bottom) + .3rem); left: anchor(left);
@@ -744,6 +745,8 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
             border-radius: 8px; padding: 0; width: max-content;
             min-width: min(18rem, 90vw); max-width: min(40rem, 90vw);
             box-shadow: 0 4px 16px #0004; }
+#cell-pop:popover-open { display: flex; flex-direction: column; }
+#cell-pop > :is(pre, .json-tree) { flex: 1; }
 #cell-pop pre, #cell-pop .json-tree { margin: 0; padding: .6rem var(--gap-lg); overflow: auto;
                 max-height: 50vh; word-break: break-word; }
 #cell-pop pre { white-space: pre-wrap; }
@@ -782,10 +785,8 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
           position-try-fallbacks: flip-block, flip-inline;
           inset: auto; top: calc(anchor(bottom) + .3rem); left: anchor(left);
           margin: 0; border: 1px solid var(--border-strong);
-          border-radius: 8px; padding: .3rem; width: max-content;
-          max-width: min(20rem, 90vw);
+          border-radius: 8px; padding: .3rem .3rem 0; width: min(18rem, 90vw);
           max-height: 50vh; overflow: auto; box-shadow: 0 4px 16px #0004; }
-#cv-pop .cv-empty { opacity: .6; padding: .3rem .5rem; margin: 0; }
 #cv-pop button.cv-value { display: flex; justify-content: space-between; gap: .75rem;
           width: 100%; box-sizing: border-box; background: none; border: none;
           font: inherit; color: inherit; text-align: left; padding: .3rem .5rem;
@@ -795,19 +796,18 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
 #cv-pop .cv-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #cv-pop .cv-freq { flex-shrink: 0; opacity: .6; font-variant-numeric: tabular-nums; }
 /* An exact count: the bar is the value's share of the matching rows. */
-#cv-pop button.cv-counted { min-width: 13rem;
+#cv-pop button.cv-counted {
           background-image: linear-gradient(to right, var(--active) var(--share), transparent var(--share)); }
 #cv-pop button.cv-count { display: block; margin: .3rem .2rem .1rem; padding: .2rem .55rem;
           border: 1px solid var(--border-strong); border-radius: 6px; background: canvas;
           font: inherit; font-size: .75rem; color: CanvasText; cursor: pointer; }
-/* The counts' footer stays in sight while a long list scrolls. */
-#cv-pop .cv-counted ~ .cv-note { position: sticky; bottom: -.3rem; padding-bottom: .3rem;
-          background: canvas; opacity: 1; color: var(--text-muted); }
+/* One footer for the note, the count button, the spinner and the summary; it stays in sight while a long list scrolls. */
+#cv-pop-foot { position: sticky; bottom: 0; background: canvas; padding-bottom: .3rem; }
+#cv-pop-foot:empty { display: none; }
+#cv-pop-list:not(:empty) + #cv-pop-foot { border-top: 1px solid var(--border); margin-top: .2rem; }
 #cv-pop button.cv-count:hover { background: var(--hover); }
-#cv-pop .cv-value + .cv-count, #cv-pop .cv-note + .cv-count { margin-top: .4rem; }
-#cv-pop p.cv-empty:has(.count-spinner) { display: flex; align-items: center; gap: .35rem; }
-#cv-pop .cv-slow-row { display: flex; align-items: center; gap: .2rem; }
-#cv-pop .cv-slow { color: var(--warning); opacity: 1; text-decoration: underline dotted; text-underline-offset: 3px; }
+#cv-pop .cv-counting, #cv-pop .cv-slow-row { display: flex; align-items: center; gap: .3rem; }
+#cv-pop .cv-slow { color: var(--warning); text-decoration: underline dotted; text-underline-offset: 3px; }
 #cv-pop button.cv-again { min-width: 1.6rem; min-height: 1.6rem; padding: 0; border: none; border-radius: 6px;
           background: none; font: inherit; color: var(--text-muted); cursor: pointer; }
 #cv-pop button.cv-again:hover { background: var(--hover); color: CanvasText; }
@@ -816,9 +816,7 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
 #cv-pop .cv-note.stale { display: flex; align-items: center; justify-content: space-between; gap: .3rem;
           text-decoration: underline dotted; text-underline-offset: 3px; }
 #cv-pop .cv-note.stale .cv-again { min-width: 1.4rem; min-height: 1.4rem; text-decoration: none; }
-/* A set width, so the note neither stretches a wide popover nor wraps word by word in a narrow one. */
-#cv-pop .cv-note { width: 13rem; min-width: 100%; box-sizing: border-box; margin: .2rem 0 0;
-          padding: .3rem .5rem 0; border-top: 1px solid var(--border); opacity: .6; font-size: .85em; }
+#cv-pop .cv-note { margin: 0; padding: .3rem .5rem 0; color: var(--text-muted); font-size: .85em; }
 
 /* ==== referenced-by (§5.9): incoming-FK list, shared by the PK-cell
    popover and the record-dialog section ==== */
@@ -1262,7 +1260,7 @@ FROM table [alias]
 </div>
 <div id="cell-pop" popover><pre id="cell-pre"></pre><div id="cell-json" class="json-tree"></div><p id="cell-pop-hint"></p></div>
 <div id="refby-pop" popover><div id="refby-pop-list"></div></div>
-<div id="cv-pop" popover><div id="cv-pop-list"></div></div>
+<div id="cv-pop" popover><div id="cv-pop-list"></div><div id="cv-pop-foot"></div></div>
 <div id="refresh-pop" popover>
   <div id="refresh-pop-head">auto-refresh</div>
   <div id="refresh-pop-list" role="radiogroup" aria-label="auto-refresh interval"></div>
@@ -2301,6 +2299,13 @@ function formatClock(at) {
 }
 function formatApproxCount(n) {
   return n == null || n < 0 ? "?" : `~${n}`;
+}
+function shareLabel(share, onlyValue) {
+  if (share <= 0) return "0%";
+  if (onlyValue && share >= 1) return "100%";
+  const percent = Math.round(share * 100);
+  if (percent < 1) return "<1%";
+  return `${Math.min(percent, 99)}%`;
 }
 var APPROX_COUNT_TITLE = "~ = approximate, from the backend's own statistics, not a live count; ? = no estimate available (e.g. table not yet analyzed)";
 var VIEW_TITLE = "view: a saved query that stores no rows, so it has no row estimate";
@@ -7064,6 +7069,18 @@ function matchSpans(col, raw) {
   return kept;
 }
 
+// src/features/popover-size.ts
+function holdSize(pop3) {
+  if (!pop3.matches(":popover-open")) return;
+  const { height, width } = getComputedStyle(pop3);
+  pop3.style.minHeight = height;
+  pop3.style.minWidth = width;
+}
+function releaseSize(pop3) {
+  pop3.style.minHeight = "";
+  pop3.style.minWidth = "";
+}
+
 // src/features/referenced-by.ts
 var cache3 = createPromiseCache();
 function clearReferencedByCache() {
@@ -7502,6 +7519,11 @@ var cvRequestToken = 0;
 $("cv-pop").addEventListener("toggle", (e) => {
   if (e.newState === "closed") dropValueCounts();
 });
+function showCv(list, foot) {
+  holdSize($("cv-pop"));
+  if (list !== null) $("cv-pop-list").replaceChildren(...list);
+  $("cv-pop-foot").replaceChildren(...foot);
+}
 function valueButton(value, clause) {
   const btn2 = el("button");
   btn2.type = "button";
@@ -7514,19 +7536,19 @@ function valueButton(value, clause) {
   };
   return btn2;
 }
+function sharesNote(cv) {
+  const of = joinInView() ? "not indicative of this join" : getAppliedFilterAst().length > 0 ? "not the filtered rows" : null;
+  return of === null ? null : el("p", "cv-note", `Shares of all rows in ${tableLabelOf(cv.table)}, ${of}`);
+}
 function renderCommonValues(values, cv) {
-  const list = $("cv-pop-list");
-  list.replaceChildren(
-    ...values.map((v) => {
-      const btn2 = valueButton(v.value, filterClause(cv.filterName, "=", v.value, cv.cls));
-      btn2.title = v.value;
-      btn2.append(el("span", "cv-freq", `${Math.round(v.freq * 100)}%`));
-      return btn2;
-    })
-  );
-  if (values.length > 0 && joinInView())
-    list.append(el("p", "cv-note", `Shares of all rows in ${tableLabelOf(cv.table)}, not indicative of this join`));
-  list.append(countButton(cv));
+  const rows = values.map((v) => {
+    const btn2 = valueButton(v.value, filterClause(cv.filterName, "=", v.value, cv.cls));
+    btn2.title = v.value;
+    btn2.append(el("span", "cv-freq", shareLabel(v.freq, values.length === 1)));
+    return btn2;
+  });
+  const note2 = values.length > 0 ? sharesNote(cv) : null;
+  showCv(rows, note2 ? [note2, countButton(cv)] : [countButton(cv)]);
 }
 function countButton(cv) {
   const btn2 = el("button", "cv-count", "count values");
@@ -7550,80 +7572,74 @@ function againButton(label2, cv) {
 }
 var countsShown = null;
 function renderValueCounts(counts2, cv, stale) {
-  const list = $("cv-pop-list");
   countsShown = { counts: counts2, cv };
-  if (counts2.values.length === 0) {
-    const empty = el("p", "cv-empty", stale ? "no rows matched before the refresh" : "no rows match");
-    if (stale) empty.append(againButton("count again", cv));
-    list.replaceChildren(empty);
-    return;
-  }
+  const only = counts2.group_count === 1;
   const rows = counts2.values.map((v) => {
     const btn2 = valueButton(v.value, eqClause(cv.filterName, v.value, cv.cls));
     btn2.classList.add("cv-counted");
     btn2.classList.toggle("stale", stale);
     const share = counts2.matching_rows > 0 ? v.count / counts2.matching_rows : 0;
     btn2.style.setProperty("--share", `${(share * 100).toFixed(1)}%`);
-    btn2.append(el("span", "cv-freq", numberFormat.format(v.count)));
-    if (!btn2.disabled) btn2.title = `${v.value ?? "null"} \xB7 ${Math.round(share * 100)}%`;
+    btn2.append(el("span", "cv-freq", `${numberFormat.format(v.count)} \xB7 ${shareLabel(share, only)}`));
+    if (!btn2.disabled) btn2.title = v.value ?? "null";
     return btn2;
   });
-  const foot = counts2.group_count > counts2.values.length ? `top ${counts2.values.length} of ${plural(counts2.group_count, "value", "values")}` : `${plural(counts2.group_count, "value", "values")} \xB7 ${plural(counts2.matching_rows, "row", "rows")}`;
+  const foot = counts2.values.length === 0 ? stale ? "no rows matched before the refresh" : "no rows match" : counts2.group_count > counts2.values.length ? `top ${counts2.values.length} of ${plural(counts2.group_count, "value", "values")}` : `${plural(counts2.group_count, "value", "values")} \xB7 ${plural(counts2.matching_rows, "row", "rows")}`;
   const note2 = el("p", "cv-note", foot);
   if (stale) {
     note2.classList.add("stale");
-    note2.title = "counted before the last refresh; rows may have changed since";
+    if (counts2.values.length > 0) note2.title = "counted before the last refresh; rows may have changed since";
     note2.append(againButton("count again", cv));
   }
-  list.replaceChildren(...rows, note2);
+  showCv(rows, [note2]);
 }
 onValueCountsStale(() => {
   if (countsShown === null || !$("cv-pop").matches(":popover-open")) return;
   const focused2 = $("cv-pop").contains(document.activeElement);
   renderValueCounts(countsShown.counts, countsShown.cv, true);
-  if (focused2) $("cv-pop-list").querySelector(".cv-again")?.focus();
+  if (focused2) $("cv-pop-foot").querySelector(".cv-again")?.focus();
 });
 async function showValueCounts(cv) {
-  const list = $("cv-pop-list");
   const token = ++cvRequestToken;
   countsShown = null;
-  const counting2 = el("p", "cv-empty");
+  const counting2 = el("p", "cv-note cv-counting");
   counting2.append(spinner(), "counting\u2026");
-  list.replaceChildren(counting2);
+  showCv(null, [counting2]);
   let result2;
   try {
     result2 = await countValues(cv.column, cv.join);
   } catch (err) {
     if (token !== cvRequestToken) return;
     if (err instanceof ApiError && err.code === "query_timeout") {
-      const slow = el("p", "cv-empty cv-slow", "too slow to count");
-      slow.title = "the database stopped the count at its time limit";
-      const row2 = el("div", "cv-slow-row");
+      const slow = el("p", "cv-note cv-slow-row");
+      const text = el("span", "cv-slow", "too slow to count");
+      text.title = "the database stopped the count at its time limit";
       const again2 = againButton("try again", cv);
-      row2.append(slow, again2);
-      list.replaceChildren(row2);
+      slow.append(text, again2);
+      showCv(null, [slow]);
       again2.focus();
       return;
     }
     const message = err instanceof ApiError && err.code === "ungroupable_column" ? "this column's type can't be grouped" : err.message;
-    list.replaceChildren(el("p", "cv-empty", message));
+    showCv(null, [el("p", "cv-note", message)]);
     return;
   }
   if (token !== cvRequestToken) return;
   if (result2 === null) {
-    list.replaceChildren(countButton(cv));
+    showCv(null, [countButton(cv)]);
     return;
   }
   renderValueCounts(result2.counts, cv, result2.stale);
-  list.querySelector("button.cv-value:not(:disabled)")?.focus();
+  $("cv-pop-list").querySelector("button.cv-value:not(:disabled)")?.focus();
 }
 async function showCommonValues(e, cv) {
   const sameColumn = () => [...document.querySelectorAll("#thead .common-values-btn")].find(
     (b) => b.getAttribute("aria-label") === `common values for ${cv.label}`
   ) ?? null;
   anchorPopover($("cv-pop"), "--cv-anchor", e.currentTarget, sameColumn);
-  const list = $("cv-pop-list");
-  list.replaceChildren(el("p", "cv-empty", "loading\u2026"));
+  releaseSize($("cv-pop"));
+  $("cv-pop-list").replaceChildren();
+  $("cv-pop-foot").replaceChildren(el("p", "cv-note", "loading\u2026"));
   countsShown = null;
   dropValueCounts();
   $("cv-pop").showPopover();
@@ -7633,7 +7649,7 @@ async function showCommonValues(e, cv) {
     values = await fetchCommonValues(cv.table, cv.column);
   } catch (err) {
     if (token !== cvRequestToken) return;
-    list.replaceChildren(el("p", "cv-empty", err.message), countButton(cv));
+    showCv([], [el("p", "cv-note", err.message), countButton(cv)]);
     return;
   }
   if (token !== cvRequestToken) return;
@@ -8647,7 +8663,9 @@ function renderEmptyState(columnCount) {
 var cellTemplate = $("cell-template");
 var jsonCells = /* @__PURE__ */ new WeakSet();
 var rowActionTemplate = $("row-action-template");
+$("cell-pop").addEventListener("click", () => holdSize($("cell-pop")), true);
 function showCellPop(e, text, col, row2) {
+  releaseSize($("cell-pop"));
   fillValue($("cell-pre"), $("cell-json"), text, col, () => $("cell-pop").hidePopover());
   const cell = e.currentTarget;
   anchorPopover($("cell-pop"), "--cell-anchor", cell, sameRowCell(row2, cell));

@@ -19,7 +19,7 @@ test("common values and value counts on an empty table are empty, not an error",
   await page.locator('.common-values-btn[aria-label="common values for is_public"]').click();
   await expect(page.locator("#cv-pop")).toBeVisible();
   await expect(page.locator("#cv-pop-list button.cv-value")).toHaveCount(0);
-  await page.locator("#cv-pop-list .cv-count").click();
-  await expect(page.locator("#cv-pop-list .cv-empty")).toHaveText("no rows match");
+  await page.locator("#cv-pop-foot .cv-count").click();
+  await expect(page.locator("#cv-pop-foot .cv-note")).toHaveText("no rows match");
   await expect(page.locator("#error")).toBeEmpty();
 });

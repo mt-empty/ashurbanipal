@@ -138,7 +138,7 @@ test("common values of a column from another schema come from that schema's tabl
   const asked = page.waitForRequest(apiCall("/tables/common-values", { table: "orders", schema: "public" }));
   await page.locator('.common-values-btn[aria-label="common values for o.status"]').click();
   await asked;
-  await expect(page.locator("#cv-pop-list .cv-note")).toHaveText(
+  await expect(page.locator("#cv-pop-foot .cv-note")).toHaveText(
     "Shares of all rows in public.orders, not indicative of this join",
   );
 });

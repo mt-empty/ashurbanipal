@@ -77,6 +77,44 @@ test("a leaf's = in the window closes it and applies a path filter", async ({ pa
   await expect(page.locator("#filter")).toHaveValue(/^metadata->role = /);
 });
 
+test("in the popup, collapsing keeps the size, expanding can grow it, and the next open starts fresh", async ({
+  page,
+}) => {
+  const cell = await failedPaymentJson(page);
+  const pop = page.locator("#cell-pop");
+  const size = async () => {
+    const b = (await pop.boundingBox())!;
+    return [b.width, b.height];
+  };
+  await cell.click();
+  await expect(pop).toBeVisible();
+  const [width, height] = await size();
+  const top = page.locator("#cell-json > .json-node > .json-line .json-fold");
+
+  await top.click();
+  await expect(top).toHaveAttribute("aria-expanded", "false");
+  const [foldedWidth, foldedHeight] = await size();
+  expect(foldedWidth).toBeCloseTo(width, 0);
+  expect(foldedHeight).toBeCloseTo(height, 0);
+
+  await top.click();
+  await expect(top).toHaveAttribute("aria-expanded", "true");
+  const [openWidth, openHeight] = await size();
+  expect(openWidth).toBeCloseTo(width, 0);
+  expect(openHeight).toBeCloseTo(height, 0);
+
+  await top.click();
+  await page.keyboard.press("Escape");
+  await expect(pop).toBeHidden();
+  await cell.click();
+  await expect(pop).toBeVisible();
+  const [freshWidth, freshHeight] = await size();
+  expect(freshWidth).toBeCloseTo(width, 0);
+  expect(freshHeight).toBeCloseTo(height, 0);
+  // Nothing held over from the last open.
+  expect(await pop.evaluate((p) => [p.style.minWidth, p.style.minHeight])).toEqual(["", ""]);
+});
+
 test("folding keeps a block findable: hidden=until-found, and beforematch unfolds it", async ({ page }) => {
   const cell = await failedPaymentJson(page);
   await cell.click({ modifiers: ["ControlOrMeta"] });

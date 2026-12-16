@@ -99,6 +99,10 @@ Value list:
 JSON cell: collapsing never shrinks the pop-up, expanding can grow it, and
 the next open starts fresh.
 
+Built in step 4 (2026-12-16), as `docs/ui-guidelines.md` R17. The value
+list is 18rem wide, and its one footer, `#cv-pop-foot`, holds the note, the
+button, the spinner and the summary in turn.
+
 ## 3. Syntax
 
 Both changes are parser and `spec/filter-dsl.md` only: the wire AST does

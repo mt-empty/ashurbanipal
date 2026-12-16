@@ -3,6 +3,7 @@ import { ApiError, api } from "../core/api.js";
 import { $, el, reportError } from "../core/dom.js";
 import {
   columnTable,
+  getAppliedFilterAst,
   getLastPayload,
   joinAliases,
   joinInView,
@@ -15,12 +16,14 @@ import {
 import type { Column, ColumnClass, CommonValue, FilterItem, TableRef } from "../core/types.js";
 import { eqClause, filterClause, parseFilterText, pathStepText, quoteFilterValue } from "../lib/filter-dsl.js";
 import { type Completion, completionAt, expectsValue, nameOf, optionsFor, stepOf } from "../lib/filter-tokens.js";
+import { shareLabel } from "../lib/format.js";
 import { truncateType } from "../lib/join-types.js";
 import { type Doc, keysAt, valuesAt } from "../lib/json-doc.js";
 import { refKey, tableParams } from "../lib/table-ref.js";
 import { anchorPopover } from "./grid-anchor.js";
 import { columnKey, columnNamed, filterColumn, filterColumnsInView } from "./join-view.js";
 import { docsOf, numberFilterable, pathColumnProblem } from "./json-path.js";
+import { holdSize, releaseSize } from "./popover-size.js";
 import { createSuggestList, type Suggestion } from "./suggest-list.js";
 import { keyDescriptionOf, tableMeta } from "./table-meta.js";
 import { countValues, dropValueCounts, onValueCountsStale, type ValueCounts } from "./value-counts.js";
@@ -374,6 +377,13 @@ $("cv-pop").addEventListener("toggle", (e) => {
   if ((e as ToggleEvent).newState === "closed") dropValueCounts();
 });
 
+// The list and its one footer change in place; the pop-up keeps its height while open.
+function showCv(list: Node[] | null, foot: Node[]): void {
+  holdSize($("cv-pop"));
+  if (list !== null) $("cv-pop-list").replaceChildren(...list);
+  $("cv-pop-foot").replaceChildren(...foot);
+}
+
 // A click on a value replaces the filter with that value; story 01 owns combining.
 function valueButton(value: string | null, clause: string): HTMLButtonElement {
   const btn = el("button");
@@ -388,20 +398,25 @@ function valueButton(value: string | null, clause: string): HTMLButtonElement {
   return btn;
 }
 
-// In a join the shares are of the source table's rows, which a note under them says.
+// Statistics describe the whole source table, which a note says when the rows on screen are fewer.
+function sharesNote(cv: CvColumn): HTMLElement | null {
+  const of = joinInView()
+    ? "not indicative of this join"
+    : getAppliedFilterAst().length > 0
+      ? "not the filtered rows"
+      : null;
+  return of === null ? null : el("p", "cv-note", `Shares of all rows in ${tableLabelOf(cv.table)}, ${of}`);
+}
+
 function renderCommonValues(values: CommonValue[], cv: CvColumn): void {
-  const list = $("cv-pop-list");
-  list.replaceChildren(
-    ...values.map((v) => {
-      const btn = valueButton(v.value, filterClause(cv.filterName, "=", v.value, cv.cls));
-      btn.title = v.value;
-      btn.append(el("span", "cv-freq", `${Math.round(v.freq * 100)}%`));
-      return btn;
-    }),
-  );
-  if (values.length > 0 && joinInView())
-    list.append(el("p", "cv-note", `Shares of all rows in ${tableLabelOf(cv.table)}, not indicative of this join`));
-  list.append(countButton(cv));
+  const rows = values.map((v) => {
+    const btn = valueButton(v.value, filterClause(cv.filterName, "=", v.value, cv.cls));
+    btn.title = v.value;
+    btn.append(el("span", "cv-freq", shareLabel(v.freq, values.length === 1)));
+    return btn;
+  });
+  const note = values.length > 0 ? sharesNote(cv) : null;
+  showCv(rows, note ? [note, countButton(cv)] : [countButton(cv)]);
 }
 
 function countButton(cv: CvColumn): HTMLButtonElement {
@@ -432,35 +447,33 @@ let countsShown: { counts: ValueCounts; cv: CvColumn } | null = null;
 
 // Stale counts stay readable but muted, as the row count does, with ↻ beside the footer.
 function renderValueCounts(counts: ValueCounts, cv: CvColumn, stale: boolean): void {
-  const list = $("cv-pop-list");
   countsShown = { counts, cv };
-  if (counts.values.length === 0) {
-    const empty = el("p", "cv-empty", stale ? "no rows matched before the refresh" : "no rows match");
-    if (stale) empty.append(againButton("count again", cv));
-    list.replaceChildren(empty);
-    return;
-  }
+  const only = counts.group_count === 1;
   const rows = counts.values.map((v) => {
     const btn = valueButton(v.value, eqClause(cv.filterName, v.value, cv.cls));
     btn.classList.add("cv-counted");
     btn.classList.toggle("stale", stale);
     const share = counts.matching_rows > 0 ? v.count / counts.matching_rows : 0;
     btn.style.setProperty("--share", `${(share * 100).toFixed(1)}%`);
-    btn.append(el("span", "cv-freq", numberFormat.format(v.count)));
-    if (!btn.disabled) btn.title = `${v.value ?? "null"} · ${Math.round(share * 100)}%`;
+    btn.append(el("span", "cv-freq", `${numberFormat.format(v.count)} · ${shareLabel(share, only)}`));
+    if (!btn.disabled) btn.title = v.value ?? "null";
     return btn;
   });
   const foot =
-    counts.group_count > counts.values.length
-      ? `top ${counts.values.length} of ${plural(counts.group_count, "value", "values")}`
-      : `${plural(counts.group_count, "value", "values")} · ${plural(counts.matching_rows, "row", "rows")}`;
+    counts.values.length === 0
+      ? stale
+        ? "no rows matched before the refresh"
+        : "no rows match"
+      : counts.group_count > counts.values.length
+        ? `top ${counts.values.length} of ${plural(counts.group_count, "value", "values")}`
+        : `${plural(counts.group_count, "value", "values")} · ${plural(counts.matching_rows, "row", "rows")}`;
   const note = el("p", "cv-note", foot);
   if (stale) {
     note.classList.add("stale");
-    note.title = "counted before the last refresh; rows may have changed since";
+    if (counts.values.length > 0) note.title = "counted before the last refresh; rows may have changed since";
     note.append(againButton("count again", cv));
   }
-  list.replaceChildren(...rows, note);
+  showCv(rows, [note]);
 }
 
 // A refresh under open counts marks them stale; focus inside the popover moves to ↻.
@@ -468,28 +481,28 @@ onValueCountsStale(() => {
   if (countsShown === null || !$("cv-pop").matches(":popover-open")) return;
   const focused = $("cv-pop").contains(document.activeElement);
   renderValueCounts(countsShown.counts, countsShown.cv, true);
-  if (focused) $("cv-pop-list").querySelector<HTMLButtonElement>(".cv-again")?.focus();
+  if (focused) $("cv-pop-foot").querySelector<HTMLButtonElement>(".cv-again")?.focus();
 });
 
+// The values on show stay while the count runs; only the footer changes until it answers.
 async function showValueCounts(cv: CvColumn): Promise<void> {
-  const list = $("cv-pop-list");
   const token = ++cvRequestToken;
   countsShown = null;
-  const counting = el("p", "cv-empty");
+  const counting = el("p", "cv-note cv-counting");
   counting.append(spinner(), "counting…");
-  list.replaceChildren(counting);
+  showCv(null, [counting]);
   let result: Awaited<ReturnType<typeof countValues>>;
   try {
     result = await countValues(cv.column, cv.join);
   } catch (err) {
     if (token !== cvRequestToken) return;
     if (err instanceof ApiError && err.code === "query_timeout") {
-      const slow = el("p", "cv-empty cv-slow", "too slow to count");
-      slow.title = "the database stopped the count at its time limit";
-      const row = el("div", "cv-slow-row");
+      const slow = el("p", "cv-note cv-slow-row");
+      const text = el("span", "cv-slow", "too slow to count");
+      text.title = "the database stopped the count at its time limit";
       const again = againButton("try again", cv);
-      row.append(slow, again);
-      list.replaceChildren(row);
+      slow.append(text, again);
+      showCv(null, [slow]);
       again.focus();
       return;
     }
@@ -497,17 +510,17 @@ async function showValueCounts(cv: CvColumn): Promise<void> {
       err instanceof ApiError && err.code === "ungroupable_column"
         ? "this column's type can't be grouped"
         : (err as Error).message;
-    list.replaceChildren(el("p", "cv-empty", message));
+    showCv(null, [el("p", "cv-note", message)]);
     return;
   }
   if (token !== cvRequestToken) return;
   // Dropped with the popover still on this column (no rows shown yet, say): offer the button again.
   if (result === null) {
-    list.replaceChildren(countButton(cv));
+    showCv(null, [countButton(cv)]);
     return;
   }
   renderValueCounts(result.counts, cv, result.stale);
-  list.querySelector<HTMLButtonElement>("button.cv-value:not(:disabled)")?.focus();
+  $("cv-pop-list").querySelector<HTMLButtonElement>("button.cv-value:not(:disabled)")?.focus();
 }
 
 async function showCommonValues(e: MouseEvent, cv: CvColumn): Promise<void> {
@@ -517,8 +530,9 @@ async function showCommonValues(e: MouseEvent, cv: CvColumn): Promise<void> {
       (b) => b.getAttribute("aria-label") === `common values for ${cv.label}`,
     ) ?? null;
   anchorPopover($("cv-pop"), "--cv-anchor", e.currentTarget as HTMLElement, sameColumn);
-  const list = $("cv-pop-list");
-  list.replaceChildren(el("p", "cv-empty", "loading…"));
+  releaseSize($("cv-pop"));
+  $("cv-pop-list").replaceChildren();
+  $("cv-pop-foot").replaceChildren(el("p", "cv-note", "loading…"));
   countsShown = null;
   dropValueCounts();
   $("cv-pop").showPopover();
@@ -531,7 +545,7 @@ async function showCommonValues(e: MouseEvent, cv: CvColumn): Promise<void> {
     values = await fetchCommonValues(cv.table, cv.column);
   } catch (err) {
     if (token !== cvRequestToken) return;
-    list.replaceChildren(el("p", "cv-empty", (err as Error).message), countButton(cv));
+    showCv([], [el("p", "cv-note", (err as Error).message), countButton(cv)]);
     return;
   }
   if (token !== cvRequestToken) return;

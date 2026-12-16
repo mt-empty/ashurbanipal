@@ -34,6 +34,7 @@ import {
   tableGroups,
 } from "./join-view.js";
 import { caseOnlyHint, matchSpans } from "./json-path.js";
+import { holdSize, releaseSize } from "./popover-size.js";
 import { openRecordView } from "./record-view.js";
 import { openReferencedByPopover } from "./referenced-by.js";
 import { knownCount, onCountChange } from "./row-count.js";
@@ -152,7 +153,11 @@ const jsonCells = new WeakSet<HTMLElement>();
 const rowActionTemplate = $<HTMLTemplateElement>("row-action-template");
 
 // ---- cell preview ----
+// Capture runs before a control's own handler, so a click inside never shrinks the popup (R17).
+$("cell-pop").addEventListener("click", () => holdSize($("cell-pop")), true);
+
 function showCellPop(e: MouseEvent, text: string, col: Column, row: Row): void {
+  releaseSize($("cell-pop"));
   fillValue($("cell-pre"), $("cell-json"), text, col, () => $("cell-pop").hidePopover());
   const cell = e.currentTarget as HTMLElement;
   anchorPopover($("cell-pop"), "--cell-anchor", cell, sameRowCell(row, cell));
