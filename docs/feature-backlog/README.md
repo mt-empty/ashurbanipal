@@ -31,7 +31,7 @@ Each row links its rationale doc. Status lives in that doc's
 | [76](76-conformance-and-port-tests-on-every-engine.md) | Conformance and port tests on every engine | P3 | conformance, ports, infra, docs |
 | [79](79-filter-ux-fixes.md) | Filter UX: wrong results, SQL-like values and steady pop-ups | P1 | frontend, spec, ports, conformance, docs, e2e |
 | [80](80-engine-aware-frontend.md) | Engine-aware frontend: engine identity, SQL syntax and per-column facts | P3 | frontend, spec, ports, conformance, docs |
-| [81](81-compare-a-column-with-another-column.md) | Compare a column with another column | P1 | spec, ports, conformance, frontend, docs, e2e |
+| [81](81-compare-a-column-with-another-column.md) | Compare a column with another column | P2 | spec, ports, conformance, frontend, docs, e2e |
 
 ## Partial
 

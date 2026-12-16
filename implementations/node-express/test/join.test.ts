@@ -184,7 +184,7 @@ describe("filter join key", () => {
   it("is accepted only by parseFilterForJoin", () => {
     const raw = '[{"join":1,"column":"email","op":"IS NULL"}]';
     expect(() => parseFilter(raw)).toThrow(FilterError);
-    expect(parseFilterForJoin(raw)[0].join).toBe(1);
+    expect(parseFilterForJoin(raw)[0]).toMatchObject({ join: 1 });
     expect(() => parseFilterForJoin('[{"join":-1,"column":"email","op":"IS NULL"}]')).toThrow(FilterError);
   });
 });

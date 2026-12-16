@@ -76,7 +76,7 @@
         <form id="filter-form">
           <div id="filter-wrap">
             <div id="filter-hl" aria-hidden="true"><span id="filter-hl-text"></span></div>
-            <input id="filter" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="filter-suggest-list" spellcheck="false" enterkeyhint="search" placeholder="filter: col = 'text' AND n > 5 … — OP: = != > < >= <= LIKE ILIKE (or col IS [NOT] NULL)" title="filter: col = 'text' AND n > 5 … — OP: = != > < >= <= LIKE ILIKE (or col IS [NOT] NULL)" autocomplete="off">
+            <input id="filter" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="filter-suggest-list" spellcheck="false" enterkeyhint="search" placeholder="filter: col = 'text' AND (n > 5 OR m IS NULL) … — OP: = != > < >= <= LIKE ILIKE (or col IS [NOT] NULL)" title="filter: col = 'text' AND (n > 5 OR m IS NULL) … — OP: = != > < >= <= LIKE ILIKE (or col IS [NOT] NULL)" autocomplete="off">
             <div id="filter-suggest" hidden><div id="filter-suggest-heading" class="section-label" hidden></div><div id="filter-suggest-list" role="listbox" aria-label="filter suggestions"></div></div>
             <span id="row-count"><button id="count-btn" type="button" disabled>count rows</button><span id="count-result" tabindex="-1" hidden></span><button id="count-again" type="button" hidden aria-label="count again" title="count again">↻</button></span>
           </div>

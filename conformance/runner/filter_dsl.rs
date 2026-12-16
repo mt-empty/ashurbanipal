@@ -191,6 +191,20 @@ async fn unnamed_malformed_filter_is_not_a_server_error() {
     }
 }
 
+/// A `logic` that is not a string is `invalid_filter`, on any item.
+#[tokio::test]
+async fn a_logic_that_is_not_a_string_is_invalid_filter() {
+    let srv = TestServer::spawn().await;
+    for filter in [
+        r#"[{"logic":[],"column":"status","op":"IS NULL"}]"#,
+        r#"[{"column":"status","op":"IS NULL"},{"logic":{},"column":"status","op":"IS NULL"}]"#,
+        r#"[{"column":"status","op":"IS NULL"},{"logic":["OR"],"group":[{"column":"status","op":"IS NULL"}]}]"#,
+    ] {
+        let resp = fetch(&srv, "orders", filter).await;
+        assert_problem_code(resp, 400, "invalid_filter", filter).await;
+    }
+}
+
 /// Empty param and empty JSON array both mean "no filter" (§5.4.2).
 #[tokio::test]
 async fn empty_param_and_empty_array_mean_no_filter() {
@@ -249,6 +263,74 @@ async fn and_binds_tighter_than_or() {
         rows.iter().any(|r| r["sku"] == "TOYS-1001"),
         "TOYS-1001 should match via the OR branch under (A AND B) OR C grouping"
     );
+}
+
+/// A group keeps its grouping (spec/protocol.md §5.4.2): `A AND (B OR C)`
+/// returns exactly the rows that predicate picks from all orders, and
+/// `NOT (B OR C)` exactly the others.
+#[tokio::test]
+async fn a_group_keeps_its_grouping() {
+    let srv = TestServer::spawn().await;
+    let all = all_rows(&srv, "orders", &serde_json::Value::Null).await;
+    let total = |r: &serde_json::Value| r["total_cents"].as_str().unwrap().parse::<i64>().unwrap();
+    let mut totals: Vec<i64> = all.iter().map(total).collect();
+    totals.sort_unstable();
+    let cut = totals[totals.len() / 2];
+    let b_or_c = |r: &serde_json::Value| total(r) > cut || r["discount_pct"].is_null();
+    let ids = |rows: &[serde_json::Value]| {
+        let mut ids = texts(rows, "id");
+        ids.sort();
+        ids
+    };
+    let group = serde_json::json!([
+        {"column": "total_cents", "op": ">", "value": cut.to_string()},
+        {"logic": "OR", "column": "discount_pct", "op": "IS NULL"},
+    ]);
+
+    let ast = serde_json::json!([
+        {"column": "status", "op": "=", "value": "completed"},
+        {"logic": "AND", "group": group},
+    ]);
+    let expected: Vec<_> = all
+        .iter()
+        .filter(|r| r["status"] == "completed" && b_or_c(r))
+        .cloned()
+        .collect();
+    assert_eq!(
+        ids(&all_rows(&srv, "orders", &ast).await),
+        ids(&expected),
+        "A AND (B OR C)"
+    );
+
+    let ast = serde_json::json!([{"not": true, "group": group}]);
+    let expected: Vec<_> = all.iter().filter(|r| !b_or_c(r)).cloned().collect();
+    assert_eq!(
+        ids(&all_rows(&srv, "orders", &ast).await),
+        ids(&expected),
+        "NOT (B OR C)"
+    );
+}
+
+/// A group nested past depth 3, or deeper than any JSON decoder's limit, is
+/// a 400, never a 5xx.
+#[tokio::test]
+async fn deeply_nested_groups_are_rejected() {
+    let srv = TestServer::spawn().await;
+    for depth in [4, 1000] {
+        let deep = format!(
+            r#"[{}{{"column":"id","op":"IS NULL"}}{}]"#,
+            r#"{"group":["#.repeat(depth),
+            "]}".repeat(depth)
+        );
+        let resp = fetch(&srv, "orders", &deep).await;
+        assert_problem_code(
+            resp,
+            400,
+            "invalid_filter",
+            &format!("groups nested {depth} deep"),
+        )
+        .await;
+    }
 }
 
 /// `not: true` wraps the fragment in NOT (...): the complement of the 100

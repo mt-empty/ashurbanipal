@@ -103,6 +103,32 @@ test("completion: after a finished condition, AND/OR is next", () => {
   assert.equal(at("a IS NULL ").expect, "joiner");
 });
 
+test("a group's parentheses are operators; a ) with no group open is plain", () => {
+  assert.deepEqual(kinds("NOT (a = 1 OR b IN (2))"), [
+    "keyword:NOT",
+    "op:(",
+    "column:a",
+    "op:=",
+    "value:1",
+    "keyword:OR",
+    "column:b",
+    "op:IN",
+    "op:(",
+    "value:2",
+    "op:)",
+    "op:)",
+  ]);
+  assert.deepEqual(kinds("a = 1)"), ["column:a", "op:=", "value:1", "plain:)"]);
+});
+
+test("completion: a column after a group's (, AND/OR after its )", () => {
+  assert.deepEqual(at("a = 1 AND ("), { expect: "column", partial: "", head: "a = 1 AND (", column: null });
+  assert.deepEqual(at("(sta"), { expect: "column", partial: "sta", head: "(", column: null });
+  assert.equal(at("(a = 1) ").expect, "joiner");
+  assert.equal(at("(a IS NULL) O").expect, "joiner");
+  assert.equal(endsInUnfinishedWord("(a = 1) O"), true);
+});
+
 test("completion: nothing is offered once the text left the grammar", () => {
   assert.equal(at("a = 1 b ").expect, "error");
 });

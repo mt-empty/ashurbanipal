@@ -169,10 +169,35 @@ class JoinSupportTest {
     }
 
     @Test
+    fun `groups parse and their errors name a dotted position`() {
+        val items = FilterValidator().parse(
+            """[{"column":"a","op":"IS NULL"},{"logic":"OR","not":true,"group":[{"column":"b","op":"=","value":"1"}]}]""",
+        )
+        val group = items[1] as FilterGroup
+        assertEquals(Triple("OR", true, 1), Triple(group.logic, group.not, group.group.size))
+        for ((raw, want) in listOf(
+            """[{"group":[{"column":"a","op":"IS NULL"},{"column":"b","op":"IS NULL"}]}]""" to "condition 0.1 is missing logic",
+            """[{"group":[{"column":"a","op":"IN","value":[]}]}]""" to "condition 0.0: ",
+            """[{"op":"IS NULL","group":[{"column":"a","op":"IS NULL"}]}]""" to "a group carries only",
+            """[{"group":[{"column":"a","join":0,"op":"IS NULL"}]}]""" to "join is only valid",
+        )) {
+            val e = assertThrows(FilterException::class.java) { FilterValidator().parse(raw) }
+            assertTrue(e.message!!.contains(want), "$raw: ${e.message}")
+        }
+        FilterValidator().parse("""[{"group":[{"column":"a","join":0,"op":"IS NULL"}]}]""", allowJoin = true)
+    }
+
+    @Test
+    fun `deep group nesting is an error, not a crash`() {
+        val deep = "[" + """{"group":[""".repeat(20000) + """{"column":"a","op":"IS NULL"}""" + "]}".repeat(20000) + "]"
+        assertThrows(FilterException::class.java) { FilterValidator().parse(deep) }
+    }
+
+    @Test
     fun `a join key in a filter is only accepted when the route allows it`() {
         val raw = """[{"join":1,"column":"email","op":"IS NULL"}]"""
         assertThrows(FilterException::class.java) { FilterValidator().parse(raw) }
-        assertEquals(1, FilterValidator().parse(raw, allowJoin = true)[0].join)
+        assertEquals(1, (FilterValidator().parse(raw, allowJoin = true)[0] as Condition).join)
         assertThrows(FilterException::class.java) { FilterValidator().parse("""[{"join":-1,"column":"e","op":"IS NULL"}]""", allowJoin = true) }
     }
 

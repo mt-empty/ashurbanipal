@@ -8,7 +8,7 @@ import {
   UngroupableError,
   UnsortableError,
 } from "./errors.js";
-import { type Condition, parseFilter, parseFilterForJoin } from "./filter.js";
+import { type FilterItem, parseFilter, parseFilterForJoin } from "./filter.js";
 import { BadJoinError, BadParamError, parseJoin } from "./join.js";
 
 const PROTOCOL_HEADER = "x-ashurbanipal-protocol";
@@ -194,7 +194,7 @@ async function route(
 }
 
 /** The `filter` param parsed with `parse`; an empty param means no filter (spec/protocol.md §5.4.2). */
-function filterParam(query: (key: string) => string | undefined, parse: (raw: string) => Condition[]): Condition[] {
+function filterParam(query: (key: string) => string | undefined, parse: (raw: string) => FilterItem[]): FilterItem[] {
   const raw = query("filter");
   return raw !== undefined && raw.trim() !== "" ? parse(raw) : [];
 }

@@ -23,24 +23,24 @@ simple_condition := column OP value      (column may carry a JSON path: col->key
            | column IS NOT NULL
 ```
 
-Flat chain of conditions. **No parentheses, no nesting.** `AND` binds
-tighter than `OR` (SQL convention), so `a = 1 OR b = 2 AND c = 3` means
-`a = 1 OR (b = 2 AND c = 3)`.
+A chain of conditions. `AND` binds tighter than `OR` (SQL convention), so
+`a = 1 OR b = 2 AND c = 3` means `a = 1 OR (b = 2 AND c = 3)`. Parentheses
+group conditions to change that: `(a = 1 OR b = 2) AND c = 3`. Groups nest
+at most 3 deep.
 
-`NOT` is a prefix on a single `simple_condition` only — `NOT status = 'active'`,
-never a general boolean operator over a compound expression. This is exactly
-how unparenthesized real SQL already behaves (`NOT` binds tighter than `AND`,
-which binds tighter than `OR`, and without parens it can only ever reach one
-predicate), so supporting it doesn't reopen the no-parens/no-nesting
-restriction — `NOT` is fully resolved within `condition` before the
-`AND`/`OR` chain logic ever runs.
+`NOT` is a prefix on one condition, which is either a `simple_condition`
+(`NOT status = 'active'`) or a group (`NOT (a = 1 OR b = 2)`). As in SQL,
+`NOT` binds tighter than `AND`, which binds tighter than `OR`, so without
+parentheses it reaches one predicate only.
 
 ## 2. Grammar (EBNF)
 
 ```ebnf
-filter      = condition , { ws , logic , ws , condition } ;
+filter      = condition , { ws , logic , ws , condition } ;  (* ws is ows next to a group's parenthesis *)
 logic       = "AND" | "OR" ;                        (* case-insensitive *)
-condition   = [ "NOT" , ws ] , simple_condition ;
+condition   = [ "NOT" , ws ] , simple_condition
+            | [ "NOT" , ows ] , group ;
+group       = "(" , ows , filter , ows , ")" ;      (* at most 3 deep *)
 simple_condition
             = column , ows , operator , ows , value
             | column , ws , "NOT" , ws , ( "LIKE" | "ILIKE" ) , ows , value
@@ -110,10 +110,18 @@ Notes:
   is valid); word operators (`LIKE`, `ILIKE`, `IN`, `BETWEEN`, `IS NULL`,
   `AND`, `OR`, `NOT`) require surrounding whitespace. Whitespace between
   `IN` and `(`, and around list commas, is optional.
+- **Groups.** A `(` where a condition can start opens a group, and a `)`
+  after a complete condition closes the innermost open one. Whitespace
+  next to a group's parenthesis is optional (`NOT(a = 1)AND b = 2`). A
+  group holds at least one condition, so `()` is a parse error, and so is
+  a `(` left open, a `)` with no group to close, or a fourth level of
+  nesting. A list's parentheses (`IN (…)`) are not a group and do not
+  count toward the depth. `((a = 1))` is legal and means `a = 1`.
 - **`NOT` only appears where a `condition` can start** — the very
-  beginning of the filter, or immediately after `AND`/`OR`. It's
+  beginning of the filter or of a group, or immediately after `AND`/`OR`. It's
   zero-or-one (`[ "NOT" , ws ]`), not recursive: `NOT NOT status = active`
-  is a parse error, not a double negation that cancels out. For the same
+  is a parse error, not a double negation that cancels out, and so is
+  `NOT NOT (…)`; `NOT (NOT a = 1)` negates twice, as SQL does. For the same
   reason a bare `NOT` is never a column name, after a qualifier too
   (`NOT NOT != 0` and `o.not = 1` are parse errors); a column named `not`
   is written `"not"`. A `NOT` after the column is allowed only before `IN`,
@@ -152,8 +160,9 @@ Notes:
 ## 3. Semantics
 
 - Parser output is the wire AST (`spec/protocol.md` §5.4.2): an array of
-  `{logic?, not?, column, op, value?}` condition objects — the parser
-  never produces SQL text, and checks a column against the schema only
+  `{logic?, not?, column, op, value?}` condition objects and
+  `{logic?, not?, group}` group objects — the parser never produces SQL
+  text, and checks a column against the schema only
   through the column names it is given (§2, column case). `logic` is
   absent on the first condition and carries the joining `AND`/`OR` on
   every subsequent one; `not` reflects the prefix `NOT`, `NOT IN`,
@@ -161,7 +170,10 @@ Notes:
   has one, is an array of strings (keys) and integers (indexes);
   `value` is absent exactly for `IS NULL`/`IS NOT NULL`,
   and is an array of strings for `IN` (the list items) and `BETWEEN`
-  (`[lo, hi]`).
+  (`[lo, hi]`). A group's `group` holds the items between its
+  parentheses, by the same rules: the first has no `logic`. Every pair of
+  parentheses in the text is one group in the AST, one item ones
+  included, and a `NOT` before a `(` is the group's `not`.
 - **Join view.** The join overlay (`spec/join-dsl.md`) runs the same parser
   with the ordered list of table aliases (effective names, position 0
   first). Every emitted condition then carries `join`, the position of its
@@ -188,9 +200,9 @@ Notes:
 - Duplicate/contradictory conditions (`status = 'a' AND status = 'b'`) are
   legal and simply return zero rows — the parser doesn't do satisfiability
   analysis.
-- Limits: ≤ 10 conditions — the parser rejects an 11th rather than emit
-  an AST the server would refuse. An `IN` or `BETWEEN` condition counts as
-  one. The server independently enforces the same condition cap
+- Limits: ≤ 10 conditions, counted inside groups too — the parser rejects
+  an 11th rather than emit an AST the server would refuse. An `IN` or
+  `BETWEEN` condition counts as one, and a group counts as none. The server independently enforces the same condition cap
   (`spec/protocol.md` §5.4.2). There is no length limit: the host's HTTP
   server bounds the request.
 
@@ -286,6 +298,15 @@ fixtures, not this table.)
 | V65 | `o.EMAIL = 'x'` with aliases `[o, u]` and shown columns `[email]`, `[email]` | case matching after a qualifier: `(join 0, email, =, "x")` |
 | V66 | `nickname = 'x'` with shown columns `[age]` | not a complete list, so an unknown name is sent as typed |
 | V67 | `email = 'x'` with shown columns `[Email]` | not a complete list: only the lowercase form folds, so `email` is sent as typed |
+| V68 | `(status = 'a')` | one group of one: `[{group: [(status, =, "a")]}]` |
+| V69 | `age > 60 AND (a = 1 OR b IS NULL)` | `(age, >, "60")`, then `{logic: AND, group: [(a, =, "1"), {logic: OR, (b, IS NULL)}]}` |
+| V70 | `(a = 1 OR b = 2) AND c = 3` | a group first, then `{logic: AND, (c, =, "3")}` |
+| V71 | `NOT (a = 1 OR b = 2)` | `{not: true, group: [(a, =, "1"), {logic: OR, (b, =, "2")}]}` |
+| V72 | `NOT(a = 1)AND(b IN (1, 2))` | whitespace next to a group's parenthesis is optional; a list inside a group |
+| V73 | `(((a = 1)))` | three levels of nesting, each a group |
+| V74 | `NOT (NOT a = 1)` | `not` on the group and on its condition |
+| V75 | `( o.status = 'x' OR u.id IS NULL )` with aliases `[o, u]` | a group's conditions may name different tables: `join 0` and `join 1` |
+| V76 | `(A = 1)` with columns `[a]` | case matching inside a group: `(a, =, "1")` |
 
 ### Rejected (parse errors)
 
@@ -296,7 +317,6 @@ fixtures, not this table.)
 | R3 | `= completed` | missing column |
 | R4 | `status == 'completed'` | unknown operator |
 | R5 | `status = 'a' AND` | trailing logic token |
-| R6 | `(status = 'a')` | parentheses unsupported |
 | R7 | `status = 'a'; DROP TABLE users` | trailing garbage after a complete filter |
 | R8 | `status = 'unterminated` | unclosed quote |
 | R9 | `1abc = 'x'` | column can't start with a digit |
@@ -359,12 +379,21 @@ fixtures, not this table.)
 | R67 | `a > 1 && a < 5` | `&&` is not `AND` |
 | R68 | `a = 1 \|\| b = 2` | `\|\|` is not `OR` |
 | R69 | `age > 60 AND` | a condition is missing after `AND` |
-| R70 | `age > 60 AND (a = 1)` | parentheses unsupported, after a logic token too |
-| R71 | `age > 60)` | a closing parenthesis |
+| R71 | `age > 60)` | a `)` with no group to close |
 | R72 | `Name = 'x'` with columns `[name, NAME]` | matches two columns ignoring case; quote one |
 | R73 | `emial = 'x'` with columns `[email]` | unknown column in a complete list |
 | R74 | `"AGE" = 1` with columns `[age]` | a quoted name matches exactly |
 | R75 | `email NOT LIKE %x%` | a bare pattern after `NOT LIKE` |
+| R76 | `(a = 1` | a `(` left open; the error sits at the end of the text |
+| R77 | `a = 1 AND ()` | empty parentheses |
+| R78 | `((((a = 1))))` | a fourth level of nesting |
+| R79 | `(a = 1 OR a = 2 OR a = 3) AND (a = 4 OR a = 5 OR a = 6 OR a = 7 OR a = 8 OR a = 9 OR a = 10 OR a = 11)` | 11 conditions across groups |
+| R80 | `NOT NOT (a = 1)` | double negation before a group |
+| R81 | `(a = 1) b = 2` | expected `AND` or `OR` after a group |
+| R82 | `a = 1 AND (b = 2))` | one `)` too many |
+| R83 | `a IN (1, 2` | an unclosed list is not a group |
+| R84 | `a IN (1, 2)AND b = 1` | an `IN` list's `)` is not a group's: `AND` needs whitespace |
+| R85 | `a IN (1)OR (b = 1)` | the same before `OR` |
 
 ### Adversarial (must parse *or* reject safely — never reach SQL text)
 
@@ -378,7 +407,7 @@ fixtures, not this table.)
 | A6 | `ｓｔａｔｕｓ = 'x'` (fullwidth column) | not `[a-zA-Z0-9_]` → rejected |
 | A7 | `status = 'x'` (NUL byte) | rejected (not whitespace, not legal in column) |
 | A8 | column named `pg_sleep` or `users; --` | parses (if lexically legal) but fails the schema allow-list check → 400 at the builder stage |
-| A9 | deeply repeated `a = 1 AND a = 1 AND …` at the count limit | parses at 10, rejects at 11 — no stack recursion (parser must be iterative) |
+| A9 | deeply repeated `a = 1 AND a = 1 AND …` at the count limit, or `(` repeated thousands of times | parses at 10, rejects at 11, and stops at the fourth `(` — no stack recursion (parser must be iterative) |
 | A10 | `NOT pg_sleep = 1` | parses (lexically legal) but fails the schema allow-list check on column `pg_sleep`, same as A8 — `NOT` doesn't bypass allow-listing |
 | A11 | `u.pg_sleep = 1` with aliases `[o, u]` | parses with `join 1`; the column fails the allow-list of table 1, same as A8 |
 | A12 | `id IN ('1); DROP TABLE users; --')` | parses; one list item, a bind param — harmless |

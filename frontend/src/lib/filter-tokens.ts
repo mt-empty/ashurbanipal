@@ -6,10 +6,10 @@ import type { FilterOp, PathStep } from "../core/types.js";
 
 export type TokenKind = "column" | "arrow" | "key" | "op" | "value" | "keyword" | "space" | "plain";
 
-// What the grammar allows next: a column (after start/AND/OR/NOT), a path key
+// What the grammar allows next: a column (after start/AND/OR/NOT/a group's "("), a path key
 // (after ->), an operator (after a column or key), the tail of IS [NOT] NULL, the operator after a NOT, an
 // IN list's "(", item or "," / ")", a BETWEEN's low bound or its AND, a value,
-// AND/OR, or nothing ("error": the text already left the grammar).
+// AND/OR or a group's ")", or nothing ("error": the text already left the grammar).
 export type Expect =
   | "column"
   | "pathKey"
@@ -86,6 +86,8 @@ export function tokenizeFilterDsl(text: string): Tokenized {
   let path: PathStep[] = [];
   // A condition that starts with NOT cannot negate its operator too.
   let negated = false;
+  // Groups opened and not yet closed.
+  let depth = 0;
   let i = 0;
   const push = (kind: TokenKind, start: number, end: number, next: Expect): void => {
     tokens.push({ kind, start, end, expect, column, path });
@@ -112,6 +114,12 @@ export function tokenizeFilterDsl(text: string): Tokenized {
       continue;
     }
     if (expect === "column") {
+      if (text[i] === "(") {
+        depth += 1;
+        negated = false;
+        push("op", s, i + 1, "column");
+        continue;
+      }
       if (keywordAt(text, i, "NOT")) {
         negated = true;
         push("keyword", s, i + 3, "column");
@@ -203,6 +211,10 @@ export function tokenizeFilterDsl(text: string): Tokenized {
       }
       push("value", s, j, inList ? "listNext" : expect === "lowBound" ? "boundAnd" : "joiner");
       continue;
+    } else if (expect === "joiner" && text[i] === ")" && depth > 0) {
+      depth -= 1;
+      push("op", s, i + 1, "joiner");
+      continue;
     } else if (expect === "joiner") {
       const word = keywordAt(text, i, "AND") ? "AND" : keywordAt(text, i, "OR") ? "OR" : null;
       if (word) {
@@ -235,7 +247,7 @@ export interface Completion {
 export function completionAt(text: string): Completion {
   const { tokens, expect, column, path } = tokenizeFilterDsl(text);
   const last = tokens.at(-1);
-  // A list's ( or , and a path's arrow are complete on their own, like a space.
+  // A ( or , and a path's arrow are complete on their own, like a space.
   const punct =
     last?.kind === "arrow" || (last?.kind === "op" && (text[last.start] === "(" || text[last.start] === ","));
   if (!last || last.kind === "space" || punct) return { expect, partial: "", head: text, column, path };

@@ -156,6 +156,27 @@ test("AND and OR are offered once a letter is typed after a finished condition",
   await expect(suggestions(page)).toHaveText(["AND"]);
 });
 
+test("columns are offered after a group's ( and AND/OR after its )", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "orders");
+  await page.locator("#filter").fill("status = 'completed' AND (");
+  await expect(labels(page).first()).toHaveText("id");
+  await page.locator("#filter").fill("(status = 'completed') O");
+  await expect(suggestions(page)).toHaveText(["OR"]);
+});
+
+test("a group's parentheses are coloured; an open ( is not underlined, a stray ) is", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "orders");
+  await page.locator("#filter").fill("NOT (status = 'completed' OR total_cents > 5000)");
+  await expect(parts(page, "t-op")).toHaveText(["(", "=", ">", ")"]);
+  await expect(parts(page, "t-err")).toHaveCount(0);
+  await page.locator("#filter").fill("(status = 'completed'");
+  await expect(parts(page, "t-err")).toHaveCount(0);
+  await page.locator("#filter").fill("status = 'completed')");
+  await expect(parts(page, "t-err")).toHaveText(")");
+});
+
 test("nothing is suggested once the text left the grammar", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "orders");

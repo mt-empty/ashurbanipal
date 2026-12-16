@@ -18,9 +18,9 @@ Current focus (2026-12-15): steps 1–3.
 
 1. §3 and §4, syntax and error messages.
 2. §1, wrong results.
-3. Parentheses and column comparisons, after §3, as one wire change:
-   [[71-group-filter-conditions]] and
-   [[81-compare-a-column-with-another-column]].
+3. Parentheses: [[71-group-filter-conditions]]. Column comparisons,
+   [[81-compare-a-column-with-another-column]], moved to after step 5: both
+   are additive, so they need no shared wire change.
 4. §2, pop-ups. Frontend only; it can ship on its own.
 5. Add to the filter by click: [[01-click-to-filter-compose-vs-replace]].
 6. §5, the rest.
@@ -146,7 +146,7 @@ the text "email".
 | `a > 1 && a < 5` | expected AND or OR | use `AND` |
 | `age > 60 AND` | expected whitespace | a condition is missing |
 | `AGE > 60` | not allowed: column "AGE" | no error: see below |
-| `(age > 60)` | expected column name | parentheses are not supported (until story 71) |
+| `(age > 60)` | expected column name | a group (story 71) |
 
 An unquoted name in SQL ignores case on MySQL and SQLite and means its
 lowercase form on Postgres. Confirmed 2026-12-15: when an unquoted column

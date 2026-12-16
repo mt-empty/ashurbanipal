@@ -93,7 +93,7 @@ class AshurbanipalController(
     private fun defaultSourceName(): String = dbSources.keys.first()
 
     /** The `filter` param; blank, absent or `[]` means no filter (spec/protocol.md §5.4.2). */
-    private fun parseFilterParam(filter: String?, allowJoin: Boolean): List<Condition>? =
+    private fun parseFilterParam(filter: String?, allowJoin: Boolean): List<FilterItem>? =
         filter?.takeIf { it.isNotBlank() }?.let { filterValidator.parse(it, allowJoin) }?.takeIf { it.isNotEmpty() }
 
     /** Absent means the first-registered default; present requires an exact match (spec/protocol.md §1). */

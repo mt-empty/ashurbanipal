@@ -39,7 +39,7 @@ from .db import (
     ValueCountsOpts,
 )
 from .embed import DBVIEWER_HTML, DBVIEWER_HTML_GZIP
-from .filter import Condition
+from .filter import FilterItem
 from .host_allow_list import HostAllowList
 from .join import JoinColumnInfo, JoinOpts, parse_join
 
@@ -210,7 +210,7 @@ def router(config: Config, sources: Sequence[tuple[str, DbSource]], mount: str =
         counts = source.table_counts(schema)
         return jsonify({"counts": [{"table": table, "approx_rows": count} for table, count in counts]})
 
-    def parsed_filter_param(parse: Callable[[str], list[Condition]]) -> list[Condition] | None:
+    def parsed_filter_param(parse: Callable[[str], list[FilterItem]]) -> list[FilterItem] | None:
         """The `filter` param; an empty param or array means no filter (spec/protocol.md §5.4.2)."""
         raw = request.args.get("filter")
         if raw is None or not raw.strip():

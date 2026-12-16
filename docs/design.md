@@ -168,11 +168,11 @@ binding.
   otherwise coerce a bad value silently. Postgres reads every other
   ordered type's value itself; MySQL/MariaDB text, `ENUM` and `SET`
   columns compare bare, so their collation decides case. A type with no
-  ordering, and `LIKE`/`ILIKE`, compare the text cast. There is no
-  nesting.
+  ordering, and `LIKE`/`ILIKE`, compare the text cast. Parentheses group
+  conditions, at most 3 deep.
   The grammar stays close to RSQL's `field op value` shape, so nothing in
   it is novel. RSQL/FIQL crates and `postgrest-parser` were considered and
-  not used: the parser is small (a dozen operators, no nesting), and owning
+  not used: the parser is small (a dozen operators, shallow groups), and owning
   the security-critical path outweighs a dependency.
 - **Siblings are checked on request.** `/siblings` health-checks the other
   instances in parallel when it is called, with no background polling or

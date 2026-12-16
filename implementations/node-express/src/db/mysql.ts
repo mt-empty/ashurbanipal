@@ -1,6 +1,6 @@
 import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise";
 import { assertSafeTimeoutMs, mapSelectDeniedMysql, NotAllowedError } from "../errors.js";
-import { type Condition, opIsPattern } from "../filter.js";
+import { type FilterItem, opIsPattern } from "../filter.js";
 import {
   BadJoinError,
   buildJoinCount,
@@ -633,7 +633,12 @@ export class MySqlSource implements DbSource {
     return { plan: planJoin(spec, tables, opts), realSchema };
   }
 
-  async countTable(schema: string | undefined, table: string, filter: Condition[], timeoutMs: number): Promise<number> {
+  async countTable(
+    schema: string | undefined,
+    table: string,
+    filter: FilterItem[],
+    timeoutMs: number,
+  ): Promise<number> {
     return this.withTx(timeoutMs, async (conn, variant) => {
       const realSchema = await this.resolveSchemaInTx(conn, variant, schema, timeoutMs);
       const tables = await this.allowedTablesInTx(conn, variant, realSchema, timeoutMs);
@@ -649,7 +654,12 @@ export class MySqlSource implements DbSource {
     });
   }
 
-  async countJoin(schema: string | undefined, spec: JoinSpec, filter: Condition[], timeoutMs: number): Promise<number> {
+  async countJoin(
+    schema: string | undefined,
+    spec: JoinSpec,
+    filter: FilterItem[],
+    timeoutMs: number,
+  ): Promise<number> {
     return this.withTx(timeoutMs, async (conn, variant) => {
       const { plan } = await this.planJoinOn(conn, variant, schema, spec, countJoinOpts(filter), timeoutMs);
       // Built from catalog names and generated aliases only.
@@ -665,7 +675,7 @@ export class MySqlSource implements DbSource {
     schema: string | undefined,
     table: string,
     column: string,
-    filter: Condition[],
+    filter: FilterItem[],
     timeoutMs: number,
   ): Promise<ValueCounts> {
     return this.withTx(timeoutMs, async (conn, variant) => {
@@ -688,7 +698,7 @@ export class MySqlSource implements DbSource {
     spec: JoinSpec,
     columnJoin: number,
     column: string,
-    filter: Condition[],
+    filter: FilterItem[],
     timeoutMs: number,
   ): Promise<ValueCounts> {
     return this.withTx(timeoutMs, async (conn, variant) => {

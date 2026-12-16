@@ -1,11 +1,15 @@
 package io.github.mtempty.ashurbanipal
 
 import tools.jackson.databind.DeserializationFeature
+import tools.jackson.databind.JsonNode
 import tools.jackson.databind.ObjectMapper
 import tools.jackson.module.kotlin.jacksonMapperBuilder
 import tools.jackson.module.kotlin.readValue
 
 const val MAX_CONDITIONS = 10
+
+/** How deep a group may sit, the top-level array being depth 0. */
+const val MAX_GROUP_DEPTH = 3
 const val MAX_IN_ITEMS = 1000
 const val MAX_PATH_STEPS = 8
 const val MAX_PATH_KEY_BYTES = 255
@@ -26,10 +30,23 @@ class FilterException(message: String) : RuntimeException(message)
 /** A bad request parameter outside the filter (`order`, `limit`/`offset`, `sort_join`) → 400 `invalid_parameter`. */
 class BadParameterException(message: String) : RuntimeException(message)
 
+/** One item of a filter (`spec/protocol.md` §5.4.2): a [Condition], or a [FilterGroup] of items in parentheses. */
+sealed interface FilterItem {
+    val logic: String?
+    val not: Boolean
+}
+
+/** Items in parentheses, joined by their own logic. */
+data class FilterGroup(
+    override val logic: String? = null,
+    override val not: Boolean = false,
+    val group: List<FilterItem>,
+) : FilterItem
+
 /** Untrusted filter input; [DbSource] validates columns before SQL (`spec/protocol.md` §5.4.2). */
 data class Condition(
-    val logic: String? = null,
-    val not: Boolean = false,
+    override val logic: String? = null,
+    override val not: Boolean = false,
     val column: String,
     val op: String,
     /** A JSON string for most ops; an array of strings for IN and BETWEEN. */
@@ -38,7 +55,7 @@ data class Condition(
     val join: Int? = null,
     /** Steps into a JSON column, as decoded; [pathSteps] checks them and returns keys and [Int] indexes. */
     val path: List<Any?>? = null,
-) {
+) : FilterItem {
     /** The values the condition binds, in order; call after [checkValueShape]. */
     fun items(): List<String> = when (value) {
         null -> emptyList()
@@ -53,7 +70,7 @@ data class Condition(
  * indexes ([Int]) (`spec/protocol.md` §5.4.2). Keys a path string could not
  * hold literally are refused, so no dialect escapes one.
  */
-internal fun pathSteps(path: List<Any?>, i: Int): List<Any> {
+internal fun pathSteps(path: List<Any?>, i: String): List<Any> {
     fun fail(why: String): Nothing = throw FilterException("condition $i: $why")
     if (path.size !in 1..MAX_PATH_STEPS) fail("path needs 1 to $MAX_PATH_STEPS steps, got ${path.size}")
     return path.map { step ->
@@ -78,8 +95,75 @@ internal fun pathSteps(path: List<Any?>, i: Int): List<Any> {
     }
 }
 
+/** An item's index, dotted through the groups around it ("1.0"). */
+internal fun position(prefix: String, i: Int): String = if (prefix.isEmpty()) "$i" else "$prefix.$i"
+
+/** A filter's items after a SQL builder resolved each condition to a [T]. */
+internal sealed interface Resolved<out T> {
+    data class Leaf<T>(val value: T) : Resolved<T>
+    data class Group<T>(val logic: String?, val not: Boolean, val items: List<Resolved<T>>) : Resolved<T>
+}
+
+/** Maps every condition and keeps the groups; [f] also gets the condition's dotted position. */
+internal fun <T> mapItems(items: List<FilterItem>, prefix: String = "", f: (Condition, String) -> T): List<Resolved<T>> =
+    items.mapIndexed { i, item ->
+        val at = position(prefix, i)
+        when (item) {
+            is Condition -> Resolved.Leaf(f(item, at))
+            is FilterGroup -> Resolved.Group(item.logic, item.not, mapItems(item.group, at, f))
+        }
+    }
+
+internal fun <T, U> List<Resolved<T>>.mapLeaves(f: (T) -> U): List<Resolved<U>> = map {
+    when (it) {
+        is Resolved.Leaf -> Resolved.Leaf(f(it.value))
+        is Resolved.Group -> Resolved.Group(it.logic, it.not, it.items.mapLeaves(f))
+    }
+}
+
+/**
+ * The structural rules of `spec/protocol.md` §5.4.2 that span items: `logic`
+ * on every item but the first of each array, group depth and size, the
+ * condition count; and per condition its op, value shape, path and, unless
+ * [allowJoin], the absence of `join`.
+ */
+internal fun checkItems(items: List<FilterItem>, allowJoin: Boolean) {
+    var count = 0
+    fun walk(list: List<FilterItem>, prefix: String, depth: Int) {
+        list.forEachIndexed { i, item ->
+            val at = position(prefix, i)
+            when {
+                i == 0 && item.logic != null && prefix.isEmpty() ->
+                    throw FilterException("logic must be absent on the first condition")
+                i == 0 && item.logic != null ->
+                    throw FilterException("condition $at: logic must be absent on the first item of a group")
+                i > 0 && item.logic == null -> throw FilterException("condition $at is missing logic (\"AND\" or \"OR\")")
+                item.logic != null && item.logic != "AND" && item.logic != "OR" ->
+                    throw FilterException("condition $at has invalid logic ${item.logic}")
+            }
+            when (item) {
+                is FilterGroup -> {
+                    if (depth == MAX_GROUP_DEPTH) throw FilterException("condition $at: groups nest at most $MAX_GROUP_DEPTH deep")
+                    if (item.group.isEmpty()) throw FilterException("condition $at: a group needs at least one item")
+                    walk(item.group, at, depth + 1)
+                }
+                is Condition -> {
+                    count++
+                    if (item.join != null && !allowJoin) throw FilterException("join is only valid on the join route")
+                    if (item.join != null && item.join < 0) throw FilterException("condition $at has an invalid join position")
+                    if (item.op !in VALID_OPS) throw FilterException("condition $at has invalid op ${item.op}")
+                    checkValueShape(item, at)
+                    item.path?.let { pathSteps(it, at) }
+                }
+            }
+        }
+    }
+    walk(items, "", 0)
+    if (count > MAX_CONDITIONS) throw FilterException("too many conditions: $count (max $MAX_CONDITIONS)")
+}
+
 /** Checks a condition's value against its op (`spec/protocol.md` §5.4.2). */
-internal fun checkValueShape(condition: Condition, i: Int) {
+internal fun checkValueShape(condition: Condition, i: String) {
     val op = condition.op
     val value = condition.value
     fun fail(why: String): Nothing = throw FilterException("condition $i: $why")
@@ -219,40 +303,43 @@ class FilterValidator {
         .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
         .build()
 
-    fun parse(raw: String, allowJoin: Boolean = false): List<Condition> {
-        // Jackson can deserialize null collection elements despite the Kotlin type.
-        val conditions: List<Condition?> = try {
-            mapper.readValue(raw)
+    fun parse(raw: String, allowJoin: Boolean = false): List<FilterItem> {
+        val root: JsonNode = try {
+            mapper.readTree(raw)
         } catch (e: Exception) {
             throw FilterException("filter must be a JSON array of conditions: ${e.message}")
         }
-        if (conditions.size > MAX_CONDITIONS) {
-            throw FilterException("too many conditions: ${conditions.size} (max $MAX_CONDITIONS)")
+        if (!root.isArray) throw FilterException("filter must be a JSON array of conditions")
+        val items = items(root, "", 0)
+        checkItems(items, allowJoin)
+        return items
+    }
+
+    // Depth is checked before descending, so a deeply nested group never grows the stack.
+    private fun items(array: JsonNode, prefix: String, depth: Int): List<FilterItem> =
+        array.mapIndexed { i, node -> item(node, position(prefix, i), depth) }
+
+    private fun item(node: JsonNode, at: String, depth: Int): FilterItem {
+        if (!node.isObject) throw FilterException("condition $at must be a JSON object")
+        val group = node.get("group") ?: return try {
+            mapper.treeToValue(node, Condition::class.java)
+        } catch (e: Exception) {
+            throw FilterException("condition $at: ${e.message}")
         }
-        return conditions.mapIndexed { i, maybeCondition ->
-            val condition = maybeCondition ?: throw FilterException("condition $i must not be null")
-            if (condition.join != null && !allowJoin) {
-                throw FilterException("join is only valid on the join route")
-            }
-            if (condition.join != null && condition.join < 0) {
-                throw FilterException("condition $i has an invalid join position")
-            }
-            if (i == 0 && condition.logic != null) {
-                throw FilterException("logic must be absent on the first condition")
-            }
-            if (i > 0 && condition.logic == null) {
-                throw FilterException("condition $i is missing logic (\"AND\" or \"OR\")")
-            }
-            if (condition.logic != null && condition.logic != "AND" && condition.logic != "OR") {
-                throw FilterException("condition $i has invalid logic ${condition.logic}")
-            }
-            if (condition.op !in VALID_OPS) {
-                throw FilterException("condition $i has invalid op ${condition.op}")
-            }
-            checkValueShape(condition, i)
-            condition.path?.let { pathSteps(it, i) }
-            condition
+        if (node.propertyNames().any { it !in GROUP_FIELDS }) {
+            throw FilterException("condition $at: a group carries only logic, not and group")
         }
+        if (!group.isArray) throw FilterException("condition $at: group must be an array")
+        if (depth == MAX_GROUP_DEPTH) throw FilterException("condition $at: groups nest at most $MAX_GROUP_DEPTH deep")
+        val logic = node.get("logic")?.takeUnless { it.isNull }
+        if (logic != null && !logic.isString) throw FilterException("condition $at has invalid logic $logic")
+        val not = node.get("not")?.takeUnless { it.isNull }
+        if (not != null && !not.isBoolean) throw FilterException("condition $at: not must be a boolean")
+        return FilterGroup(logic?.stringValue(), not?.booleanValue() ?: false, items(group, at, depth + 1))
+    }
+
+    private companion object {
+        val GROUP_FIELDS = setOf("logic", "not", "group")
     }
 }
 

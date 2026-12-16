@@ -14,7 +14,7 @@ import { $ } from "./dom.js";
 import { mountStorageKey, readStored, writeStored } from "./storage.js";
 import type {
   Column,
-  FilterCondition,
+  FilterItem,
   JoinDef,
   JoinView,
   SchemaRef,
@@ -244,11 +244,11 @@ export function restoreJoinFromParams(params: URLSearchParams): void {
 // state.filter stays the applied *text*; the AST that actually goes on the
 // wire is derived from it once, at commit time, so unparseable box text
 // never produces a request at all (spec/filter-dsl.md §4).
-let appliedFilterAst: FilterCondition[] = [];
-export function getAppliedFilterAst(): FilterCondition[] {
+let appliedFilterAst: FilterItem[] = [];
+export function getAppliedFilterAst(): FilterItem[] {
   return appliedFilterAst;
 }
-export function setAppliedFilterAst(ast: FilterCondition[]): void {
+export function setAppliedFilterAst(ast: FilterItem[]): void {
   appliedFilterAst = ast;
 }
 
@@ -277,7 +277,7 @@ export interface ViewRequest {
   readonly order: "asc" | "desc";
   readonly offset: number;
   readonly filter: string;
-  readonly ast: readonly FilterCondition[];
+  readonly ast: readonly FilterItem[];
   // The sort came from storage, so a refusal may be its fault (R11).
   readonly restoredSort?: boolean;
 }
