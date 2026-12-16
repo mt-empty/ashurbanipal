@@ -332,10 +332,12 @@ class AshurbanipalController(
 
     // ==================== plumbing ====================
 
+    /** A preset content type stops Spring reading `Accept`, so any `Accept` gets the JSON body. */
     private fun <T : Any> apiOk(body: T): ResponseEntity<T> =
         ResponseEntity.ok()
             .header(PROTOCOL_HEADER, PROTOCOL_VERSION)
             .header(NOSNIFF_HEADER, "nosniff")
+            .contentType(MediaType.APPLICATION_JSON)
             .body(body)
 
     /** RFC 9457 Problem Details (`spec/protocol.md` §2). */

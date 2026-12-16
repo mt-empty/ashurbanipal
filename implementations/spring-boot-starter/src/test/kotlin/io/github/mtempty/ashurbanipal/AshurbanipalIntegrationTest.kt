@@ -6,7 +6,10 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
+import org.springframework.http.MediaType
+import org.springframework.http.RequestEntity
 import org.springframework.web.client.HttpClientErrorException
 import java.net.URI
 
@@ -189,6 +192,18 @@ class AshurbanipalIntegrationTest : AshurbanipalHttpTestBase() {
         val response = http.getForEntity(url("/api/tables"), String::class.java)
         assertEquals("1", response.headers.getFirst("x-ashurbanipal-protocol"))
         assertEquals("nosniff", response.headers.getFirst("x-content-type-options"))
+    }
+
+    @Test
+    fun `an api route answers json whatever the accept header says`() {
+        for (accept in listOf(";", "text/html", "image/png")) {
+            for (path in listOf("/api/sources", "/api/siblings", "/api/tables")) {
+                val request = RequestEntity.get(URI(url(path))).header(HttpHeaders.ACCEPT, accept).build()
+                val response = http.exchange(request, String::class.java)
+                assertEquals(HttpStatus.OK, response.statusCode, "$path with Accept: $accept")
+                assertEquals(MediaType.APPLICATION_JSON, response.headers.contentType, "$path with Accept: $accept")
+            }
+        }
     }
 
     @Test
