@@ -2,6 +2,8 @@ import { FilterError } from "./errors.js";
 
 /** Maximum conditions per filter request (spec/protocol.md §5.4.2). */
 export const MAX_CONDITIONS = 10;
+/** How deep a group may sit, the top-level array being depth 0. */
+export const MAX_GROUP_DEPTH = 3;
 
 /** Maximum items in an IN list (spec/protocol.md §5.4.2). */
 export const MAX_IN_ITEMS = 1000;
@@ -87,17 +89,89 @@ export interface Condition {
   path?: PathStep[];
 }
 
+/** Items in parentheses (spec/protocol.md §5.4.2); the SQL builders map `C` to their resolved conditions. */
+export interface FilterGroup<C = Condition> {
+  logic?: "AND" | "OR";
+  not?: boolean;
+  group: FilterItem<C>[];
+}
+
+export type FilterItem<C = Condition> = C | FilterGroup<C>;
+
+export function isGroup<C extends object>(item: FilterItem<C>): item is FilterGroup<C> {
+  return "group" in item;
+}
+
+/** An item's index, dotted through the groups around it ("1.0"). */
+function position(prefix: string, i: number): string {
+  return prefix === "" ? String(i) : `${prefix}.${i}`;
+}
+
+/** Maps every condition and keeps the groups; `f` also gets the condition's dotted position. */
+export function mapItems<C extends object, D extends object>(
+  items: readonly FilterItem<C>[],
+  f: (c: C, at: string) => D,
+  prefix = "",
+): FilterItem<D>[] {
+  return items.map((item, i): FilterItem<D> => {
+    const at = position(prefix, i);
+    if (isGroup(item)) {
+      return { logic: item.logic, not: item.not, group: mapItems(item.group, f, at) };
+    }
+    return f(item, at);
+  });
+}
+
+/**
+ * The structural rules of spec/protocol.md §5.4.2 that span items: `logic`
+ * on every item but the first of each array, group depth and size, the
+ * condition count; and per condition its op and value shape.
+ */
+export function checkItems(items: readonly FilterItem[]): void {
+  let count = 0;
+  const walk = (list: readonly FilterItem[], prefix: string, depth: number): void => {
+    list.forEach((item, i) => {
+      const at = position(prefix, i);
+      if (i === 0 && item.logic !== undefined) {
+        throw new FilterError(
+          prefix === ""
+            ? "logic must be absent on the first condition"
+            : `condition ${at}: logic must be absent on the first item of a group`,
+        );
+      }
+      if (i > 0 && item.logic === undefined) {
+        throw new FilterError(`condition ${at} is missing logic ("AND" or "OR")`);
+      }
+      if (item.logic !== undefined && item.logic !== "AND" && item.logic !== "OR") {
+        throw new FilterError(`condition ${at} has invalid logic "${String(item.logic)}"`);
+      }
+      if (isGroup(item)) {
+        if (depth === MAX_GROUP_DEPTH)
+          throw new FilterError(`condition ${at}: groups nest at most ${MAX_GROUP_DEPTH} deep`);
+        if (item.group.length === 0) throw new FilterError(`condition ${at}: a group needs at least one item`);
+        walk(item.group, at, depth + 1);
+        return;
+      }
+      count += 1;
+      if (!VALID_OPS.has(item.op)) throw new FilterError(`condition ${at} has invalid op "${item.op}"`);
+      checkValueShape(item, at);
+    });
+  };
+  walk(items, "", 0);
+  if (count > MAX_CONDITIONS) throw new FilterError(`too many conditions: ${count} (max ${MAX_CONDITIONS})`);
+}
+
 /** Validates JSON ASTs (spec/protocol.md §5.4.2); the frontend parses DSL text (spec/filter-dsl.md). */
-export function parseFilter(raw: string): Condition[] {
+export function parseFilter(raw: string): FilterItem[] {
   return parseFilterInner(raw, false);
 }
 
 /** {@link parseFilter} for GET /api/tables/join: a condition may carry a `join` table position. */
-export function parseFilterForJoin(raw: string): Condition[] {
+export function parseFilterForJoin(raw: string): FilterItem[] {
   return parseFilterInner(raw, true);
 }
 
-function parseFilterInner(raw: string, allowJoin: boolean): Condition[] {
+function parseFilterInner(raw: string, allowJoin: boolean): FilterItem[] {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -109,37 +183,43 @@ function parseFilterInner(raw: string, allowJoin: boolean): Condition[] {
   if (!Array.isArray(parsed)) {
     throw new FilterError("filter must be a JSON array of conditions");
   }
-  if (parsed.length > MAX_CONDITIONS) {
-    throw new FilterError(`too many conditions: ${parsed.length} (max ${MAX_CONDITIONS})`);
-  }
-
-  const conditions: Condition[] = parsed.map((raw, i) => validateConditionShape(raw, i, allowJoin));
-
-  conditions.forEach((cond, i) => {
-    if (i === 0 && cond.logic !== undefined) {
-      throw new FilterError("logic must be absent on the first condition");
-    }
-    if (i > 0 && cond.logic === undefined) {
-      throw new FilterError(`condition ${i} is missing logic ("AND" or "OR")`);
-    }
-    if (cond.logic !== undefined && cond.logic !== "AND" && cond.logic !== "OR") {
-      throw new FilterError(`condition ${i} has invalid logic "${String(cond.logic)}"`);
-    }
-    if (!VALID_OPS.has(cond.op)) {
-      throw new FilterError(`condition ${i} has invalid op "${cond.op}"`);
-    }
-    checkValueShape(cond, i);
-  });
-
-  return conditions;
+  const items = validateItems(parsed, "", 0, allowJoin);
+  checkItems(items);
+  return items;
 }
 
-// Positional validation stays in parseFilter because it sees the full array.
-function validateConditionShape(raw: unknown, index: number, allowJoin: boolean): Condition {
+// Depth is checked before descending, so a deeply nested group never grows the stack.
+function validateItems(list: unknown[], prefix: string, depth: number, allowJoin: boolean): FilterItem[] {
+  return list.map((raw, i) => validateItemShape(raw, position(prefix, i), depth, allowJoin));
+}
+
+// Positional validation stays in checkItems because it sees the whole array.
+function validateItemShape(raw: unknown, index: string, depth: number, allowJoin: boolean): FilterItem {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     throw new FilterError(`condition ${index} must be a JSON object`);
   }
   const obj = raw as Record<string, unknown>;
+  if ("group" in obj) {
+    for (const key of Object.keys(obj)) {
+      if (key !== "logic" && key !== "not" && key !== "group") {
+        throw new FilterError(`condition ${index}: a group carries only logic, not and group`);
+      }
+    }
+    if (!Array.isArray(obj.group)) throw new FilterError(`condition ${index}: "group" must be an array`);
+    if (depth === MAX_GROUP_DEPTH)
+      throw new FilterError(`condition ${index}: groups nest at most ${MAX_GROUP_DEPTH} deep`);
+    if (obj.logic !== undefined && typeof obj.logic !== "string") {
+      throw new FilterError(`condition ${index} has a non-string "logic"`);
+    }
+    if (obj.not !== undefined && typeof obj.not !== "boolean") {
+      throw new FilterError(`condition ${index} has a non-boolean "not"`);
+    }
+    return {
+      logic: obj.logic as "AND" | "OR" | undefined,
+      not: (obj.not as boolean | undefined) ?? false,
+      group: validateItems(obj.group, index, depth + 1, allowJoin),
+    };
+  }
   const allowedKeys = new Set(["logic", "not", "column", "op", "value", "path", ...(allowJoin ? ["join"] : [])]);
   for (const key of Object.keys(obj)) {
     if (!allowedKeys.has(key)) {
@@ -185,7 +265,7 @@ function validateConditionShape(raw: unknown, index: number, allowJoin: boolean)
  * Checks a condition's path (spec/protocol.md §5.4.2). Keys a path string
  * could not hold literally are refused, so no dialect escapes one.
  */
-export function checkPath(path: unknown, index: number): asserts path is PathStep[] {
+export function checkPath(path: unknown, index: string | number): asserts path is PathStep[] {
   const fail = (why: string): never => {
     throw new FilterError(`condition ${index}: ${why}`);
   };
@@ -210,7 +290,7 @@ export function checkPath(path: unknown, index: number): asserts path is PathSte
 }
 
 /** Checks a condition's value against its op (spec/protocol.md §5.4.2). */
-export function checkValueShape(cond: Condition, index: number): void {
+export function checkValueShape(cond: Condition, index: string | number): void {
   const fail = (why: string): never => {
     throw new FilterError(`condition ${index}: ${why}`);
   };

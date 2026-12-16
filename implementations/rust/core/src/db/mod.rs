@@ -24,7 +24,7 @@ pub use sqlite::SqliteSource;
 
 use serde::Serialize;
 
-use crate::filter::{Condition, FilterOp};
+use crate::filter::FilterOp;
 use crate::join::{ColumnClass, JoinData, JoinOpts, JoinSpec};
 
 #[derive(Debug, Clone)]
@@ -34,14 +34,14 @@ pub struct QueryOpts {
     pub sort: Option<String>,
     pub descending: bool,
     pub timeout_secs: u32,
-    pub filter: Option<Vec<Condition>>,
+    pub filter: Option<Vec<crate::filter::FilterItem>>,
 }
 
 /// Options of `GET /api/tables/count` (`spec/protocol.md` §5.12.1).
 #[derive(Debug, Clone)]
 pub struct CountOpts {
     pub timeout_secs: u32,
-    pub filter: Option<Vec<Condition>>,
+    pub filter: Option<Vec<crate::filter::FilterItem>>,
 }
 
 impl CountOpts {
@@ -64,7 +64,7 @@ impl CountOpts {
 #[derive(Debug, Clone)]
 pub struct ValueCountsOpts {
     pub timeout_secs: u32,
-    pub filter: Option<Vec<Condition>>,
+    pub filter: Option<Vec<crate::filter::FilterItem>>,
     pub column: String,
 }
 

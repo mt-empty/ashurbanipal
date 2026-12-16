@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import type { FilterCondition } from "../src/core/types.ts";
 import {
   columnText,
   eqClause,
   type FilterColumns,
+  isFilterGroup,
   parseFilterDsl,
   parseFilterText,
   pathEqClause,
@@ -51,6 +53,13 @@ for (const c of cases) {
   });
 }
 
+// The first item of a filter that starts with a condition, not a group.
+function firstCondition(text: string): FilterCondition {
+  const [item] = parseFilterDsl(text);
+  assert.ok(item !== undefined && !isFilterGroup(item));
+  return item;
+}
+
 // The composition side (click-to-filter, FK nav, common values) writes text the
 // parser must accept back unchanged — the quoting shapes most likely to
 // silently diverge (spec/filter-dsl.md §6).
@@ -59,9 +68,9 @@ test("quoteFilterValue output round-trips through the parser unchanged", () => {
   for (const v of values)
     for (const cls of [undefined, "text", "number"] as const) {
       const q = quoteFilterValue(v, cls);
-      assert.equal(parseFilterDsl(`col = ${q}`)[0].value, v);
-      assert.deepEqual(parseFilterDsl(`col BETWEEN ${q} AND ${q}`)[0].value, [v, v]);
-      assert.deepEqual(parseFilterDsl(`col IN (${q}, 'z')`)[0].value, [v, "z"]);
+      assert.equal(firstCondition(`col = ${q}`).value, v);
+      assert.deepEqual(firstCondition(`col BETWEEN ${q} AND ${q}`).value, [v, v]);
+      assert.deepEqual(firstCondition(`col IN (${q}, 'z')`).value, [v, "z"]);
     }
 });
 
@@ -90,8 +99,11 @@ test("parse errors name the fix", () => {
     ["a = 1 || b = 2", "write OR, not || at position 6"],
     ["age > 60 AND", "a condition is missing after AND at position 9"],
     ["age > 60 OR ", "a condition is missing after OR at position 9"],
-    ["(age > 60)", "parentheses aren't supported yet at position 0"],
-    ["age > 60)", "parentheses aren't supported yet at position 8"],
+    ["(age > 60", "( is not closed at position 9"],
+    ["age > 60)", "unexpected ): no ( to close at position 8"],
+    ["a = 1 AND ()", "empty parentheses: a group needs a condition at position 11"],
+    ["(a = 1 OR)", "a condition is missing after OR at position 7"],
+    ["((((a = 1))))", "parentheses nest at most 3 deep at position 3"],
     ["status NOT = 'x'", "NOT here must be followed by IN, BETWEEN, LIKE or ILIKE at position 7"],
     [
       "Name = 'x'",
@@ -164,7 +176,7 @@ test("eqClause writes = or IS NULL, for a value of any length", () => {
 
 test("a filter longer than 1024 bytes parses", () => {
   const ids = Array.from({ length: 40 }, (_, i) => `'${String(i).padStart(36, "0")}'`);
-  assert.equal(parseFilterDsl(`id IN (${ids.join(", ")})`)[0].value?.length, 40);
+  assert.equal(firstCondition(`id IN (${ids.join(", ")})`).value?.length, 40);
 });
 
 test("pathText writes bare keys, digits for an index, and quotes the rest", () => {
@@ -183,8 +195,7 @@ test("pathText round-trips through the parser", () => {
     ["a", "b", "c", "d", "e", "f", "g", "h"],
   ];
   for (const path of paths) {
-    const parsed = parseFilterDsl(`${pathText("doc", path)} = 1`);
-    assert.deepEqual(parsed[0].path, path);
+    assert.deepEqual(firstCondition(`${pathText("doc", path)} = 1`).path, path);
   }
 });
 

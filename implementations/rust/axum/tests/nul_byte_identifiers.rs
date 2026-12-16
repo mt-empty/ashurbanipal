@@ -8,7 +8,9 @@
 //!   not a protocol-level one (`docs/adapter-decisions.md` §5.4.2) — still
 //!   MUST 400, not 500.
 
-use ashurbanipal_axum::{Condition, DbError, DbSource, FilterOp, PgPoolSource, QueryOpts};
+use ashurbanipal_axum::{
+    Condition, DbError, DbSource, FilterItem, FilterOp, PgPoolSource, QueryOpts,
+};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::Executor;
 
@@ -112,7 +114,7 @@ async fn nul_byte_filter_value_is_rejected_as_filter_parse_not_a_500() {
 
     let source = source().await;
     let opts = QueryOpts {
-        filter: Some(vec![Condition {
+        filter: Some(vec![FilterItem::Condition(Condition {
             logic: None,
             not: false,
             column: "val".to_string(),
@@ -120,7 +122,7 @@ async fn nul_byte_filter_value_is_rejected_as_filter_parse_not_a_500() {
             value: Some("ashb\0nul".into()),
             join: None,
             path: None,
-        }]),
+        })]),
         ..base_opts()
     };
 

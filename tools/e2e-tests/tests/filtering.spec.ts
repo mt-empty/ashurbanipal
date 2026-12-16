@@ -199,6 +199,34 @@ test("IN and BETWEEN cross the wire as arrays and narrow the rows", async ({ pag
     .toBe(true);
 });
 
+test("a group crosses the wire as a group and narrows the rows as SQL does", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "users");
+  const requestPromise = page.waitForRequest((r) => r.url().includes("/tables/data") && r.url().includes("filter="));
+  const filter = page.locator("#filter");
+  await filter.fill("age IS NOT NULL AND NOT (age < 20 OR age > 30)");
+  await filter.press("Enter");
+  const request = await requestPromise;
+  expect(JSON.parse(new URL(request.url()).searchParams.get("filter")!)).toEqual([
+    { column: "age", op: "IS NOT NULL" },
+    {
+      logic: "AND",
+      not: true,
+      group: [
+        { column: "age", op: "<", value: "20" },
+        { logic: "OR", column: "age", op: ">", value: "30" },
+      ],
+    },
+  ]);
+  await expect(page.locator("#error")).toBeEmpty();
+  await expect
+    .poll(async () => {
+      const values = (await ageCells(page).allTextContents()).map(Number);
+      return values.length > 0 && values.every((v) => v >= 20 && v <= 30);
+    })
+    .toBe(true);
+});
+
 test("a value that does not fit a number column shows the server's rejection", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "users");

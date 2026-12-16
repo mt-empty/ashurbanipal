@@ -122,6 +122,15 @@ export interface FilterCondition {
   value?: string | string[];
 }
 
+// Items in parentheses (spec/protocol.md §5.4.2), joined by their own logic.
+export interface FilterGroup {
+  logic?: "AND" | "OR";
+  not?: boolean;
+  group: FilterItem[];
+}
+
+export type FilterItem = FilterCondition | FilterGroup;
+
 export interface CommonValue {
   value: string;
   freq: number;

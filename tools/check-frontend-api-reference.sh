@@ -3,7 +3,7 @@ set -eu
 
 # The filter operator list and the filter limits are restated in several
 # places that nothing else keeps aligned:
-#   - spec/openapi.yaml       — FilterCondition.op enum, filter maxItems
+#   - spec/openapi.yaml       — FilterCondition.op enum, the filter array's maxItems
 #   - frontend/src/core/types.ts   — the FilterOp union
 #   - frontend/src/features/api-reference.ts — the in-app API reference dialog
 #   - frontend/src/lib/filter-dsl.ts    — FILTER_MAX_CONDITIONS
@@ -56,9 +56,9 @@ if (!sameSet(tokenOps, specOps))
 
 // ---- condition cap: spec maxItems is canonical ----
 // Anchored to the filter array schema: its maxItems must sit within 200
-// chars of the items $ref to FilterCondition, so an unrelated maxItems
+// chars of the items $ref to FilterItem, so an unrelated maxItems
 // elsewhere in the file is not picked up.
-const specMax = Number(cap(/maxItems:\s*(\d+)[\s\S]{0,200}?FilterCondition/, openapi));
+const specMax = Number(cap(/maxItems:\s*(\d+)[\s\S]{0,200}?schemas\/FilterItem"/, openapi));
 const dslMax = Number(cap(/FILTER_MAX_CONDITIONS\s*=\s*(\d+)/, dsl));
 const refMax = Number(cap(/max_conditions:\s*(\d+)/, apiRef));
 if (!specMax) fail("could not read maxItems from spec/openapi.yaml");

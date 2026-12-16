@@ -257,3 +257,10 @@ MySQL/MariaDB `ENUM` column's labels is a 400 `invalid_filter` instead of a
 filter that matches nothing. Changing what an existing filter returns is
 not additive, so this lands under §7's alpha exception, with every port and
 the conformance runner changed together.
+
+A filter item (§5.4.2, and §5.11.3's join filters) may be a group:
+`{"logic", "not", "group": [...]}`, whose items follow the same rules and
+are wrapped in parentheses, so `a AND (b OR c)` can be written. Groups nest
+at most 3 deep, and the limit of 10 conditions counts conditions at every
+depth. Every filter valid before keeps its meaning, so this is additive and
+v1 stands (§7's tenth instance).

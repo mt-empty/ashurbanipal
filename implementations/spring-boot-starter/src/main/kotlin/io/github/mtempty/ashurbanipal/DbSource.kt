@@ -207,7 +207,7 @@ data class QueryOpts(
     val offset: Long,
     val sort: String?,
     val descending: Boolean,
-    val filter: List<Condition>?,
+    val filter: List<FilterItem>?,
 )
 
 /** Backend-selection seam; route handlers never access a concrete driver. */
@@ -231,19 +231,19 @@ interface DbSource {
     fun queryJoin(schema: String?, spec: JoinSpec, opts: JoinOpts): JoinData
 
     /** The exact number of rows [queryTable] returns across all pages for [filter] (`spec/protocol.md` §5.12.1). */
-    fun countTable(schema: String?, table: String, filter: List<Condition>?): Long
+    fun countTable(schema: String?, table: String, filter: List<FilterItem>?): Long
 
     /** The exact number of rows [queryJoin] returns across all pages for [spec] and [filter] (`spec/protocol.md` §5.12.2). */
-    fun countJoin(schema: String?, spec: JoinSpec, filter: List<Condition>?): Long
+    fun countJoin(schema: String?, spec: JoinSpec, filter: List<FilterItem>?): Long
 
     /** The rows [queryTable] returns across all pages for [filter], grouped by [column] (`spec/protocol.md` §5.13.1). */
-    fun valueCounts(schema: String?, table: String, column: String, filter: List<Condition>?): ValueCounts
+    fun valueCounts(schema: String?, table: String, column: String, filter: List<FilterItem>?): ValueCounts
 
     /**
      * The rows [queryJoin] returns across all pages for [spec] and [filter],
      * grouped by [column] of the table at [columnJoin] (`spec/protocol.md` §5.13.2).
      */
-    fun valueCountsJoin(schema: String?, spec: JoinSpec, columnJoin: Int, column: String, filter: List<Condition>?): ValueCounts
+    fun valueCountsJoin(schema: String?, spec: JoinSpec, columnJoin: Int, column: String, filter: List<FilterItem>?): ValueCounts
 }
 
 /** One group of a value-counts response; [value] is null for the NULLs. */

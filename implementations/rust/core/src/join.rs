@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::db::{ColumnInfo, ColumnRef, DbError, Ident, KeyKind, NotAllowedKind};
 use crate::filter::{
-    check_path, check_value_shape, Condition, FilterOp, FilterValue, Logic, PathStep, ValueForm,
+    check_items, check_path, Condition, FilterItem, FilterOp, FilterValue, Logic, PathStep,
+    ValueForm,
 };
 
 pub const MAX_TABLES: usize = 4;
@@ -553,7 +554,7 @@ pub struct JoinOpts {
     pub sort_join: Option<usize>,
     pub descending: bool,
     pub timeout_secs: u32,
-    pub filter: Option<Vec<Condition>>,
+    pub filter: Option<Vec<FilterItem>>,
 }
 
 struct ResolvedCondition {
@@ -576,7 +577,7 @@ pub struct Plan {
     /// `(position, column index)` per returned column.
     selection: Vec<(usize, usize)>,
     labels: Vec<String>,
-    filter: Vec<ResolvedCondition>,
+    filter: Vec<FilterItem<ResolvedCondition>>,
     sort: Option<(usize, usize)>,
     descending: bool,
 }
@@ -807,25 +808,20 @@ pub fn plan(spec: &JoinSpec, tables: Vec<TableMeta>, opts: &JoinOpts) -> Result<
         .collect();
     let labels = assign_labels(&names);
 
-    let mut filter = Vec::new();
-    for (i, c) in opts.filter.iter().flatten().enumerate() {
+    let items = opts.filter.as_deref().unwrap_or_default();
+    // Defends the SQL boundary when a caller bypasses filter::parse.
+    check_items(items, true).map_err(|e| DbError::FilterParse(e.0))?;
+    let filter = FilterItem::try_map_all(items, &mut |at, c| {
         let pos = c.join.unwrap_or(0);
         let table = tables.get(pos).ok_or_else(|| {
             DbError::FilterParse(format!(
-                "condition {i}: join position {pos} is not in the join"
+                "condition {at}: join position {pos} is not in the join"
             ))
         })?;
-        check_value_shape(c.op, c.value.as_ref())
-            .map_err(|e| DbError::FilterParse(format!("condition {i}: {e}")))?;
-        if i > 0 && c.logic.is_none() {
-            return Err(DbError::FilterParse(format!(
-                "condition {i} is missing logic"
-            )));
-        }
         let col = column_index(table, &c.column)?;
-        check_path_column(i, &table.columns[col], c.path.as_deref())?;
+        check_path_column(at, &table.columns[col], c.path.as_deref())?;
         check_typed_values(&table.columns[col], c)?;
-        filter.push(ResolvedCondition {
+        Ok::<_, DbError>(ResolvedCondition {
             logic: c.logic,
             not: c.not,
             op: c.op,
@@ -833,8 +829,8 @@ pub fn plan(spec: &JoinSpec, tables: Vec<TableMeta>, opts: &JoinOpts) -> Result<
             path: c.path.clone(),
             pos,
             col,
-        });
-    }
+        })
+    })?;
 
     let sort = match (&opts.sort, opts.sort_join) {
         (None, None) => None,
@@ -971,12 +967,12 @@ pub(crate) fn json_path_string(path: &[PathStep]) -> String {
 
 /// A `path` is checked again here for callers that bypass `filter::parse`,
 /// and is valid only on a class `json` column.
-fn check_path_column(i: usize, col: &ColMeta, path: Option<&[PathStep]>) -> Result<(), DbError> {
+fn check_path_column(at: &str, col: &ColMeta, path: Option<&[PathStep]>) -> Result<(), DbError> {
     let Some(path) = path else { return Ok(()) };
-    check_path(path).map_err(|e| DbError::FilterParse(format!("condition {i}: {e}")))?;
+    check_path(path).map_err(|e| DbError::FilterParse(format!("condition {at}: {e}")))?;
     if col.class != ColumnClass::Json {
         return Err(DbError::FilterParse(format!(
-            "condition {i}: column {:?} is not JSON; only json columns take a path",
+            "condition {at}: column {:?} is not JSON; only json columns take a path",
             col.name.as_str()
         )));
     }
@@ -1029,12 +1025,16 @@ pub(crate) const PAGE_FIRST_PARAM: usize = 3;
 /// A count statement binds only filter values.
 pub(crate) const COUNT_FIRST_PARAM: usize = 1;
 
-/// The conditions joined by their logic, without `where`, and their values
-/// in placeholder order; numbered placeholders start at `first_param`.
-fn filter_sql(terms: &[FilterTerm], d: &Dialect, first_param: usize) -> (String, Vec<String>) {
+/// The items joined by their logic, without `where`, and their values in
+/// placeholder order; numbered placeholders start at `first_param`.
+fn filter_sql(
+    items: &[FilterItem<FilterTerm>],
+    d: &Dialect,
+    first_param: usize,
+) -> (String, Vec<String>) {
     let mut next_param = first_param;
     let mut values = Vec::new();
-    let mut bind = |value: String| {
+    let clause = items_sql(items, d, &mut |value: String| {
         values.push(value);
         if d.numbered {
             next_param += 1;
@@ -1042,63 +1042,80 @@ fn filter_sql(terms: &[FilterTerm], d: &Dialect, first_param: usize) -> (String,
         } else {
             "?".to_string()
         }
-    };
+    });
+    (clause, values)
+}
+
+/// One array of items, a group's in parentheses, each wrapped and joined by its logic.
+fn items_sql(
+    items: &[FilterItem<FilterTerm>],
+    d: &Dialect,
+    bind: &mut dyn FnMut(String) -> String,
+) -> String {
     let mut clause = String::new();
-    for (i, t) in terms.iter().enumerate() {
-        let items = t.value.map(FilterValue::items).unwrap_or_default();
-        let typed = t
-            .col
-            .compare
-            .as_ref()
-            .filter(|c| t.path.is_none() && !t.op.is_pattern() && !c.names_zero_date(items));
-        let lhs = match (t.path, typed) {
-            (Some(path), _) => (d.json_path)(&t.expr, path, &mut bind),
-            (None, Some(_)) => t.expr.clone(),
-            (None, None) if (d.compares_bare)(t.col, t.op) => t.expr.clone(),
-            (None, None) => (d.render)(&t.expr, t.col.render),
-        };
-        let mut placeholder = |value: &str| {
-            let value = typed.map_or(value, |c| c.bound(value));
-            let p = bind(value.to_string());
-            match typed.and_then(|c| c.cast_for(value)) {
-                Some(target) => (d.cast_param)(&p, target),
-                None => p,
-            }
-        };
-        let inner = match t.op {
-            FilterOp::IsNull | FilterOp::IsNotNull => {
-                format!("{lhs} {}", crate::db::op_sql(t.op))
-            }
-            FilterOp::In => {
-                let list = items.iter().map(|v| placeholder(v)).collect::<Vec<_>>();
-                format!("{lhs} IN ({})", list.join(", "))
-            }
-            FilterOp::Between => {
-                let (lo, hi) = (placeholder(&items[0]), placeholder(&items[1]));
-                format!("{lhs} BETWEEN {lo} AND {hi}")
-            }
-            FilterOp::Ilike => match d.ilike {
-                IlikeStyle::Native => format!("{lhs} ILIKE {}", placeholder(&items[0])),
-                IlikeStyle::Like => format!("{lhs} LIKE {}", placeholder(&items[0])),
-                IlikeStyle::LoweredLike => {
-                    format!("LOWER({lhs}) LIKE LOWER({})", placeholder(&items[0]))
-                }
-            },
-            op => format!("{lhs} {} {}", crate::db::op_sql(op), placeholder(&items[0])),
+    for (i, item) in items.iter().enumerate() {
+        let (logic, not, inner) = match item {
+            FilterItem::Condition(t) => (t.logic, t.not, term_sql(t, d, bind)),
+            FilterItem::Group(g) => (g.logic, g.not, items_sql(&g.items, d, bind)),
         };
         if i > 0 {
-            clause.push_str(match t.logic {
+            clause.push_str(match logic {
                 Some(Logic::Or) => " OR ",
                 _ => " AND ",
             });
         }
-        clause.push_str(&if t.not {
+        clause.push_str(&if not {
             format!("(NOT ({inner}))")
         } else {
             format!("({inner})")
         });
     }
-    (clause, values)
+    clause
+}
+
+/// One condition's SQL, before any `NOT`.
+fn term_sql(t: &FilterTerm, d: &Dialect, bind: &mut dyn FnMut(String) -> String) -> String {
+    let items = t.value.map(FilterValue::items).unwrap_or_default();
+    let typed = t
+        .col
+        .compare
+        .as_ref()
+        .filter(|c| t.path.is_none() && !t.op.is_pattern() && !c.names_zero_date(items));
+    let lhs = match (t.path, typed) {
+        (Some(path), _) => (d.json_path)(&t.expr, path, bind),
+        (None, Some(_)) => t.expr.clone(),
+        (None, None) if (d.compares_bare)(t.col, t.op) => t.expr.clone(),
+        (None, None) => (d.render)(&t.expr, t.col.render),
+    };
+    let mut placeholder = |value: &str| {
+        let value = typed.map_or(value, |c| c.bound(value));
+        let p = bind(value.to_string());
+        match typed.and_then(|c| c.cast_for(value)) {
+            Some(target) => (d.cast_param)(&p, target),
+            None => p,
+        }
+    };
+    match t.op {
+        FilterOp::IsNull | FilterOp::IsNotNull => {
+            format!("{lhs} {}", crate::db::op_sql(t.op))
+        }
+        FilterOp::In => {
+            let list = items.iter().map(|v| placeholder(v)).collect::<Vec<_>>();
+            format!("{lhs} IN ({})", list.join(", "))
+        }
+        FilterOp::Between => {
+            let (lo, hi) = (placeholder(&items[0]), placeholder(&items[1]));
+            format!("{lhs} BETWEEN {lo} AND {hi}")
+        }
+        FilterOp::Ilike => match d.ilike {
+            IlikeStyle::Native => format!("{lhs} ILIKE {}", placeholder(&items[0])),
+            IlikeStyle::Like => format!("{lhs} LIKE {}", placeholder(&items[0])),
+            IlikeStyle::LoweredLike => {
+                format!("LOWER({lhs}) LIKE LOWER({})", placeholder(&items[0]))
+            }
+        },
+        op => format!("{lhs} {} {}", crate::db::op_sql(op), placeholder(&items[0])),
+    }
 }
 
 /// A single-table ` where …` (empty without conditions) and its values,
@@ -1106,25 +1123,18 @@ fn filter_sql(terms: &[FilterTerm], d: &Dialect, first_param: usize) -> (String,
 /// (`spec/protocol.md` §5.4.2). `first_param` is [`PAGE_FIRST_PARAM`] or
 /// [`COUNT_FIRST_PARAM`].
 pub(crate) fn table_where_clause(
-    conditions: &[Condition],
+    conditions: &[FilterItem],
     table: &TableMeta,
     d: &Dialect,
     first_param: usize,
 ) -> Result<(String, Vec<String>), DbError> {
-    let mut terms = Vec::with_capacity(conditions.len());
-    for (i, c) in conditions.iter().enumerate() {
+    // Defends the SQL boundary when a caller bypasses filter::parse.
+    check_items(conditions, true).map_err(|e| DbError::FilterParse(e.0))?;
+    let terms = FilterItem::try_map_all(conditions, &mut |at, c| {
         let col = &table.columns[column_index(table, &c.column)?];
-        // Defends the SQL boundary when a caller bypasses filter::parse.
-        check_value_shape(c.op, c.value.as_ref())
-            .map_err(|e| DbError::FilterParse(format!("condition {i}: {e}")))?;
-        if i > 0 && c.logic.is_none() {
-            return Err(DbError::FilterParse(format!(
-                "condition {i} is missing logic"
-            )));
-        }
-        check_path_column(i, col, c.path.as_deref())?;
+        check_path_column(at, col, c.path.as_deref())?;
         check_typed_values(col, c)?;
-        terms.push(FilterTerm {
+        Ok::<_, DbError>(FilterTerm {
             logic: c.logic,
             not: c.not,
             op: c.op,
@@ -1132,8 +1142,8 @@ pub(crate) fn table_where_clause(
             path: c.path.as_deref(),
             expr: (d.quote)(&col.name),
             col,
-        });
-    }
+        })
+    })?;
     let (clause, values) = filter_sql(&terms, d, first_param);
     if clause.is_empty() {
         return Ok((String::new(), values));
@@ -1302,7 +1312,7 @@ pub(crate) fn build_table_value_counts(
     table: &TableMeta,
     from: &str,
     column: &str,
-    conditions: &[Condition],
+    conditions: &[FilterItem],
     d: &Dialect,
 ) -> Result<(String, Vec<String>), DbError> {
     let col = &table.columns[column_index(table, column)?];
@@ -1381,19 +1391,15 @@ fn from_where(plan: &Plan, d: &Dialect, first_param: usize) -> (String, Vec<Stri
         sql.push_str(&format!(" {} {} on {on}", kind.sql(), from_item(position)));
     }
 
-    let terms: Vec<FilterTerm> = plan
-        .filter
-        .iter()
-        .map(|c| FilterTerm {
-            logic: c.logic,
-            not: c.not,
-            op: c.op,
-            value: c.value.as_ref(),
-            path: c.path.as_deref(),
-            expr: alias(c.pos, c.col),
-            col: &plan.tables[c.pos].columns[c.col],
-        })
-        .collect();
+    let terms = FilterItem::map_all(&plan.filter, &mut |c| FilterTerm {
+        logic: c.logic,
+        not: c.not,
+        op: c.op,
+        value: c.value.as_ref(),
+        path: c.path.as_deref(),
+        expr: alias(c.pos, c.col),
+        col: &plan.tables[c.pos].columns[c.col],
+    });
     let (clause, values) = filter_sql(&terms, d, first_param);
     if !clause.is_empty() {
         sql.push_str(&format!(" where {clause}"));
@@ -1578,8 +1584,13 @@ mod tests {
                 " where (\"d\"::text IN ($3, $4))",
             ),
         ] {
-            let (sql, _) =
-                table_where_clause(&[filter], &table, &dialect, PAGE_FIRST_PARAM).unwrap();
+            let (sql, _) = table_where_clause(
+                &[FilterItem::Condition(filter)],
+                &table,
+                &dialect,
+                PAGE_FIRST_PARAM,
+            )
+            .unwrap();
             assert_eq!(sql, want);
         }
     }

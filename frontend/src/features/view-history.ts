@@ -13,7 +13,7 @@ import {
   type ViewRequest,
   viewParams,
 } from "../core/state.js";
-import type { FilterCondition, TableRef } from "../core/types.js";
+import type { FilterItem, TableRef } from "../core/types.js";
 import { parseFilterDsl } from "../lib/filter-dsl.js";
 import { viewQuery, viewUrl } from "../lib/view-fragment.js";
 import { loadSchemas } from "./scope-select.js";
@@ -23,7 +23,7 @@ import { chipsListScopeInView, listedTableNames, loadTables } from "./table-chip
 // with no sort (a stale stored one would defeat loadData's drop-and-retry
 // against the filter). A target in another schema switches to it first.
 export function navigateWithSeededFilter(target: TableRef, clause: string): void {
-  let ast: FilterCondition[];
+  let ast: FilterItem[];
   try {
     ast = parseFilterDsl(clause);
   } catch (e) {
@@ -38,7 +38,7 @@ export function openTableUnfiltered(target: TableRef): void {
   openTable(target, "", [], `${target.table} isn't a table of schema ${target.schema}`);
 }
 
-function openTable(target: TableRef, clause: string, ast: FilterCondition[], missing: string): void {
+function openTable(target: TableRef, clause: string, ast: FilterItem[], missing: string): void {
   const { table, schema } = target;
   const req: ViewRequest = {
     ...tableRequest(table),

@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from "pg";
 import { assertSafeTimeoutMs, mapSelectDenied, NotAllowedError, UngroupableError } from "../errors.js";
-import type { Condition } from "../filter.js";
+import type { FilterItem } from "../filter.js";
 import {
   buildJoinCount,
   buildJoinSelect,
@@ -819,7 +819,12 @@ export class PostgresSource implements DbSource {
     return { plan: planJoin(spec, tables, opts), realSchema };
   }
 
-  async countTable(schema: string | undefined, table: string, filter: Condition[], timeoutMs: number): Promise<number> {
+  async countTable(
+    schema: string | undefined,
+    table: string,
+    filter: FilterItem[],
+    timeoutMs: number,
+  ): Promise<number> {
     return this.withTimeout(timeoutMs, async (client) => {
       const realSchema = await this.resolveSchema(client, schema);
       const found = await this.readableTable(client, realSchema, table);
@@ -838,7 +843,12 @@ export class PostgresSource implements DbSource {
     });
   }
 
-  async countJoin(schema: string | undefined, spec: JoinSpec, filter: Condition[], timeoutMs: number): Promise<number> {
+  async countJoin(
+    schema: string | undefined,
+    spec: JoinSpec,
+    filter: FilterItem[],
+    timeoutMs: number,
+  ): Promise<number> {
     return this.withTimeout(timeoutMs, async (client) => {
       const { plan } = await this.planJoinOn(client, schema, spec, countJoinOpts(filter));
       // Built from catalog names and generated aliases only.
@@ -854,7 +864,7 @@ export class PostgresSource implements DbSource {
     schema: string | undefined,
     table: string,
     column: string,
-    filter: Condition[],
+    filter: FilterItem[],
     timeoutMs: number,
   ): Promise<ValueCounts> {
     return this.withTimeout(timeoutMs, async (client) => {
@@ -873,7 +883,7 @@ export class PostgresSource implements DbSource {
     spec: JoinSpec,
     columnJoin: number,
     column: string,
-    filter: Condition[],
+    filter: FilterItem[],
     timeoutMs: number,
   ): Promise<ValueCounts> {
     return this.withTimeout(timeoutMs, async (client) => {

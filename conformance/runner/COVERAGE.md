@@ -122,7 +122,7 @@ Out of scope for this runner — see [Explicitly out of scope](#explicitly-out-o
 | ID | Requirement | Test |
 |---|---|---|
 | `P5.4.2-OP-SET` | `op` is exactly the fixed set/spellings | `filter_dsl::builder_fixture_cases_over_http` (fixture kind `bad_op`) |
-| `P5.4.2-LOGIC-RULES` | `logic` absent on first, present on rest | `filter_dsl::builder_fixture_cases_over_http` (`missing_logic`, `unexpected_logic`); positive case: `filter_dsl::and_binds_tighter_than_or` |
+| `P5.4.2-LOGIC-RULES` | `logic` absent on first, present on rest | `filter_dsl::builder_fixture_cases_over_http` (`missing_logic`, `unexpected_logic`); positive case: `filter_dsl::and_binds_tighter_than_or`; a non-string `logic`: `filter_dsl::a_logic_that_is_not_a_string_is_invalid_filter` |
 | `P5.4.2-NOT-DEFAULT` | `not` optional, defaults false | `filter_dsl::not_negates_a_condition` |
 | `P5.4.2-VALUE-PRESENCE` | `value` present/absent per op | `filter_dsl::builder_fixture_cases_over_http` (`missing_value`, `unexpected_value`); positive case: `filter_dsl::is_null_and_is_not_null_partition_rows` |
 | `P5.4.2-MAX-CONDITIONS` | At most 10 conditions | `filter_dsl::builder_fixture_cases_over_http` (`too_many_conditions`) |
@@ -136,6 +136,8 @@ Out of scope for this runner — see [Explicitly out of scope](#explicitly-out-o
 | `P5.4.2-VALUE-BOUND-PARAM` | `value` bound as parameter, never concatenated | `filter_dsl::injection_value_stays_a_bind_param` |
 | `P5.4.2-NOT-WRAPS` | `not: true` wraps in `NOT (...)`, no separate operator table | `filter_dsl::not_negates_a_condition` |
 | `P5.4.2-AND-OR-PRECEDENCE` | `AND` binds tighter than `OR` | `filter_dsl::and_binds_tighter_than_or` |
+| `P5.4.2-GROUP` | A group renders in parentheses, `not` wraps it in `NOT (...)`, and it narrows rows as SQL does | `filter_dsl::a_group_keeps_its_grouping`, `filter_dsl::builder_fixture_cases_over_http` (the `group-*` cases) |
+| `P5.4.2-GROUP-RULES` | A group carries only `logic`, `not` and 1 or more items; groups nest at most 3 deep; conditions count at every depth; otherwise 400 `invalid_filter` | `filter_dsl::deeply_nested_groups_are_rejected`, `filter_dsl::builder_fixture_cases_over_http` (`bad_group`, `too_many_conditions`) |
 | `P5.4.2-CONTRADICTORY-LEGAL` | Contradictory conditions are legal, return zero rows | `filter_dsl::contradictory_conditions_return_zero_rows_not_error` |
 | `P5.4.2-TYPED-COMPARE` | A `number`/`float`/`temporal`/`time` column compares in its own type for every op but `LIKE`/`ILIKE` | `filter_dsl::number_columns_compare_numerically`, `filter_dsl::typed_equality_ignores_scale`, `filter_dsl::temporal_ranges` |
 | `P5.4.2-TYPED-POSTGRES` | On Postgres every other comparable column compares in its own type too: a `uuid` matches its uppercase spelling, an enum orders by its declared labels, and a value the type cannot read → 400 `invalid_filter` | `filter_dsl::a_postgres_uuid_compares_as_a_uuid`, `filter_dsl::a_postgres_enum_compares_in_declared_order`; the SQL each engine builds is in `filter-builder-tests.json` |
@@ -258,6 +260,7 @@ Out of scope for this runner — see [Explicitly out of scope](#explicitly-out-o
 | `P5.11-SELF-JOIN` | The same table at two positions returns both sides with distinct labels | `join::self_join_returns_both_sides` |
 | `P5.11-COLUMNS` | `columns` selects and orders the output | `join::columns_selects_and_orders_the_output` |
 | `P5.11-FILTER-JOINED` | A condition's `join` selects the table its column belongs to | `join::filter_on_a_joined_table_column` |
+| `P5.11-FILTER-GROUP` | The conditions of one group may name different positions | `join::a_filter_group_spans_join_positions` |
 | `P5.11-FILTER-TYPED` | A joined column compares by its own class, with the §5.4.2 value check | `join::joined_columns_compare_by_their_class` |
 | `P5.11-SORT` | `sort` + `sort_join` order by the column at that position | `join::sort_applies_to_the_table_at_sort_join` |
 | `P5.11-TOTAL-ORDER` | Row order is total: after `sort`, each joined table's tie-break keys in position order | `join::paging_a_join_over_ties_returns_every_row_once` |

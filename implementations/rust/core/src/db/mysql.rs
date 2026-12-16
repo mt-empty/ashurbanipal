@@ -1786,15 +1786,17 @@ mod tests {
         assert!(page.has_more);
 
         let mut opts = join_opts();
-        opts.filter = Some(vec![crate::filter::Condition {
-            logic: None,
-            not: false,
-            column: "email".into(),
-            op: crate::filter::FilterOp::Ilike,
-            value: Some("B@X.%".into()),
-            join: Some(0),
-            path: None,
-        }]);
+        opts.filter = Some(vec![crate::filter::FilterItem::Condition(
+            crate::filter::Condition {
+                logic: None,
+                not: false,
+                column: "email".into(),
+                op: crate::filter::FilterOp::Ilike,
+                value: Some("B@X.%".into()),
+                join: Some(0),
+                path: None,
+            },
+        )]);
         let one = source.query_join(None, &left, opts).await.unwrap();
         assert_eq!(one.rows.len(), 1);
     }
@@ -1831,7 +1833,7 @@ mod tests {
     }
 
     async fn assert_text_filters_follow_the_column_collation(server: &str, url: String) {
-        use crate::filter::{Condition, FilterOp, FilterValue};
+        use crate::filter::{Condition, FilterItem, FilterOp, FilterValue};
 
         let db = seeded_db_at(url).await;
         sqlx::query(sqlx::AssertSqlSafe(
@@ -1851,14 +1853,16 @@ mod tests {
         .await
         .unwrap();
         let source = MySqlSource::new(db.pool.clone());
-        let condition = |column: &str, op: FilterOp, value: FilterValue| Condition {
-            logic: None,
-            not: false,
-            column: column.into(),
-            op,
-            value: Some(value),
-            join: None,
-            path: None,
+        let condition = |column: &str, op: FilterOp, value: FilterValue| {
+            FilterItem::Condition(Condition {
+                logic: None,
+                not: false,
+                column: column.into(),
+                op,
+                value: Some(value),
+                join: None,
+                path: None,
+            })
         };
         // The binary column is case-sensitive and the _ci column folds case;
         // ILIKE folds case on both.

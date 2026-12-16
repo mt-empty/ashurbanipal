@@ -681,10 +681,13 @@ type JoinOpts struct {
 	Filter     []Condition
 }
 
+// resolvedCondition is a condition with its table and column found, or a
+// group (cond.IsGroup) of them.
 type resolvedCondition struct {
-	cond Condition
-	pos  int
-	col  int
+	cond  Condition
+	pos   int
+	col   int
+	group []resolvedCondition
 }
 
 type joinOn struct{ leftPos, leftCol, rightCol int }
@@ -814,35 +817,49 @@ func planJoin(spec JoinSpec, tables []tableMeta, opts JoinOpts) (*joinPlan, erro
 	}
 	p.labels = assignJoinLabels(names, joins)
 
-	for i, c := range opts.Filter {
-		pos := 0
-		if c.Join != nil {
-			pos = *c.Join
-		}
-		if pos < 0 || pos >= len(tables) {
-			return nil, filterErr("condition %d: join position %d is not in the join", i, pos)
-		}
-		if !validOps[c.Op] {
-			return nil, filterErr("condition %d has invalid op %q", i, c.Op)
-		}
-		if err := checkValueShape(i, c.Op, c.Value); err != nil {
-			return nil, err
-		}
-		if i > 0 && c.Logic == nil {
-			return nil, filterErr("condition %d is missing logic", i)
-		}
-		col, err := tables[pos].index(c.Column)
-		if err != nil {
-			return nil, err
-		}
-		if err := checkPathColumn(i, tables[pos].columns[col], c); err != nil {
-			return nil, err
-		}
-		if err := checkTypedValues(tables[pos].columns[col], c); err != nil {
-			return nil, err
-		}
-		p.filter = append(p.filter, resolvedCondition{cond: c, pos: pos, col: col})
+	// Defends the SQL boundary when a caller bypasses ParseFilter.
+	if err := checkConditions(opts.Filter, true); err != nil {
+		return nil, err
 	}
+	var resolve func(items []Condition, prefix string) ([]resolvedCondition, error)
+	resolve = func(items []Condition, prefix string) ([]resolvedCondition, error) {
+		out := make([]resolvedCondition, 0, len(items))
+		for i, c := range items {
+			at := position(prefix, i)
+			if c.IsGroup() {
+				group, err := resolve(c.Group, at)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, resolvedCondition{cond: c, group: group})
+				continue
+			}
+			pos := 0
+			if c.Join != nil {
+				pos = *c.Join
+			}
+			if pos < 0 || pos >= len(tables) {
+				return nil, filterErr("condition %s: join position %d is not in the join", at, pos)
+			}
+			col, err := tables[pos].index(c.Column)
+			if err != nil {
+				return nil, err
+			}
+			if err := checkPathColumn(at, tables[pos].columns[col], c); err != nil {
+				return nil, err
+			}
+			if err := checkTypedValues(tables[pos].columns[col], c); err != nil {
+				return nil, err
+			}
+			out = append(out, resolvedCondition{cond: c, pos: pos, col: col})
+		}
+		return out, nil
+	}
+	filter, err := resolve(opts.Filter, "")
+	if err != nil {
+		return nil, err
+	}
+	p.filter = filter
 
 	switch {
 	case opts.Sort == nil && opts.SortJoin != nil:
@@ -941,15 +958,15 @@ func jsonPathString(path []PathStep) string {
 
 // checkPathColumn re-checks a path for callers that bypass ParseFilter; a
 // path is valid only on a class json column.
-func checkPathColumn(i int, col colMeta, c Condition) error {
+func checkPathColumn(at string, col colMeta, c Condition) error {
 	if c.Path == nil {
 		return nil
 	}
-	if err := checkPath(i, c.Path); err != nil {
+	if err := checkPath(at, c.Path); err != nil {
 		return err
 	}
 	if col.class != classJSON {
-		return filterErr("condition %d: column %q is not JSON; only json columns take a path", i, col.name)
+		return filterErr("condition %s: column %q is not JSON; only json columns take a path", at, col.name)
 	}
 	return nil
 }
@@ -975,15 +992,17 @@ func checkTypedValues(col colMeta, c Condition) error {
 	return nil
 }
 
-// filterTerm is one condition with its column resolved; expr is the column as SQL.
+// filterTerm is one condition with its column resolved; expr is the column
+// as SQL. A group (cond.IsGroup) holds its items in group instead.
 type filterTerm struct {
-	cond Condition
-	expr string
-	col  colMeta
+	cond  Condition
+	expr  string
+	col   colMeta
+	group []filterTerm
 }
 
-// filterSQL joins the conditions by their logic, without "where", and
-// returns the values in placeholder order. Numbered placeholders start at
+// filterSQL joins the items by their logic, without "where", and returns
+// the values in placeholder order. Numbered placeholders start at
 // firstParam.
 func filterSQL(terms []filterTerm, d joinDialect, firstParam int) (string, []string) {
 	var values []string
@@ -996,62 +1015,20 @@ func filterSQL(terms []filterTerm, d joinDialect, firstParam int) (string, []str
 		next++
 		return fmt.Sprintf("$%d", next-1)
 	}
+	return itemsSQL(terms, d, bind), values
+}
+
+// itemsSQL renders one array of items, a group's in parentheses, each
+// wrapped and joined by its logic.
+func itemsSQL(terms []filterTerm, d joinDialect, bind func(string) string) string {
 	var clause strings.Builder
 	for i, t := range terms {
 		c := t.cond
-		var items []string
-		if c.Value != nil {
-			items = c.Value.Items
-		}
-		typed := t.col.compare
-		if c.Path != nil || opIsPattern(c.Op) || typed.namesZeroDate(items) {
-			typed = nil
-		}
-		var lhs string
-		switch {
-		case c.Path != nil:
-			lhs = d.jsonPath(t.expr, c.Path, bind)
-		case typed != nil, d.comparesBare != nil && d.comparesBare(t.col, c.Op):
-			lhs = t.expr
-		default:
-			lhs = d.render(t.expr, t.col.render)
-		}
-		placeholder := func(v string) string {
-			if typed != nil {
-				v = typed.bound(v)
-			}
-			p := bind(v)
-			if typed != nil {
-				if target := typed.castFor(v); target != "" {
-					return d.castParam(p, target)
-				}
-			}
-			return p
-		}
 		var inner string
-		switch c.Op {
-		case "IS NULL", "IS NOT NULL":
-			inner = fmt.Sprintf("%s %s", lhs, opSQL(c.Op))
-		case "IN":
-			list := make([]string, len(items))
-			for k, v := range items {
-				list[k] = placeholder(v)
-			}
-			inner = fmt.Sprintf("%s IN (%s)", lhs, strings.Join(list, ", "))
-		case "BETWEEN":
-			lo := placeholder(items[0])
-			inner = fmt.Sprintf("%s BETWEEN %s AND %s", lhs, lo, placeholder(items[1]))
-		case "ILIKE":
-			switch d.ilike {
-			case ilikeNative:
-				inner = fmt.Sprintf("%s ILIKE %s", lhs, placeholder(items[0]))
-			case ilikeLike:
-				inner = fmt.Sprintf("%s LIKE %s", lhs, placeholder(items[0]))
-			default:
-				inner = fmt.Sprintf("LOWER(%s) LIKE LOWER(%s)", lhs, placeholder(items[0]))
-			}
-		default:
-			inner = fmt.Sprintf("%s %s %s", lhs, opSQL(c.Op), placeholder(items[0]))
+		if c.IsGroup() {
+			inner = itemsSQL(t.group, d, bind)
+		} else {
+			inner = termSQL(t, d, bind)
 		}
 		if i > 0 {
 			if c.Logic != nil && *c.Logic == "OR" {
@@ -1066,7 +1043,67 @@ func filterSQL(terms []filterTerm, d joinDialect, firstParam int) (string, []str
 			clause.WriteString("(" + inner + ")")
 		}
 	}
-	return clause.String(), values
+	return clause.String()
+}
+
+// termSQL renders one condition, before any NOT.
+func termSQL(t filterTerm, d joinDialect, bind func(string) string) string {
+	c := t.cond
+	var items []string
+	if c.Value != nil {
+		items = c.Value.Items
+	}
+	typed := t.col.compare
+	if c.Path != nil || opIsPattern(c.Op) || typed.namesZeroDate(items) {
+		typed = nil
+	}
+	var lhs string
+	switch {
+	case c.Path != nil:
+		lhs = d.jsonPath(t.expr, c.Path, bind)
+	case typed != nil, d.comparesBare != nil && d.comparesBare(t.col, c.Op):
+		lhs = t.expr
+	default:
+		lhs = d.render(t.expr, t.col.render)
+	}
+	placeholder := func(v string) string {
+		if typed != nil {
+			v = typed.bound(v)
+		}
+		p := bind(v)
+		if typed != nil {
+			if target := typed.castFor(v); target != "" {
+				return d.castParam(p, target)
+			}
+		}
+		return p
+	}
+	var inner string
+	switch c.Op {
+	case "IS NULL", "IS NOT NULL":
+		inner = fmt.Sprintf("%s %s", lhs, opSQL(c.Op))
+	case "IN":
+		list := make([]string, len(items))
+		for k, v := range items {
+			list[k] = placeholder(v)
+		}
+		inner = fmt.Sprintf("%s IN (%s)", lhs, strings.Join(list, ", "))
+	case "BETWEEN":
+		lo := placeholder(items[0])
+		inner = fmt.Sprintf("%s BETWEEN %s AND %s", lhs, lo, placeholder(items[1]))
+	case "ILIKE":
+		switch d.ilike {
+		case ilikeNative:
+			inner = fmt.Sprintf("%s ILIKE %s", lhs, placeholder(items[0]))
+		case ilikeLike:
+			inner = fmt.Sprintf("%s LIKE %s", lhs, placeholder(items[0]))
+		default:
+			inner = fmt.Sprintf("LOWER(%s) LIKE LOWER(%s)", lhs, placeholder(items[0]))
+		}
+	default:
+		inner = fmt.Sprintf("%s %s %s", lhs, opSQL(c.Op), placeholder(items[0]))
+	}
+	return inner
 }
 
 const (
@@ -1082,30 +1119,41 @@ const (
 // the live catalog's columns (spec/protocol.md §5.4.2). firstParam is
 // pageFirstParam or countFirstParam.
 func tableWhereClause(conditions []Condition, table tableMeta, d joinDialect, firstParam int) (string, []string, error) {
-	terms := make([]filterTerm, 0, len(conditions))
-	for i, c := range conditions {
-		idx, err := table.index(c.Column)
-		if err != nil {
-			return "", nil, err
+	// Defends the SQL boundary when a caller bypasses ParseFilter.
+	if err := checkConditions(conditions, true); err != nil {
+		return "", nil, err
+	}
+	var resolve func(items []Condition, prefix string) ([]filterTerm, error)
+	resolve = func(items []Condition, prefix string) ([]filterTerm, error) {
+		terms := make([]filterTerm, 0, len(items))
+		for i, c := range items {
+			at := position(prefix, i)
+			if c.IsGroup() {
+				group, err := resolve(c.Group, at)
+				if err != nil {
+					return nil, err
+				}
+				terms = append(terms, filterTerm{cond: c, group: group})
+				continue
+			}
+			idx, err := table.index(c.Column)
+			if err != nil {
+				return nil, err
+			}
+			col := table.columns[idx]
+			if err := checkPathColumn(at, col, c); err != nil {
+				return nil, err
+			}
+			if err := checkTypedValues(col, c); err != nil {
+				return nil, err
+			}
+			terms = append(terms, filterTerm{cond: c, expr: d.quote(col.name), col: col})
 		}
-		col := table.columns[idx]
-		// Defends the SQL boundary when a caller bypasses ParseFilter.
-		if !validOps[c.Op] {
-			return "", nil, filterErr("condition %d has invalid op %q", i, c.Op)
-		}
-		if err := checkValueShape(i, c.Op, c.Value); err != nil {
-			return "", nil, err
-		}
-		if i > 0 && c.Logic == nil {
-			return "", nil, filterErr("condition %d is missing logic", i)
-		}
-		if err := checkPathColumn(i, col, c); err != nil {
-			return "", nil, err
-		}
-		if err := checkTypedValues(col, c); err != nil {
-			return "", nil, err
-		}
-		terms = append(terms, filterTerm{cond: c, expr: d.quote(col.name), col: col})
+		return terms, nil
+	}
+	terms, err := resolve(conditions, "")
+	if err != nil {
+		return "", nil, err
 	}
 	clause, values := filterSQL(terms, d, firstParam)
 	if clause == "" {
@@ -1296,11 +1344,19 @@ func joinFromWhere(p *joinPlan, d joinDialect, firstParam int) (string, []string
 		sb.WriteString(fmt.Sprintf(" %s %s on %s", kind, fromItem(p, d, position), strings.Join(conds, " and ")))
 	}
 
-	terms := make([]filterTerm, len(p.filter))
-	for i, rc := range p.filter {
-		terms[i] = filterTerm{cond: rc.cond, expr: alias(rc.pos, rc.col), col: p.tables[rc.pos].columns[rc.col]}
+	var toTerms func(items []resolvedCondition) []filterTerm
+	toTerms = func(items []resolvedCondition) []filterTerm {
+		terms := make([]filterTerm, len(items))
+		for i, rc := range items {
+			if rc.cond.IsGroup() {
+				terms[i] = filterTerm{cond: rc.cond, group: toTerms(rc.group)}
+				continue
+			}
+			terms[i] = filterTerm{cond: rc.cond, expr: alias(rc.pos, rc.col), col: p.tables[rc.pos].columns[rc.col]}
+		}
+		return terms
 	}
-	clause, values := filterSQL(terms, d, firstParam)
+	clause, values := filterSQL(toTerms(p.filter), d, firstParam)
 	if clause != "" {
 		sb.WriteString(" where " + clause)
 	}

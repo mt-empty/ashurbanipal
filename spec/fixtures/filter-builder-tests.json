@@ -429,6 +429,103 @@
       "conditions": [{"not": true, "column": "total_cents", "op": "=", "value": "abc"}],
       "expect": {"postgres": {"error": "invalid_value"}, "mysql": {"error": "invalid_value"}, "sqlite": {"where": "(NOT (\"total_cents\" = ?))", "values": ["abc"]}}
     },
+    {
+      "name": "group-or-inside-and",
+      "table": "orders",
+      "conditions": [
+        {"column": "status", "op": "=", "value": "completed"},
+        {"logic": "AND", "group": [{"column": "total_cents", "op": ">=", "value": "1"}, {"logic": "OR", "column": "discount_pct", "op": "IS NULL"}]}
+      ],
+      "expect": {
+        "postgres": {"where": "(\"status\" = $3::\"public\".\"order_status\") AND ((\"total_cents\" >= $4::int8) OR (\"discount_pct\" IS NULL))", "values": ["completed", "1"]},
+        "mysql": {"where": "(`status` = ?) AND ((`total_cents` >= CAST(? AS DECIMAL(65,30))) OR (`discount_pct` IS NULL))", "values": ["completed", "1"]},
+        "sqlite": {"where": "(CAST(\"status\" AS TEXT) = ?) AND ((\"total_cents\" >= ?) OR (\"discount_pct\" IS NULL))", "values": ["completed", "1"]}
+      }
+    },
+    {
+      "name": "group-first-binds-in-text-order",
+      "table": "orders",
+      "conditions": [
+        {"group": [{"column": "total_cents", "op": ">=", "value": "1"}, {"logic": "OR", "column": "total_cents", "op": "<=", "value": "2"}]},
+        {"logic": "AND", "column": "discount_pct", "op": "<=", "value": "3"}
+      ],
+      "expect": {
+        "postgres": {"where": "((\"total_cents\" >= $3::int8) OR (\"total_cents\" <= $4::int8)) AND (\"discount_pct\" <= $5::numeric)", "values": ["1", "2", "3"]},
+        "mysql": {"where": "((`total_cents` >= CAST(? AS DECIMAL(65,30))) OR (`total_cents` <= CAST(? AS DECIMAL(65,30)))) AND (`discount_pct` <= CAST(? AS DECIMAL(65,30)))", "values": ["1", "2", "3"]},
+        "sqlite": {"where": "((\"total_cents\" >= ?) OR (\"total_cents\" <= ?)) AND (\"discount_pct\" <= ?)", "values": ["1", "2", "3"]}
+      }
+    },
+    {
+      "name": "not-on-a-group",
+      "table": "orders",
+      "conditions": [{"not": true, "group": [{"column": "status", "op": "=", "value": "completed"}, {"logic": "OR", "column": "status", "op": "=", "value": "pending"}]}],
+      "expect": {
+        "postgres": {"where": "(NOT ((\"status\" = $3::\"public\".\"order_status\") OR (\"status\" = $4::\"public\".\"order_status\")))", "values": ["completed", "pending"]},
+        "mysql": {"where": "(NOT ((`status` = ?) OR (`status` = ?)))", "values": ["completed", "pending"]},
+        "sqlite": {"where": "(NOT ((CAST(\"status\" AS TEXT) = ?) OR (CAST(\"status\" AS TEXT) = ?)))", "values": ["completed", "pending"]}
+      }
+    },
+    {
+      "name": "group-three-deep-with-in-list",
+      "table": "products",
+      "conditions": [{"group": [{"group": [{"group": [{"column": "id", "op": "IN", "value": ["1", "2"]}]}]}]}],
+      "expect": {
+        "postgres": {"where": "((((\"id\" IN ($3::int8, $4::int8)))))", "values": ["1", "2"]},
+        "mysql": {"where": "((((`id` IN (CAST(? AS DECIMAL(65,30)), CAST(? AS DECIMAL(65,30)))))))", "values": ["1", "2"]},
+        "sqlite": {"where": "((((\"id\" IN (?, ?)))))", "values": ["1", "2"]}
+      }
+    },
+    {
+      "name": "group-keeps-the-value-check",
+      "table": "orders",
+      "conditions": [{"group": [{"column": "total_cents", "op": "=", "value": "abc"}]}],
+      "expect": {"postgres": {"error": "invalid_value"}, "mysql": {"error": "invalid_value"}, "sqlite": {"where": "((\"total_cents\" = ?))", "values": ["abc"]}}
+    },
+    {"name": "group-unknown-column", "table": "users", "conditions": [{"group": [{"column": "pg_sleep", "op": "IS NULL"}]}], "expect_error": "unknown_column"},
+    {"name": "group-four-deep", "table": "users", "conditions": [{"group": [{"group": [{"group": [{"group": [{"column": "email", "op": "IS NULL"}]}]}]}]}], "expect_error": "bad_group"},
+    {"name": "group-empty", "table": "users", "conditions": [{"group": []}], "expect_error": "bad_group"},
+    {"name": "group-with-a-column", "table": "users", "conditions": [{"column": "email", "op": "IS NULL", "group": [{"column": "email", "op": "IS NULL"}]}], "expect_error": "bad_group"},
+    {"name": "group-not-an-array", "table": "users", "conditions": [{"group": {"column": "email", "op": "IS NULL"}}], "expect_error": "bad_group"},
+    {"name": "group-first-item-with-logic", "table": "users", "conditions": [{"group": [{"logic": "AND", "column": "email", "op": "IS NULL"}]}], "expect_error": "unexpected_logic"},
+    {
+      "name": "group-later-item-without-logic",
+      "table": "users",
+      "conditions": [{"group": [{"column": "email", "op": "IS NULL"}, {"column": "email", "op": "IS NOT NULL"}]}],
+      "expect_error": "missing_logic"
+    },
+    {"name": "group-without-logic-after-a-condition", "table": "users", "conditions": [{"column": "email", "op": "IS NULL"}, {"group": [{"column": "email", "op": "IS NULL"}]}], "expect_error": "missing_logic"},
+    {"name": "group-bad-value-shape-inside", "table": "users", "conditions": [{"group": [{"column": "email", "op": "IN", "value": []}]}], "expect_error": "bad_value"},
+    {"name": "group-join-on-table-route", "table": "users", "conditions": [{"group": [{"column": "email", "join": 0, "op": "IS NULL"}]}], "expect_error": "unexpected_join"},
+    {
+      "name": "group-eleven-conditions-across-groups",
+      "table": "users",
+      "conditions": [
+        {"group": [{"column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"}]},
+        {"logic": "AND", "group": [
+          {"column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"},
+          {"logic": "OR", "column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"},
+          {"logic": "OR", "column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"}
+        ]}
+      ],
+      "expect_error": "too_many_conditions"
+    },
+    {
+      "name": "groups-hold-ten-conditions",
+      "table": "users",
+      "conditions": [
+        {"group": [{"column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"}]},
+        {"logic": "AND", "group": [
+          {"column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"},
+          {"logic": "OR", "column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"},
+          {"logic": "OR", "column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"}
+        ]}
+      ],
+      "expect": {
+        "postgres": {"where": "((\"email\" IS NULL) OR (\"email\" IS NULL)) AND ((\"email\" IS NULL) OR (\"email\" IS NULL) OR (\"email\" IS NULL) OR (\"email\" IS NULL) OR (\"email\" IS NULL) OR (\"email\" IS NULL) OR (\"email\" IS NULL) OR (\"email\" IS NULL))", "values": []},
+        "mysql": {"where": "((`email` IS NULL) OR (`email` IS NULL)) AND ((`email` IS NULL) OR (`email` IS NULL) OR (`email` IS NULL) OR (`email` IS NULL) OR (`email` IS NULL) OR (`email` IS NULL) OR (`email` IS NULL) OR (`email` IS NULL))", "values": []},
+        "sqlite": {"where": "((CAST(\"email\" AS TEXT) IS NULL) OR (CAST(\"email\" AS TEXT) IS NULL)) AND ((CAST(\"email\" AS TEXT) IS NULL) OR (CAST(\"email\" AS TEXT) IS NULL) OR (CAST(\"email\" AS TEXT) IS NULL) OR (CAST(\"email\" AS TEXT) IS NULL) OR (CAST(\"email\" AS TEXT) IS NULL) OR (CAST(\"email\" AS TEXT) IS NULL) OR (CAST(\"email\" AS TEXT) IS NULL) OR (CAST(\"email\" AS TEXT) IS NULL))", "values": []}
+      }
+    },
     {"name": "bad-op", "table": "users", "conditions": [{"column": "email", "op": ";DROP", "value": "x"}], "expect_error": "bad_op"},
     {"name": "bad-op-case-sensitive", "table": "users", "conditions": [{"column": "email", "op": "like", "value": "x"}], "expect_error": "bad_op"},
     {
