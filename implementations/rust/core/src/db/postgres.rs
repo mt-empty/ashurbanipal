@@ -407,16 +407,16 @@ impl PgPoolSource {
         &self,
         timeout_secs: u32,
     ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, DbError> {
-        let mut tx = self.pool.begin_with("begin read only").await?;
-        // AssertSqlSafe: interpolates only a u32.
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "set local statement_timeout = '{timeout_secs}s'"
-        )))
-        .execute(&mut *tx)
-        .await?;
-        // Typed filters read values in ISO form, and a cell's text must be one.
-        sqlx::query("set local datestyle = 'ISO'")
-            .execute(&mut *tx)
+        // One simple-protocol round trip; any failing statement fails the
+        // begin. Typed filters read values in ISO form, and a cell's text
+        // must be one. AssertSqlSafe: interpolates only a u32.
+        let tx = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe(format!(
+                "begin read only; \
+                 set local statement_timeout = '{timeout_secs}s'; \
+                 set local datestyle = 'ISO'"
+            )))
             .await?;
         Ok(tx)
     }

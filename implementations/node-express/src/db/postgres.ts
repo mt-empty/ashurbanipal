@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from "pg";
-import { assertSafeTimeoutMs, mapSelectDenied, NotAllowedError, UngroupableError } from "../errors.js";
+import { mapSelectDenied, NotAllowedError, UngroupableError } from "../errors.js";
 import type { FilterItem } from "../filter.js";
 import {
   buildJoinCount,
@@ -620,20 +620,21 @@ const APPROX_ROWS_SQL = `case when c.relhassubclass then (
        from tree join pg_class d on d.oid = tree.oid and d.relkind <> 'p')
    else c.reltuples end::bigint`;
 
-/** Postgres `DbSource`; `SET LOCAL` scopes query timeouts (`spec/protocol.md` §6). */
+/** Postgres `DbSource`; transaction-local settings scope query timeouts (`spec/protocol.md` §6). */
 export class PostgresSource implements DbSource {
   readonly engine = "postgres";
   constructor(private readonly pool: Pool) {}
 
-  // `SET LOCAL` prevents timeout settings leaking through the connection pool.
+  // Transaction-local settings keep the timeout from leaking through the connection pool.
   private async withTimeout<T>(timeoutMs: number, fn: (client: PoolClient) => Promise<T>): Promise<T> {
-    assertSafeTimeoutMs(timeoutMs);
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN READ ONLY");
-      await client.query(`SET LOCAL statement_timeout = ${timeoutMs}`);
-      // Typed filters read values in ISO form, and a cell's text must be one.
-      await client.query("SET LOCAL datestyle = 'ISO'");
+      // One statement, since the PGlite demo pool prepares every query. Typed
+      // filters read values in ISO form, and a cell's text must be one.
+      await client.query("select set_config('statement_timeout', $1, true), set_config('datestyle', 'ISO', true)", [
+        String(timeoutMs),
+      ]);
       const result = await fn(client);
       await client.query("COMMIT");
       return result;

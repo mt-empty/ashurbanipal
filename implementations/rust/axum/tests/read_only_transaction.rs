@@ -96,3 +96,59 @@ async fn a_select_that_would_write_fails_and_writes_nothing() {
     .unwrap();
     assert_eq!(written, 0);
 }
+
+const SETTINGS_SCHEMA: &str = "ashb_test_rust_tx_settings";
+
+/// The operation's timeout and ISO datestyle hold inside its transaction and
+/// are gone once the connection is back in the pool.
+#[tokio::test]
+async fn the_transaction_settings_stay_inside_the_transaction() {
+    let database_url = std::env::var("DATABASE_URL")
+        .expect("DATABASE_URL must be set (the devcontainer sets it automatically)");
+    let _cleanup = PgCleanup::new(&database_url, &[SETTINGS_SCHEMA], &[]);
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&database_url)
+        .await
+        .expect("connect");
+    pool.execute(sqlx::AssertSqlSafe(format!(
+        "drop schema if exists {SETTINGS_SCHEMA} cascade; \
+         create schema {SETTINGS_SCHEMA}; \
+         create view {SETTINGS_SCHEMA}.settings as select \
+           current_setting('statement_timeout') as statement_timeout, \
+           current_setting('datestyle') as datestyle;"
+    )))
+    .await
+    .expect("setup schema");
+    let source = PgPoolSource::new(pool.clone());
+
+    let page = source
+        .query_table(
+            Some(SETTINGS_SCHEMA),
+            "settings",
+            QueryOpts {
+                limit: 1,
+                offset: 0,
+                sort: None,
+                descending: false,
+                timeout_secs: 7,
+                filter: None,
+            },
+        )
+        .await
+        .expect("read the settings view");
+    assert_eq!(page.rows[0]["statement_timeout"], "7s");
+    assert!(
+        page.rows[0]["datestyle"]
+            .as_str()
+            .is_some_and(|d| d.starts_with("ISO")),
+        "{:?}",
+        page.rows[0]
+    );
+
+    let after: String = sqlx::query_scalar("select current_setting('statement_timeout')")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_ne!(after, "7s");
+}

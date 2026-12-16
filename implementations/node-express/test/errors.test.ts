@@ -15,9 +15,9 @@ describe("errorResult", () => {
   });
 });
 
-// Guards the SET LOCAL / query-hint splice points (postgres.ts's withTimeout,
-// mysql.ts's timedSelect) that can't use a bound parameter — same
-// allow-list-before-splice discipline as quoteIdent, applied to an integer.
+// Guards the query-hint splice point (mysql.ts's timedSelect) that can't use a
+// bound parameter — same allow-list-before-splice discipline as quoteIdent,
+// applied to an integer.
 describe("assertSafeTimeoutMs", () => {
   it("accepts a normal config-derived value", () => {
     expect(() => assertSafeTimeoutMs(5000)).not.toThrow();
