@@ -1,6 +1,6 @@
 # Filter UX: wrong results, SQL-like values and steady pop-ups
 
-> **Status:** OPEN · **Priority:** P1 · **Area:** frontend, spec, ports, conformance, docs, e2e
+> **Status:** DONE · **Area:** frontend, spec, ports, conformance, docs, e2e
 
 Make the filter never mislead, and stop its pop-ups from jumping in size.
 
@@ -14,8 +14,6 @@ The frontend never needs to know which engine it talks to.
 
 ## Order
 
-Current focus (2026-12-15): steps 1–3.
-
 1. §3 and §4, syntax and error messages.
 2. §1, wrong results.
 3. Parentheses: [[71-group-filter-conditions]]. Column comparisons,
@@ -24,7 +22,7 @@ Current focus (2026-12-15): steps 1–3.
 4. §2, pop-ups. Frontend only; it can ship on its own.
 5. Add to the filter by click: [[01-click-to-filter-compose-vs-replace]].
    Built 2026-12-16: Shift adds with AND, ⌘/Ctrl with OR, both with AND !=.
-6. §5, the rest.
+6. §5, the rest. Built 2026-12-16.
 
 ## 1. Wrong results with no error
 
@@ -164,6 +162,13 @@ closest one. A quoted name stays exact.
 - **"No rows match this view"** is centred on the full table width, so it is
   cut off or out of sight on a wide table or a narrow window. Keep it in view,
   with a way to clear the filter.
+
+Built in step 6 (2026-12-16). A keyboard open of `▾` moves focus to the
+first value, or to `count values` when there is none. ArrowDown on `▾`
+moves into an open list, arrow keys move through it and wrap, and Escape
+returns to `▾`. The empty state is sticky and as wide as the visible part
+of the grid, like `#load-bar`, and offers "Clear the filter" while a filter
+is applied.
 
 ## Not in this story
 

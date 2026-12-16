@@ -508,8 +508,15 @@ mark.json-match { background: var(--json-match-bg); color: inherit; border-radiu
 #protocol-warning button { background: none; border: none; cursor: pointer; font: inherit;
                            color: inherit; padding: 0 .15rem; border-radius: 3px; }
 #protocol-warning button:hover { background: var(--hover); }
-.empty td { text-align: center; opacity: .6; padding: 1rem; }
+.empty td { padding: 0; }
+/* Sticky and viewport-wide, like #load-bar, so a wide table's empty state stays in view. */
+.empty-box { position: sticky; left: calc(var(--tables-panel-w) + var(--gap-xl)); box-sizing: border-box;
+             width: min(100%, calc(100vw - var(--tables-panel-w) - 2 * var(--gap-xl)));
+             padding: 1rem; text-align: center; }
+.empty-box p { opacity: .6; }
+.empty-text { margin: 0; }
 .empty-hint { white-space: normal; max-width: 40rem; margin: 0 auto; font-family: inherit; }
+.empty-text + .btn { margin-top: .75rem; }
 
 /* Small uppercase heading inside dialogs and popovers. */
 .section-label { font-size: .7rem; text-transform: uppercase; letter-spacing: .04em;
@@ -585,8 +592,9 @@ mark.json-match { background: var(--json-match-bg); color: inherit; border-radiu
                  font-size: .75rem; color: var(--text-muted); line-height: 1.5; }
 #siblings-foot p { margin: 0; }
 #siblings-foot p + p { margin-top: .25rem; }
-#siblings-foot kbd, #cell-pop-hint kbd { font-family: var(--font-mono); font-size: .7rem; padding: 0 .25rem; border-radius: 4px;
-                     border: 1px solid var(--border-strong); }
+/* A key to press: a small keycap with a deeper bottom edge. */
+kbd { font-family: var(--font-mono); font-size: .7rem; line-height: 1.4; padding: 0 .3rem; border-radius: 4px;
+      border: 1px solid var(--border-strong); border-bottom-width: 2px; background: var(--hover); color: inherit; }
 
 /* ==== Pager ==== */
 /* Sticky left, same reasoning as #chrome above: #content (and #pager's
@@ -741,13 +749,21 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
 
 #mod-hints { display: flex; }
 #mod-hints-btn { anchor-name: --mod-hints-anchor; }
-#mod-hints-btn.mod-word { width: auto; padding: 0 .45rem; font-size: .75rem; font-weight: 600; }
+#mod-hints-btn { width: auto; padding: 0 .45rem; font-size: .75rem; font-weight: 600; }
 /* A top-layer popover: #masthead is sticky, so a positioned child could not rise above #chrome. */
 #mod-hints-note { position: fixed; position-anchor: --mod-hints-anchor; inset: auto;
                   top: calc(anchor(bottom) + .4rem); right: anchor(right); margin: 0;
-                  width: max-content; max-width: 20rem; padding: .45rem .65rem; border-radius: 8px;
+                  width: max-content; max-width: 26rem; padding: .55rem .7rem; border-radius: 8px;
                   border: 1px solid var(--border-strong); box-shadow: 0 4px 16px #0004;
                   font-size: .8rem; line-height: 1.45; }
+/* One row per action: keys, what to click, what it does. */
+.mod-hints-rows { display: grid; grid-template-columns: auto auto 1fr; gap: .35rem .75rem; align-items: center; }
+.mod-hints-keys { display: flex; gap: .2rem; }
+.mod-hints-click { white-space: nowrap; }
+.mod-hints-sign { display: inline-block; min-width: 1.3em; text-align: center; font-family: var(--font-mono);
+                  border: 1px solid var(--border-strong); border-radius: 4px; }
+.mod-hints-foot { display: block; margin-top: .45rem; padding-top: .4rem; border-top: 1px solid var(--rule);
+                  color: var(--text-muted); font-size: .75rem; }
 .mod-hints-swatch { display: inline-block; width: 1.4em; height: .9em; vertical-align: -.1em; border-radius: 3px;
                     outline: 1.5px dashed var(--mod-hint); outline-offset: -2px;
                     background: color-mix(in srgb, var(--mod-hint) 6%, transparent); }

@@ -29,7 +29,7 @@ import { truncateType } from "../lib/join-types.js";
 import { type Doc, keysAt, valuesAt } from "../lib/json-doc.js";
 import { refKey, tableParams } from "../lib/table-ref.js";
 import { composedText, composeModeOf } from "./compose-keys.js";
-import { anchorPopover } from "./grid-anchor.js";
+import { anchorOf, anchorPopover } from "./grid-anchor.js";
 import { columnKey, columnNamed, filterColumn, filterColumnsInView } from "./join-view.js";
 import { docsOf, numberFilterable, pathColumnProblem } from "./json-path.js";
 import { holdSize, releaseSize } from "./popover-size.js";
@@ -245,7 +245,12 @@ export function commonValuesButton(
   btn.textContent = "▾";
   btn.onclick = (e) => {
     e.stopPropagation();
-    showCommonValues(e, { table, column, filterName, label, join, cls });
+    showCommonValues(btn, e.detail === 0, { table, column, filterName, label, join, cls });
+  };
+  btn.onkeydown = (e) => {
+    if (e.key !== "ArrowDown" || anchorOf($("cv-pop")) !== btn || !$("cv-pop").matches(":popover-open")) return;
+    e.preventDefault();
+    focusFirstValue();
   };
   return btn;
 }
@@ -410,8 +415,36 @@ const plural = (n: number, one: string, many: string) => `${numberFormat.format(
 
 let cvRequestToken = 0;
 
+// Focus inside the pop-up when it closes goes back to its ▾, found again if a redraw replaced it.
+let cvHadFocus = false;
+$("cv-pop").addEventListener("beforetoggle", (e) => {
+  if ((e as ToggleEvent).newState === "closed") cvHadFocus = $("cv-pop").contains(document.activeElement);
+});
 $("cv-pop").addEventListener("toggle", (e) => {
-  if ((e as ToggleEvent).newState === "closed") dropValueCounts();
+  if ((e as ToggleEvent).newState !== "closed") return;
+  dropValueCounts();
+  const lost = document.activeElement === document.body || $("cv-pop").contains(document.activeElement);
+  if (cvHadFocus && lost) anchorOf($("cv-pop"))?.focus({ preventScroll: true });
+});
+
+const cvValues = (): HTMLButtonElement[] => [
+  ...$("cv-pop-list").querySelectorAll<HTMLButtonElement>("button.cv-value:not(:disabled)"),
+];
+
+// The first value, or the footer's button when there is none.
+function focusFirstValue(): void {
+  (cvValues()[0] ?? $("cv-pop-foot").querySelector<HTMLButtonElement>("button"))?.focus();
+}
+
+// Arrow keys move through the values and wrap; Tab reaches the footer.
+$("cv-pop").addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  const rows = cvValues();
+  if (rows.length === 0) return;
+  e.preventDefault();
+  const at = rows.indexOf(document.activeElement as HTMLButtonElement);
+  const next = e.key === "ArrowDown" ? (at + 1) % rows.length : (at <= 0 ? rows.length : at) - 1;
+  rows[next].focus();
 });
 
 // The list and its one footer change in place; the pop-up keeps its height while open.
@@ -558,34 +591,37 @@ async function showValueCounts(cv: CvColumn): Promise<void> {
     return;
   }
   renderValueCounts(result.counts, cv, result.stale);
-  $("cv-pop-list").querySelector<HTMLButtonElement>("button.cv-value:not(:disabled)")?.focus();
+  cvValues()[0]?.focus();
 }
 
-async function showCommonValues(e: MouseEvent, cv: CvColumn): Promise<void> {
+// A keyboard open moves focus into the list once it loads, unless focus has left the ▾ by then.
+async function showCommonValues(opener: HTMLButtonElement, keyboard: boolean, cv: CvColumn): Promise<void> {
   // After a redraw, the same column's ▾.
   const sameColumn = () =>
     [...document.querySelectorAll<HTMLElement>("#thead .common-values-btn")].find(
       (b) => b.getAttribute("aria-label") === `common values for ${cv.label}`,
     ) ?? null;
-  anchorPopover($("cv-pop"), "--cv-anchor", e.currentTarget as HTMLElement, sameColumn);
+  anchorPopover($("cv-pop"), "--cv-anchor", opener, sameColumn);
   releaseSize($("cv-pop"));
   $("cv-pop-list").replaceChildren();
   $("cv-pop-foot").replaceChildren(el("p", "cv-note", "loading…"));
   countsShown = null;
   dropValueCounts();
-  $("cv-pop").showPopover();
+  // `source` puts the pop-up after its ▾ in Tab order where supported.
+  $("cv-pop").showPopover({ source: opener });
   // A second header's ▾ can be clicked before the first request resolves;
   // the token discards a stale response instead of clobbering the column
   // actually showing.
   const token = ++cvRequestToken;
-  let values: CommonValue[];
+  let values: CommonValue[] | null = null;
   try {
     values = await fetchCommonValues(cv.table, cv.column);
   } catch (err) {
     if (token !== cvRequestToken) return;
     showCv([], [el("p", "cv-note", (err as Error).message), countButton(cv)]);
-    return;
   }
   if (token !== cvRequestToken) return;
-  renderCommonValues(values, cv);
+  if (values) renderCommonValues(values, cv);
+  const at = document.activeElement;
+  if (keyboard && (at === anchorOf($("cv-pop")) || $("cv-pop").contains(at))) focusFirstValue();
 }

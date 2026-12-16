@@ -165,9 +165,10 @@ test("an empty result names a value that differs only by case and points to ILIK
   await gotoApp(page);
   await selectTable(page, "users");
   await applyFilter(page, "metadata->role = 'Admin'");
-  await expect(page.locator("#tbody tr.empty td")).toHaveText(
+  await expect(page.locator("#tbody tr.empty .empty-hint")).toHaveText(
     "No rows match. Text inside JSON is matched exactly, so Admin is not admin. The loaded rows have role = admin. Use ILIKE to ignore case.",
   );
+  await expect(page.locator("#tbody tr.empty .btn")).toHaveText("Clear the filter");
 });
 
 test("a server from before paths gets a message that says so", async ({ page }) => {
