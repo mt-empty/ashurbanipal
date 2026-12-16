@@ -224,11 +224,15 @@ _JOIN_DIALECT = Dialect(
     compares_bare=_compares_bare,
     page="key-first",
     json_path=_json_path,
+    # MySQL doesn't treat `group is null` as grouped when group is an
+    # expression, as for a vector (error 1055), so the groups are
+    # ordered and cut one level out, by g0.k.
     value_counts=lambda group, _text_tie, value, from_where: (
-        f"{value} as v, n, group_count, total from (select {group} as k, count(*) as n, "
-        f"count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total "
-        f"{from_where} group by {group} order by count(*) desc, {group} is null, {group} "
-        f"limit {VALUE_COUNTS_LIMIT}) g order by n desc, g.k is null, g.k"
+        f"{value} as v, n, group_count, total from (select g0.k, g0.n, g0.group_count, g0.total "
+        f"from (select {group} as k, count(*) as n, count(*) over () as group_count, "
+        f"cast(sum(count(*)) over () as signed) as total {from_where} group by {group}) g0 "
+        f"order by g0.n desc, g0.k is null, g0.k limit {VALUE_COUNTS_LIMIT}) g "
+        f"order by n desc, g.k is null, g.k"
     ),
 )
 

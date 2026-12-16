@@ -565,11 +565,11 @@ func TestMySQLVectorSortsAndGroupsByItsText(t *testing.T) {
 		t.Errorf("geometry sort: %q", got)
 	}
 	sql, _, err := buildTableValueCounts(meta, "`t`", "v", nil, mysqlJoinDialect)
-	if err != nil || !strings.HasPrefix(sql, "g.k as v,") || !strings.Contains(sql, "group by CAST(VECTOR_TO_STRING(`v`) AS CHAR) order by") {
+	if err != nil || !strings.HasPrefix(sql, "g.k as v,") || !strings.Contains(sql, "group by CAST(VECTOR_TO_STRING(`v`) AS CHAR)) g0 order by") {
 		t.Errorf("vector value counts: %v %s", err, sql)
 	}
 	sql, _, err = buildTableValueCounts(meta, "`t`", "p", nil, mysqlJoinDialect)
-	if err != nil || !strings.Contains(sql, "group by `p` order by") {
+	if err != nil || !strings.Contains(sql, "group by `p`) g0 order by") {
 		t.Errorf("geometry value counts: %v %s", err, sql)
 	}
 }
