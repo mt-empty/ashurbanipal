@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { dropScopeSchema, joinLabel, labelSchemas, toWire } from "../src/lib/join-def.ts";
 import type { JoinCatalog } from "../src/lib/join-dsl.ts";
 import { parseJoin, printJoin } from "../src/lib/join-dsl.ts";
-import { findForeignKey, joinMismatch, pairNote, unjoinableReason } from "../src/lib/join-types.ts";
+import { compareMismatch, findForeignKey, joinMismatch, pairNote, unjoinableReason } from "../src/lib/join-types.ts";
 import { near, schemaRef, tableIn } from "../src/lib/table-ref.ts";
 
 const inPublic = (table: string) => tableIn(schemaRef("primary", "public"), table);
@@ -127,6 +127,40 @@ test("join pair checks follow the server's class, and the enum_type for enums", 
     unjoinableReason({ type: "set('pending','completed','cancelled')", class: "other" }),
     "set('pending','complete…: not joinable",
   );
+  // Two MySQL ENUMs of one label list under different collations clash like text does.
+  const enumCi = {
+    type: "enum('a','b')",
+    class: "enum" as const,
+    enum_type: "enum('a','b')",
+    collation: "latin1_swedish_ci",
+  };
+  const enumUtf = { ...enumCi, collation: "utf8mb4_0900_ai_ci" };
+  assert.equal(joinMismatch(enumCi, enumUtf)?.note, "different collations");
+  assert.equal(joinMismatch(enumCi, enumCi), null);
+});
+
+test("a filter compares columns of one class, and floats with numbers (spec/protocol.md §5.4.2)", () => {
+  const int = { type: "integer", class: "number" as const };
+  const real = { type: "real", class: "float" as const };
+  const double = { type: "double precision", class: "float" as const };
+  const ts = { type: "timestamp", class: "temporal" as const };
+  const text = { type: "text", class: "text" as const };
+  const jsonb = { type: "jsonb", class: "json" as const };
+  const status = { type: "order_status", class: "enum" as const, enum_type: "public.order_status" };
+  const ticket = { type: "ticket_status", class: "enum" as const, enum_type: "public.ticket_status" };
+  assert.equal(compareMismatch(ts, ts), null);
+  assert.equal(compareMismatch(int, real), null);
+  assert.equal(compareMismatch(double, int), null);
+  assert.equal(compareMismatch(real, double), null);
+  assert.equal(compareMismatch(status, status), null);
+  assert.equal(compareMismatch(int, text), "integer ≠ text");
+  assert.equal(compareMismatch(text, real), "text ≠ real");
+  assert.equal(compareMismatch(status, ticket), "order_status ≠ ticket_status");
+  assert.equal(compareMismatch(jsonb, jsonb), "jsonb ≠ jsonb");
+  const ci = { type: "varchar(20)", class: "text" as const, collation: "utf8mb4_0900_ai_ci" };
+  const bin = { ...ci, collation: "utf8mb4_bin" };
+  assert.equal(compareMismatch(ci, bin), "different collations");
+  assert.equal(compareMismatch(ci, text), null);
 });
 
 test("a pair check supplied by the page rejects a mismatched pair at its second column", () => {

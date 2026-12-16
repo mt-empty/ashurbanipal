@@ -120,6 +120,14 @@ export interface FilterCondition {
   op: FilterOp;
   // A string for most ops; the items for IN, [lo, hi] for BETWEEN.
   value?: string | string[];
+  // A column of the same row compared with in place of `value` (spec/protocol.md §5.4.2).
+  value_column?: ColumnOperand;
+}
+
+// `join` only in a join view, as on the condition itself.
+export interface ColumnOperand {
+  column: string;
+  join?: number;
 }
 
 // Items in parentheses (spec/protocol.md §5.4.2), joined by their own logic.

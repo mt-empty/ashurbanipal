@@ -31,7 +31,8 @@ export const pathStep: fc.Arbitrary<PathStep> = fc.oneof(
   fc.string({ unit: "binary", minLength: 1, maxLength: 8 }).filter((k) => pathStepText(k) !== null),
 );
 
-const comparison = fc.constantFrom<FilterOp>("=", "!=", ">", ">=", "<", "<=", "LIKE", "ILIKE");
+const SYMBOL_OPS: readonly FilterOp[] = ["=", "!=", ">", ">=", "<", "<="];
+const comparison = fc.constantFrom<FilterOp>(...SYMBOL_OPS, "LIKE", "ILIKE");
 
 // The op with its value in wire shape: a string, the IN items, the BETWEEN bounds, or none.
 export const predicate: fc.Arbitrary<Pick<FilterCondition, "op" | "value">> = fc.oneof(
@@ -73,6 +74,11 @@ export function filterAst(aliasCount: number): fc.Arbitrary<FilterItem[]> {
     column: columnName,
     path: fc.array(pathStep, { maxLength: 8 }),
     predicate,
+    // Used in place of the value when the op is a symbol and the column has no path.
+    operand: fc.option(
+      fc.record({ column: columnName, join: aliasCount > 0 ? fc.nat({ max: aliasCount - 1 }) : fc.constant(0) }),
+      { freq: 3 },
+    ),
     logic: fc.constantFrom<"AND" | "OR">("AND", "OR"),
   });
   const plan = fc.oneof(
@@ -93,6 +99,7 @@ export function filterAst(aliasCount: number): fc.Arbitrary<FilterItem[]> {
           const logic = i > 0 ? { logic: logics[nextLogic++ % logics.length] } : {};
           if (s !== "leaf") return { ...logic, ...(s.not ? { not: true } : {}), group: build(s.items) };
           const c = cs[next++];
+          const rhs = c.operand && c.path.length === 0 && SYMBOL_OPS.includes(c.predicate.op) ? c.operand : null;
           return {
             ...logic,
             ...(c.not ? { not: true } : {}),
@@ -100,7 +107,11 @@ export function filterAst(aliasCount: number): fc.Arbitrary<FilterItem[]> {
             ...(aliasCount > 0 ? { join: c.join } : {}),
             ...(c.path.length > 0 ? { path: c.path } : {}),
             op: c.predicate.op,
-            ...(c.predicate.value !== undefined ? { value: c.predicate.value } : {}),
+            ...(rhs
+              ? { value_column: { column: rhs.column, ...(aliasCount > 0 ? { join: rhs.join } : {}) } }
+              : c.predicate.value !== undefined
+                ? { value: c.predicate.value }
+                : {}),
           };
         });
       return build(shape);
@@ -125,11 +136,14 @@ export function printFilter(items: readonly FilterItem[], aliasNames?: readonly 
       }
       const column = pathText(columnText(c.column), c.path ?? []);
       assert.ok(column !== null, `generator made an unwritable path: ${JSON.stringify(c.path)}`);
-      const qualifier = c.join !== undefined && aliasNames ? `"${aliasNames[c.join].replace(/"/g, '""')}".` : "";
-      const lhs = qualifier + column;
+      const qualify = (join?: number) =>
+        join !== undefined && aliasNames ? `"${aliasNames[join].replace(/"/g, '""')}".` : "";
+      const lhs = qualify(c.join) + column;
       const v = c.value;
       let clause: string;
-      if (c.op === "IN") clause = `${lhs} IN (${(v as string[]).map((item) => quoteFilterValue(item)).join(", ")})`;
+      if (c.value_column) clause = `${lhs} ${c.op} ${qualify(c.value_column.join)}${columnText(c.value_column.column)}`;
+      else if (c.op === "IN")
+        clause = `${lhs} IN (${(v as string[]).map((item) => quoteFilterValue(item)).join(", ")})`;
       else if (c.op === "BETWEEN") {
         const [lo, hi] = v as string[];
         clause = `${lhs} BETWEEN ${quoteFilterValue(lo)} AND ${quoteFilterValue(hi)}`;

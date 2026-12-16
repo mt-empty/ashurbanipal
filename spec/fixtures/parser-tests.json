@@ -1240,6 +1240,179 @@
       ]
     },
     {
+      "name": "V77",
+      "input": "resolved_at < created_at",
+      "expect": [
+        {
+          "column": "resolved_at",
+          "op": "<",
+          "value_column": {
+            "column": "created_at"
+          }
+        }
+      ]
+    },
+    {
+      "name": "V78",
+      "input": "a = \"b c\"",
+      "expect": [
+        {
+          "column": "a",
+          "op": "=",
+          "value_column": {
+            "column": "b c"
+          }
+        }
+      ]
+    },
+    {
+      "name": "V79",
+      "input": "a <> b",
+      "expect": [
+        {
+          "column": "a",
+          "op": "!=",
+          "value_column": {
+            "column": "b"
+          }
+        }
+      ]
+    },
+    {
+      "name": "V80",
+      "input": "NOT age<login_count",
+      "expect": [
+        {
+          "not": true,
+          "column": "age",
+          "op": "<",
+          "value_column": {
+            "column": "login_count"
+          }
+        }
+      ]
+    },
+    {
+      "name": "V81",
+      "input": "AGE > LOGIN_COUNT",
+      "columns": {
+        "names": [
+          [
+            "age",
+            "login_count"
+          ]
+        ],
+        "complete": true
+      },
+      "expect": [
+        {
+          "column": "age",
+          "op": ">",
+          "value_column": {
+            "column": "login_count"
+          }
+        }
+      ]
+    },
+    {
+      "name": "V82",
+      "input": "status = completed",
+      "expect": [
+        {
+          "column": "status",
+          "op": "=",
+          "value_column": {
+            "column": "completed"
+          }
+        }
+      ]
+    },
+    {
+      "name": "V83",
+      "input": "email = \"a@b.com\"",
+      "expect": [
+        {
+          "column": "email",
+          "op": "=",
+          "value_column": {
+            "column": "a@b.com"
+          }
+        }
+      ]
+    },
+    {
+      "name": "V84",
+      "input": "p.amount_cents != o.total_cents",
+      "aliases": [
+        "o",
+        "p"
+      ],
+      "expect": [
+        {
+          "column": "amount_cents",
+          "join": 1,
+          "op": "!=",
+          "value_column": {
+            "column": "total_cents",
+            "join": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "V85",
+      "input": "o.total_cents > discount_cents",
+      "aliases": [
+        "o",
+        "u"
+      ],
+      "expect": [
+        {
+          "column": "total_cents",
+          "join": 0,
+          "op": ">",
+          "value_column": {
+            "column": "discount_cents",
+            "join": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "V86",
+      "input": "a = TRUE AND b = -1.5",
+      "expect": [
+        {
+          "column": "a",
+          "op": "=",
+          "value": "TRUE"
+        },
+        {
+          "logic": "AND",
+          "column": "b",
+          "op": "=",
+          "value": "-1.5"
+        }
+      ]
+    },
+    {
+      "name": "V87",
+      "input": "(a = b)",
+      "expect": [
+        {
+          "group": [
+            {
+              "column": "a",
+              "op": "=",
+              "value_column": {
+                "column": "b"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "R1",
       "input": "",
       "expect_error": {
@@ -1609,6 +1782,14 @@
     {
       "name": "R58",
       "input": "status = completed",
+      "columns": {
+        "names": [
+          [
+            "status"
+          ]
+        ],
+        "complete": true
+      },
       "expect_error": {
         "position": 9
       }
@@ -1616,6 +1797,14 @@
     {
       "name": "R59",
       "input": "email = \"a@b.com\"",
+      "columns": {
+        "names": [
+          [
+            "email"
+          ]
+        ],
+        "complete": true
+      },
       "expect_error": {
         "position": 8
       }
@@ -1814,6 +2003,59 @@
       "input": "a IN (1)OR (b = 1)",
       "expect_error": {
         "position": 8
+      }
+    },
+    {
+      "name": "R86",
+      "input": "a LIKE b",
+      "expect_error": {
+        "position": 7
+      }
+    },
+    {
+      "name": "R87",
+      "input": "a BETWEEN b AND c",
+      "expect_error": {
+        "position": 10
+      }
+    },
+    {
+      "name": "R88",
+      "input": "doc->k = b",
+      "expect_error": {
+        "position": 9
+      }
+    },
+    {
+      "name": "R89",
+      "input": "a = doc->k",
+      "expect_error": {
+        "position": 7
+      }
+    },
+    {
+      "name": "R90",
+      "input": "a = b.c",
+      "expect_error": {
+        "position": 4
+      }
+    },
+    {
+      "name": "R91",
+      "input": "a = x.b",
+      "aliases": [
+        "o",
+        "u"
+      ],
+      "expect_error": {
+        "position": 4
+      }
+    },
+    {
+      "name": "R92",
+      "input": "a = b-c",
+      "expect_error": {
+        "position": 4
       }
     },
     {

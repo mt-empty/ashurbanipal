@@ -1,6 +1,6 @@
 # Group filter conditions with parentheses
 
-> **Status:** OPEN · **Priority:** P1 · **Area:** spec, ports, conformance, frontend
+> **Status:** DONE · **Area:** spec, ports, conformance, frontend · **Ref:** PR #424
 
 Let a filter say `a AND (b OR c)`.
 

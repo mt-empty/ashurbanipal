@@ -1691,7 +1691,7 @@ function buildApiReference() {
           {
             name: "filter",
             required: false,
-            notes: "same as GET /tables/data, plus an optional integer `join` (table position, default 0) on each condition"
+            notes: "same as GET /tables/data, plus an optional integer `join` (table position, default 0) on each condition and each `value_column`"
           },
           { name: "limit", required: false, notes: "default 50, max 100" },
           { name: "offset", required: false, notes: "default 0" },
@@ -1793,7 +1793,7 @@ function buildApiReference() {
       }
     ],
     filter: {
-      wire_format: "URL-encoded JSON array of items, each a condition {logic?, not?, column, path?, op, value?} or a group {logic?, not?, group: [items]}",
+      wire_format: "URL-encoded JSON array of items, each a condition {logic?, not?, column, path?, op, value?, value_column?} or a group {logic?, not?, group: [items]}",
       operators: ["=", "!=", ">", ">=", "<", "<=", "LIKE", "ILIKE", "IN", "BETWEEN", "IS NULL", "IS NOT NULL"],
       limits: { max_conditions: 10 },
       notes: [
@@ -1801,13 +1801,14 @@ function buildApiReference() {
         "a group's items follow the same rules and are wrapped in parentheses, so a AND (b OR c) can be written. A group holds at least one item, sits at most 3 deep, and carries only logic, not and group. The limit of 10 counts conditions inside groups; a group counts as none.",
         "`not: true` negates its condition or group; optional, defaults to false.",
         "`value` is a JSON string, except: IN takes an array of 1 to 1000 strings, BETWEEN takes [low, high] (inclusive), and IS NULL / IS NOT NULL take none. There is no NOT IN op \u2014 use `not: true` with IN.",
+        "`value_column: {column, join?}` replaces `value` on =, !=, >, <, >= and <= to compare two columns of the same row in their own types: {column: resolved_at, op: <, value_column: {column: created_at}}. It takes no `path`. The pair must be of one `class` (two enums of one `enum_type`, and one `collation` where both report one), or float with number; json, array and other never compare. Any other pair is a 400 invalid_filter, an unknown column a 400 unknown_column. A NULL on either side never matches.",
         "a column whose `class` is number, float, temporal or time compares in its own type for every operator except LIKE/ILIKE, so age > 9 includes 10 and price = 1 matches 1.00. Its value must look like one: a decimal number (no exponent; float also allows one), YYYY-MM-DD for a date, an optional HH:MM[:SS[.ffffff]] after it for a timestamp, HH:MM[:SS[.ffffff]] for a time. A value is read in the database session's time zone; an offset (+02:00, Z) is allowed only on a column whose type has a time zone (Postgres timestamptz/timetz), which renders its own values with one \u2014 anything else is a 400 invalid_filter. Every value the database itself shows for such a column is also accepted (Postgres NaN, infinity, BC dates, 24:00; MySQL TIME beyond 24 hours, the zero date), so a cell's own text always filters back to its row.",
         "on Postgres every other column whose type has an ordering (text, uuid, enum, boolean, jsonb, arrays of them, ...) also compares in its own type, so an enum orders by its declared labels, an uppercase uuid matches, and a value the type cannot read is a 400 invalid_filter. On MySQL and MariaDB a utf8mb4 text, ENUM or SET column and a MariaDB UUID column compare bare, so the collation decides case: comparisons, IN, BETWEEN and LIKE ignore case on a case-insensitive column but not on a binary one, and ILIKE ignores case on both. Every LIKE/ILIKE and every remaining column (json, geometric, composite, ...) compares as text: the column's text rendering, so a boolean is 1/0 on MySQL and SQLite.",
         '`path` steps into a column whose `class` is json: 1 to 8 steps, each a key (a string of 1 to 255 UTF-8 bytes with no `"`, `\\` or control character) or an array index (an integer 0 to 2147483647). Its value always compares as text, case-sensitively: a string unquoted, a number or object as its JSON text, a boolean as true/false. A missing key, a JSON null and a step into the wrong kind all read as NULL. A path on any other column is a 400 invalid_filter.',
         "an empty condition array is treated identically to an absent `filter` param.",
         "on GET /tables/join a condition may carry `join` (the table position, default 0); on GET /tables/data any `join` is a 400.",
         "at most 10 conditions \u2014 more is a 400. There is no length limit of ours, but the host's server, or a proxy in front of it, may refuse a long request with a 414, a 431 or a 400; such a refusal lacks the `x-ashurbanipal-protocol` header.",
-        "this UI's filter box is a convenience that accepts `[NOT] column OP value [AND|OR ...]` text, with text values in single quotes (plus `column [NOT] IN ('a', 'b')`, `column [NOT] BETWEEN lo AND hi`, `column NOT LIKE 'a%'`, and `column->key->0` for a path) and compiles it to this AST client-side \u2014 DSL text sent as the `filter` param is a 400."
+        "this UI's filter box is a convenience that accepts `[NOT] column OP value [AND|OR ...]` text, with text values in single quotes and a bare or double-quoted name on the right read as a column (plus `column [NOT] IN ('a', 'b')`, `column [NOT] BETWEEN lo AND hi`, `column NOT LIKE 'a%'`, and `column->key->0` for a path) and compiles it to this AST client-side \u2014 DSL text sent as the `filter` param is a 400."
       ],
       example: [
         { column: "status", op: "=", value: "completed" },
@@ -1973,7 +1974,7 @@ function parseConditions(input3, aliases, columns, renames) {
       throw err(`bare ${name} is always a keyword; quote it to use it as a column: "${name}"`, start);
     return { name, quoted: false, start };
   };
-  const resolveColumn = (part, join) => {
+  const resolveColumn = (part, join, operand = false) => {
     const known = columns?.names[join];
     if (!known || known.includes(part.name)) return part.name;
     if (!part.quoted) {
@@ -1991,7 +1992,8 @@ function parseConditions(input3, aliases, columns, renames) {
     }
     if (!columns?.complete) return part.name;
     const near2 = closestName(part.name, known);
-    throw err(`unknown column ${part.name}${near2 ? `; did you mean ${columnText(near2)}?` : ""}`, part.start);
+    const hint = operand ? `${near2 ? " Text" : "; text"} takes single quotes: ${quoted(part.name)}` : "";
+    throw err(`unknown column ${part.name}${near2 ? `; did you mean ${columnText(near2)}?` : ""}${hint}`, part.start);
   };
   const parseColumnName = () => {
     const start = pos;
@@ -2096,6 +2098,36 @@ function parseConditions(input3, aliases, columns, renames) {
     }
     throw err(`put text in single quotes: '${value}'`, start);
   };
+  const startsOperandColumn = () => {
+    const c = peek();
+    if (c === '"') return true;
+    if (c === null || !/^[a-zA-Z_]$/.test(c)) return false;
+    const word = /^[A-Za-z_][A-Za-z0-9_]*/.exec(input3.slice(pos))?.[0] ?? "";
+    return !BARE_VALUE_RE.test(word) && !RESERVED_WORD_RE.test(word) && !/^NULL$/i.test(word);
+  };
+  const parseOperand = (op) => {
+    const start = pos;
+    if (startsOperandColumn()) {
+      const first = parseNamePart();
+      let part = first;
+      let join = 0;
+      if (peek() === ".") {
+        if (!aliases) throw err("qualified column names are only allowed in a join view; a JSON key takes ->", start);
+        pos += 1;
+        part = parseNamePart();
+        join = aliases.indexOf(first.name);
+        if (join < 0) throw err(`unknown table alias ${first.name}`, start);
+      }
+      if (arrowAt(input3, pos) > 0) throw err("a column comparison takes no JSON path", pos);
+      const next = peek();
+      if (next === null || isWs(next) || next === ")") {
+        const column = resolveColumn(part, join, true);
+        return { valueColumn: { column, ...aliases ? { join } : {} } };
+      }
+      pos = start;
+    }
+    return { value: parseValue(comparisonNull(op)) };
+  };
   const comparisonNull = (op) => op === "=" ? "use IS NULL" : op === "!=" ? "use IS NOT NULL" : "NULL never matches; use IS NULL or IS NOT NULL";
   const parseListItem = () => parseValue("NULL cannot be in a list; use IS NULL");
   const parseBound = () => parseValue("NULL cannot be a BETWEEN bound; use IS NULL");
@@ -2170,7 +2202,11 @@ function parseConditions(input3, aliases, columns, renames) {
     skipWsOptional();
     const op = parseOperator();
     skipWsOptional();
-    return { ...ref, op, value: parseValue(comparisonNull(op)) };
+    if (op === "LIKE" || op === "ILIKE") return { ...ref, op, value: parseValue(comparisonNull(op)) };
+    const operandStart = pos;
+    const operand = parseOperand(op);
+    if (operand.valueColumn && ref.path) throw err("a column comparison takes no JSON path", operandStart);
+    return { ...ref, op, ...operand };
   };
   let items = [];
   const open2 = [];
@@ -2207,7 +2243,8 @@ function parseConditions(input3, aliases, columns, renames) {
       ...simple.join !== void 0 ? { join: simple.join } : {},
       ...simple.path ? { path: simple.path } : {},
       op: simple.op,
-      ...simple.value !== void 0 ? { value: simple.value } : {}
+      ...simple.value !== void 0 ? { value: simple.value } : {},
+      ...simple.valueColumn ? { value_column: simple.valueColumn } : {}
     };
     items.push(condition);
     leaves += 1;
@@ -2311,7 +2348,7 @@ function pathClickClauses(column, path, raw) {
   return lhs === null ? null : { eq: eqClause(lhs, raw), ne: neClause(lhs, raw) };
 }
 function columnText(name) {
-  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !/^NOT$/i.test(name) ? name : `"${name.replace(/"/g, '""')}"`;
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !/^(?:NOT|AND|OR|NULL|TRUE|FALSE)$/i.test(name) ? name : `"${name.replace(/"/g, '""')}"`;
 }
 function filterClauses(pairs) {
   return pairs.map((p) => filterClause(columnText(p.column), "=", p.value)).join(" AND ");
@@ -3715,6 +3752,11 @@ function conditionNames(c, col) {
 function conditionColumn(c, columns = columnsInView()) {
   return columns?.find((col) => conditionNames(c, col));
 }
+function operandTextHint(e, ast) {
+  if (!(e instanceof ApiError) || e.code !== "unknown_column" || !columnsInView()) return null;
+  const operand = filterLeaves(ast).map(({ condition }) => condition.value_column).find((v) => v !== void 0 && !conditionColumn(v));
+  return operand ? `${e.message}; text takes single quotes: ${quoteFilterValue(operand.column, "text")}` : null;
+}
 function tableGroups(columns, def) {
   const schemas = labelSchemas(def, state.scope.schema);
   return def.tables.map((t, index) => ({
@@ -4219,11 +4261,12 @@ function resetColumnWidths() {
 
 // src/lib/filter-tokens.ts
 function expectsValue(expect) {
-  return expect === "value" || expect === "listItem" || expect === "lowBound";
+  return expect === "value" || expect === "operand" || expect === "listItem" || expect === "lowBound";
 }
 var SYMBOLS = [">=", "<=", "<>", "!=", ">", "<", "="];
 var IDENT = /(?:[A-Za-z_][A-Za-z0-9_]*|"(?:[^"]|"")*")\.(?:"(?:[^"]|"")*"?|[A-Za-z0-9_]*)|[A-Za-z_][A-Za-z0-9_]*|"(?:[^"]|"")*"?/y;
 var WORD_CHAR = /[\p{L}\p{N}_]/u;
+var NOT_AN_OPERAND_COLUMN = /^(?:true|false|null|and|or|not)$/i;
 var STEP = /[A-Za-z_][A-Za-z0-9_]*|[0-9]+|'(?:[^']|'')*'?/y;
 function nameOf(text) {
   return text.replace(/"((?:[^"]|"")*)"?/g, (_, inner) => inner.replace(/""/g, '"'));
@@ -4253,6 +4296,13 @@ function tokenizeFilterDsl(text) {
     i = end;
   };
   const isSpace = (c) => /\s/.test(c);
+  const matchOperandColumn = (at) => {
+    IDENT.lastIndex = at;
+    const m = IDENT.exec(text);
+    if (!m || NOT_AN_OPERAND_COLUMN.test(m[0])) return false;
+    push("column", at, at + m[0].length, "joiner");
+    return true;
+  };
   const isListStop = (c) => c === "," || c === "(" || c === ")";
   const touching = () => {
     const last = tokens.at(-1);
@@ -4326,7 +4376,7 @@ function tokenizeFilterDsl(text) {
       const symbol = expect === "operator" ? SYMBOLS.find((sym) => text.startsWith(sym, i)) : void 0;
       const op = word ?? symbol;
       if (op) {
-        push("op", s, i + op.length, "value");
+        push("op", s, i + op.length, word || path.length > 0 ? "value" : "operand");
         continue;
       }
     } else if (expect === "isTail") {
@@ -4346,6 +4396,8 @@ function tokenizeFilterDsl(text) {
       continue;
     } else if (expect === "boundAnd" && keywordAt(text, i, "AND")) {
       push("keyword", s, i + 3, "value");
+      continue;
+    } else if (expect === "operand" && matchOperandColumn(i)) {
       continue;
     } else if (expectsValue(expect) && !isListStop(text[i])) {
       const inList = expect === "listItem";
@@ -4760,6 +4812,7 @@ function joinCompletionAt(text) {
 
 // src/lib/join-types.ts
 var NOT_JOINABLE = /* @__PURE__ */ new Set(["float", "json", "array", "other"]);
+var NOT_COMPARABLE = /* @__PURE__ */ new Set(["json", "array", "other"]);
 var LABEL = {
   number: "number",
   text: "text",
@@ -4787,18 +4840,29 @@ function joinMismatch(candidate, other) {
   const b = other.class;
   const left = truncateType(candidate.type);
   const right = truncateType(other.type);
-  const [x, y] = [candidate.collation, other.collation];
-  if (a === "text" && b === "text" && x && y && x !== y) {
-    return {
-      note: "different collations",
-      message: `${left} and ${right} use different text collations (${x} and ${y}).`
-    };
-  }
-  if (a === b && (a !== "enum" || candidate.enum_type === other.enum_type)) return null;
+  if (a === b && (a !== "enum" || candidate.enum_type === other.enum_type)) return collationClash(candidate, other);
   return {
     note: `${left} \u2260 ${right}`,
     message: a === b ? `${left} cannot be joined to ${right}: they are different enumerated types.` : `${LABEL[a]} cannot be joined to ${LABEL[b]}. Pick columns of the same kind.`
   };
+}
+function collationClash(candidate, other) {
+  const [x, y] = [candidate.collation, other.collation];
+  if (!x || !y || x === y) return null;
+  const [left, right] = [truncateType(candidate.type), truncateType(other.type)];
+  return {
+    note: "different collations",
+    message: `${left} and ${right} use different text collations (${x} and ${y}).`
+  };
+}
+function compareMismatch(candidate, other) {
+  const [a, b] = [candidate.class, other.class];
+  const pair = /* @__PURE__ */ new Set([a, b]);
+  const sameKind = a === b && (a !== "enum" || candidate.enum_type === other.enum_type);
+  const numeric = pair.has("float") && [...pair].every((c) => c === "float" || c === "number");
+  if (NOT_COMPARABLE.has(a) || NOT_COMPARABLE.has(b) || !(sameKind || numeric))
+    return `${truncateType(candidate.type)} \u2260 ${truncateType(other.type)}`;
+  return collationClash(candidate, other)?.note ?? null;
 }
 function unjoinableReason(column) {
   return NOT_JOINABLE.has(column.class) ? `${truncateType(column.type)}: not joinable` : null;
@@ -7523,7 +7587,7 @@ function commonValuesFor(table, column) {
   }
   return values;
 }
-function showFilterSuggestions(ctx, all, heading) {
+function showFilterSuggestions(ctx, all, heading, after = []) {
   const typed = ctx.expect === "pathKey" ? String(stepOf(ctx.partial)) : ctx.expect === "column" ? nameOf(ctx.partial) : ctx.partial.startsWith("'") ? String(stepOf(ctx.partial)) : ctx.partial;
   const partial = typed.toLowerCase();
   const matches = all.filter((s) => s.label.toLowerCase().startsWith(partial));
@@ -7533,11 +7597,18 @@ function showFilterSuggestions(ctx, all, heading) {
     );
   }
   const done = matches.length === 1 && matches[0].label.toLowerCase() === partial && ctx.expect !== "column" && ctx.expect !== "pathKey";
-  if (matches.length === 0 || done) {
+  const rows2 = done ? after : [...matches, ...after];
+  if (rows2.length === 0) {
     suggest.close();
     return;
   }
-  suggest.show(matches, ctx.head, heading);
+  suggest.show(rows2, ctx.head, heading);
+}
+function comparableColumns(ctx, left) {
+  if (ctx.expect !== "operand" || ctx.partial === "" || ctx.partial.startsWith("'")) return [];
+  const typed = nameOf(ctx.partial).toLowerCase();
+  const leftKey = columnKey(left);
+  return (getLastPayload()?.columns ?? []).filter((c) => columnKey(c) !== leftKey && compareMismatch(c, left) === null).filter((c) => [columnKey(c), c.column ?? c.name].some((n) => n.toLowerCase().startsWith(typed))).map((c) => ({ label: columnKey(c), insert: filterColumn(c), note: truncateType(c.type), tag: "column" }));
 }
 function loadedDocs(column) {
   const col = columnNamed(column);
@@ -7570,7 +7641,6 @@ function updateFilterSuggestions() {
   }
   const ctx = completionAt(input3.value);
   suggest.close();
-  const token = suggest.token();
   const plain = (labels) => labels.map((label2) => ({ label: label2, insert: label2 }));
   if (ctx.expect === "column") {
     const columns = getLastPayload()?.columns ?? [];
@@ -7605,14 +7675,18 @@ function updateFilterSuggestions() {
       return;
     }
     const col = columnNamed(ctx.column);
-    const source = col && commonValueSource(col);
-    if (source) {
-      commonValuesFor(source.table, source.column).then((values) => {
-        if (token !== suggest.token() || document.activeElement !== input3) return;
-        const rows2 = values.map((value) => ({ label: value, insert: quoteFilterValue(value, col.class) }));
-        showFilterSuggestions(ctx, rows2);
-      });
+    const columns = col ? comparableColumns(ctx, col) : [];
+    const source = !ctx.partial.startsWith('"') && col && commonValueSource(col);
+    if (!source) {
+      showFilterSuggestions(ctx, [], void 0, columns);
+      return;
     }
+    const token = suggest.token();
+    commonValuesFor(source.table, source.column).then((values) => {
+      if (token !== suggest.token() || document.activeElement !== input3) return;
+      const rows2 = values.map((value) => ({ label: value, insert: quoteFilterValue(value, col.class) }));
+      showFilterSuggestions(ctx, rows2, void 0, columns);
+    });
   }
 }
 filterInput.oninput = updateFilterSuggestions;
@@ -9161,7 +9235,8 @@ function viewTitle2(view) {
   }
 }
 function failedLoadError(e, view, next) {
-  const older = olderServerMessage(e, (next ?? currentRequest())?.ast ?? []);
+  const ast = (next ?? currentRequest())?.ast ?? [];
+  const older = olderServerMessage(e, ast) ?? operandTextHint(e, ast);
   if (older) return new Error(older);
   const plain = plainError(e, view);
   const switching = next !== void 0 && viewKey(next.view) !== viewKey(state.view) || gridIsStale();
