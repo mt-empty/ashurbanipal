@@ -1,6 +1,6 @@
 # Compare a column with another column
 
-> **Status:** DONE · **Area:** spec, ports, conformance, frontend, docs, e2e · **Ref:** PR #429
+> **Status:** DONE · **Area:** spec, ports, conformance, frontend, docs, e2e · **Ref:** PRs #429 and #432
 
 Let a filter compare two columns of the same row, as SQL does:
 `resolved_at < created_at`.
