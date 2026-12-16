@@ -1596,6 +1596,7 @@ mod tests {
                 value: Some("a@%".into()),
                 join: Some(1),
                 path: None,
+                value_column: None,
             },
         )]);
         opts.sort = Some("email".into());

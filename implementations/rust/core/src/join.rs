@@ -215,6 +215,26 @@ impl ColumnClass {
         )
     }
 
+    /// Whether a filter may compare a column of this class with another
+    /// column (`spec/protocol.md` §5.4.2): ordering two floats of one row is
+    /// exact, unlike joining on float equality.
+    fn compares_with(&self, other: &ColumnClass) -> bool {
+        let usable = |c: &ColumnClass| {
+            !matches!(
+                c,
+                ColumnClass::Json | ColumnClass::Array | ColumnClass::Other
+            )
+        };
+        usable(self)
+            && usable(other)
+            && (self == other
+                || matches!(
+                    (self, other),
+                    (ColumnClass::Number, ColumnClass::Float)
+                        | (ColumnClass::Float, ColumnClass::Number)
+                ))
+    }
+
     /// The enumerated type's identity, which two enum columns must share to join.
     pub fn enum_type(&self) -> Option<String> {
         match self {
@@ -565,6 +585,8 @@ struct ResolvedCondition {
     path: Option<Vec<PathStep>>,
     pos: usize,
     col: usize,
+    /// A `value_column`'s `(position, column index)`.
+    rhs: Option<(usize, usize)>,
 }
 
 /// A request resolved against the catalog. Everything that reaches SQL text
@@ -715,18 +737,68 @@ fn check_pair(
             describe(rt, rc)
         )));
     }
-    if *a == ColumnClass::Text {
-        if let (Some(x), Some(y)) = (&lc.collation, &rc.collation) {
-            if x != y {
-                return Err(DbError::BadJoin(format!(
-                    "join {position} on: {} and {} use different text collations ({x} and {y})",
-                    describe(lt, lc),
-                    describe(rt, rc)
-                )));
-            }
-        }
+    if let Some((x, y)) = collation_clash(lc, rc) {
+        return Err(DbError::BadJoin(format!(
+            "join {position} on: {} and {} use different text collations ({x} and {y})",
+            describe(lt, lc),
+            describe(rt, rc)
+        )));
     }
     Ok(())
+}
+
+/// Two columns that both report a collation must report the same one, or the
+/// engine refuses to compare them (`spec/protocol.md` §5.11.2); on MySQL that
+/// includes two `ENUM`s of one label list (error 1267).
+fn collation_clash<'a>(lc: &'a ColMeta, rc: &'a ColMeta) -> Option<(&'a str, &'a str)> {
+    match (&lc.collation, &rc.collation) {
+        (Some(x), Some(y)) if x != y => Some((x, y)),
+        _ => None,
+    }
+}
+
+/// A condition's column and its `value_column` must be comparable
+/// (`spec/protocol.md` §5.4.2).
+fn check_compare(
+    at: &str,
+    lt: &TableMeta,
+    lc: &ColMeta,
+    rt: &TableMeta,
+    rc: &ColMeta,
+) -> Result<(), DbError> {
+    let (left, right) = (describe(lt, lc), describe(rt, rc));
+    if !lc.class.compares_with(&rc.class) {
+        return Err(DbError::FilterParse(format!(
+            "condition {at}: {left} cannot be compared with {right}"
+        )));
+    }
+    if let Some((x, y)) = collation_clash(lc, rc) {
+        return Err(DbError::FilterParse(format!(
+            "condition {at}: {left} and {right} use different text collations ({x} and {y})"
+        )));
+    }
+    Ok(())
+}
+
+/// The table and column index of a condition's `value_column`, checked
+/// against the condition's own column.
+fn resolve_operand(
+    at: &str,
+    tables: &[TableMeta],
+    pos: usize,
+    col: usize,
+    operand: &crate::filter::ColumnOperand,
+) -> Result<(usize, usize), DbError> {
+    let rpos = operand.join.unwrap_or(0);
+    let rt = tables.get(rpos).ok_or_else(|| {
+        DbError::FilterParse(format!(
+            "condition {at}: value_column join position {rpos} is not in the join"
+        ))
+    })?;
+    let rc = column_index(rt, &operand.column)?;
+    let lt = &tables[pos];
+    check_compare(at, lt, &lt.columns[col], rt, &rt.columns[rc])?;
+    Ok((rpos, rc))
 }
 
 /// Unique labels: a column keeps its own name when that is unique among the
@@ -821,6 +893,11 @@ pub fn plan(spec: &JoinSpec, tables: Vec<TableMeta>, opts: &JoinOpts) -> Result<
         let col = column_index(table, &c.column)?;
         check_path_column(at, &table.columns[col], c.path.as_deref())?;
         check_typed_values(&table.columns[col], c)?;
+        let rhs = c
+            .value_column
+            .as_ref()
+            .map(|v| resolve_operand(at, &tables, pos, col, v))
+            .transpose()?;
         Ok::<_, DbError>(ResolvedCondition {
             logic: c.logic,
             not: c.not,
@@ -829,6 +906,7 @@ pub fn plan(spec: &JoinSpec, tables: Vec<TableMeta>, opts: &JoinOpts) -> Result<
             path: c.path.clone(),
             pos,
             col,
+            rhs,
         })
     })?;
 
@@ -1018,6 +1096,8 @@ struct FilterTerm<'a> {
     path: Option<&'a [PathStep]>,
     expr: String,
     col: &'a ColMeta,
+    /// A `value_column` as SQL.
+    rhs: Option<String>,
 }
 
 /// Numbered placeholders of a page statement start after limit and offset.
@@ -1075,6 +1155,9 @@ fn items_sql(
 
 /// One condition's SQL, before any `NOT`.
 fn term_sql(t: &FilterTerm, d: &Dialect, bind: &mut dyn FnMut(String) -> String) -> String {
+    if let Some(rhs) = &t.rhs {
+        return format!("{} {} {rhs}", t.expr, crate::db::op_sql(t.op));
+    }
     let items = t.value.map(FilterValue::items).unwrap_or_default();
     let typed = t
         .col
@@ -1131,9 +1214,16 @@ pub(crate) fn table_where_clause(
     // Defends the SQL boundary when a caller bypasses filter::parse.
     check_items(conditions, true).map_err(|e| DbError::FilterParse(e.0))?;
     let terms = FilterItem::try_map_all(conditions, &mut |at, c| {
-        let col = &table.columns[column_index(table, &c.column)?];
+        let index = column_index(table, &c.column)?;
+        let col = &table.columns[index];
         check_path_column(at, col, c.path.as_deref())?;
         check_typed_values(col, c)?;
+        let rhs = c
+            .value_column
+            .as_ref()
+            .map(|v| resolve_operand(at, std::slice::from_ref(table), 0, index, v))
+            .transpose()?
+            .map(|(_, rc)| (d.quote)(&table.columns[rc].name));
         Ok::<_, DbError>(FilterTerm {
             logic: c.logic,
             not: c.not,
@@ -1142,6 +1232,7 @@ pub(crate) fn table_where_clause(
             path: c.path.as_deref(),
             expr: (d.quote)(&col.name),
             col,
+            rhs,
         })
     })?;
     let (clause, values) = filter_sql(&terms, d, first_param);
@@ -1399,6 +1490,7 @@ fn from_where(plan: &Plan, d: &Dialect, first_param: usize) -> (String, Vec<Stri
         path: c.path.as_deref(),
         expr: alias(c.pos, c.col),
         col: &plan.tables[c.pos].columns[c.col],
+        rhs: c.rhs.map(|(p, rc)| alias(p, rc)),
     });
     let (clause, values) = filter_sql(&terms, d, first_param);
     if !clause.is_empty() {
@@ -1568,6 +1660,7 @@ mod tests {
             value: Some(value),
             join: None,
             path: None,
+            value_column: None,
         };
         let list = |v: &[&str]| FilterValue::List(v.iter().map(|s| s.to_string()).collect());
         for (filter, want) in [

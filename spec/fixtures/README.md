@@ -115,15 +115,18 @@ Each entry in `cases`:
   - `unknown_column` — structurally valid AST, column fails the schema
     allow-list (builder stage).
   - `invalid_value` — the builder's own 400 `invalid_filter` on a known
-    column, here a `path` on a column whose class is not `json` (builder
-    stage).
+    column: a `path` on a column whose class is not `json`, or a
+    `value_column` pair that cannot be compared (builder stage).
   - `malformed`, `bad_op`, `bad_logic`, `missing_value`,
     `unexpected_value`, `bad_value` (wrong value shape for the op: an
     array where a string belongs, or a bad `IN`/`BETWEEN` list),
     `missing_logic`, `unexpected_logic`, `too_many_conditions`,
     `bad_path` (a `path` that breaks the step rules), `bad_group` (a
     group that is empty, too deep, not an array, or carries a condition's
-    fields), `unexpected_join` (a `join` on the table route) —
+    fields), `bad_value_column` (a `value_column` that is not an object
+    holding only a string `column`, or that sits beside a `value` or a
+    `path` or on an op other than a comparison), `unexpected_join` (a
+    `join` on the table route, in a condition or its `value_column`) —
     structural validation, rejected before any schema access. A unit
     runner asserts only that the parse fails, not which kind; error
     message text is implementation-defined (`spec/protocol.md` §2).

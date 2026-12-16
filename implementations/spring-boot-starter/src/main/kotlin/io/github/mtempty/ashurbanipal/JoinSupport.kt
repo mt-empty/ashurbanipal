@@ -217,6 +217,17 @@ data class ColumnClass(val kind: String, val enumType: String = "") {
 private val NOT_JOINABLE = setOf(ColumnClass.FLOAT, ColumnClass.JSON, ColumnClass.ARRAY, ColumnClass.OTHER)
 
 /**
+ * Whether a filter may compare columns of these classes (`spec/protocol.md`
+ * §5.4.2): ordering two floats of one row is exact, unlike joining on float
+ * equality.
+ */
+private fun comparesWith(a: ColumnClass, b: ColumnClass): Boolean {
+    val unusable = setOf(ColumnClass.JSON, ColumnClass.ARRAY, ColumnClass.OTHER)
+    if (a in unusable || b in unusable) return false
+    return a == b || setOf(a, b) == setOf(ColumnClass.NUMBER, ColumnClass.FLOAT)
+}
+
+/**
  * How a filter compares a column in its own type (`spec/protocol.md` §5.4.2):
  * the form a value must have, and the engine's cast target for the bound
  * value, from a hardcoded per-engine table or, on Postgres, the column's
@@ -397,7 +408,14 @@ data class TableMeta(
     }
 }
 
-internal data class ResolvedCondition(val cond: Condition, val pos: Int, val col: Int, val path: List<Any>? = null)
+/** [rhs] is a `value_column`'s (position, column index). */
+internal data class ResolvedCondition(
+    val cond: Condition,
+    val pos: Int,
+    val col: Int,
+    val path: List<Any>? = null,
+    val rhs: Pair<Int, Int>? = null,
+)
 
 /** A request resolved against the catalog; every name in SQL text comes from [tables], never the request. */
 class JoinPlan internal constructor(
@@ -447,11 +465,36 @@ private fun checkPair(position: Int, lt: TableMeta, lc: ColMeta, rt: TableMeta, 
     if (leftColumnClass != rightColumnClass) {
         throw BadJoinException("join $position on: ${describe(lt, lc)} cannot be joined to ${describe(rt, rc)}")
     }
-    if (leftColumnClass == ColumnClass.TEXT && lc.collation != null && rc.collation != null && lc.collation != rc.collation) {
-        throw BadJoinException(
-            "join $position on: ${describe(lt, lc)} and ${describe(rt, rc)} use different text collations (${lc.collation} and ${rc.collation})",
-        )
+    collationClash(lc, rc)?.let {
+        throw BadJoinException("join $position on: ${describe(lt, lc)} and ${describe(rt, rc)} use different text collations ($it)")
     }
+}
+
+/**
+ * Two columns that both report a collation, and differ: the engine refuses to
+ * compare them (§5.11.2); on MySQL that includes two ENUMs of one label list (error 1267).
+ */
+private fun collationClash(lc: ColMeta, rc: ColMeta): String? =
+    if (lc.collation != null && rc.collation != null && lc.collation != rc.collation) {
+        "${lc.collation} and ${rc.collation}"
+    } else {
+        null
+    }
+
+/** A condition's `value_column`, found at its position and checked against the condition's own column (§5.4.2). */
+private fun resolveOperand(at: String, tables: List<TableMeta>, pos: Int, col: Int, operand: ColumnOperand): Pair<Int, Int> {
+    val rpos = operand.join ?: 0
+    if (rpos < 0 || rpos >= tables.size) throw FilterException("condition $at: value_column join position $rpos is not in the join")
+    val rcol = tables[rpos].index(operand.column)
+    val (lt, rt) = tables[pos] to tables[rpos]
+    val (lc, rc) = lt.columns[col] to rt.columns[rcol]
+    if (!comparesWith(lc.columnClass, rc.columnClass)) {
+        throw FilterException("condition $at: ${describe(lt, lc)} cannot be compared with ${describe(rt, rc)}")
+    }
+    collationClash(lc, rc)?.let {
+        throw FilterException("condition $at: ${describe(lt, lc)} and ${describe(rt, rc)} use different text collations ($it)")
+    }
+    return rpos to rcol
 }
 
 /** A column keeps its own name when that is unique among the returned columns, otherwise it becomes `name_join`; a numeric suffix breaks any remaining tie. */
@@ -500,7 +543,8 @@ fun planJoin(spec: JoinSpec, tables: List<TableMeta>, opts: JoinOpts): JoinPlan 
         val col = tables[pos].index(cond.column)
         val path = checkPathColumn(i, tables[pos].columns[col], cond)
         checkTypedValues(tables[pos].columns[col], cond)
-        ResolvedCondition(cond, pos, col, path)
+        val rhs = cond.operand(i)?.let { resolveOperand(i, tables, pos, col, it) }
+        ResolvedCondition(cond, pos, col, path, rhs)
     }
 
     if (opts.sort == null && opts.sortJoin != null) throw BadParameterException("sort_join needs sort")
@@ -587,7 +631,14 @@ private fun checkTypedValues(col: ColMeta, cond: Condition) {
 }
 
 /** One condition with its column resolved; [expr] is the column as SQL. */
-private class FilterTerm(val cond: Condition, val expr: String, val col: ColMeta, val path: List<Any>? = null)
+/** [rhs] is a `value_column` as SQL. */
+private class FilterTerm(
+    val cond: Condition,
+    val expr: String,
+    val col: ColMeta,
+    val path: List<Any>? = null,
+    val rhs: String? = null,
+)
 
 /** The items joined by their logic, without `where`, and the values in placeholder order. */
 private fun filterSql(terms: List<Resolved<FilterTerm>>, d: JoinDialect): Pair<String, List<String>> {
@@ -612,6 +663,7 @@ private fun itemsSql(terms: List<Resolved<FilterTerm>>, d: JoinDialect, values: 
 /** One condition's SQL, before any NOT; its values are appended to [values]. */
 private fun termSql(t: FilterTerm, d: JoinDialect, values: MutableList<String>): String {
     val cond = t.cond
+    if (t.rhs != null) return "${t.expr} ${opSqlKeyword(cond.op)} ${t.rhs}"
     val items = cond.items()
     val typed = t.col.compare.takeIf {
         t.path == null && cond.op !in PATTERN_OPS && it?.namesZeroDate(items) != true
@@ -647,10 +699,12 @@ internal fun tableWhereClause(conditions: List<FilterItem>, table: TableMeta, d:
     // Defends the SQL boundary when a caller bypasses FilterValidator.parse.
     checkItems(conditions, allowJoin = true)
     val terms = mapItems(conditions) { cond, i ->
-        val col = table.columns[table.index(cond.column)]
+        val index = table.index(cond.column)
+        val col = table.columns[index]
         val path = checkPathColumn(i, col, cond)
         checkTypedValues(col, cond)
-        FilterTerm(cond, d.quote(col.name), col, path)
+        val rhs = cond.operand(i)?.let { resolveOperand(i, listOf(table), 0, index, it) }
+        FilterTerm(cond, d.quote(col.name), col, path, rhs?.let { d.quote(table.columns[it.second].name) })
     }
     val (clause, values) = filterSql(terms, d)
     return WhereClause(if (clause.isEmpty()) "" else " where $clause", values)
@@ -813,7 +867,10 @@ private fun joinFromWhere(plan: JoinPlan, d: JoinDialect): Pair<String, List<Str
     }
 
     val (clause, values) = filterSql(
-        plan.filter.mapLeaves { rc -> FilterTerm(rc.cond, alias(rc.pos, rc.col), plan.tables[rc.pos].columns[rc.col], rc.path) },
+        plan.filter.mapLeaves { rc ->
+            val rhs = rc.rhs?.let { (p, c) -> alias(p, c) }
+            FilterTerm(rc.cond, alias(rc.pos, rc.col), plan.tables[rc.pos].columns[rc.col], rc.path, rhs)
+        },
         d,
     )
     if (clause.isNotEmpty()) sql.append(" where $clause")

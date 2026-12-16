@@ -118,9 +118,44 @@ type Condition struct {
 	// (spec/protocol.md §5.11.3).
 	Join *int       `json:"join,omitempty"`
 	Path []PathStep `json:"path,omitempty"`
+	// ValueColumn names a column compared with in place of Value
+	// (spec/protocol.md §5.4.2).
+	ValueColumn *ColumnOperand `json:"value_column,omitempty"`
 	// Group, when not nil, makes this a group: its items in parentheses,
 	// with only Logic and Not besides (spec/protocol.md §5.4.2).
 	Group []Condition `json:"group,omitempty"`
+}
+
+// ColumnOperand is a value_column: a column, and its table position on the
+// join route only. Column is a pointer so an absent one is told from "".
+type ColumnOperand struct {
+	Column *string `json:"column"`
+	Join   *int    `json:"join,omitempty"`
+}
+
+// opIsComparison reports whether op may compare with a value_column.
+func opIsComparison(op string) bool {
+	switch op {
+	case "=", "!=", ">", "<", ">=", "<=":
+		return true
+	}
+	return false
+}
+
+// checkValueColumn holds the value_column rules: a comparison op, a column,
+// and no value or path beside it.
+func checkValueColumn(at string, c Condition) error {
+	switch {
+	case c.ValueColumn.Column == nil:
+		return filterErr("condition %s: value_column needs a column", at)
+	case !opIsComparison(c.Op):
+		return filterErr("condition %s: op %q takes no value_column; only =, !=, >, <, >= and <= compare two columns", at, c.Op)
+	case c.Value != nil:
+		return filterErr("condition %s: give value or value_column, not both", at)
+	case c.Path != nil:
+		return filterErr("condition %s: a path can't be compared with a value_column", at)
+	}
+	return nil
 }
 
 // IsGroup reports whether c is a group rather than a condition.
@@ -207,7 +242,8 @@ func ParseFilterForJoin(raw string) ([]Condition, error) {
 	return parseFilter(raw, true)
 }
 
-var conditionKeys = keyShape{"logic": nil, "not": nil, "column": nil, "op": nil, "value": nil, "join": nil, "path": nil, "group": nil}
+var conditionKeys = keyShape{"logic": nil, "not": nil, "column": nil, "op": nil, "value": nil, "join": nil, "path": nil, "group": nil,
+	"value_column": {"column": nil, "join": nil}}
 
 func init() { conditionKeys["group"] = conditionKeys }
 
@@ -267,7 +303,7 @@ func checkConditions(conditions []Condition, allowJoin bool) error {
 				if len(c.Group) == 0 {
 					return filterErr("condition %s: a group needs at least one item", at)
 				}
-				if c.Column != "" || c.Op != "" || c.Value != nil || c.Join != nil || c.Path != nil {
+				if c.Column != "" || c.Op != "" || c.Value != nil || c.Join != nil || c.Path != nil || c.ValueColumn != nil {
 					return filterErr("condition %s: a group carries only logic, not and group", at)
 				}
 				if err := walk(c.Group, at, depth+1); err != nil {
@@ -276,13 +312,17 @@ func checkConditions(conditions []Condition, allowJoin bool) error {
 				continue
 			}
 			count++
-			if c.Join != nil && !allowJoin {
+			if (c.Join != nil || (c.ValueColumn != nil && c.ValueColumn.Join != nil)) && !allowJoin {
 				return filterErr("join is only valid on the join route")
 			}
 			if !validOps[c.Op] {
 				return filterErr("condition %s has invalid op %q", at, c.Op)
 			}
-			if err := checkValueShape(at, c.Op, c.Value); err != nil {
+			if c.ValueColumn != nil {
+				if err := checkValueColumn(at, c); err != nil {
+					return err
+				}
+			} else if err := checkValueShape(at, c.Op, c.Value); err != nil {
 				return err
 			}
 			if c.Path != nil {

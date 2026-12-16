@@ -76,6 +76,17 @@ export function opIsPattern(op: string): boolean {
   return op === "LIKE" || op === "ILIKE";
 }
 
+/** The ops that may compare with a `value_column`. */
+export function opIsComparison(op: string): boolean {
+  return op === "=" || op === "!=" || op === ">" || op === "<" || op === ">=" || op === "<=";
+}
+
+/** A column compared with in place of a value (spec/protocol.md §5.4.2); `join` only on the join route. */
+export interface ColumnOperand {
+  column: string;
+  join?: number;
+}
+
 /** Untrusted filter input; tableWhereClause validates `column` before SQL (spec/protocol.md §5.4.2). */
 export interface Condition {
   logic?: "AND" | "OR";
@@ -87,6 +98,7 @@ export interface Condition {
   /** Table position, accepted only by {@link parseFilterForJoin} (spec/protocol.md §5.11.3). */
   join?: number;
   path?: PathStep[];
+  value_column?: ColumnOperand;
 }
 
 /** Items in parentheses (spec/protocol.md §5.4.2); the SQL builders map `C` to their resolved conditions. */
@@ -154,7 +166,8 @@ export function checkItems(items: readonly FilterItem[]): void {
       }
       count += 1;
       if (!VALID_OPS.has(item.op)) throw new FilterError(`condition ${at} has invalid op "${item.op}"`);
-      checkValueShape(item, at);
+      if (item.value_column !== undefined) checkValueColumn(item, at);
+      else checkValueShape(item, at);
     });
   };
   walk(items, "", 0);
@@ -220,7 +233,16 @@ function validateItemShape(raw: unknown, index: string, depth: number, allowJoin
       group: validateItems(obj.group, index, depth + 1, allowJoin),
     };
   }
-  const allowedKeys = new Set(["logic", "not", "column", "op", "value", "path", ...(allowJoin ? ["join"] : [])]);
+  const allowedKeys = new Set([
+    "logic",
+    "not",
+    "column",
+    "op",
+    "value",
+    "path",
+    "value_column",
+    ...(allowJoin ? ["join"] : []),
+  ]);
   for (const key of Object.keys(obj)) {
     if (!allowedKeys.has(key)) {
       throw new FilterError(`condition ${index} has unknown field "${key}"`);
@@ -250,6 +272,8 @@ function validateItemShape(raw: unknown, index: string, depth: number, allowJoin
   }
   const path = obj.path ?? undefined;
   if (path !== undefined) checkPath(path, index);
+  const valueColumn = obj.value_column ?? undefined;
+  if (valueColumn !== undefined) checkOperandShape(valueColumn, index, allowJoin);
   return {
     logic: obj.logic as "AND" | "OR" | undefined,
     not: (obj.not as boolean | undefined) ?? false,
@@ -258,7 +282,36 @@ function validateItemShape(raw: unknown, index: string, depth: number, allowJoin
     value: obj.value as string | string[] | undefined,
     ...(obj.join !== undefined ? { join: obj.join as number } : {}),
     ...(path !== undefined ? { path } : {}),
+    ...(valueColumn !== undefined ? { value_column: valueColumn } : {}),
   };
+}
+
+function checkOperandShape(raw: unknown, index: string, allowJoin: boolean): asserts raw is ColumnOperand {
+  const fail = (why: string): never => {
+    throw new FilterError(`condition ${index}: ${why}`);
+  };
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) fail("value_column must be an object");
+  const obj = raw as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (key === "join" && !allowJoin) fail("join is only valid on the join route");
+    if (key !== "column" && key !== "join") fail(`value_column has unknown field "${key}"`);
+  }
+  if (typeof obj.column !== "string") fail('value_column is missing a string "column"');
+  if (obj.join !== undefined && (typeof obj.join !== "number" || !Number.isInteger(obj.join) || obj.join < 0)) {
+    fail('value_column has an invalid "join" position');
+  }
+}
+
+/** A condition with a `value_column` takes a comparison op, and no `value` or `path` (spec/protocol.md §5.4.2). */
+export function checkValueColumn(cond: Condition, index: string | number): void {
+  const fail = (why: string): never => {
+    throw new FilterError(`condition ${index}: ${why}`);
+  };
+  if (!opIsComparison(cond.op)) {
+    fail(`op "${cond.op}" takes no value_column; only =, !=, >, <, >= and <= compare two columns`);
+  }
+  if (cond.value !== undefined) fail("give value or value_column, not both");
+  if (cond.path !== undefined) fail("a path can't be compared with a value_column");
 }
 
 /**

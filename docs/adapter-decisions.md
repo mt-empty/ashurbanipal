@@ -259,6 +259,20 @@ the empty string. A `COLUMN_TYPE` a port cannot read skips the check.
 Postgres needs no port check: the cast to the enum type rejects a value
 that is not a label (`22P02`).
 
+### Column comparison (`value_column`)
+
+Protocol property: a condition with a `value_column` compares two columns
+of the same row in their native types, `col OP other`, with no cast and
+nothing bound; the pair must be of one class, or float with number
+(`spec/protocol.md` §5.4.2). Both names come from the catalog lookup, as
+`column` does. Each engine then compares the pair by its own rules:
+
+| Backend | Notes |
+|---------|-------|
+| Postgres | A `number` column against a `float` one compares at double precision, so `16777217::int = 16777216::real` is false but a `numeric` beyond 15-17 digits rounds (`1.0000000000000001::numeric = 1::float8` is true). Two enums compare by declared label order, as a value does. Two text columns of different collations are refused before the query: Postgres would raise `42P22` on the first row, for `=` as for `<`. A `timestamp` against a `timestamptz` is read in the session time zone (probed on Postgres 18). |
+| MySQL/MariaDB | A `DECIMAL` against a `DOUBLE` compares as `DOUBLE`, so digits past double precision are lost. Two `ENUM` columns compare their labels as strings under the collation, not by label position (`'zeta' > 'alpha'` whatever the declared order), as a value does. Two columns of different collations either compare under one of them, by MySQL's coercibility rules (`utf8mb4_bin` against `utf8mb4_0900_ai_ci` compares as binary), or fail with error 1267 (`utf8mb4_general_ci` against `utf8mb4_unicode_ci`, for text and `ENUM` alike). The ports refuse every such pair before the query, as a join does, since the catalog does not say which pairs fail (probed on MySQL 8.4). |
+| SQLite | No collation is reported, so no pair is refused for one: SQLite compares with the left operand's collation, which is the condition's own column (`a COLLATE NOCASE = b` matches `'A'` and `'a'`; `b = a` does not). Dates are text, so a `DATE` column equals a `DATETIME` column only when the stored strings are equal: `'2016-01-01'` is below `'2016-01-01 00:00:00'` (accepted gap, as for a value). |
+
 ### JSON path conditions
 
 Protocol property: a condition's `path` reads the value at that path in a
