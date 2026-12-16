@@ -24,7 +24,7 @@ Repository = "https://github.com/mt-empty/ashurbanipal"
 Homepage = "https://github.com/mt-empty/ashurbanipal/tree/main/implementations/flask-python"
 
 [project.optional-dependencies]
-postgres = ["psycopg[binary]>=3.3.6"]
+postgres = ["psycopg[binary,pool]>=3.3.6"]
 mysql = ["pymysql>=1.1.1"]
 # sqlite uses the stdlib sqlite3 module — no extra dependency.
 dev = [

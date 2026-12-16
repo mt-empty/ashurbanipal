@@ -10,6 +10,7 @@ import psycopg
 import pytest
 from _env import require_env
 from psycopg.conninfo import make_conninfo
+from psycopg_pool import ConnectionPool
 
 from ashurbanipal.db import NotAllowed, NotAllowedKind, QueryOpts, TableKind
 from ashurbanipal.db.postgres import PgSource
@@ -58,7 +59,10 @@ def limited_source():
             f"{SCHEMA}.unpopulated_mv, {SCHEMA}.not_ready_view to {ROLE}"
         )
         try:
-            yield PgSource(make_conninfo(DATABASE_URL, options=f"-c role={ROLE}"))
+            with ConnectionPool(
+                make_conninfo(DATABASE_URL, options=f"-c role={ROLE}"), min_size=1, open=True
+            ) as pool:
+                yield PgSource(pool)
         finally:
             cur.execute(f"drop schema if exists {SCHEMA} cascade")
             cur.execute(f"drop role if exists {ROLE}")

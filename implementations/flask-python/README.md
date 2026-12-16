@@ -20,6 +20,7 @@ uv add ashurbanipal-flask               # SQLite needs no extra
 import os
 
 from flask import Flask
+from psycopg_pool import ConnectionPool
 
 from ashurbanipal import Config, router
 from ashurbanipal.db.postgres import PgSource
@@ -28,7 +29,7 @@ app = Flask(__name__)
 # your own routes
 
 config = Config(enabled=True)
-source = PgSource(dsn=os.environ["DATABASE_URL"])
+source = PgSource(ConnectionPool(os.environ["DATABASE_URL"], open=True))
 app.register_blueprint(router(config, [("primary", source)]))
 ```
 
@@ -85,8 +86,8 @@ Pass more than one source. The first one is the default:
 router(
     config,
     [
-        ("orders", PgSource(dsn=os.environ["ORDERS_DATABASE_URL"])),
-        ("billing", PgSource(dsn=os.environ["BILLING_DATABASE_URL"])),
+        ("orders", PgSource(ConnectionPool(os.environ["ORDERS_DATABASE_URL"], open=True))),
+        ("billing", PgSource(ConnectionPool(os.environ["BILLING_DATABASE_URL"], open=True))),
     ],
 )
 ```

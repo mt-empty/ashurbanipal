@@ -11,6 +11,8 @@ import psycopg
 import pytest
 from _env import require_env
 from psycopg.conninfo import make_conninfo
+from psycopg.pq import Format
+from psycopg_pool import ConnectionPool
 
 from ashurbanipal.db import DatabaseError, QueryOpts
 from ashurbanipal.db.postgres import PgSource
@@ -49,8 +51,10 @@ def admin_and_role_source():
             f"create policy log_every_read on {SCHEMA}.watched for select to {ROLE} using ({SCHEMA}.log_read())"
         )
         cur.execute(f"grant select on {SCHEMA}.watched to {ROLE}")
+        role_dsn = make_conninfo(DATABASE_URL, options=f"-c role={ROLE}")
         try:
-            yield cur, PgSource(make_conninfo(DATABASE_URL, options=f"-c role={ROLE}"))
+            with ConnectionPool(role_dsn, min_size=1, max_size=1, open=True) as pool:
+                yield cur, PgSource(pool)
         finally:
             cur.execute(f"drop schema if exists {SCHEMA} cascade")
             cur.execute(f"drop role if exists {ROLE}")
@@ -65,3 +69,38 @@ def test_a_select_that_would_write_fails_and_writes_nothing(admin_and_role_sourc
     assert cause.sqlstate == "25006"
     admin.execute(f"select count(*) from {SCHEMA}.audit")
     assert admin.fetchone() == (0,)
+
+
+SETTINGS_SCHEMA = "ashb_test_flask_tx_settings"
+TEXT_OID = psycopg.adapters.types["text"].oid
+
+
+def test_a_pooled_connection_goes_back_unchanged() -> None:
+    with psycopg.connect(DATABASE_URL, autocommit=True) as admin:
+        admin.execute(f"drop schema if exists {SETTINGS_SCHEMA} cascade")
+        admin.execute(f"create schema {SETTINGS_SCHEMA}")
+        admin.execute(
+            f"create view {SETTINGS_SCHEMA}.settings as select current_setting('transaction_read_only') as ro, "
+            "current_setting('statement_timeout') as timeout, current_setting('datestyle') as datestyle"
+        )
+        try:
+            with ConnectionPool(DATABASE_URL, min_size=1, max_size=1, open=True) as pool:
+                with pool.connection() as conn:
+                    before = conn.execute("select current_setting('datestyle')").fetchone()
+                    text_loader = conn.adapters.get_loader(TEXT_OID, Format.TEXT)
+                page = PgSource(pool).query_table(
+                    SETTINGS_SCHEMA, "settings", QueryOpts(limit=1, offset=0, timeout_secs=7)
+                )
+                assert page.rows[0]["ro"] == "on"
+                assert page.rows[0]["timeout"] == "7s"
+                assert page.rows[0]["datestyle"].startswith("ISO")
+                with pool.connection() as conn:
+                    assert conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+                    after = conn.execute(
+                        "select current_setting('transaction_read_only'), current_setting('statement_timeout')"
+                    ).fetchone()
+                    assert after == ("off", "0")
+                    assert conn.execute("select current_setting('datestyle')").fetchone() == before
+                    assert conn.adapters.get_loader(TEXT_OID, Format.TEXT) is text_loader
+        finally:
+            admin.execute(f"drop schema if exists {SETTINGS_SCHEMA} cascade")
