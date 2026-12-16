@@ -73,6 +73,55 @@ test("clicking a common value applies it as a filter", async ({ page }) => {
     .toBe(true);
 });
 
+test("the keyboard opens the value list, moves through it, picks and closes it", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "orders");
+  const opener = page.locator('.common-values-btn[aria-label="common values for status"]');
+  const values = page.locator("#cv-pop-list button.cv-value");
+  await opener.focus();
+  await page.keyboard.press("Enter");
+  await expect(values.first()).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(values.last()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(values.first()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(values.nth(1)).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#cv-pop")).toBeHidden();
+  await expect(opener).toBeFocused();
+
+  await page.keyboard.press("Enter");
+  await expect(values.first()).toBeFocused();
+  const value = await values.first().locator(".cv-text").textContent();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#filter")).toHaveValue(`status = '${value}'`);
+  await waitForIdle(page);
+  await expect(opener).toBeFocused();
+});
+
+test("a mouse open leaves focus on the button, and ArrowDown moves into the list", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "orders");
+  const opener = page.locator('.common-values-btn[aria-label="common values for status"]');
+  await opener.click();
+  const first = page.locator("#cv-pop-list button.cv-value").first();
+  await expect(first).toBeVisible();
+  await expect(first).not.toBeFocused();
+  await opener.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(first).toBeFocused();
+});
+
+test("a keyboard open with no values focuses the count button", async ({ page }) => {
+  await page.route("**/tables/common-values?*", (route) => route.fulfill({ json: { values: [] } }));
+  await gotoApp(page);
+  await selectTable(page, "orders");
+  await page.locator('.common-values-btn[aria-label="common values for status"]').focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#cv-pop-foot .cv-count")).toBeFocused();
+});
+
 const cvButton = (page: Page, name: string) =>
   page.locator(`.common-values-btn[aria-label=${JSON.stringify(`common values for ${name}`)}]`);
 const COUNTS_LOCATIONS =

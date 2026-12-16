@@ -537,8 +537,15 @@ mark.json-match { background: var(--json-match-bg); color: inherit; border-radiu
 #protocol-warning button { background: none; border: none; cursor: pointer; font: inherit;
                            color: inherit; padding: 0 .15rem; border-radius: 3px; }
 #protocol-warning button:hover { background: var(--hover); }
-.empty td { text-align: center; opacity: .6; padding: 1rem; }
+.empty td { padding: 0; }
+/* Sticky and viewport-wide, like #load-bar, so a wide table's empty state stays in view. */
+.empty-box { position: sticky; left: calc(var(--tables-panel-w) + var(--gap-xl)); box-sizing: border-box;
+             width: min(100%, calc(100vw - var(--tables-panel-w) - 2 * var(--gap-xl)));
+             padding: 1rem; text-align: center; }
+.empty-box p { opacity: .6; }
+.empty-text { margin: 0; }
 .empty-hint { white-space: normal; max-width: 40rem; margin: 0 auto; font-family: inherit; }
+.empty-text + .btn { margin-top: .75rem; }
 
 /* Small uppercase heading inside dialogs and popovers. */
 .section-label { font-size: .7rem; text-transform: uppercase; letter-spacing: .04em;
@@ -6997,6 +7004,11 @@ function anchorPopover(pop3, name, el2, find) {
   el2.style.anchorName = name;
   anchored.set(pop3, { name, el: el2, find });
 }
+function anchorOf(pop3) {
+  const a = anchored.get(pop3);
+  if (!a) return null;
+  return a.el.isConnected ? a.el : a.find();
+}
 function followGridAnchors() {
   for (const [pop3, a] of anchored) {
     if (!pop3.matches(":popover-open") || a.el.isConnected) continue;
@@ -7476,7 +7488,12 @@ function commonValuesButton(table, column, filterName2, label2, join, cls) {
   btn2.textContent = "\u25BE";
   btn2.onclick = (e) => {
     e.stopPropagation();
-    showCommonValues(e, { table, column, filterName: filterName2, label: label2, join, cls });
+    showCommonValues(btn2, e.detail === 0, { table, column, filterName: filterName2, label: label2, join, cls });
+  };
+  btn2.onkeydown = (e) => {
+    if (e.key !== "ArrowDown" || anchorOf($("cv-pop")) !== btn2 || !$("cv-pop").matches(":popover-open")) return;
+    e.preventDefault();
+    focusFirstValue();
   };
   return btn2;
 }
@@ -7593,8 +7610,30 @@ filterInput.onfocus = updateFilterSuggestions;
 var numberFormat = new Intl.NumberFormat("en");
 var plural = (n, one, many) => `${numberFormat.format(n)} ${n === 1 ? one : many}`;
 var cvRequestToken = 0;
+var cvHadFocus = false;
+$("cv-pop").addEventListener("beforetoggle", (e) => {
+  if (e.newState === "closed") cvHadFocus = $("cv-pop").contains(document.activeElement);
+});
 $("cv-pop").addEventListener("toggle", (e) => {
-  if (e.newState === "closed") dropValueCounts();
+  if (e.newState !== "closed") return;
+  dropValueCounts();
+  const lost = document.activeElement === document.body || $("cv-pop").contains(document.activeElement);
+  if (cvHadFocus && lost) anchorOf($("cv-pop"))?.focus({ preventScroll: true });
+});
+var cvValues = () => [
+  ...$("cv-pop-list").querySelectorAll("button.cv-value:not(:disabled)")
+];
+function focusFirstValue() {
+  (cvValues()[0] ?? $("cv-pop-foot").querySelector("button"))?.focus();
+}
+$("cv-pop").addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  const rows = cvValues();
+  if (rows.length === 0) return;
+  e.preventDefault();
+  const at = rows.indexOf(document.activeElement);
+  const next = e.key === "ArrowDown" ? (at + 1) % rows.length : (at <= 0 ? rows.length : at) - 1;
+  rows[next].focus();
 });
 function showCv(list, foot) {
   holdSize($("cv-pop"));
@@ -7708,30 +7747,31 @@ async function showValueCounts(cv) {
     return;
   }
   renderValueCounts(result2.counts, cv, result2.stale);
-  $("cv-pop-list").querySelector("button.cv-value:not(:disabled)")?.focus();
+  cvValues()[0]?.focus();
 }
-async function showCommonValues(e, cv) {
+async function showCommonValues(opener, keyboard, cv) {
   const sameColumn = () => [...document.querySelectorAll("#thead .common-values-btn")].find(
     (b) => b.getAttribute("aria-label") === `common values for ${cv.label}`
   ) ?? null;
-  anchorPopover($("cv-pop"), "--cv-anchor", e.currentTarget, sameColumn);
+  anchorPopover($("cv-pop"), "--cv-anchor", opener, sameColumn);
   releaseSize($("cv-pop"));
   $("cv-pop-list").replaceChildren();
   $("cv-pop-foot").replaceChildren(el("p", "cv-note", "loading\u2026"));
   countsShown = null;
   dropValueCounts();
-  $("cv-pop").showPopover();
+  $("cv-pop").showPopover({ source: opener });
   const token = ++cvRequestToken;
-  let values;
+  let values = null;
   try {
     values = await fetchCommonValues(cv.table, cv.column);
   } catch (err) {
     if (token !== cvRequestToken) return;
     showCv([], [el("p", "cv-note", err.message), countButton(cv)]);
-    return;
   }
   if (token !== cvRequestToken) return;
-  renderCommonValues(values, cv);
+  if (values) renderCommonValues(values, cv);
+  const at = document.activeElement;
+  if (keyboard && (at === anchorOf($("cv-pop")) || $("cv-pop").contains(at))) focusFirstValue();
 }
 
 // src/core/app-name.ts
@@ -8708,21 +8748,34 @@ function renderHeader(columns) {
   $("thead").replaceChildren(...bands ? [bands, tr] : [tr]);
   if (bands) refreshBands();
 }
+function clearFilterButton() {
+  const btn2 = el("button", "btn", "Clear the filter");
+  btn2.type = "button";
+  btn2.onclick = () => {
+    applyFilter("");
+    $("filter").focus();
+  };
+  return btn2;
+}
 function renderEmptyState(columnCount) {
   const emptyRow = el("tr", "empty");
   const td = el("td");
   td.colSpan = columnCount;
+  const box2 = el("div", "empty-box");
   const join = joinInView();
   if (join && state.offset === 0 && state.filter === "" && join.def.joins.some((j) => j.type === "inner")) {
-    td.appendChild(buildEmptyJoin(switchToLeftJoin));
+    box2.appendChild(buildEmptyJoin(switchToLeftJoin));
   } else {
     const hint = state.offset === 0 ? caseOnlyHint(getAppliedFilterAst()) : null;
+    const p = el("p", "empty-text");
     if (hint) {
-      const p = el("p", "empty-hint");
+      p.classList.add("empty-hint");
       p.append(el("strong", void 0, "No rows match."), ` ${hint}`);
-      td.appendChild(p);
-    } else td.textContent = state.offset > 0 ? "No more rows." : "No rows match this view.";
+    } else p.textContent = state.offset > 0 ? "No more rows." : "No rows match this view.";
+    box2.appendChild(p);
+    if (state.offset === 0 && state.filter !== "") box2.appendChild(clearFilterButton());
   }
+  td.appendChild(box2);
   emptyRow.appendChild(td);
   $("tbody").replaceChildren(emptyRow);
 }

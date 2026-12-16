@@ -20,7 +20,7 @@ import { type RowChanges, rowKey } from "../lib/row-diff.js";
 import { eqButton, fkLink, keyIcon, typeChip } from "./column-parts.js";
 import { columnMinWidth } from "./column-widths.js";
 import { noteDrawnPage, syncCopyButtons } from "./copy-menu.js";
-import { bindCompose, commonValueSource, commonValuesButton } from "./filter-ui.js";
+import { applyFilter, bindCompose, commonValueSource, commonValuesButton } from "./filter-ui.js";
 import { anchorPopover, sameRowCell } from "./grid-anchor.js";
 import { gridIsStale, markGridDrawn } from "./grid-lock.js";
 import { switchToLeftJoin } from "./join-dialog.js";
@@ -129,21 +129,36 @@ export function renderHeader(columns: Column[]): void {
   if (bands) refreshBands();
 }
 
+function clearFilterButton(): HTMLButtonElement {
+  const btn = el("button", "btn", "Clear the filter");
+  btn.type = "button";
+  btn.onclick = () => {
+    applyFilter("");
+    $("filter").focus();
+  };
+  return btn;
+}
+
+// The box stays in the visible part of a wide table (styles.css .empty-box).
 function renderEmptyState(columnCount: number): void {
   const emptyRow = el("tr", "empty");
   const td = el("td");
   td.colSpan = columnCount;
+  const box = el("div", "empty-box");
   const join = joinInView();
   if (join && state.offset === 0 && state.filter === "" && join.def.joins.some((j) => j.type === "inner")) {
-    td.appendChild(buildEmptyJoin(switchToLeftJoin));
+    box.appendChild(buildEmptyJoin(switchToLeftJoin));
   } else {
     const hint = state.offset === 0 ? caseOnlyHint(getAppliedFilterAst()) : null;
+    const p = el("p", "empty-text");
     if (hint) {
-      const p = el("p", "empty-hint");
+      p.classList.add("empty-hint");
       p.append(el("strong", undefined, "No rows match."), ` ${hint}`);
-      td.appendChild(p);
-    } else td.textContent = state.offset > 0 ? "No more rows." : "No rows match this view.";
+    } else p.textContent = state.offset > 0 ? "No more rows." : "No rows match this view.";
+    box.appendChild(p);
+    if (state.offset === 0 && state.filter !== "") box.appendChild(clearFilterButton());
   }
+  td.appendChild(box);
   emptyRow.appendChild(td);
   $("tbody").replaceChildren(emptyRow);
 }

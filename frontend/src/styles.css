@@ -508,8 +508,15 @@ mark.json-match { background: var(--json-match-bg); color: inherit; border-radiu
 #protocol-warning button { background: none; border: none; cursor: pointer; font: inherit;
                            color: inherit; padding: 0 .15rem; border-radius: 3px; }
 #protocol-warning button:hover { background: var(--hover); }
-.empty td { text-align: center; opacity: .6; padding: 1rem; }
+.empty td { padding: 0; }
+/* Sticky and viewport-wide, like #load-bar, so a wide table's empty state stays in view. */
+.empty-box { position: sticky; left: calc(var(--tables-panel-w) + var(--gap-xl)); box-sizing: border-box;
+             width: min(100%, calc(100vw - var(--tables-panel-w) - 2 * var(--gap-xl)));
+             padding: 1rem; text-align: center; }
+.empty-box p { opacity: .6; }
+.empty-text { margin: 0; }
 .empty-hint { white-space: normal; max-width: 40rem; margin: 0 auto; font-family: inherit; }
+.empty-text + .btn { margin-top: .75rem; }
 
 /* Small uppercase heading inside dialogs and popovers. */
 .section-label { font-size: .7rem; text-transform: uppercase; letter-spacing: .04em;
