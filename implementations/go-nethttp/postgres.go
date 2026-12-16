@@ -146,7 +146,11 @@ func pgColumnCompare(dataType, udtSchema, udtName string, typed bool) *typedComp
 	if !typed {
 		return nil
 	}
-	return &typedCompare{cast: quoteIdent(udtSchema) + "." + quoteIdent(udtName)}
+	c := &typedCompare{cast: quoteIdent(udtSchema) + "." + quoteIdent(udtName)}
+	if dataType == "boolean" {
+		c.form = formBoolean
+	}
+	return c
 }
 
 // pgColumnClass maps information_schema types to spec/protocol.md §5.11.2

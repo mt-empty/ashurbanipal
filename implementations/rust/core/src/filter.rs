@@ -2,6 +2,8 @@
 //! remains frontend-only (`spec/filter-dsl.md`).
 
 pub const MAX_CONDITIONS: usize = 10;
+/// How deep a group may sit, the top-level array being depth 0.
+pub const MAX_GROUP_DEPTH: usize = 3;
 pub const MAX_IN_ITEMS: usize = 1000;
 pub const MAX_PATH_STEPS: usize = 8;
 pub const MAX_PATH_KEY_BYTES: usize = 255;
@@ -53,6 +55,14 @@ impl FilterOp {
         matches!(self, Self::Like | Self::Ilike)
     }
 
+    /// The ops that may compare with a `value_column`.
+    pub fn is_comparison(self) -> bool {
+        matches!(
+            self,
+            Self::Eq | Self::Ne | Self::Gt | Self::Lt | Self::Ge | Self::Le
+        )
+    }
+
     pub fn as_wire(self) -> &'static str {
         match self {
             Self::Eq => "=",
@@ -86,6 +96,217 @@ pub struct Condition {
     pub join: Option<usize>,
     #[serde(default)]
     pub path: Option<Vec<PathStep>>,
+    #[serde(default)]
+    pub value_column: Option<ColumnOperand>,
+}
+
+/// A column compared with in place of a value (`spec/protocol.md` §5.4.2);
+/// `join` is accepted only by [`parse_for_join`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ColumnOperand {
+    pub column: String,
+    #[serde(default)]
+    pub join: Option<usize>,
+}
+
+/// One item of a filter (`spec/protocol.md` §5.4.2): a condition, or items
+/// in parentheses. The SQL builders map `C` to their resolved conditions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FilterItem<C = Condition> {
+    Condition(C),
+    Group(FilterGroup<C>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilterGroup<C = Condition> {
+    pub logic: Option<Logic>,
+    pub not: bool,
+    pub items: Vec<FilterItem<C>>,
+}
+
+impl<C> FilterItem<C> {
+    /// Maps every condition and keeps the groups; `f` also gets the
+    /// condition's position, dotted through its groups (`1.0`).
+    pub fn try_map_all<'a, D, E>(
+        items: &'a [Self],
+        f: &mut impl FnMut(&str, &'a C) -> Result<D, E>,
+    ) -> Result<Vec<FilterItem<D>>, E> {
+        fn go<'a, C, D, E>(
+            items: &'a [FilterItem<C>],
+            prefix: &str,
+            f: &mut impl FnMut(&str, &'a C) -> Result<D, E>,
+        ) -> Result<Vec<FilterItem<D>>, E> {
+            let mut out = Vec::with_capacity(items.len());
+            for (i, item) in items.iter().enumerate() {
+                let at = position(prefix, i);
+                out.push(match item {
+                    FilterItem::Condition(c) => FilterItem::Condition(f(&at, c)?),
+                    FilterItem::Group(g) => FilterItem::Group(FilterGroup {
+                        logic: g.logic,
+                        not: g.not,
+                        items: go(&g.items, &at, f)?,
+                    }),
+                });
+            }
+            Ok(out)
+        }
+        go(items, "", f)
+    }
+
+    pub fn map_all<'a, D>(items: &'a [Self], f: &mut impl FnMut(&'a C) -> D) -> Vec<FilterItem<D>> {
+        let mapped: Result<_, std::convert::Infallible> =
+            Self::try_map_all(items, &mut |_, c| Ok(f(c)));
+        match mapped {
+            Ok(items) => items,
+        }
+    }
+}
+
+fn position(prefix: &str, i: usize) -> String {
+    if prefix.is_empty() {
+        i.to_string()
+    } else {
+        format!("{prefix}.{i}")
+    }
+}
+
+/// The wire item before it is known to be a condition or a group.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawItem {
+    logic: Option<Logic>,
+    #[serde(default)]
+    not: bool,
+    column: Option<String>,
+    op: Option<FilterOp>,
+    value: Option<FilterValue>,
+    #[serde(default)]
+    join: Option<usize>,
+    #[serde(default)]
+    path: Option<Vec<PathStep>>,
+    #[serde(default)]
+    value_column: Option<ColumnOperand>,
+    group: Option<Vec<RawItem>>,
+}
+
+fn from_raw(raw: Vec<RawItem>, prefix: &str) -> Result<Vec<FilterItem>, FilterError> {
+    let mut items = Vec::with_capacity(raw.len());
+    for (i, r) in raw.into_iter().enumerate() {
+        let at = position(prefix, i);
+        items.push(match r.group {
+            Some(group) => {
+                let condition_field = r.column.is_some()
+                    || r.op.is_some()
+                    || r.value.is_some()
+                    || r.join.is_some()
+                    || r.path.is_some()
+                    || r.value_column.is_some();
+                if condition_field {
+                    return Err(err(format!(
+                        "condition {at}: a group carries only logic, not and group"
+                    )));
+                }
+                FilterItem::Group(FilterGroup {
+                    logic: r.logic,
+                    not: r.not,
+                    items: from_raw(group, &at)?,
+                })
+            }
+            None => FilterItem::Condition(Condition {
+                logic: r.logic,
+                not: r.not,
+                column: r
+                    .column
+                    .ok_or_else(|| err(format!("condition {at}: missing column")))?,
+                op: r
+                    .op
+                    .ok_or_else(|| err(format!("condition {at}: missing op")))?,
+                value: r.value,
+                join: r.join,
+                path: r.path,
+                value_column: r.value_column,
+            }),
+        });
+    }
+    Ok(items)
+}
+
+/// The structural rules of `spec/protocol.md` §5.4.2 that span items:
+/// `logic` on every item but the first of each array, group depth and
+/// size, the condition count; and per condition its value shape, its path
+/// and, unless `allow_join`, the absence of `join`.
+pub fn check_items(items: &[FilterItem], allow_join: bool) -> Result<(), FilterError> {
+    fn go(
+        items: &[FilterItem],
+        prefix: &str,
+        depth: usize,
+        allow_join: bool,
+        count: &mut usize,
+    ) -> Result<(), FilterError> {
+        for (i, item) in items.iter().enumerate() {
+            let at = position(prefix, i);
+            let logic = match item {
+                FilterItem::Condition(c) => c.logic,
+                FilterItem::Group(g) => g.logic,
+            };
+            match (i, logic) {
+                (0, Some(_)) if prefix.is_empty() => {
+                    return Err(err("logic must be absent on the first condition"))
+                }
+                (0, Some(_)) => {
+                    return Err(err(format!(
+                        "condition {at}: logic must be absent on the first item of a group"
+                    )))
+                }
+                (1.., None) => {
+                    return Err(err(format!(
+                        "condition {at} is missing logic (\"AND\" or \"OR\")"
+                    )))
+                }
+                _ => {}
+            }
+            match item {
+                FilterItem::Group(g) => {
+                    if depth == MAX_GROUP_DEPTH {
+                        return Err(err(format!(
+                            "condition {at}: groups nest at most {MAX_GROUP_DEPTH} deep"
+                        )));
+                    }
+                    if g.items.is_empty() {
+                        return Err(err(format!(
+                            "condition {at}: a group needs at least one item"
+                        )));
+                    }
+                    go(&g.items, &at, depth + 1, allow_join, count)?;
+                }
+                FilterItem::Condition(c) => {
+                    *count += 1;
+                    let operand_join = c.value_column.as_ref().and_then(|v| v.join);
+                    if (c.join.is_some() || operand_join.is_some()) && !allow_join {
+                        return Err(err("join is only valid on the join route"));
+                    }
+                    match &c.value_column {
+                        Some(_) => check_value_column(c),
+                        None => check_value_shape(c.op, c.value.as_ref()),
+                    }
+                    .map_err(|e| err(format!("condition {at}: {e}")))?;
+                    if let Some(path) = &c.path {
+                        check_path(path).map_err(|e| err(format!("condition {at}: {e}")))?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    let mut count = 0;
+    go(items, "", 0, allow_join, &mut count)?;
+    if count > MAX_CONDITIONS {
+        return Err(err(format!(
+            "too many conditions: {count} (max {MAX_CONDITIONS})"
+        )));
+    }
+    Ok(())
 }
 
 /// One step of a condition's `path` into a JSON column.
@@ -191,6 +412,24 @@ impl From<String> for FilterValue {
     }
 }
 
+/// A condition with a `value_column` takes a comparison op, and no `value`
+/// or `path` (`spec/protocol.md` §5.4.2).
+fn check_value_column(c: &Condition) -> Result<(), FilterError> {
+    if !c.op.is_comparison() {
+        return Err(err(format!(
+            "op {:?} takes no value_column; only =, !=, >, <, >= and <= compare two columns",
+            c.op.as_wire()
+        )));
+    }
+    if c.value.is_some() {
+        return Err(err("give value or value_column, not both"));
+    }
+    if c.path.is_some() {
+        return Err(err("a path can't be compared with a value_column"));
+    }
+    Ok(())
+}
+
 /// Checks a condition's value against its op (`spec/protocol.md` §5.4.2).
 pub fn check_value_shape(op: FilterOp, value: Option<&FilterValue>) -> Result<(), FilterError> {
     let wire = op.as_wire();
@@ -242,6 +481,19 @@ pub enum ValueForm {
     /// Hours 00–23, or exactly `24:00`.
     PgTime,
     PgTimeTz,
+    /// `true` or `false` in any case, or `1` or `0`, on every engine.
+    Boolean,
+}
+
+/// `1` or `0` for a value of `true` or `false` in any case.
+pub fn bool_word(v: &str) -> Option<&'static str> {
+    if v.eq_ignore_ascii_case("true") {
+        Some("1")
+    } else if v.eq_ignore_ascii_case("false") {
+        Some("0")
+    } else {
+        None
+    }
 }
 
 impl ValueForm {
@@ -272,6 +524,7 @@ impl ValueForm {
             }
             Self::PgTime => pg_time(b),
             Self::PgTimeTz => without_offset(b, 5).is_some_and(pg_time),
+            Self::Boolean => bool_word(v).is_some() || v == "1" || v == "0",
         }
     }
 
@@ -293,6 +546,7 @@ impl ValueForm {
             }
             Self::PgTime => "a time such as 10:30 or 10:30:00.5",
             Self::PgTimeTz => "a time such as 10:30, optionally with an offset such as +02:00",
+            Self::Boolean => "true, false, 1 or 0",
         }
     }
 }
@@ -493,44 +747,22 @@ fn err(message: impl Into<String>) -> FilterError {
     FilterError(message.into())
 }
 
-pub fn parse(raw: &str) -> Result<Vec<Condition>, FilterError> {
+pub fn parse(raw: &str) -> Result<Vec<FilterItem>, FilterError> {
     parse_inner(raw, false)
 }
 
 /// Like [`parse`], but conditions may carry a `join` table position.
-pub fn parse_for_join(raw: &str) -> Result<Vec<Condition>, FilterError> {
+pub fn parse_for_join(raw: &str) -> Result<Vec<FilterItem>, FilterError> {
     parse_inner(raw, true)
 }
 
-fn parse_inner(raw: &str, allow_join: bool) -> Result<Vec<Condition>, FilterError> {
-    let conditions: Vec<Condition> = serde_json::from_str(raw)
+fn parse_inner(raw: &str, allow_join: bool) -> Result<Vec<FilterItem>, FilterError> {
+    // serde_json refuses nesting past 128 levels, so a deep `group` is a 400, never a stack overflow.
+    let raw: Vec<RawItem> = serde_json::from_str(raw)
         .map_err(|e| err(format!("filter must be a JSON array of conditions: {e}")))?;
-    if conditions.len() > MAX_CONDITIONS {
-        return Err(err(format!(
-            "too many conditions: {} (max {MAX_CONDITIONS})",
-            conditions.len()
-        )));
-    }
-    for (i, condition) in conditions.iter().enumerate() {
-        if condition.join.is_some() && !allow_join {
-            return Err(err("join is only valid on the join route"));
-        }
-        match (i, condition.logic) {
-            (0, Some(_)) => return Err(err("logic must be absent on the first condition")),
-            (1.., None) => {
-                return Err(err(format!(
-                    "condition {i} is missing logic (\"AND\" or \"OR\")"
-                )))
-            }
-            _ => {}
-        }
-        check_value_shape(condition.op, condition.value.as_ref())
-            .map_err(|e| err(format!("condition {i}: {e}")))?;
-        if let Some(path) = &condition.path {
-            check_path(path).map_err(|e| err(format!("condition {i}: {e}")))?;
-        }
-    }
-    Ok(conditions)
+    let items = from_raw(raw, "")?;
+    check_items(&items, allow_join)?;
+    Ok(items)
 }
 
 #[cfg(test)]
@@ -538,9 +770,49 @@ mod tests {
     use super::*;
 
     fn with_path(path: &str) -> Result<Vec<Condition>, FilterError> {
-        parse(&format!(
+        let items = parse(&format!(
             r#"[{{"column": "doc", "path": {path}, "op": "=", "value": "x"}}]"#
-        ))
+        ))?;
+        Ok(items
+            .into_iter()
+            .map(|item| match item {
+                FilterItem::Condition(c) => c,
+                FilterItem::Group(_) => unreachable!("a path test sends one condition"),
+            })
+            .collect())
+    }
+
+    #[test]
+    fn groups_parse_and_errors_name_a_dotted_position() {
+        let items = parse(
+            r#"[{"column":"a","op":"IS NULL"},
+                {"logic":"OR","not":true,"group":[{"column":"b","op":"=","value":"1"}]}]"#,
+        )
+        .unwrap();
+        let FilterItem::Group(g) = &items[1] else {
+            panic!("expected a group: {items:?}")
+        };
+        assert_eq!((g.logic, g.not, g.items.len()), (Some(Logic::Or), true, 1));
+
+        let e =
+            parse(r#"[{"group":[{"column":"a","op":"IS NULL"},{"column":"b","op":"IS NULL"}]}]"#)
+                .unwrap_err();
+        assert!(e.0.contains("condition 0.1 is missing logic"), "{e}");
+        let e = parse(r#"[{"group":[{"column":"a","op":"=","value":["x"]}]}]"#).unwrap_err();
+        assert!(e.0.starts_with("condition 0.0: "), "{e}");
+        let e = parse(r#"[{"group":[{"column":"a","join":0,"op":"IS NULL"}]}]"#).unwrap_err();
+        assert!(e.0.contains("join"), "{e}");
+        assert!(parse_for_join(r#"[{"group":[{"column":"a","join":0,"op":"IS NULL"}]}]"#).is_ok());
+    }
+
+    #[test]
+    fn deep_group_nesting_is_an_error_not_a_crash() {
+        let deep = format!(
+            r#"[{}{{"column":"a","op":"IS NULL"}}{}]"#,
+            r#"{"group":["#.repeat(5000),
+            "]}".repeat(5000)
+        );
+        assert!(parse(&deep).is_err());
     }
 
     #[test]
@@ -596,6 +868,12 @@ mod tests {
     #[test]
     fn value_forms() {
         let cases: &[(ValueForm, &str, bool)] = &[
+            (ValueForm::Boolean, "TRUE", true),
+            (ValueForm::Boolean, "false", true),
+            (ValueForm::Boolean, "0", true),
+            (ValueForm::Boolean, "yes", false),
+            (ValueForm::Boolean, "t", false),
+            (ValueForm::Boolean, "01", false),
             (ValueForm::MysqlDecimal, "-12", true),
             (ValueForm::MysqlDecimal, "+3.25", true),
             (ValueForm::MysqlDecimal, "0.5", true),

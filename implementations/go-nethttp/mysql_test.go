@@ -565,11 +565,32 @@ func TestMySQLVectorSortsAndGroupsByItsText(t *testing.T) {
 		t.Errorf("geometry sort: %q", got)
 	}
 	sql, _, err := buildTableValueCounts(meta, "`t`", "v", nil, mysqlJoinDialect)
-	if err != nil || !strings.HasPrefix(sql, "g.k as v,") || !strings.Contains(sql, "group by CAST(VECTOR_TO_STRING(`v`) AS CHAR) order by") {
+	if err != nil || !strings.HasPrefix(sql, "g.k as v,") || !strings.Contains(sql, "group by CAST(VECTOR_TO_STRING(`v`) AS CHAR)) g0 order by") {
 		t.Errorf("vector value counts: %v %s", err, sql)
 	}
 	sql, _, err = buildTableValueCounts(meta, "`t`", "p", nil, mysqlJoinDialect)
-	if err != nil || !strings.Contains(sql, "group by `p` order by") {
+	if err != nil || !strings.Contains(sql, "group by `p`) g0 order by") {
 		t.Errorf("geometry value counts: %v %s", err, sql)
+	}
+}
+
+func TestMysqlEnumLabelsReadTheColumnType(t *testing.T) {
+	got := mysqlEnumLabels("enum", "enum('a','it''s','x,y')", nil)
+	if got == nil || strings.Join(got.labels, "|") != "|a|it's|x,y" {
+		t.Fatalf("labels = %+v", got)
+	}
+	for _, bad := range []string{"enum('a'", "set('a')"} {
+		if l := mysqlEnumLabels("enum", bad, nil); l != nil {
+			t.Errorf("%s: got %+v, want nil", bad, l)
+		}
+	}
+	ci, bin := "utf8mb4_0900_ai_ci", "utf8mb4_bin"
+	l := mysqlEnumLabels("enum", "enum('Paid')", &ci)
+	if !l.admits("PAID") || !l.admits("") || l.admits("paid ") {
+		t.Error("a _ci collation matches ignoring case only")
+	}
+	l = mysqlEnumLabels("enum", "enum('Paid')", &bin)
+	if !l.admits("Paid") || l.admits("paid") || l.describe() != "one of 'Paid'" {
+		t.Errorf("a _bin collation matches exactly; describe = %q", l.describe())
 	}
 }

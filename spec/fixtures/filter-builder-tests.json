@@ -429,6 +429,103 @@
       "conditions": [{"not": true, "column": "total_cents", "op": "=", "value": "abc"}],
       "expect": {"postgres": {"error": "invalid_value"}, "mysql": {"error": "invalid_value"}, "sqlite": {"where": "(NOT (\"total_cents\" = ?))", "values": ["abc"]}}
     },
+    {
+      "name": "group-or-inside-and",
+      "table": "orders",
+      "conditions": [
+        {"column": "status", "op": "=", "value": "completed"},
+        {"logic": "AND", "group": [{"column": "total_cents", "op": ">=", "value": "1"}, {"logic": "OR", "column": "discount_pct", "op": "IS NULL"}]}
+      ],
+      "expect": {
+        "postgres": {"where": "(\"status\" = $3::\"public\".\"order_status\") AND ((\"total_cents\" >= $4::int8) OR (\"discount_pct\" IS NULL))", "values": ["completed", "1"]},
+        "mysql": {"where": "(`status` = ?) AND ((`total_cents` >= CAST(? AS DECIMAL(65,30))) OR (`discount_pct` IS NULL))", "values": ["completed", "1"]},
+        "sqlite": {"where": "(CAST(\"status\" AS TEXT) = ?) AND ((\"total_cents\" >= ?) OR (\"discount_pct\" IS NULL))", "values": ["completed", "1"]}
+      }
+    },
+    {
+      "name": "group-first-binds-in-text-order",
+      "table": "orders",
+      "conditions": [
+        {"group": [{"column": "total_cents", "op": ">=", "value": "1"}, {"logic": "OR", "column": "total_cents", "op": "<=", "value": "2"}]},
+        {"logic": "AND", "column": "discount_pct", "op": "<=", "value": "3"}
+      ],
+      "expect": {
+        "postgres": {"where": "((\"total_cents\" >= $3::int8) OR (\"total_cents\" <= $4::int8)) AND (\"discount_pct\" <= $5::numeric)", "values": ["1", "2", "3"]},
+        "mysql": {"where": "((`total_cents` >= CAST(? AS DECIMAL(65,30))) OR (`total_cents` <= CAST(? AS DECIMAL(65,30)))) AND (`discount_pct` <= CAST(? AS DECIMAL(65,30)))", "values": ["1", "2", "3"]},
+        "sqlite": {"where": "((\"total_cents\" >= ?) OR (\"total_cents\" <= ?)) AND (\"discount_pct\" <= ?)", "values": ["1", "2", "3"]}
+      }
+    },
+    {
+      "name": "not-on-a-group",
+      "table": "orders",
+      "conditions": [{"not": true, "group": [{"column": "status", "op": "=", "value": "completed"}, {"logic": "OR", "column": "status", "op": "=", "value": "pending"}]}],
+      "expect": {
+        "postgres": {"where": "(NOT ((\"status\" = $3::\"public\".\"order_status\") OR (\"status\" = $4::\"public\".\"order_status\")))", "values": ["completed", "pending"]},
+        "mysql": {"where": "(NOT ((`status` = ?) OR (`status` = ?)))", "values": ["completed", "pending"]},
+        "sqlite": {"where": "(NOT ((CAST(\"status\" AS TEXT) = ?) OR (CAST(\"status\" AS TEXT) = ?)))", "values": ["completed", "pending"]}
+      }
+    },
+    {
+      "name": "group-three-deep-with-in-list",
+      "table": "products",
+      "conditions": [{"group": [{"group": [{"group": [{"column": "id", "op": "IN", "value": ["1", "2"]}]}]}]}],
+      "expect": {
+        "postgres": {"where": "((((\"id\" IN ($3::int8, $4::int8)))))", "values": ["1", "2"]},
+        "mysql": {"where": "((((`id` IN (CAST(? AS DECIMAL(65,30)), CAST(? AS DECIMAL(65,30)))))))", "values": ["1", "2"]},
+        "sqlite": {"where": "((((\"id\" IN (?, ?)))))", "values": ["1", "2"]}
+      }
+    },
+    {
+      "name": "group-keeps-the-value-check",
+      "table": "orders",
+      "conditions": [{"group": [{"column": "total_cents", "op": "=", "value": "abc"}]}],
+      "expect": {"postgres": {"error": "invalid_value"}, "mysql": {"error": "invalid_value"}, "sqlite": {"where": "((\"total_cents\" = ?))", "values": ["abc"]}}
+    },
+    {"name": "group-unknown-column", "table": "users", "conditions": [{"group": [{"column": "pg_sleep", "op": "IS NULL"}]}], "expect_error": "unknown_column"},
+    {"name": "group-four-deep", "table": "users", "conditions": [{"group": [{"group": [{"group": [{"group": [{"column": "email", "op": "IS NULL"}]}]}]}]}], "expect_error": "bad_group"},
+    {"name": "group-empty", "table": "users", "conditions": [{"group": []}], "expect_error": "bad_group"},
+    {"name": "group-with-a-column", "table": "users", "conditions": [{"column": "email", "op": "IS NULL", "group": [{"column": "email", "op": "IS NULL"}]}], "expect_error": "bad_group"},
+    {"name": "group-not-an-array", "table": "users", "conditions": [{"group": {"column": "email", "op": "IS NULL"}}], "expect_error": "bad_group"},
+    {"name": "group-first-item-with-logic", "table": "users", "conditions": [{"group": [{"logic": "AND", "column": "email", "op": "IS NULL"}]}], "expect_error": "unexpected_logic"},
+    {
+      "name": "group-later-item-without-logic",
+      "table": "users",
+      "conditions": [{"group": [{"column": "email", "op": "IS NULL"}, {"column": "email", "op": "IS NOT NULL"}]}],
+      "expect_error": "missing_logic"
+    },
+    {"name": "group-without-logic-after-a-condition", "table": "users", "conditions": [{"column": "email", "op": "IS NULL"}, {"group": [{"column": "email", "op": "IS NULL"}]}], "expect_error": "missing_logic"},
+    {"name": "group-bad-value-shape-inside", "table": "users", "conditions": [{"group": [{"column": "email", "op": "IN", "value": []}]}], "expect_error": "bad_value"},
+    {"name": "group-join-on-table-route", "table": "users", "conditions": [{"group": [{"column": "email", "join": 0, "op": "IS NULL"}]}], "expect_error": "unexpected_join"},
+    {
+      "name": "group-eleven-conditions-across-groups",
+      "table": "users",
+      "conditions": [
+        {"group": [{"column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"}]},
+        {"logic": "AND", "group": [
+          {"column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"},
+          {"logic": "OR", "column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"},
+          {"logic": "OR", "column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"}
+        ]}
+      ],
+      "expect_error": "too_many_conditions"
+    },
+    {
+      "name": "groups-hold-ten-conditions",
+      "table": "users",
+      "conditions": [
+        {"group": [{"column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"}]},
+        {"logic": "AND", "group": [
+          {"column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"},
+          {"logic": "OR", "column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"},
+          {"logic": "OR", "column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"}
+        ]}
+      ],
+      "expect": {
+        "postgres": {"where": "((\"email\" IS NULL) OR (\"email\" IS NULL)) AND ((\"email\" IS NULL) OR (\"email\" IS NULL) OR (\"email\" IS NULL) OR (\"email\" IS NULL) OR (\"email\" IS NULL) OR (\"email\" IS NULL) OR (\"email\" IS NULL) OR (\"email\" IS NULL))", "values": []},
+        "mysql": {"where": "((`email` IS NULL) OR (`email` IS NULL)) AND ((`email` IS NULL) OR (`email` IS NULL) OR (`email` IS NULL) OR (`email` IS NULL) OR (`email` IS NULL) OR (`email` IS NULL) OR (`email` IS NULL) OR (`email` IS NULL))", "values": []},
+        "sqlite": {"where": "((CAST(\"email\" AS TEXT) IS NULL) OR (CAST(\"email\" AS TEXT) IS NULL)) AND ((CAST(\"email\" AS TEXT) IS NULL) OR (CAST(\"email\" AS TEXT) IS NULL) OR (CAST(\"email\" AS TEXT) IS NULL) OR (CAST(\"email\" AS TEXT) IS NULL) OR (CAST(\"email\" AS TEXT) IS NULL) OR (CAST(\"email\" AS TEXT) IS NULL) OR (CAST(\"email\" AS TEXT) IS NULL) OR (CAST(\"email\" AS TEXT) IS NULL))", "values": []}
+      }
+    },
     {"name": "bad-op", "table": "users", "conditions": [{"column": "email", "op": ";DROP", "value": "x"}], "expect_error": "bad_op"},
     {"name": "bad-op-case-sensitive", "table": "users", "conditions": [{"column": "email", "op": "like", "value": "x"}], "expect_error": "bad_op"},
     {
@@ -1613,8 +1710,8 @@
       "conditions": [{"column": "is_active", "op": "=", "value": "true"}],
       "expect": {
         "postgres": {"where": "(\"is_active\" = $3::\"pg_catalog\".\"bool\")", "values": ["true"]},
-        "mysql": {"error": "invalid_value"},
-        "sqlite": {"where": "(\"is_active\" = ?)", "values": ["true"]}
+        "mysql": {"where": "(`is_active` = CAST(? AS DECIMAL(65,30)))", "values": ["1"]},
+        "sqlite": {"where": "(\"is_active\" = ?)", "values": ["1"]}
       }
     },
     {
@@ -1625,6 +1722,61 @@
         "postgres": {"where": "(\"is_active\" = $3::\"pg_catalog\".\"bool\")", "values": ["1"]},
         "mysql": {"where": "(`is_active` = CAST(? AS DECIMAL(65,30)))", "values": ["1"]},
         "sqlite": {"where": "(\"is_active\" = ?)", "values": ["1"]}
+      }
+    },
+    {
+      "name": "boolean-compare-any-case",
+      "table": "users",
+      "conditions": [{"column": "is_active", "op": "=", "value": "FALSE"}],
+      "expect": {
+        "postgres": {"where": "(\"is_active\" = $3::\"pg_catalog\".\"bool\")", "values": ["FALSE"]},
+        "mysql": {"where": "(`is_active` = CAST(? AS DECIMAL(65,30)))", "values": ["0"]},
+        "sqlite": {"where": "(\"is_active\" = ?)", "values": ["0"]}
+      }
+    },
+    {
+      "name": "boolean-in-list",
+      "table": "users",
+      "conditions": [{"column": "is_active", "op": "IN", "value": ["true", "0"]}],
+      "expect": {
+        "postgres": {"where": "(\"is_active\" IN ($3::\"pg_catalog\".\"bool\", $4::\"pg_catalog\".\"bool\"))", "values": ["true", "0"]},
+        "mysql": {"where": "(`is_active` IN (CAST(? AS DECIMAL(65,30)), CAST(? AS DECIMAL(65,30))))", "values": ["1", "0"]},
+        "sqlite": {"where": "(\"is_active\" IN (?, ?))", "values": ["1", "0"]}
+      }
+    },
+    {
+      "name": "boolean-refuses-other-spellings",
+      "table": "users",
+      "conditions": [{"column": "is_active", "op": "=", "value": "yes"}],
+      "expect": {
+        "postgres": {"error": "invalid_value"},
+        "mysql": {"error": "invalid_value"},
+        "sqlite": {"where": "(\"is_active\" = ?)", "values": ["yes"]}
+      }
+    },
+    {
+      "name": "boolean-words-only-on-tinyint-1",
+      "table": "typed_samples",
+      "conditions": [{"column": "tinyint_v", "op": "=", "value": "true"}],
+      "expect": {
+        "mysql": {"error": "invalid_value"}
+      }
+    },
+    {
+      "name": "enum-refuses-unknown-label",
+      "table": "orders",
+      "conditions": [{"column": "status", "op": "=", "value": "complete"}],
+      "expect": {
+        "mysql": {"error": "invalid_value"},
+        "sqlite": {"where": "(CAST(\"status\" AS TEXT) = ?)", "values": ["complete"]}
+      }
+    },
+    {
+      "name": "enum-label-ignores-case-under-ci-collation",
+      "table": "orders",
+      "conditions": [{"column": "status", "op": "IN", "value": ["COMPLETED", ""]}],
+      "expect": {
+        "mysql": {"where": "(`status` IN (?, ?))", "values": ["COMPLETED", ""]}
       }
     },
     {
@@ -1979,6 +2131,175 @@
       "conditions": [{"column": "ref", "op": "=", "value": "ABCDEF01-0000-0000-0000-000000000000"}, {"logic": "OR", "column": "ref", "op": "LIKE", "value": "abc%"}, {"logic": "OR", "column": "ref", "op": "IS NULL"}],
       "expect": {
         "mysql": {"where": "(`ref` = ?) OR (CAST(`ref` AS CHAR) LIKE ?) OR (`ref` IS NULL)", "values": ["ABCDEF01-0000-0000-0000-000000000000", "abc%"]}
+      }
+    },
+    {
+      "name": "column-compare-temporal",
+      "table": "users",
+      "conditions": [{"column": "last_login_at", "op": ">", "value_column": {"column": "created_at"}}],
+      "expect": {
+        "postgres": {"where": "(\"last_login_at\" > \"created_at\")", "values": []},
+        "mysql": {"where": "(`last_login_at` > `created_at`)", "values": []},
+        "sqlite": {"where": "(\"last_login_at\" > \"created_at\")", "values": []}
+      }
+    },
+    {
+      "name": "column-compare-number-with-float",
+      "table": "typed_samples",
+      "conditions": [{"column": "integer_v", "op": "<", "value_column": {"column": "real_v"}}],
+      "expect": {
+        "postgres": {"where": "(\"integer_v\" < \"real_v\")", "values": []},
+        "sqlite": {"where": "(\"integer_v\" < \"real_v\")", "values": []}
+      }
+    },
+    {
+      "name": "column-compare-float-with-float",
+      "table": "typed_samples",
+      "conditions": [{"column": "real_v", "op": "=", "value_column": {"column": "double_v"}}],
+      "expect": {
+        "postgres": {"where": "(\"real_v\" = \"double_v\")", "values": []}
+      }
+    },
+    {
+      "name": "column-compare-mysql-int-with-double",
+      "table": "typed_samples",
+      "conditions": [{"column": "int_v", "op": ">=", "value_column": {"column": "double_v"}}],
+      "expect": {
+        "mysql": {"where": "(`int_v` >= `double_v`)", "values": []}
+      }
+    },
+    {
+      "name": "column-compare-mysql-float-with-double",
+      "table": "typed_samples",
+      "conditions": [{"column": "float_v", "op": "!=", "value_column": {"column": "double_v"}}],
+      "expect": {
+        "mysql": {"where": "(`float_v` != `double_v`)", "values": []}
+      }
+    },
+    {
+      "name": "column-compare-not-in-a-group-binds-later-values",
+      "table": "users",
+      "conditions": [{"not": true, "group": [{"column": "age", "op": "<", "value_column": {"column": "login_count"}}]}, {"logic": "AND", "column": "age", "op": ">", "value": "1"}],
+      "expect": {
+        "postgres": {"where": "(NOT ((\"age\" < \"login_count\"))) AND (\"age\" > $3::int8)", "values": ["1"]},
+        "mysql": {"where": "(NOT ((`age` < `login_count`))) AND (`age` > CAST(? AS DECIMAL(65,30)))", "values": ["1"]},
+        "sqlite": {"where": "(NOT ((\"age\" < \"login_count\"))) AND (\"age\" > ?)", "values": ["1"]}
+      }
+    },
+    {
+      "name": "column-compare-classes-differ",
+      "table": "users",
+      "conditions": [{"column": "age", "op": ">", "value_column": {"column": "email"}}],
+      "expect_error": "invalid_value"
+    },
+    {
+      "name": "column-compare-collations-differ",
+      "table": "collated",
+      "conditions": [{"column": "name_a", "op": "=", "value_column": {"column": "name_b"}}],
+      "expect": {
+        "postgres": {"error": "invalid_value"},
+        "mysql": {"error": "invalid_value"},
+        "sqlite": {"where": "(\"name_a\" = \"name_b\")", "values": []}
+      }
+    },
+    {
+      "name": "column-compare-json-never-compares",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "op": "=", "value_column": {"column": "doc"}}],
+      "expect_error": "invalid_value"
+    },
+    {
+      "name": "column-compare-unknown-right-column",
+      "table": "users",
+      "conditions": [{"column": "email", "op": "=", "value_column": {"column": "pg_sleep"}}],
+      "expect_error": "unknown_column"
+    },
+    {
+      "name": "column-compare-with-a-value-too",
+      "table": "users",
+      "conditions": [{"column": "age", "op": ">", "value": "1", "value_column": {"column": "login_count"}}],
+      "expect_error": "bad_value_column"
+    },
+    {
+      "name": "column-compare-on-is-null",
+      "table": "users",
+      "conditions": [{"column": "age", "op": "IS NULL", "value_column": {"column": "login_count"}}],
+      "expect_error": "bad_value_column"
+    },
+    {
+      "name": "column-compare-on-in",
+      "table": "users",
+      "conditions": [{"column": "age", "op": "IN", "value_column": {"column": "login_count"}}],
+      "expect_error": "bad_value_column"
+    },
+    {
+      "name": "column-compare-on-between",
+      "table": "users",
+      "conditions": [{"column": "age", "op": "BETWEEN", "value_column": {"column": "login_count"}}],
+      "expect_error": "bad_value_column"
+    },
+    {
+      "name": "column-compare-on-like",
+      "table": "users",
+      "conditions": [{"column": "email", "op": "LIKE", "value_column": {"column": "full_name"}}],
+      "expect_error": "bad_value_column"
+    },
+    {
+      "name": "column-compare-with-a-path",
+      "table": "users",
+      "conditions": [{"column": "metadata", "path": ["plan"], "op": "=", "value_column": {"column": "email"}}],
+      "expect_error": "bad_value_column"
+    },
+    {
+      "name": "column-compare-not-an-object",
+      "table": "users",
+      "conditions": [{"column": "age", "op": ">", "value_column": "login_count"}],
+      "expect_error": "bad_value_column"
+    },
+    {
+      "name": "column-compare-column-not-a-string",
+      "table": "users",
+      "conditions": [{"column": "age", "op": ">", "value_column": {"column": 5}}],
+      "expect_error": "bad_value_column"
+    },
+    {
+      "name": "column-compare-without-a-column",
+      "table": "users",
+      "conditions": [{"column": "age", "op": ">", "value_column": {}}],
+      "expect_error": "bad_value_column"
+    },
+    {
+      "name": "column-compare-with-another-member",
+      "table": "users",
+      "conditions": [{"column": "age", "op": ">", "value_column": {"column": "login_count", "path": ["x"]}}],
+      "expect_error": "bad_value_column"
+    },
+    {
+      "name": "column-compare-join-on-table-route",
+      "table": "users",
+      "conditions": [{"column": "age", "op": ">", "value_column": {"column": "login_count", "join": 0}}],
+      "expect_error": "unexpected_join"
+    },
+    {
+      "name": "column-compare-on-a-group",
+      "table": "users",
+      "conditions": [{"group": [{"column": "age", "op": "IS NULL"}], "value_column": {"column": "login_count"}}],
+      "expect_error": "bad_group"
+    },
+    {
+      "name": "column-compare-mysql-enums-of-different-collations",
+      "table": "compare_kinds",
+      "conditions": [{"column": "legacy_kind", "op": "<", "value_column": {"column": "kind"}}],
+      "expect": {
+        "mysql": {"error": "invalid_value"}
+      }
+    },
+    {
+      "name": "column-compare-mysql-enum-with-itself",
+      "table": "compare_kinds",
+      "conditions": [{"column": "kind", "op": "=", "value_column": {"column": "kind"}}],
+      "expect": {
+        "mysql": {"where": "(`kind` = `kind`)", "values": []}
       }
     }
   ]

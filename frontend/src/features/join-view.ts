@@ -1,7 +1,7 @@
 import { $, el } from "../core/dom.js";
 import { columnsInView, joinInView, state } from "../core/state.js";
 import type { Column, JoinDef } from "../core/types.js";
-import { columnText, tryParseFilterDsl } from "../lib/filter-dsl.js";
+import { columnText, type FilterColumns, isFilterGroup, tryParseFilterDsl } from "../lib/filter-dsl.js";
 import { labelSchemas, tableLabel } from "../lib/join-def.js";
 import { effectiveName, quoteJoinName } from "../lib/join-dsl.js";
 
@@ -27,7 +27,18 @@ export function filterColumn(col: Column, def: JoinDef | undefined = joinInView(
 export function columnNamed(name: string | null): Column | undefined {
   if (name === null) return undefined;
   const [c] = tryParseFilterDsl(`${name} IS NULL`, joinInView()?.def.tables.map(effectiveName)) ?? [];
-  return c === undefined ? undefined : conditionColumn(c);
+  return c === undefined || isFilterGroup(c) ? undefined : conditionColumn(c);
+}
+
+// The shown columns by table position, for the filter parser's case matching. A
+// table view shows every column; a join shows only those it selected.
+export function filterColumnsInView(): FilterColumns | undefined {
+  const columns = columnsInView();
+  if (!columns) return undefined;
+  const def = joinInView()?.def;
+  if (!def) return { names: [columns.map((c) => c.name)], complete: true };
+  const names = def.tables.map((_, j) => columns.filter((c) => c.join === j).map((c) => c.column ?? c.name));
+  return { names, complete: false };
 }
 
 // Whether a parsed condition (column plus its join position) names this column.

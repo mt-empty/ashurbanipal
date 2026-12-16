@@ -303,6 +303,17 @@ func (c columnClass) joinable() bool {
 	return true
 }
 
+// comparesWith reports whether a filter may compare a column of class c with
+// one of class o (spec/protocol.md §5.4.2): ordering two floats of one row is
+// exact, unlike joining on float equality.
+func (c columnClass) comparesWith(o columnClass) bool {
+	usable := func(x columnClass) bool { return x != classJSON && x != classArray && x != classOther }
+	if !usable(c) || !usable(o) {
+		return false
+	}
+	return c == o || (c == classNumber && o == classFloat) || (c == classFloat && o == classNumber)
+}
+
 func classEnum(enumType string) columnClass { return columnClass{kind: "enum", enumType: enumType} }
 
 // classOfForm is the class of a typed column, read from its value form so a
@@ -317,6 +328,8 @@ func classOfForm(f valueForm) (columnClass, bool) {
 		return classTemporal, true
 	case formMysqlTime, formPgTime, formPgTimeTz:
 		return classTime, true
+	case formBoolean:
+		return classBoolean, true
 	}
 	return columnClass{}, false
 }
@@ -344,6 +357,48 @@ type typedCompare struct {
 	// integer column keeps its index (Postgres compares int = numeric by
 	// converting the column).
 	intCast string
+	// boolWords: the column also takes true and false, bound as 1 and 0.
+	boolWords bool
+}
+
+// bound is the value as bound: true and false become 1 and 0 where boolWords.
+func (t *typedCompare) bound(v string) string {
+	if n, ok := boolWord(v); ok && t.boolWords {
+		return n
+	}
+	return v
+}
+
+// enumLabels are the values a column can hold, as its catalog lists them (MySQL ENUM).
+type enumLabels struct {
+	labels []string
+	// foldCase: the column's collation ignores case.
+	foldCase bool
+}
+
+func (l *enumLabels) admits(v string) bool {
+	for _, label := range l.labels {
+		if label == v || (l.foldCase && strings.ToLower(label) == strings.ToLower(v)) {
+			return true
+		}
+	}
+	return false
+}
+
+// describe leaves out ”, MySQL's value for an invalid one, which no one means to type.
+func (l *enumLabels) describe() string {
+	const shown = 10
+	var named []string
+	for _, label := range l.labels {
+		if label != "" {
+			named = append(named, "'"+strings.ReplaceAll(label, "'", "''")+"'")
+		}
+	}
+	more := ""
+	if len(named) > shown {
+		named, more = named[:shown], ", …"
+	}
+	return "one of " + strings.Join(named, ", ") + more
 }
 
 // castFor is the cast target for one bound value.
@@ -407,7 +462,8 @@ type colMeta struct {
 	render   cellRender
 	// compare is nil when filters compare the column's text cast.
 	compare    *typedCompare
-	collation  *string // set where two text collations can clash (spec/protocol.md §5.4.1)
+	collation  *string     // set where two text collations can clash (spec/protocol.md §5.4.1)
+	labels     *enumLabels // the only values a comparison may name, where the catalog lists them
 	key        KeyKind
 	references *ColumnRef
 	comment    string
@@ -636,10 +692,15 @@ type JoinOpts struct {
 	Filter     []Condition
 }
 
+// resolvedCondition is a condition with its table and column found, or a
+// group (cond.IsGroup) of them.
 type resolvedCondition struct {
 	cond Condition
 	pos  int
 	col  int
+	// rhs is a value_column's {position, column index}.
+	rhs   *[2]int
+	group []resolvedCondition
 }
 
 type joinOn struct{ leftPos, leftCol, rightCol int }
@@ -679,11 +740,47 @@ func checkJoinPair(position int, lt tableMeta, lc colMeta, rt tableMeta, rc colM
 	if lc.class != rc.class {
 		return badJoin("join %d on: %s cannot be joined to %s", position, describeCol(lt, lc), describeCol(rt, rc))
 	}
-	if lc.class == classText && lc.collation != nil && rc.collation != nil && *lc.collation != *rc.collation {
+	if x, y, clash := collationClash(lc, rc); clash {
 		return badJoin("join %d on: %s and %s use different text collations (%s and %s)",
-			position, describeCol(lt, lc), describeCol(rt, rc), *lc.collation, *rc.collation)
+			position, describeCol(lt, lc), describeCol(rt, rc), x, y)
 	}
 	return nil
+}
+
+// collationClash reports two columns that both report a collation and differ:
+// the engine refuses to compare them (spec/protocol.md §5.11.2); on MySQL that
+// includes two ENUMs of one label list (error 1267).
+func collationClash(lc, rc colMeta) (string, string, bool) {
+	if lc.collation != nil && rc.collation != nil && *lc.collation != *rc.collation {
+		return *lc.collation, *rc.collation, true
+	}
+	return "", "", false
+}
+
+// resolveOperand finds a condition's value_column at its position and checks
+// that it compares with the condition's own column (spec/protocol.md §5.4.2).
+func resolveOperand(at string, tables []tableMeta, pos, col int, v *ColumnOperand) (*[2]int, error) {
+	rpos := 0
+	if v.Join != nil {
+		rpos = *v.Join
+	}
+	if rpos < 0 || rpos >= len(tables) {
+		return nil, filterErr("condition %s: value_column join position %d is not in the join", at, rpos)
+	}
+	rcol, err := tables[rpos].index(*v.Column)
+	if err != nil {
+		return nil, err
+	}
+	lt, rt := tables[pos], tables[rpos]
+	lc, rc := lt.columns[col], rt.columns[rcol]
+	left, right := describeCol(lt, lc), describeCol(rt, rc)
+	if !lc.class.comparesWith(rc.class) {
+		return nil, filterErr("condition %s: %s cannot be compared with %s", at, left, right)
+	}
+	if x, y, clash := collationClash(lc, rc); clash {
+		return nil, filterErr("condition %s: %s and %s use different text collations (%s and %s)", at, left, right, x, y)
+	}
+	return &[2]int{rpos, rcol}, nil
 }
 
 // assignJoinLabels: a column keeps its own name when that is unique among
@@ -769,35 +866,55 @@ func planJoin(spec JoinSpec, tables []tableMeta, opts JoinOpts) (*joinPlan, erro
 	}
 	p.labels = assignJoinLabels(names, joins)
 
-	for i, c := range opts.Filter {
-		pos := 0
-		if c.Join != nil {
-			pos = *c.Join
-		}
-		if pos < 0 || pos >= len(tables) {
-			return nil, filterErr("condition %d: join position %d is not in the join", i, pos)
-		}
-		if !validOps[c.Op] {
-			return nil, filterErr("condition %d has invalid op %q", i, c.Op)
-		}
-		if err := checkValueShape(i, c.Op, c.Value); err != nil {
-			return nil, err
-		}
-		if i > 0 && c.Logic == nil {
-			return nil, filterErr("condition %d is missing logic", i)
-		}
-		col, err := tables[pos].index(c.Column)
-		if err != nil {
-			return nil, err
-		}
-		if err := checkPathColumn(i, tables[pos].columns[col], c); err != nil {
-			return nil, err
-		}
-		if err := checkTypedValues(tables[pos].columns[col], c); err != nil {
-			return nil, err
-		}
-		p.filter = append(p.filter, resolvedCondition{cond: c, pos: pos, col: col})
+	// Defends the SQL boundary when a caller bypasses ParseFilter.
+	if err := checkConditions(opts.Filter, true); err != nil {
+		return nil, err
 	}
+	var resolve func(items []Condition, prefix string) ([]resolvedCondition, error)
+	resolve = func(items []Condition, prefix string) ([]resolvedCondition, error) {
+		out := make([]resolvedCondition, 0, len(items))
+		for i, c := range items {
+			at := position(prefix, i)
+			if c.IsGroup() {
+				group, err := resolve(c.Group, at)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, resolvedCondition{cond: c, group: group})
+				continue
+			}
+			pos := 0
+			if c.Join != nil {
+				pos = *c.Join
+			}
+			if pos < 0 || pos >= len(tables) {
+				return nil, filterErr("condition %s: join position %d is not in the join", at, pos)
+			}
+			col, err := tables[pos].index(c.Column)
+			if err != nil {
+				return nil, err
+			}
+			if err := checkPathColumn(at, tables[pos].columns[col], c); err != nil {
+				return nil, err
+			}
+			if err := checkTypedValues(tables[pos].columns[col], c); err != nil {
+				return nil, err
+			}
+			var rhs *[2]int
+			if c.ValueColumn != nil {
+				if rhs, err = resolveOperand(at, tables, pos, col, c.ValueColumn); err != nil {
+					return nil, err
+				}
+			}
+			out = append(out, resolvedCondition{cond: c, pos: pos, col: col, rhs: rhs})
+		}
+		return out, nil
+	}
+	filter, err := resolve(opts.Filter, "")
+	if err != nil {
+		return nil, err
+	}
+	p.filter = filter
 
 	switch {
 	case opts.Sort == nil && opts.SortJoin != nil:
@@ -896,15 +1013,15 @@ func jsonPathString(path []PathStep) string {
 
 // checkPathColumn re-checks a path for callers that bypass ParseFilter; a
 // path is valid only on a class json column.
-func checkPathColumn(i int, col colMeta, c Condition) error {
+func checkPathColumn(at string, col colMeta, c Condition) error {
 	if c.Path == nil {
 		return nil
 	}
-	if err := checkPath(i, c.Path); err != nil {
+	if err := checkPath(at, c.Path); err != nil {
 		return err
 	}
 	if col.class != classJSON {
-		return filterErr("condition %d: column %q is not JSON; only json columns take a path", i, col.name)
+		return filterErr("condition %s: column %q is not JSON; only json columns take a path", at, col.name)
 	}
 	return nil
 }
@@ -912,26 +1029,37 @@ func checkPathColumn(i int, col colMeta, c Condition) error {
 // checkTypedValues is the column-typed half of the spec/protocol.md §5.4.2
 // value check.
 func checkTypedValues(col colMeta, c Condition) error {
-	if col.compare == nil || col.compare.form == formNone || c.Value == nil || opIsPattern(c.Op) || c.Path != nil {
+	if c.Value == nil || opIsPattern(c.Op) || c.Path != nil {
 		return nil
 	}
 	for _, v := range c.Value.Items {
-		if !col.compare.form.accepts(v) {
+		if col.labels != nil && !col.labels.admits(v) {
+			return filterErr("value %q for column %q must be %s", v, col.name, col.labels.describe())
+		}
+		if col.compare == nil || col.compare.form == formNone {
+			continue
+		}
+		_, word := boolWord(v)
+		if !col.compare.form.accepts(v) && !(col.compare.boolWords && word) {
 			return filterErr("value %q for column %q must be %s", v, col.name, col.compare.form.describe())
 		}
 	}
 	return nil
 }
 
-// filterTerm is one condition with its column resolved; expr is the column as SQL.
+// filterTerm is one condition with its column resolved; expr is the column
+// as SQL. A group (cond.IsGroup) holds its items in group instead.
 type filterTerm struct {
 	cond Condition
 	expr string
 	col  colMeta
+	// rhs is a value_column as SQL, or "".
+	rhs   string
+	group []filterTerm
 }
 
-// filterSQL joins the conditions by their logic, without "where", and
-// returns the values in placeholder order. Numbered placeholders start at
+// filterSQL joins the items by their logic, without "where", and returns
+// the values in placeholder order. Numbered placeholders start at
 // firstParam.
 func filterSQL(terms []filterTerm, d joinDialect, firstParam int) (string, []string) {
 	var values []string
@@ -944,59 +1072,20 @@ func filterSQL(terms []filterTerm, d joinDialect, firstParam int) (string, []str
 		next++
 		return fmt.Sprintf("$%d", next-1)
 	}
+	return itemsSQL(terms, d, bind), values
+}
+
+// itemsSQL renders one array of items, a group's in parentheses, each
+// wrapped and joined by its logic.
+func itemsSQL(terms []filterTerm, d joinDialect, bind func(string) string) string {
 	var clause strings.Builder
 	for i, t := range terms {
 		c := t.cond
-		var items []string
-		if c.Value != nil {
-			items = c.Value.Items
-		}
-		typed := t.col.compare
-		if c.Path != nil || opIsPattern(c.Op) || typed.namesZeroDate(items) {
-			typed = nil
-		}
-		var lhs string
-		switch {
-		case c.Path != nil:
-			lhs = d.jsonPath(t.expr, c.Path, bind)
-		case typed != nil, d.comparesBare != nil && d.comparesBare(t.col, c.Op):
-			lhs = t.expr
-		default:
-			lhs = d.render(t.expr, t.col.render)
-		}
-		placeholder := func(v string) string {
-			p := bind(v)
-			if typed != nil {
-				if target := typed.castFor(v); target != "" {
-					return d.castParam(p, target)
-				}
-			}
-			return p
-		}
 		var inner string
-		switch c.Op {
-		case "IS NULL", "IS NOT NULL":
-			inner = fmt.Sprintf("%s %s", lhs, opSQL(c.Op))
-		case "IN":
-			list := make([]string, len(items))
-			for k, v := range items {
-				list[k] = placeholder(v)
-			}
-			inner = fmt.Sprintf("%s IN (%s)", lhs, strings.Join(list, ", "))
-		case "BETWEEN":
-			lo := placeholder(items[0])
-			inner = fmt.Sprintf("%s BETWEEN %s AND %s", lhs, lo, placeholder(items[1]))
-		case "ILIKE":
-			switch d.ilike {
-			case ilikeNative:
-				inner = fmt.Sprintf("%s ILIKE %s", lhs, placeholder(items[0]))
-			case ilikeLike:
-				inner = fmt.Sprintf("%s LIKE %s", lhs, placeholder(items[0]))
-			default:
-				inner = fmt.Sprintf("LOWER(%s) LIKE LOWER(%s)", lhs, placeholder(items[0]))
-			}
-		default:
-			inner = fmt.Sprintf("%s %s %s", lhs, opSQL(c.Op), placeholder(items[0]))
+		if c.IsGroup() {
+			inner = itemsSQL(t.group, d, bind)
+		} else {
+			inner = termSQL(t, d, bind)
 		}
 		if i > 0 {
 			if c.Logic != nil && *c.Logic == "OR" {
@@ -1011,7 +1100,70 @@ func filterSQL(terms []filterTerm, d joinDialect, firstParam int) (string, []str
 			clause.WriteString("(" + inner + ")")
 		}
 	}
-	return clause.String(), values
+	return clause.String()
+}
+
+// termSQL renders one condition, before any NOT.
+func termSQL(t filterTerm, d joinDialect, bind func(string) string) string {
+	c := t.cond
+	if t.rhs != "" {
+		return t.expr + " " + opSQL(c.Op) + " " + t.rhs
+	}
+	var items []string
+	if c.Value != nil {
+		items = c.Value.Items
+	}
+	typed := t.col.compare
+	if c.Path != nil || opIsPattern(c.Op) || typed.namesZeroDate(items) {
+		typed = nil
+	}
+	var lhs string
+	switch {
+	case c.Path != nil:
+		lhs = d.jsonPath(t.expr, c.Path, bind)
+	case typed != nil, d.comparesBare != nil && d.comparesBare(t.col, c.Op):
+		lhs = t.expr
+	default:
+		lhs = d.render(t.expr, t.col.render)
+	}
+	placeholder := func(v string) string {
+		if typed != nil {
+			v = typed.bound(v)
+		}
+		p := bind(v)
+		if typed != nil {
+			if target := typed.castFor(v); target != "" {
+				return d.castParam(p, target)
+			}
+		}
+		return p
+	}
+	var inner string
+	switch c.Op {
+	case "IS NULL", "IS NOT NULL":
+		inner = fmt.Sprintf("%s %s", lhs, opSQL(c.Op))
+	case "IN":
+		list := make([]string, len(items))
+		for k, v := range items {
+			list[k] = placeholder(v)
+		}
+		inner = fmt.Sprintf("%s IN (%s)", lhs, strings.Join(list, ", "))
+	case "BETWEEN":
+		lo := placeholder(items[0])
+		inner = fmt.Sprintf("%s BETWEEN %s AND %s", lhs, lo, placeholder(items[1]))
+	case "ILIKE":
+		switch d.ilike {
+		case ilikeNative:
+			inner = fmt.Sprintf("%s ILIKE %s", lhs, placeholder(items[0]))
+		case ilikeLike:
+			inner = fmt.Sprintf("%s LIKE %s", lhs, placeholder(items[0]))
+		default:
+			inner = fmt.Sprintf("LOWER(%s) LIKE LOWER(%s)", lhs, placeholder(items[0]))
+		}
+	default:
+		inner = fmt.Sprintf("%s %s %s", lhs, opSQL(c.Op), placeholder(items[0]))
+	}
+	return inner
 }
 
 const (
@@ -1027,30 +1179,49 @@ const (
 // the live catalog's columns (spec/protocol.md §5.4.2). firstParam is
 // pageFirstParam or countFirstParam.
 func tableWhereClause(conditions []Condition, table tableMeta, d joinDialect, firstParam int) (string, []string, error) {
-	terms := make([]filterTerm, 0, len(conditions))
-	for i, c := range conditions {
-		idx, err := table.index(c.Column)
-		if err != nil {
-			return "", nil, err
+	// Defends the SQL boundary when a caller bypasses ParseFilter.
+	if err := checkConditions(conditions, true); err != nil {
+		return "", nil, err
+	}
+	var resolve func(items []Condition, prefix string) ([]filterTerm, error)
+	resolve = func(items []Condition, prefix string) ([]filterTerm, error) {
+		terms := make([]filterTerm, 0, len(items))
+		for i, c := range items {
+			at := position(prefix, i)
+			if c.IsGroup() {
+				group, err := resolve(c.Group, at)
+				if err != nil {
+					return nil, err
+				}
+				terms = append(terms, filterTerm{cond: c, group: group})
+				continue
+			}
+			idx, err := table.index(c.Column)
+			if err != nil {
+				return nil, err
+			}
+			col := table.columns[idx]
+			if err := checkPathColumn(at, col, c); err != nil {
+				return nil, err
+			}
+			if err := checkTypedValues(col, c); err != nil {
+				return nil, err
+			}
+			rhs := ""
+			if c.ValueColumn != nil {
+				operand, err := resolveOperand(at, []tableMeta{table}, 0, idx, c.ValueColumn)
+				if err != nil {
+					return nil, err
+				}
+				rhs = d.quote(table.columns[operand[1]].name)
+			}
+			terms = append(terms, filterTerm{cond: c, expr: d.quote(col.name), col: col, rhs: rhs})
 		}
-		col := table.columns[idx]
-		// Defends the SQL boundary when a caller bypasses ParseFilter.
-		if !validOps[c.Op] {
-			return "", nil, filterErr("condition %d has invalid op %q", i, c.Op)
-		}
-		if err := checkValueShape(i, c.Op, c.Value); err != nil {
-			return "", nil, err
-		}
-		if i > 0 && c.Logic == nil {
-			return "", nil, filterErr("condition %d is missing logic", i)
-		}
-		if err := checkPathColumn(i, col, c); err != nil {
-			return "", nil, err
-		}
-		if err := checkTypedValues(col, c); err != nil {
-			return "", nil, err
-		}
-		terms = append(terms, filterTerm{cond: c, expr: d.quote(col.name), col: col})
+		return terms, nil
+	}
+	terms, err := resolve(conditions, "")
+	if err != nil {
+		return "", nil, err
 	}
 	clause, values := filterSQL(terms, d, firstParam)
 	if clause == "" {
@@ -1241,11 +1412,22 @@ func joinFromWhere(p *joinPlan, d joinDialect, firstParam int) (string, []string
 		sb.WriteString(fmt.Sprintf(" %s %s on %s", kind, fromItem(p, d, position), strings.Join(conds, " and ")))
 	}
 
-	terms := make([]filterTerm, len(p.filter))
-	for i, rc := range p.filter {
-		terms[i] = filterTerm{cond: rc.cond, expr: alias(rc.pos, rc.col), col: p.tables[rc.pos].columns[rc.col]}
+	var toTerms func(items []resolvedCondition) []filterTerm
+	toTerms = func(items []resolvedCondition) []filterTerm {
+		terms := make([]filterTerm, len(items))
+		for i, rc := range items {
+			if rc.cond.IsGroup() {
+				terms[i] = filterTerm{cond: rc.cond, group: toTerms(rc.group)}
+				continue
+			}
+			terms[i] = filterTerm{cond: rc.cond, expr: alias(rc.pos, rc.col), col: p.tables[rc.pos].columns[rc.col]}
+			if rc.rhs != nil {
+				terms[i].rhs = alias(rc.rhs[0], rc.rhs[1])
+			}
+		}
+		return terms
 	}
-	clause, values := filterSQL(terms, d, firstParam)
+	clause, values := filterSQL(toTerms(p.filter), d, firstParam)
 	if clause != "" {
 		sb.WriteString(" where " + clause)
 	}

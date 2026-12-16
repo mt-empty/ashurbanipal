@@ -14,7 +14,7 @@ use super::{
 use crate::filter::{FilterOp, ValueForm};
 use crate::join::{
     self, group_unique_keys, tie_break_keys, ColMeta, ColumnClass, Dialect, IlikeStyle, JoinData,
-    JoinOpts, JoinSpec, KeyPart, PageShape, Render, TableMeta, TypedCompare, UniqueKey,
+    JoinOpts, JoinSpec, KeyPart, Labels, PageShape, Render, TableMeta, TypedCompare, UniqueKey,
 };
 
 /// Selects fork-specific query timeout syntax (`spec/protocol.md` §6).
@@ -103,11 +103,15 @@ macro_rules! listed_table_type_sql {
     };
 }
 
+// MySQL doesn't treat `{group} is null` as grouped when `{group}` is an
+// expression, as for a vector (error 1055), so the groups are
+// ordered and cut one level out, by `g0.k`.
 fn value_counts(group: &str, _text_tie: Option<&str>, value: &str, from_where: &str) -> String {
     format!(
-        "{value} as v, n, group_count, total from (select {group} as k, count(*) as n, \
-         count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total \
-         {from_where} group by {group} order by count(*) desc, {group} is null, {group} limit {}) g \
+        "{value} as v, n, group_count, total from (select g0.k, g0.n, g0.group_count, g0.total \
+         from (select {group} as k, count(*) as n, count(*) over () as group_count, \
+         cast(sum(count(*)) over () as signed) as total {from_where} group by {group}) g0 \
+         order by g0.n desc, g0.k is null, g0.k limit {}) g \
          order by n desc, g.k is null, g.k",
         crate::join::VALUE_COUNTS_LIMIT
     )
@@ -148,8 +152,9 @@ const MARIADB_JSON_COLUMNS_SQL: &str = "constraint_name from information_schema.
        and check_clause = concat('json_valid(`', replace(constraint_name, '`', '``'), '`)')";
 
 /// The typed filter comparison for an `information_schema.COLUMNS.DATA_TYPE`
-/// (`spec/protocol.md` §5.4.2); the casts are in `docs/adapter-decisions.md` §5.4.2.
-fn typed_compare(data_type: &str) -> Option<TypedCompare> {
+/// and `COLUMN_TYPE` (`spec/protocol.md` §5.4.2); the casts are in
+/// `docs/adapter-decisions.md` §5.4.2. A `tinyint(1)` is MySQL's `BOOLEAN`.
+fn typed_compare(data_type: &str, column_type: &str) -> Option<TypedCompare> {
     let (form, cast) = match data_type.to_ascii_lowercase().as_str() {
         "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint" | "decimal"
         | "numeric" => (ValueForm::MysqlDecimal, Some("DECIMAL(65,30)")),
@@ -164,12 +169,50 @@ fn typed_compare(data_type: &str) -> Option<TypedCompare> {
         form: Some(form),
         cast: cast.map(std::borrow::Cow::Borrowed),
         int_cast: None,
+        bool_words: column_type.to_ascii_lowercase().starts_with("tinyint(1)"),
     })
+}
+
+/// An `ENUM`'s labels from its `COLUMN_TYPE`, `enum('a','b')`; `None` if
+/// it can't be read, so the value is not checked.
+fn enum_labels(data_type: &str, column_type: &str, collation: Option<&str>) -> Option<Labels> {
+    if !data_type.eq_ignore_ascii_case("enum") {
+        return None;
+    }
+    let body = column_type.strip_prefix("enum(")?.strip_suffix(')')?;
+    let mut labels = vec![String::new()];
+    let mut chars = body.chars().peekable();
+    while chars.next()? == '\'' {
+        let mut label = String::new();
+        loop {
+            match chars.next()? {
+                '\'' if chars.peek() == Some(&'\'') => {
+                    chars.next();
+                    label.push('\'');
+                }
+                '\'' => break,
+                c => label.push(c),
+            }
+        }
+        labels.push(label);
+        match chars.next() {
+            None => {
+                // MySQL stores '' for a value no label matched, and renders it so.
+                return Some(Labels {
+                    labels,
+                    fold_case: collation.is_some_and(|c| c.ends_with("_ci")),
+                });
+            }
+            Some(',') => {}
+            Some(_) => return None,
+        }
+    }
+    None
 }
 
 /// `spec/protocol.md` §5.11.2; the mapping is in `docs/adapter-decisions.md` §5.11.
 fn column_class(data_type: &str, column_type: &str) -> ColumnClass {
-    if let Some(form) = typed_compare(data_type).and_then(|c| c.form) {
+    if let Some(form) = typed_compare(data_type, column_type).and_then(|c| c.form) {
         return ColumnClass::of_form(form);
     }
     match data_type.to_ascii_lowercase().as_str() {
@@ -396,14 +439,20 @@ impl MySqlSource {
                     ("json".to_string(), ColumnClass::Json, None)
                 } else {
                     let class = column_class(&data_type, &column_type);
-                    (column_type, class, typed_compare(&data_type))
+                    (
+                        column_type.clone(),
+                        class,
+                        typed_compare(&data_type, &column_type),
+                    )
                 };
+                let labels = enum_labels(&data_type, &column_type, collation.as_deref());
                 let (key, references) = column_key(&name, pk_columns.contains(&name), &fk_columns);
                 ColMeta {
                     render: column_render(&data_type, variant),
                     class,
                     compare,
                     collation,
+                    labels,
                     comment: (!comment.is_empty()).then_some(comment),
                     key,
                     references,
@@ -1741,15 +1790,18 @@ mod tests {
         assert!(page.has_more);
 
         let mut opts = join_opts();
-        opts.filter = Some(vec![crate::filter::Condition {
-            logic: None,
-            not: false,
-            column: "email".into(),
-            op: crate::filter::FilterOp::Ilike,
-            value: Some("B@X.%".into()),
-            join: Some(0),
-            path: None,
-        }]);
+        opts.filter = Some(vec![crate::filter::FilterItem::Condition(
+            crate::filter::Condition {
+                logic: None,
+                not: false,
+                column: "email".into(),
+                op: crate::filter::FilterOp::Ilike,
+                value: Some("B@X.%".into()),
+                join: Some(0),
+                path: None,
+                value_column: None,
+            },
+        )]);
         let one = source.query_join(None, &left, opts).await.unwrap();
         assert_eq!(one.rows.len(), 1);
     }
@@ -1786,7 +1838,7 @@ mod tests {
     }
 
     async fn assert_text_filters_follow_the_column_collation(server: &str, url: String) {
-        use crate::filter::{Condition, FilterOp, FilterValue};
+        use crate::filter::{Condition, FilterItem, FilterOp, FilterValue};
 
         let db = seeded_db_at(url).await;
         sqlx::query(sqlx::AssertSqlSafe(
@@ -1806,14 +1858,17 @@ mod tests {
         .await
         .unwrap();
         let source = MySqlSource::new(db.pool.clone());
-        let condition = |column: &str, op: FilterOp, value: FilterValue| Condition {
-            logic: None,
-            not: false,
-            column: column.into(),
-            op,
-            value: Some(value),
-            join: None,
-            path: None,
+        let condition = |column: &str, op: FilterOp, value: FilterValue| {
+            FilterItem::Condition(Condition {
+                logic: None,
+                not: false,
+                column: column.into(),
+                op,
+                value: Some(value),
+                join: None,
+                path: None,
+                value_column: None,
+            })
         };
         // The binary column is case-sensitive and the _ci column folds case;
         // ILIKE folds case on both.
@@ -1938,6 +1993,7 @@ mod tests {
             render,
             compare: None,
             collation: None,
+            labels: None,
             key: None,
             references: None,
             comment: None,
@@ -1969,15 +2025,31 @@ mod tests {
         let (sql, _) = join::build_table_value_counts(&meta, "`t`", "v", &[], &DIALECT).unwrap();
         assert!(
             sql.starts_with("g.k as v,")
-                && sql.contains("group by CAST(VECTOR_TO_STRING(`v`) AS CHAR) order by"),
+                && sql.contains("group by CAST(VECTOR_TO_STRING(`v`) AS CHAR)) g0 order by"),
             "{sql}"
         );
         let (sql, _) = join::build_table_value_counts(&meta, "`t`", "p", &[], &DIALECT).unwrap();
         assert!(
             sql.starts_with("CAST(CASE WHEN ST_SRID(g.k) = 0")
-                && sql.contains("group by `p` order by"),
+                && sql.contains("group by `p`) g0 order by"),
             "{sql}"
         );
+    }
+
+    #[test]
+    fn enum_labels_read_the_column_type() {
+        let labels = |t: &str, collation| enum_labels("enum", t, collation).map(|l| l.labels);
+        assert_eq!(
+            labels("enum('a','it''s','x,y')", None),
+            Some(vec!["".into(), "a".into(), "it's".into(), "x,y".into()])
+        );
+        assert_eq!(labels("enum('a'", None), None);
+        assert_eq!(labels("set('a')", None), None);
+        let ci = enum_labels("enum", "enum('Paid')", Some("utf8mb4_0900_ai_ci")).unwrap();
+        assert!(ci.admits("PAID") && ci.admits("") && !ci.admits("paid "));
+        let bin = enum_labels("enum", "enum('Paid')", Some("utf8mb4_bin")).unwrap();
+        assert!(bin.admits("Paid") && !bin.admits("paid"));
+        assert_eq!(bin.describe(), "one of 'Paid'");
     }
 
     fn fixture_column(c: &serde_json::Value) -> ColMeta {
@@ -1987,7 +2059,12 @@ mod tests {
             type_name: s("column_type").to_string(),
             class: column_class(s("data_type"), s("column_type")),
             render: column_render(s("data_type"), Variant::MySql),
-            compare: typed_compare(s("data_type")),
+            compare: typed_compare(s("data_type"), s("column_type")),
+            labels: enum_labels(
+                s("data_type"),
+                s("column_type"),
+                c.get("collation").and_then(|v| v.as_str()),
+            ),
             collation: c
                 .get("collation")
                 .and_then(|v| v.as_str())

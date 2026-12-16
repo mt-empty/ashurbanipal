@@ -368,13 +368,13 @@ per-engine source is in `spec/openapi.yaml`.
   Two `enum` columns join only when their `enum_type` values are equal. It is
   an identifier to compare, never to display: `type` names a domain over an
   enum by the domain's name, while `enum_type` names the enum beneath it.
-- `collation` — the column's collation, sent where two text columns can clash
+- `collation` — the column's collation, sent where two columns can clash
   in a comparison and omitted otherwise. MySQL/MariaDB: the catalog's
-  `collation_name` for each text column. Postgres: an explicit column
+  `collation_name` for each column that has one, `ENUM` and `SET` included. Postgres: an explicit column
   collation (`name`, or `schema.name` outside `pg_catalog`); omitted for the
   database default, which yields to an explicit collation in a comparison.
-  SQLite: never sent. Two `text` columns join only when the two collations
-  they report, if both report one, are equal (§5.11.2).
+  SQLite: never sent. Two columns join only when the two collations they
+  report, if both report one, are equal (§5.11.2).
 - `key` — `"pk"` or `"fk"`. A column that is simultaneously its own
   table's primary key *and* a foreign key (the 1:1 "detail table" shape,
   e.g. `order_extra.order_id integer primary key references orders(id)`)
@@ -407,8 +407,8 @@ frontend.
 
 #### 5.4.2 Filter: JSON AST
 
-The `filter` parameter carries a URL-encoded JSON **array of condition
-objects** — never DSL text. Grammar parsing (DSL text → AST) is a
+The `filter` parameter carries a URL-encoded JSON **array of items** — never
+DSL text. An item is a condition or a group of items. Grammar parsing (DSL text → AST) is a
 frontend-only concern, specified in `spec/filter-dsl.md`; no
 implementation parses filter text. Decoded example:
 
@@ -416,9 +416,14 @@ implementation parses filter text. Decoded example:
 [
   {"column": "status", "op": "=", "value": "completed"},
   {"logic": "AND", "not": true, "column": "created_at", "op": ">", "value": "2016-01-01"},
-  {"column": "deleted_at", "op": "IS NULL"},
+  {"logic": "AND", "column": "deleted_at", "op": "IS NULL"},
   {"logic": "AND", "column": "id", "op": "IN", "value": ["7", "9", "12"]},
-  {"logic": "AND", "column": "total_cents", "op": "BETWEEN", "value": ["100", "5000"]}
+  {"logic": "AND", "column": "total_cents", "op": "BETWEEN", "value": ["100", "5000"]},
+  {"logic": "AND", "column": "last_login_at", "op": ">", "value_column": {"column": "created_at"}},
+  {"logic": "AND", "not": true, "group": [
+    {"column": "user_id", "op": "IS NULL"},
+    {"logic": "OR", "column": "discount_pct", "op": ">", "value": "50"}
+  ]}
 ]
 ```
 
@@ -428,13 +433,25 @@ Structural rules (violations → 400):
   `IN`, `BETWEEN`, `IS NULL`, `IS NOT NULL` — exactly this set, exactly
   these spellings. There is no `NOT IN` or `NOT BETWEEN` op; `not: true`
   expresses them.
-- `logic` (`"AND"` or `"OR"`) MUST be absent on the first element and
-  present on every subsequent element.
+- `logic` (`"AND"` or `"OR"`) MUST be absent on the first item of an array
+  and present on every later one, at every depth.
+- A **group** is an object with a `group` member: an array of 1 or more
+  items that follows these same rules. Besides `group` it MAY carry only
+  `logic` and `not`; a `column`, `op`, `value`, `value_column`, `path` or
+  `join` on a group → 400. The top-level array is depth 0, and a group MAY sit at depth 1 to
+  3; a group deeper than that → 400. A group of one item is legal, so
+  `NOT (a = 1)` needs no special form.
+- Every other item is a **condition**, and MUST carry `column` and `op`.
 - `not` is optional and defaults to `false`.
 - `value` MUST be absent for `IS NULL`/`IS NOT NULL`. For `IN` it MUST be
   an array of 1 to 1000 JSON strings; for `BETWEEN`, an array of exactly
   two JSON strings, the inclusive lower and upper bound. For every other
   op it MUST be a JSON string.
+- `value_column` names a column to compare with in place of a value: an
+  object with `column`, a column name as a JSON string, and nothing else
+  (§5.11.3 adds `join`). A comparison op (`=`, `!=`, `>`, `<`, `>=`, `<=`)
+  MUST carry exactly one of `value` and `value_column`. Both, neither,
+  `value_column` on any other op, or `value_column` with a `path` → 400.
 - `path` is optional, and `null` means no path. Otherwise it MUST be an
   array of 1 to 8 steps.
   A step is either a JSON string, an object key of 1 to 255 UTF-8 bytes
@@ -442,8 +459,9 @@ Structural rules (violations → 400):
   whose value is a whole number from 0 to 2147483647, an array index
   (`1.0` is index 1; `1.5` and `-1` → 400). The key `"0"` and the index
   `0` are different steps.
-- At most **10** conditions; more → 400. An `IN` or `BETWEEN` condition
-  counts as one, and so does a condition with a `path`.
+- At most **10** conditions, counted at every depth; more → 400. An `IN`
+  or `BETWEEN` condition counts as one, and so does a condition with a
+  `path` or a `value_column`. A group counts as none.
 - Input these rules do not name, such as a key repeated within one object or
   a lone UTF-16 surrogate escape, MAY be accepted or rejected with 400, but
   MUST NOT produce a 5xx. The same holds for `join` (§5.11.1).
@@ -469,6 +487,14 @@ Evaluation rules:
   each operator promises still holds — see `docs/adapter-decisions.md`.
 - Each `value` MUST be bound as a query parameter, never concatenated
   into SQL text.
+- A `value_column`'s `column` is validated against the real columns exactly
+  as `column` is; unknown → 400. The condition compares the two columns of
+  the same row in their native types, with no cast and no bound value, so a
+  NULL on either side never matches. The pair MUST be comparable: both of
+  one §5.11.2 class other than `json`, `array` and `other`, with an equal
+  `enum_type` for two enums and the same `collation` for two columns that
+  both report one; or `float` with `float`; or `number` with `float`. Any other pair → 400 `invalid_filter`, whose `title` names both
+  columns and their types. The value checks below do not apply to it.
 - How a value is compared depends on the engine and the column. A
   comparison op (`=`, `!=`, `>`, `<`, `>=`, `<=`, `IN`, `BETWEEN`) is either
   typed or bare when the column allows it; `LIKE` and `ILIKE` always
@@ -490,7 +516,8 @@ Evaluation rules:
       `temporal` and `time` columns use the conversions in
       `docs/adapter-decisions.md`.
     - MySQL/MariaDB and SQLite: a `number`, `float`, `temporal` or `time`
-      column, converted as `docs/adapter-decisions.md` records.
+      column, and on SQLite a `boolean` column, converted as
+      `docs/adapter-decisions.md` records.
   - **Bare** (MySQL/MariaDB) — a `text`-class column (`char`, `varchar`,
     `*text`), an `ENUM` or a `SET` whose character set is `utf8mb4`, and a
     MariaDB `UUID` column, are compared as stored, with the value bound
@@ -535,7 +562,7 @@ Evaluation rules:
   - An engine that cannot evaluate a path (SQLite built without JSON
     functions) → 400 `invalid_filter`, never a 5xx.
 - Before binding, every value compared typed on a `number`, `float`,
-  `temporal` or `time` column MUST match its class's form below; otherwise
+  `temporal`, `time` or `boolean` column MUST match its class's form below; otherwise
   → 400 `invalid_filter`, whose `title` names the column and the expected
   form. On Postgres a value for any other typed column is read by the
   engine, which rejects one its type cannot read (SQLSTATE `22P02`), and
@@ -556,6 +583,9 @@ Evaluation rules:
     exist (`2016-02-30` → 400).
   - `time`: `HH:MM`, optionally `:SS`, optionally `.` and 1–6 fraction
     digits; hours 00–23, minutes and seconds 00–59.
+  - `boolean`: `true` or `false` in any case, or `1` or `0`. Postgres
+    reads other spellings (`yes`, `on`, `t`), and they → 400 all the same,
+    so every engine takes the same values.
   - A time-zone offset (`Z`, `±HH`, `±HHMM`, `±HH:MM` or `±HH:MM:SS`)
     MAY end a value with a time part only on a column whose type carries
     a time zone (Postgres `timestamptz`, `timetz`), and is honored there;
@@ -573,6 +603,16 @@ Evaluation rules:
   - A Postgres port MUST render and read dates in ISO form for the
     operation (`DateStyle` ISO), whatever the server's default, so a
     cell's text has one of these forms.
+- Where an engine reads `TRUE` and `FALSE` as `1` and `0` (a MySQL/MariaDB
+  `tinyint(1)` column, its `BOOLEAN`; a SQLite `number` or `boolean`
+  column), a value of `true` or `false` in any case compared typed there
+  MUST be bound as `1` or `0`, and the `number` form check accepts it.
+- On MySQL/MariaDB a value compared by a comparison op against an `ENUM`
+  column MUST be one of its labels, matched ignoring case where the
+  column's collation ends in `_ci`, or `''`, which the engine stores for a
+  value no label matched; otherwise → 400 `invalid_filter`, whose `title`
+  names the column and its labels. A Postgres enum reads its own value and
+  rejects one that is not a label (`22P02`, below).
 - An engine error that reports a bad value in a filtered query (SQLSTATE
   `22P02`, `22003`, `22007`, `22008`, `22021`, `22025` or `22P05`, such as
   a MySQL cast out of range, or a Postgres `LIKE` pattern ending in `\`)
@@ -584,9 +624,12 @@ Evaluation rules:
   above the upper one is legal and matches nothing.
 - `not: true` wraps the condition's mapped fragment in `NOT (...)`; it
   MUST NOT have its own operator table.
-- Conditions are joined by their `logic` tokens with SQL's native
-  precedence: `AND` binds tighter than `OR`. No grouping/nesting exists
-  in the AST.
+- A group's items are joined as a filter's are and wrapped in parentheses,
+  so `a AND (b OR c)` keeps its grouping; `not: true` on a group wraps that
+  in `NOT (...)`. Its conditions follow every rule above. Values bind in
+  the order their conditions appear, depth first.
+- Items are joined by their `logic` tokens with SQL's native precedence:
+  `AND` binds tighter than `OR`. A group is the only way to change that.
 - Contradictory conditions are legal and simply return zero rows.
 
 #### 5.4.3 Value serialization
@@ -1094,9 +1137,10 @@ the statement; a mismatch or a column that cannot be joined → 400
 | `array`    | array types; **not joinable** |
 | `other`    | any type not named above (`money`, `interval`, `inet`, `xml`, geometric types, extension types, ...); **not joinable** |
 
-Two `text` columns that both report a `collation` (§5.4.1) MUST report the
-same one; otherwise the pair is a 400 `invalid_join` naming it, because the
-engine would refuse the comparison.
+Two columns that both report a `collation` (§5.4.1) MUST report the same
+one; otherwise the pair is a 400 `invalid_join` naming it, because the
+engine would refuse the comparison. On MySQL/MariaDB this covers two `ENUM`
+columns of one label list as well as two `text` columns.
 
 The per-engine mapping from native types to classes, and any engine that
 cannot meet this check exactly, is in `docs/adapter-decisions.md`. The `ON`
@@ -1104,15 +1148,19 @@ comparison uses the columns' native types.
 
 #### 5.11.3 Filter and sort
 
-- `filter` follows §5.4.2 in full (operators, `logic`, `not`, `value`, the
-  limit of 10 conditions, no length bound, the empty-array rule), with one
+- `filter` follows §5.4.2 in full (operators, `logic`, `not`, `value`,
+  groups, the limit of 10 conditions, no length bound, the empty-array
+  rule), with one
   addition: each condition MAY carry `join`, an integer position,
   default `0`. Out of range → 400 `invalid_filter`. A condition's `column`
   MUST match a real column of the table at that position. A `path`
-  applies to that column, as §5.4.2.
+  applies to that column, as §5.4.2. A `value_column` MAY carry `join` by
+  the same rules, so a condition can compare columns of two tables.
 - The comparison follows that column's class and the value checks of §5.4.2.
-  Conditions are combined as §5.4.2 specifies.
-- On §5.4, a condition that carries `join` → 400 `invalid_filter`.
+  Conditions are combined as §5.4.2 specifies, and the conditions of one
+  group MAY name different positions.
+- On §5.4, a condition or a `value_column` that carries `join`, at any
+  depth → 400 `invalid_filter`.
 - `sort` orders by the native type of the column at `sort_join`, as §5.4,
   including its 400 `unsortable_column`. The column need not be in `columns`.
 - Row order follows the keys, as §5.4: after `sort`, the query orders by
@@ -1391,7 +1439,9 @@ These hold across all routes:
   as before. The §3.1 `Host` allow-list is the seventh: it is off unless
   configured, and changes no response a listed host receives. §5.12's two
   count routes are the eighth: wholly new routes. §5.13's two value-count
-  routes are the ninth, for the same reason.
+  routes are the ninth, for the same reason. The §5.4.2 filter group is
+  the tenth: every filter valid before it keeps its meaning. The §5.4.2
+  `value_column` is the eleventh, for the same reason.
   The §2 change from plain-text error bodies to problem+json *is* a
   serialization change, and would bump the version under the rule above —
   but it landed before any external consumer existed, so this document

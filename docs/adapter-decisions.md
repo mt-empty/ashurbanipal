@@ -201,7 +201,8 @@ column, and a MariaDB `UUID` column, compare bare for every op but a
 index). MySQL compares an `ENUM` with a string as a string, not by label
 position, so `status < 'cancelled'` follows the collation there, while
 `ORDER BY` follows label position (accepted gap: it is the engine's own
-rule). A value an `ENUM` lacks matches nothing. Any other character set
+rule). A value an `ENUM` lacks is a 400, for every comparison op (see
+"ENUM labels in a filter comparison"). Any other character set
 (`latin1`, `ascii`, `utf8mb3`) keeps the cast: compared bare, a value
 holding a character the column cannot store fails with error 1267, where
 the cast matches nothing (probed on MySQL 8.4 and MariaDB 11.8). Such a
@@ -213,7 +214,7 @@ gap). `IS [NOT] NULL` follows the same rule.
 | Backend | number | float | date / timestamp | time | Notes |
 |---------|--------|-------|------------------|------|-------|
 | Postgres | `$n::numeric`; `$n::int8` for a whole number that fits 64 bits on a `smallint`/`integer`/`bigint` column | `$n::real` or `$n::float8`, matching the column | `$n::date`, `$n::timestamp` or `$n::timestamptz`, matching the column | `$n::time` or `$n::timetz` | Every port's driver binds the value as text or unknown; the explicit cast makes them agree. The float target matches the column because `0.1::real = 0.1::float8` is false. Postgres compares `int = numeric` by converting the column, which rules out its index, so an integer column takes `int8` when the value fits; `int8` compares with every integer width inside the index's operator family. Any other value (`1.5`, `99999999999999999999`) stays `numeric`, so it matches what it should instead of failing. Such a value, or one condition mixing it with whole numbers (`id IN (1, 2.5)`, `id BETWEEN 1 AND 9.5`), compares the whole condition as `numeric`, so the integer index is not used (EXPLAIN on the seed; accepted gap: the results are right, and rewriting such values per op is not worth its edge cases). A `timestamptz` value without an offset is read in the session time zone. Every operation sets `DateStyle` to ISO, since a server default such as `SQL, DMY` renders `31/01/2016`, which no form accepts. The forms also take what Postgres renders beyond the common ones: any number of digits, `NaN` and `±Infinity` for numbers, years above 9999, ` BC` dates and `±infinity` for dates and timestamps, and `24:00` for times (probed). A bad-value error (SQLSTATE `22000`, `22P02`, `22003`, `22007`, `22008`, `22015`, `22021`, `22023`, `22025`, `22P05`, `54000`) in a filtered query is a 400; any other class-22 error is not the filter's. `22000` is a range whose lower bound exceeds its upper, `22015` an interval out of range, `22023` a `bytea` with an odd number of hex digits and `54000` an array value with more than 6 dimensions. |
-| MySQL/MariaDB | `CAST(? AS DECIMAL(65,30))` | `CAST(? AS FLOAT)` or `CAST(? AS DOUBLE)`, matching the column | bound bare | bound bare | `CAST(… AS FLOAT/DOUBLE)` needs MySQL 8.0.17, so the ports require MySQL 8.0.17 or later; MariaDB's supported releases all have it. A bare `DECIMAL` cast is `DECIMAL(10,0)` and rounds `1.75` to `2`. MySQL 8.4 compares a `TIME` column unequal to an equal prepared `CAST(? AS TIME)`, so temporal values are bound bare; both engines then convert the string to the column's own type. A `TINYINT(1)` boolean is a `number` column, so `in_stock = true` is a 400 and `in_stock = 1` matches. Without the form check MySQL reads `'abc'` as `0` and MariaDB returns true for `'2016-13-45'` (probed). The forms also take what MySQL renders beyond the common ones: `TIME` hours up to ±838 (`-01:00:00`, `100:00:00.5`) and the zero date `0000-00-00` (probed: each compares equal to its own cell). MySQL's default `NO_ZERO_DATE` mode rejects a zero-date literal in SQL text (error 1525), which is how the mysql2, pymysql and Connector/J drivers send values, so a `date` or `datetime` condition with a zero-date value compares the column's text instead (`CAST(col AS CHAR)`), in every port. Text order matches date order for these fixed-width values, but a short value no longer matches a longer cell: `datetime_col = '0000-00-00'` misses `0000-00-00 00:00:00`. A float that passes its form can still overflow the cast: MySQL raises error 1690 (SQLSTATE `22003`) for `CAST('1e39' AS FLOAT)`, which maps to a 400; MariaDB returns no rows. A `DECIMAL(65,0)` column can hold more than the form's 35 integer digits (accepted gap). `IS NULL` on a `NOT NULL` date column also matches the zero date `0000-00-00`, which MySQL treats as NULL there (accepted gap). |
+| MySQL/MariaDB | `CAST(? AS DECIMAL(65,30))` | `CAST(? AS FLOAT)` or `CAST(? AS DOUBLE)`, matching the column | bound bare | bound bare | `CAST(… AS FLOAT/DOUBLE)` needs MySQL 8.0.17, so the ports require MySQL 8.0.17 or later; MariaDB's supported releases all have it. A bare `DECIMAL` cast is `DECIMAL(10,0)` and rounds `1.75` to `2`. MySQL 8.4 compares a `TIME` column unequal to an equal prepared `CAST(? AS TIME)`, so temporal values are bound bare; both engines then convert the string to the column's own type. A `TINYINT(1)` boolean is a `number` column that also takes `true` and `false` (see "Boolean values in a filter comparison"). Without the form check MySQL reads `'abc'` as `0` and MariaDB returns true for `'2016-13-45'` (probed). The forms also take what MySQL renders beyond the common ones: `TIME` hours up to ±838 (`-01:00:00`, `100:00:00.5`) and the zero date `0000-00-00` (probed: each compares equal to its own cell). MySQL's default `NO_ZERO_DATE` mode rejects a zero-date literal in SQL text (error 1525), which is how the mysql2, pymysql and Connector/J drivers send values, so a `date` or `datetime` condition with a zero-date value compares the column's text instead (`CAST(col AS CHAR)`), in every port. Text order matches date order for these fixed-width values, but a short value no longer matches a longer cell: `datetime_col = '0000-00-00'` misses `0000-00-00 00:00:00`. A float that passes its form can still overflow the cast: MySQL raises error 1690 (SQLSTATE `22003`) for `CAST('1e39' AS FLOAT)`, which maps to a 400; MariaDB returns no rows. A `DECIMAL(65,0)` column can hold more than the form's 35 integer digits (accepted gap). `IS NULL` on a `NOT NULL` date column also matches the zero date `0000-00-00`, which MySQL treats as NULL there (accepted gap). |
 | SQLite | bound bare | bound bare | bound bare | bound bare | Values are not form-checked (`spec/protocol.md` §5.4.2): SQLite does not enforce column types, so a `STRING` column (number affinity) can hold text and a `DATETIME` column epoch integers. Bound bare, the column's affinity converts a value that reads as a number, so `9 < 10` and `1.00 = 1`; any other value stays text and compares as text, so a cell's own text always finds its row. Because SQLite orders every number before every string, `int_col < 'abc'` matches every row with a number (accepted gap). A `CAST(? AS NUMERIC)` would be worse: it turns `'abc'` into `0`. SQLite has no date or time type: such values are stored as text and compare in text order, which is chronological only when every stored value is ISO 8601 in the same shape; `2016-01-01` does not equal a stored `2016-01-01 00:00:00` (accepted gap). Cells are rendered with `CAST(col AS TEXT)`; SQLite before 3.52 renders a `REAL` with 15 significant digits, so a value that needs 16 or 17 does not filter back to its row (accepted gap). Rust bundles SQLite 3.51 through sqlx, which caps `libsqlite3-sys` below 0.38; a port linking an older system SQLite has the same gap. |
 
 `IN` expands to one placeholder per item, each with the same conversion,
@@ -227,14 +228,50 @@ Accepted gap: a view's own expression can raise a bad-value error too (a cast th
 
 ### Boolean values in a filter comparison
 
-Postgres `boolean` and SQLite `BOOLEAN` columns are class `boolean` and
-compare their text rendering: `true`/`false` on Postgres, `1`/`0` on
-SQLite (which stores booleans as integers). MySQL/MariaDB have no boolean
-type: `TINYINT(1)` is a `number` column and compares numerically. A
-condition like `in_stock = true` therefore matches only on Postgres; on
-MySQL and SQLite the value is `1`, and on MySQL `true` is a 400.
-`conformance/runner/filter_dsl.rs` selects the literal via
-`Backend::bool_true_literal()`.
+Postgres `boolean` and SQLite `BOOLEAN` columns are class `boolean`.
+MySQL/MariaDB have no boolean type: `BOOLEAN` is `TINYINT(1)`, a `number`
+column. Every engine takes `true` and `false` in any case, and `1` and `0`
+(§5.4.2), so `in_stock = true` and `in_stock = 1` match the same rows
+everywhere.
+
+| Engine | Comparison | Other values |
+|---|---|---|
+| Postgres | typed, `col = $n::"pg_catalog"."bool"`; Postgres reads every accepted value itself | 400 before the query, though Postgres would read `yes`, `on`, `t` and prefixes such as `tr` |
+| MySQL/MariaDB | a `TINYINT(1)` compares as a number, `CAST(? AS DECIMAL(65,30))`, with `true`/`false` bound as `1`/`0`, as MySQL reads `TRUE`; any other `TINYINT` takes only numbers | 400, by the `number` form |
+| SQLite | a `number` or `boolean` column compares as stored, `col = ?`, with `true`/`false` bound as `1`/`0`; the column's numeric affinity converts the bound text | not checked, as no SQLite value is (§5.4.2): `yes` matches only a cell holding that text |
+
+A `TINYINT(1)` is the only MySQL type read as a boolean, because
+`COLUMN_TYPE` keeps that display width for it; `TINYINT(4)` or `TINYINT`
+takes numbers only.
+
+### ENUM labels in a filter comparison
+
+A MySQL/MariaDB `ENUM` compares bare (§5.4.2) and the engine converts a
+value that is no label to the empty error value, so it would match nothing.
+The ports read the labels from `COLUMN_TYPE` (`enum('a','it''s')`, with `''`
+for a quote) and refuse any other value with a 400 that lists up to ten.
+The match ignores case where the column's collation ends in `_ci`, using
+the port's Unicode lowercase; accents and trailing spaces, which some
+collations also ignore, must match exactly (accepted gap: a value MySQL
+would match can be refused, and the error names the label to use). `''`
+is accepted, since MySQL stores it for an invalid value and renders it as
+the empty string. A `COLUMN_TYPE` a port cannot read skips the check.
+Postgres needs no port check: the cast to the enum type rejects a value
+that is not a label (`22P02`).
+
+### Column comparison (`value_column`)
+
+Protocol property: a condition with a `value_column` compares two columns
+of the same row in their native types, `col OP other`, with no cast and
+nothing bound; the pair must be of one class, or float with number
+(`spec/protocol.md` §5.4.2). Both names come from the catalog lookup, as
+`column` does. Each engine then compares the pair by its own rules:
+
+| Backend | Notes |
+|---------|-------|
+| Postgres | A `number` column against a `float` one compares at double precision, so `16777217::int = 16777216::real` is false but a `numeric` beyond 15-17 digits rounds (`1.0000000000000001::numeric = 1::float8` is true). Two enums compare by declared label order, as a value does. Two text columns of different collations are refused before the query: Postgres would raise `42P22` on the first row, for `=` as for `<`. A `timestamp` against a `timestamptz` is read in the session time zone (probed on Postgres 18). |
+| MySQL/MariaDB | A `DECIMAL` against a `DOUBLE` compares as `DOUBLE`, so digits past double precision are lost. Two `ENUM` columns compare their labels as strings under the collation, not by label position (`'zeta' > 'alpha'` whatever the declared order), as a value does. Two columns of different collations either compare under one of them, by MySQL's coercibility rules (`utf8mb4_bin` against `utf8mb4_0900_ai_ci` compares as binary), or fail with error 1267 (`utf8mb4_general_ci` against `utf8mb4_unicode_ci`, for text and `ENUM` alike). The ports refuse every such pair before the query, as a join does, since the catalog does not say which pairs fail (probed on MySQL 8.4). |
+| SQLite | No collation is reported, so no pair is refused for one: SQLite compares with the left operand's collation, which is the condition's own column (`a COLLATE NOCASE = b` matches `'A'` and `'a'`; `b = a` does not). Dates are text, so a `DATE` column equals a `DATETIME` column only when the stored strings are equal: `'2016-01-01'` is below `'2016-01-01 00:00:00'` (accepted gap, as for a value). |
 
 ### JSON path conditions
 

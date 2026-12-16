@@ -90,10 +90,14 @@ var mysqlJoinDialect = joinDialect{
 	comparesBare: mysqlComparesBare,
 	page:         pageKeyFirst,
 	jsonPath:     mysqlJSONPath,
+	// MySQL doesn't treat `group is null` as grouped when group is an
+	// expression, as for a vector (error 1055), so the groups are
+	// ordered and cut one level out, by g0.k.
 	valueCounts: func(group, _, value, fromWhere string) string {
-		return fmt.Sprintf(`%[2]s as v, n, group_count, total from (select %[1]s as k, count(*) as n, `+
-			`count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total `+
-			`%[3]s group by %[1]s order by count(*) desc, %[1]s is null, %[1]s limit %[4]d) g `+
+		return fmt.Sprintf(`%[2]s as v, n, group_count, total from (select g0.k, g0.n, g0.group_count, g0.total `+
+			`from (select %[1]s as k, count(*) as n, count(*) over () as group_count, `+
+			`cast(sum(count(*)) over () as signed) as total %[3]s group by %[1]s) g0 `+
+			`order by g0.n desc, g0.k is null, g0.k limit %[4]d) g `+
 			`order by n desc, g.k is null, g.k`,
 			group, value, fromWhere, valueCountsLimit)
 	},
@@ -150,10 +154,12 @@ func mysqlJSONPath(expr string, path []PathStep, bind func(string) string) strin
 // mysqlTypedCompare is the typed filter comparison for an
 // information_schema.COLUMNS.DATA_TYPE (spec/protocol.md §5.4.2); the casts
 // are in docs/adapter-decisions.md §5.4.2.
-func mysqlTypedCompare(dataType string) *typedCompare {
+func mysqlTypedCompare(dataType, columnType string) *typedCompare {
 	switch strings.ToLower(dataType) {
 	case "tinyint", "smallint", "mediumint", "int", "integer", "bigint", "decimal", "numeric":
-		return &typedCompare{form: formMysqlDecimal, cast: "DECIMAL(65,30)"}
+		// A tinyint(1) is MySQL's BOOLEAN.
+		boolWords := strings.HasPrefix(strings.ToLower(columnType), "tinyint(1)")
+		return &typedCompare{form: formMysqlDecimal, cast: "DECIMAL(65,30)", boolWords: boolWords}
 	case "float":
 		return &typedCompare{form: formMysqlFloat, cast: "FLOAT"}
 	case "double":
@@ -168,10 +174,60 @@ func mysqlTypedCompare(dataType string) *typedCompare {
 	return nil
 }
 
+// mysqlEnumLabels reads an ENUM's labels from its COLUMN_TYPE, enum('a','b');
+// nil if it can't be read, so the value is not checked.
+func mysqlEnumLabels(dataType, columnType string, collation *string) *enumLabels {
+	if !strings.EqualFold(dataType, "enum") {
+		return nil
+	}
+	body, ok := strings.CutPrefix(columnType, "enum(")
+	if !ok {
+		return nil
+	}
+	body, ok = strings.CutSuffix(body, ")")
+	if !ok {
+		return nil
+	}
+	// MySQL stores '' for a value no label matched, and renders it so.
+	labels := []string{""}
+	r := []rune(body)
+	for i := 0; ; {
+		if i >= len(r) || r[i] != '\'' {
+			return nil
+		}
+		i++
+		var label strings.Builder
+		for {
+			if i >= len(r) {
+				return nil
+			}
+			if r[i] == '\'' {
+				if i+1 < len(r) && r[i+1] == '\'' {
+					label.WriteRune('\'')
+					i += 2
+					continue
+				}
+				i++
+				break
+			}
+			label.WriteRune(r[i])
+			i++
+		}
+		labels = append(labels, label.String())
+		if i == len(r) {
+			return &enumLabels{labels: labels, foldCase: collation != nil && strings.HasSuffix(*collation, "_ci")}
+		}
+		if r[i] != ',' {
+			return nil
+		}
+		i++
+	}
+}
+
 // mysqlColumnClass maps information_schema types to spec/protocol.md
 // §5.11.2 classes (docs/adapter-decisions.md §5.11).
 func mysqlColumnClass(dataType, columnType string) columnClass {
-	if c, ok := typedClass(mysqlTypedCompare(dataType)); ok {
+	if c, ok := typedClass(mysqlTypedCompare(dataType, columnType)); ok {
 		return c
 	}
 	switch strings.ToLower(dataType) {
@@ -398,7 +454,7 @@ func (c *MySQLSource) tableMeta(ctx context.Context, tx queryer, variant mysqlVa
 		// column_type keeps what data_type drops: tinyint(1), int unsigned, an enum's members.
 		col := colMeta{
 			name: name, typeName: columnType, class: mysqlColumnClass(dataType, columnType),
-			render: mysqlColumnRender(dataType, variant), compare: mysqlTypedCompare(dataType), comment: comment,
+			render: mysqlColumnRender(dataType, variant), compare: mysqlTypedCompare(dataType, columnType), comment: comment,
 		}
 		if jsonColumns[name] {
 			col.typeName, col.class, col.compare = "json", classJSON, nil
@@ -407,6 +463,7 @@ func (c *MySQLSource) tableMeta(ctx context.Context, tx queryer, variant mysqlVa
 			cl := collation.String
 			col.collation = &cl
 		}
+		col.labels = mysqlEnumLabels(dataType, columnType, col.collation)
 		meta.columns = append(meta.columns, col)
 	}
 	if err := rows.Err(); err != nil {

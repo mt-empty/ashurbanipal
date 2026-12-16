@@ -12,7 +12,7 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.rows import class_row
 from psycopg.types.string import TextLoader
 
-from ..filter import PathStep
+from ..filter import PathStep, ValueForm
 from ..join import (
     ARRAY,
     BINARY,
@@ -604,7 +604,10 @@ def column_compare(data_type: str, udt_schema: str, udt_name: str, typed: bool) 
     holds."""
     if (compare := typed_compare(data_type)) is not None:
         return compare
-    return TypedCompare(None, f"{_quote_ident(udt_schema)}.{_quote_ident(udt_name)}") if typed else None
+    if not typed:
+        return None
+    form: ValueForm | None = "boolean" if data_type == "boolean" else None
+    return TypedCompare(form, f"{_quote_ident(udt_schema)}.{_quote_ident(udt_name)}")
 
 
 def column_class(data_type: str, udt_schema: str, udt_name: str, is_enum: bool) -> ColumnClass:

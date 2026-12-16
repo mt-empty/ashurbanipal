@@ -1,6 +1,6 @@
 import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise";
 import { assertSafeTimeoutMs, mapSelectDeniedMysql, NotAllowedError } from "../errors.js";
-import { type Condition, opIsPattern } from "../filter.js";
+import { type FilterItem, opIsPattern } from "../filter.js";
 import {
   BadJoinError,
   buildJoinCount,
@@ -13,6 +13,7 @@ import {
   type ColumnClass,
   columnInfo,
   countJoinOpts,
+  type EnumLabels,
   groupUniqueKeys,
   type JoinData,
   type JoinDialect,
@@ -143,10 +144,14 @@ export const JOIN_DIALECT: JoinDialect = {
   numbered: false,
   ilike: "lowered-like",
   comparesBare: mysqlComparesBare,
+  // MySQL doesn't treat `group is null` as grouped when group is an
+  // expression, as for a vector (error 1055), so the groups are
+  // ordered and cut one level out, by g0.k.
   valueCounts: (group, _textTie, value, fromWhere) =>
-    `${value} as v, n, group_count, total from (select ${group} as k, count(*) as n, ` +
-    `count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total ` +
-    `${fromWhere} group by ${group} order by count(*) desc, ${group} is null, ${group} limit ${VALUE_COUNTS_LIMIT}) g ` +
+    `${value} as v, n, group_count, total from (select g0.k, g0.n, g0.group_count, g0.total ` +
+    `from (select ${group} as k, count(*) as n, count(*) over () as group_count, ` +
+    `cast(sum(count(*)) over () as signed) as total ${fromWhere} group by ${group}) g0 ` +
+    `order by g0.n desc, g0.k is null, g0.k limit ${VALUE_COUNTS_LIMIT}) g ` +
     `order by n desc, g.k is null, g.k`,
   // Only JSON_EXTRACT takes a bound path; the CASE maps a JSON null to SQL
   // NULL, with CONVERT for MariaDB's collation check. Left uncast so the
@@ -162,10 +167,11 @@ export const JOIN_DIALECT: JoinDialect = {
 };
 
 /**
- * The typed filter comparison for an information_schema.COLUMNS.DATA_TYPE
- * (spec/protocol.md §5.4.2); the casts are in docs/adapter-decisions.md §5.4.2.
+ * The typed filter comparison for an information_schema.COLUMNS.DATA_TYPE and
+ * COLUMN_TYPE (spec/protocol.md §5.4.2); the casts are in
+ * docs/adapter-decisions.md §5.4.2. A tinyint(1) is MySQL's BOOLEAN.
  */
-export function mysqlTypedCompare(dataType: string): TypedCompare | undefined {
+export function mysqlTypedCompare(dataType: string, columnType: string): TypedCompare | undefined {
   switch (dataType.toLowerCase()) {
     case "tinyint":
     case "smallint":
@@ -175,7 +181,9 @@ export function mysqlTypedCompare(dataType: string): TypedCompare | undefined {
     case "bigint":
     case "decimal":
     case "numeric":
-      return { form: "mysql-decimal", cast: "DECIMAL(65,30)" };
+      return columnType.toLowerCase().startsWith("tinyint(1)")
+        ? { form: "mysql-decimal", cast: "DECIMAL(65,30)", boolWords: true }
+        : { form: "mysql-decimal", cast: "DECIMAL(65,30)" };
     case "float":
       return { form: "mysql-float", cast: "FLOAT" };
     case "double":
@@ -205,9 +213,32 @@ const MARIADB_JSON_COLUMNS_SQL =
   "where constraint_schema = ? and table_name = ? " +
   "and check_clause = concat('json_valid(`', replace(constraint_name, '`', '``'), '`)')";
 
+/**
+ * An ENUM's labels from its COLUMN_TYPE, `enum('a','b')`; undefined if it
+ * can't be read, so the value is not checked.
+ */
+export function mysqlEnumLabels(dataType: string, columnType: string, collation?: string): EnumLabels | undefined {
+  if (dataType.toLowerCase() !== "enum") return undefined;
+  const m = /^enum\((.*)\)$/s.exec(columnType);
+  if (!m) return undefined;
+  const items = /^'((?:[^']|'')*)'(,|$)/s;
+  // MySQL stores '' for a value no label matched, and renders it so.
+  const labels = [""];
+  let rest = m[1] as string;
+  while (rest.length > 0) {
+    const item = items.exec(rest);
+    if (!item) return undefined;
+    labels.push((item[1] as string).replaceAll("''", "'"));
+    rest = rest.slice(item[0].length);
+    if (item[2] === "," && rest.length === 0) return undefined;
+  }
+  if (labels.length === 1) return undefined;
+  return { labels, foldCase: collation?.endsWith("_ci") ?? false };
+}
+
 /** `spec/protocol.md` §5.11.2; the mapping is in `docs/adapter-decisions.md` §5.11. */
 export function mysqlColumnClass(dataType: string, columnType: string): ColumnClass {
-  const typed = typedClass(mysqlTypedCompare(dataType));
+  const typed = typedClass(mysqlTypedCompare(dataType, columnType));
   if (typed) return typed;
   switch (dataType.toLowerCase()) {
     case "char":
@@ -526,8 +557,16 @@ export class MySqlSource implements DbSource {
         ? { name, type: "json", class: { kind: "json" } }
         : // column_type keeps what data_type drops: tinyint(1), int unsigned, an enum's members.
           { name, type: String(r.column_type), class: mysqlColumnClass(r.data_type as string, String(r.column_type)) };
-      const compare = jsonColumns.has(name) ? undefined : mysqlTypedCompare(r.data_type as string);
+      const compare = jsonColumns.has(name)
+        ? undefined
+        : mysqlTypedCompare(r.data_type as string, String(r.column_type));
       if (compare) col.compare = compare;
+      const labels = mysqlEnumLabels(
+        r.data_type as string,
+        String(r.column_type),
+        (r.collation_name as string | null) ?? undefined,
+      );
+      if (labels) col.labels = labels;
       const render = mysqlColumnRender(r.data_type as string, variant === "mariadb");
       if (render) col.render = render;
       if (r.collation_name) col.collation = r.collation_name as string;
@@ -598,7 +637,12 @@ export class MySqlSource implements DbSource {
     return { plan: planJoin(spec, tables, opts), realSchema };
   }
 
-  async countTable(schema: string | undefined, table: string, filter: Condition[], timeoutMs: number): Promise<number> {
+  async countTable(
+    schema: string | undefined,
+    table: string,
+    filter: FilterItem[],
+    timeoutMs: number,
+  ): Promise<number> {
     return this.withTx(timeoutMs, async (conn, variant) => {
       const realSchema = await this.resolveSchemaInTx(conn, variant, schema, timeoutMs);
       const tables = await this.allowedTablesInTx(conn, variant, realSchema, timeoutMs);
@@ -614,7 +658,12 @@ export class MySqlSource implements DbSource {
     });
   }
 
-  async countJoin(schema: string | undefined, spec: JoinSpec, filter: Condition[], timeoutMs: number): Promise<number> {
+  async countJoin(
+    schema: string | undefined,
+    spec: JoinSpec,
+    filter: FilterItem[],
+    timeoutMs: number,
+  ): Promise<number> {
     return this.withTx(timeoutMs, async (conn, variant) => {
       const { plan } = await this.planJoinOn(conn, variant, schema, spec, countJoinOpts(filter), timeoutMs);
       // Built from catalog names and generated aliases only.
@@ -630,7 +679,7 @@ export class MySqlSource implements DbSource {
     schema: string | undefined,
     table: string,
     column: string,
-    filter: Condition[],
+    filter: FilterItem[],
     timeoutMs: number,
   ): Promise<ValueCounts> {
     return this.withTx(timeoutMs, async (conn, variant) => {
@@ -653,7 +702,7 @@ export class MySqlSource implements DbSource {
     spec: JoinSpec,
     columnJoin: number,
     column: string,
-    filter: Condition[],
+    filter: FilterItem[],
     timeoutMs: number,
   ): Promise<ValueCounts> {
     return this.withTx(timeoutMs, async (conn, variant) => {

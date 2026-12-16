@@ -3,6 +3,7 @@ import { ApiError, api } from "../core/api.js";
 import { $, el, reportError } from "../core/dom.js";
 import {
   columnTable,
+  getAppliedFilterAst,
   getLastPayload,
   joinAliases,
   joinInView,
@@ -12,31 +13,36 @@ import {
   tableInView,
   tableLabelOf,
 } from "../core/state.js";
-import type { Column, CommonValue, FilterCondition, TableRef } from "../core/types.js";
+import type { Column, ColumnClass, CommonValue, FilterItem, TableRef } from "../core/types.js";
 import {
+  type ClickClauses,
+  type ComposeMode,
   eqClause,
-  filterClause,
-  parseFilterDsl,
+  neClause,
+  parseFilterText,
   pathStepText,
   quoteFilterValue,
-  quoteListItem,
 } from "../lib/filter-dsl.js";
 import { type Completion, completionAt, expectsValue, nameOf, optionsFor, stepOf } from "../lib/filter-tokens.js";
+import { shareLabel } from "../lib/format.js";
 import { truncateType } from "../lib/join-types.js";
 import { type Doc, keysAt, valuesAt } from "../lib/json-doc.js";
 import { refKey, tableParams } from "../lib/table-ref.js";
-import { anchorPopover } from "./grid-anchor.js";
-import { columnKey, columnNamed, filterColumn } from "./join-view.js";
+import { composedText, composeModeOf } from "./compose-keys.js";
+import { anchorOf, anchorPopover } from "./grid-anchor.js";
+import { columnKey, columnNamed, filterColumn, filterColumnsInView } from "./join-view.js";
 import { docsOf, numberFilterable, pathColumnProblem } from "./json-path.js";
+import { holdSize, releaseSize } from "./popover-size.js";
 import { createSuggestList, type Suggestion } from "./suggest-list.js";
 import { keyDescriptionOf, tableMeta } from "./table-meta.js";
 import { countValues, dropValueCounts, onValueCountsStale, type ValueCounts } from "./value-counts.js";
 
 export function submitFilter(text: string): void {
-  let ast: FilterCondition[] = [];
+  let ast: FilterItem[] = [];
   if (text) {
     try {
-      ast = parseFilterDsl(text, joinAliases());
+      ({ ast, text } = parseFilterText(text, joinAliases(), filterColumnsInView()));
+      if (text !== $<HTMLInputElement>("filter").value.trim()) $<HTMLInputElement>("filter").value = text;
     } catch (e) {
       reportError(e);
       return;
@@ -57,6 +63,34 @@ export function submitFilter(text: string): void {
 export function applyFilter(clause: string): void {
   $<HTMLInputElement>("filter").value = clause;
   submitFilter(clause);
+}
+
+// A click-to-filter button. A plain click replaces the filter with `clauses.eq`;
+// with a key held (compose-keys.ts) it adds to the box's text. `wrap` runs the
+// filter the way the button's container needs (closing it first).
+export function bindCompose(
+  btn: HTMLElement,
+  clauses: ClickClauses,
+  wrap: (run: () => void) => () => void = (run) => run,
+): void {
+  const go = (mode: ComposeMode | null) => wrap(() => applyFilter(composedText(clauses, mode)))();
+  // A keyboard-activated click (detail 0) carries modifier flags in Chromium
+  // only, so it always replaces; Shift/⌘/Ctrl+Enter is caught in keydown instead.
+  btn.onclick = (e) => {
+    e.stopPropagation();
+    go(e.detail === 0 ? null : composeModeOf(e));
+  };
+  btn.onkeydown = (e) => {
+    const mode = e.key === "Enter" ? composeModeOf(e) : null;
+    if (mode === null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    go(mode);
+  };
+  // Shift-click would extend the text selection, and Firefox's Ctrl-click selects table cells.
+  btn.onmousedown = (e) => {
+    if (composeModeOf(e) !== null) e.preventDefault();
+  };
 }
 
 $<HTMLFormElement>("filter-form").onsubmit = (e) => {
@@ -202,6 +236,7 @@ export function commonValuesButton(
   filterName: string,
   label: string,
   join: number | undefined,
+  cls: ColumnClass,
 ): HTMLButtonElement {
   const btn = el("button");
   btn.type = "button";
@@ -210,7 +245,12 @@ export function commonValuesButton(
   btn.textContent = "▾";
   btn.onclick = (e) => {
     e.stopPropagation();
-    showCommonValues(e, { table, column, filterName, label, join });
+    showCommonValues(btn, e.detail === 0, { table, column, filterName, label, join, cls });
+  };
+  btn.onkeydown = (e) => {
+    if (e.key !== "ArrowDown" || anchorOf($("cv-pop")) !== btn || !$("cv-pop").matches(":popover-open")) return;
+    e.preventDefault();
+    focusFirstValue();
   };
   return btn;
 }
@@ -236,13 +276,15 @@ function commonValuesFor(table: TableRef, column: string): Promise<string[]> {
 }
 
 function showFilterSuggestions(ctx: Completion, all: Suggestion[], heading?: string): void {
-  // A quoted key or column is matched on what is inside the quotes.
+  // A quoted key, column or value is matched on what is inside the quotes.
   const typed =
     ctx.expect === "pathKey"
       ? String(stepOf(ctx.partial))
       : ctx.expect === "column"
         ? nameOf(ctx.partial)
-        : ctx.partial;
+        : ctx.partial.startsWith("'")
+          ? String(stepOf(ctx.partial))
+          : ctx.partial;
   const partial = typed.toLowerCase();
   const matches = all.filter((s) => s.label.toLowerCase().startsWith(partial));
   // A column also matches mid-name (`at` finds created_at), after the prefix matches.
@@ -305,7 +347,6 @@ function updateFilterSuggestions(): void {
   }
   const ctx = completionAt(input.value);
   suggest.close();
-  if (ctx.partial.startsWith("'") && ctx.expect !== "pathKey") return; // inside a quoted value
   const token = suggest.token();
   const plain = (labels: readonly string[]): Suggestion[] => labels.map((label) => ({ label, insert: label }));
   if (ctx.expect === "column") {
@@ -329,7 +370,6 @@ function updateFilterSuggestions(): void {
   } else if (ctx.expect === "notTail" || ctx.expect === "boundAnd") {
     showFilterSuggestions(ctx, plain(optionsFor(ctx.expect)));
   } else if (expectsValue(ctx.expect)) {
-    const quote = ctx.expect === "listItem" ? quoteListItem : quoteFilterValue;
     if (ctx.path.length > 0) {
       const loaded = loadedDocs(ctx.column);
       if (!loaded) return;
@@ -337,7 +377,7 @@ function updateFilterSuggestions(): void {
         .filter((v) => !v.number || numberFilterable(v.text))
         .map((v) => ({
           label: v.text,
-          insert: quote(v.text),
+          insert: quoteFilterValue(v.text),
           note: String(v.count),
         }));
       showFilterSuggestions(ctx, rows, `values in ${loaded.rows} loaded rows`);
@@ -348,7 +388,7 @@ function updateFilterSuggestions(): void {
     if (source) {
       commonValuesFor(source.table, source.column).then((values) => {
         if (token !== suggest.token() || document.activeElement !== input) return;
-        const rows = values.map((value) => ({ label: value, insert: quote(value) }));
+        const rows = values.map((value) => ({ label: value, insert: quoteFilterValue(value, col.class) }));
         showFilterSuggestions(ctx, rows);
       });
     }
@@ -367,6 +407,7 @@ interface CvColumn {
   filterName: string;
   label: string;
   join: number | undefined;
+  cls: ColumnClass;
 }
 
 const numberFormat = new Intl.NumberFormat("en");
@@ -374,38 +415,79 @@ const plural = (n: number, one: string, many: string) => `${numberFormat.format(
 
 let cvRequestToken = 0;
 
+// Focus inside the pop-up when it closes goes back to its ▾, found again if a redraw replaced it.
+let cvHadFocus = false;
+$("cv-pop").addEventListener("beforetoggle", (e) => {
+  if ((e as ToggleEvent).newState === "closed") cvHadFocus = $("cv-pop").contains(document.activeElement);
+});
 $("cv-pop").addEventListener("toggle", (e) => {
-  if ((e as ToggleEvent).newState === "closed") dropValueCounts();
+  if ((e as ToggleEvent).newState !== "closed") return;
+  dropValueCounts();
+  const lost = document.activeElement === document.body || $("cv-pop").contains(document.activeElement);
+  if (cvHadFocus && lost) anchorOf($("cv-pop"))?.focus({ preventScroll: true });
 });
 
-// A click on a value replaces the filter with that value; story 01 owns combining.
-function valueButton(value: string | null, clause: string): HTMLButtonElement {
+const cvValues = (): HTMLButtonElement[] => [
+  ...$("cv-pop-list").querySelectorAll<HTMLButtonElement>("button.cv-value:not(:disabled)"),
+];
+
+// The first value, or the footer's button when there is none.
+function focusFirstValue(): void {
+  (cvValues()[0] ?? $("cv-pop-foot").querySelector<HTMLButtonElement>("button"))?.focus();
+}
+
+// Arrow keys move through the values and wrap; Tab reaches the footer.
+$("cv-pop").addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  const rows = cvValues();
+  if (rows.length === 0) return;
+  e.preventDefault();
+  const at = rows.indexOf(document.activeElement as HTMLButtonElement);
+  const next = e.key === "ArrowDown" ? (at + 1) % rows.length : (at <= 0 ? rows.length : at) - 1;
+  rows[next].focus();
+});
+
+// The list and its one footer change in place; the pop-up keeps its height while open.
+function showCv(list: Node[] | null, foot: Node[]): void {
+  holdSize($("cv-pop"));
+  if (list !== null) $("cv-pop-list").replaceChildren(...list);
+  $("cv-pop-foot").replaceChildren(...foot);
+}
+
+// A click on a value filters by it, or adds it with a held key (bindCompose).
+function valueButton(value: string | null, cv: CvColumn): HTMLButtonElement {
   const btn = el("button");
   btn.type = "button";
   btn.className = "cv-value";
   const text = value === null ? el("span", "cv-text cell-null", "∅") : el("span", "cv-text", value);
   btn.append(text);
-  btn.onclick = () => {
+  const clauses = { eq: eqClause(cv.filterName, value, cv.cls), ne: neClause(cv.filterName, value, cv.cls) };
+  bindCompose(btn, clauses, (run) => () => {
     $("cv-pop").hidePopover();
-    applyFilter(clause);
-  };
+    run();
+  });
   return btn;
 }
 
-// In a join the shares are of the source table's rows, which a note under them says.
+// Statistics describe the whole source table, which a note says when the rows on screen are fewer.
+function sharesNote(cv: CvColumn): HTMLElement | null {
+  const of = joinInView()
+    ? "not indicative of this join"
+    : getAppliedFilterAst().length > 0
+      ? "not the filtered rows"
+      : null;
+  return of === null ? null : el("p", "cv-note", `Shares of all rows in ${tableLabelOf(cv.table)}, ${of}`);
+}
+
 function renderCommonValues(values: CommonValue[], cv: CvColumn): void {
-  const list = $("cv-pop-list");
-  list.replaceChildren(
-    ...values.map((v) => {
-      const btn = valueButton(v.value, filterClause(cv.filterName, "=", v.value));
-      btn.title = v.value;
-      btn.append(el("span", "cv-freq", `${Math.round(v.freq * 100)}%`));
-      return btn;
-    }),
-  );
-  if (values.length > 0 && joinInView())
-    list.append(el("p", "cv-note", `Shares of all rows in ${tableLabelOf(cv.table)}, not indicative of this join`));
-  list.append(countButton(cv));
+  const rows = values.map((v) => {
+    const btn = valueButton(v.value, cv);
+    btn.title = v.value;
+    btn.append(el("span", "cv-freq", shareLabel(v.freq, values.length === 1)));
+    return btn;
+  });
+  const note = values.length > 0 ? sharesNote(cv) : null;
+  showCv(rows, note ? [note, countButton(cv)] : [countButton(cv)]);
 }
 
 function countButton(cv: CvColumn): HTMLButtonElement {
@@ -436,35 +518,33 @@ let countsShown: { counts: ValueCounts; cv: CvColumn } | null = null;
 
 // Stale counts stay readable but muted, as the row count does, with ↻ beside the footer.
 function renderValueCounts(counts: ValueCounts, cv: CvColumn, stale: boolean): void {
-  const list = $("cv-pop-list");
   countsShown = { counts, cv };
-  if (counts.values.length === 0) {
-    const empty = el("p", "cv-empty", stale ? "no rows matched before the refresh" : "no rows match");
-    if (stale) empty.append(againButton("count again", cv));
-    list.replaceChildren(empty);
-    return;
-  }
+  const only = counts.group_count === 1;
   const rows = counts.values.map((v) => {
-    const btn = valueButton(v.value, eqClause(cv.filterName, v.value));
+    const btn = valueButton(v.value, cv);
     btn.classList.add("cv-counted");
     btn.classList.toggle("stale", stale);
     const share = counts.matching_rows > 0 ? v.count / counts.matching_rows : 0;
     btn.style.setProperty("--share", `${(share * 100).toFixed(1)}%`);
-    btn.append(el("span", "cv-freq", numberFormat.format(v.count)));
-    if (!btn.disabled) btn.title = `${v.value ?? "null"} · ${Math.round(share * 100)}%`;
+    btn.append(el("span", "cv-freq", `${numberFormat.format(v.count)} · ${shareLabel(share, only)}`));
+    if (!btn.disabled) btn.title = v.value ?? "null";
     return btn;
   });
   const foot =
-    counts.group_count > counts.values.length
-      ? `top ${counts.values.length} of ${plural(counts.group_count, "value", "values")}`
-      : `${plural(counts.group_count, "value", "values")} · ${plural(counts.matching_rows, "row", "rows")}`;
+    counts.values.length === 0
+      ? stale
+        ? "no rows matched before the refresh"
+        : "no rows match"
+      : counts.group_count > counts.values.length
+        ? `top ${counts.values.length} of ${plural(counts.group_count, "value", "values")}`
+        : `${plural(counts.group_count, "value", "values")} · ${plural(counts.matching_rows, "row", "rows")}`;
   const note = el("p", "cv-note", foot);
   if (stale) {
     note.classList.add("stale");
-    note.title = "counted before the last refresh; rows may have changed since";
+    if (counts.values.length > 0) note.title = "counted before the last refresh; rows may have changed since";
     note.append(againButton("count again", cv));
   }
-  list.replaceChildren(...rows, note);
+  showCv(rows, [note]);
 }
 
 // A refresh under open counts marks them stale; focus inside the popover moves to ↻.
@@ -472,28 +552,28 @@ onValueCountsStale(() => {
   if (countsShown === null || !$("cv-pop").matches(":popover-open")) return;
   const focused = $("cv-pop").contains(document.activeElement);
   renderValueCounts(countsShown.counts, countsShown.cv, true);
-  if (focused) $("cv-pop-list").querySelector<HTMLButtonElement>(".cv-again")?.focus();
+  if (focused) $("cv-pop-foot").querySelector<HTMLButtonElement>(".cv-again")?.focus();
 });
 
+// The values on show stay while the count runs; only the footer changes until it answers.
 async function showValueCounts(cv: CvColumn): Promise<void> {
-  const list = $("cv-pop-list");
   const token = ++cvRequestToken;
   countsShown = null;
-  const counting = el("p", "cv-empty");
+  const counting = el("p", "cv-note cv-counting");
   counting.append(spinner(), "counting…");
-  list.replaceChildren(counting);
+  showCv(null, [counting]);
   let result: Awaited<ReturnType<typeof countValues>>;
   try {
     result = await countValues(cv.column, cv.join);
   } catch (err) {
     if (token !== cvRequestToken) return;
     if (err instanceof ApiError && err.code === "query_timeout") {
-      const slow = el("p", "cv-empty cv-slow", "too slow to count");
-      slow.title = "the database stopped the count at its time limit";
-      const row = el("div", "cv-slow-row");
+      const slow = el("p", "cv-note cv-slow-row");
+      const text = el("span", "cv-slow", "too slow to count");
+      text.title = "the database stopped the count at its time limit";
       const again = againButton("try again", cv);
-      row.append(slow, again);
-      list.replaceChildren(row);
+      slow.append(text, again);
+      showCv(null, [slow]);
       again.focus();
       return;
     }
@@ -501,43 +581,47 @@ async function showValueCounts(cv: CvColumn): Promise<void> {
       err instanceof ApiError && err.code === "ungroupable_column"
         ? "this column's type can't be grouped"
         : (err as Error).message;
-    list.replaceChildren(el("p", "cv-empty", message));
+    showCv(null, [el("p", "cv-note", message)]);
     return;
   }
   if (token !== cvRequestToken) return;
   // Dropped with the popover still on this column (no rows shown yet, say): offer the button again.
   if (result === null) {
-    list.replaceChildren(countButton(cv));
+    showCv(null, [countButton(cv)]);
     return;
   }
   renderValueCounts(result.counts, cv, result.stale);
-  list.querySelector<HTMLButtonElement>("button.cv-value:not(:disabled)")?.focus();
+  cvValues()[0]?.focus();
 }
 
-async function showCommonValues(e: MouseEvent, cv: CvColumn): Promise<void> {
+// A keyboard open moves focus into the list once it loads, unless focus has left the ▾ by then.
+async function showCommonValues(opener: HTMLButtonElement, keyboard: boolean, cv: CvColumn): Promise<void> {
   // After a redraw, the same column's ▾.
   const sameColumn = () =>
     [...document.querySelectorAll<HTMLElement>("#thead .common-values-btn")].find(
       (b) => b.getAttribute("aria-label") === `common values for ${cv.label}`,
     ) ?? null;
-  anchorPopover($("cv-pop"), "--cv-anchor", e.currentTarget as HTMLElement, sameColumn);
-  const list = $("cv-pop-list");
-  list.replaceChildren(el("p", "cv-empty", "loading…"));
+  anchorPopover($("cv-pop"), "--cv-anchor", opener, sameColumn);
+  releaseSize($("cv-pop"));
+  $("cv-pop-list").replaceChildren();
+  $("cv-pop-foot").replaceChildren(el("p", "cv-note", "loading…"));
   countsShown = null;
   dropValueCounts();
-  $("cv-pop").showPopover();
+  // `source` puts the pop-up after its ▾ in Tab order where supported.
+  $("cv-pop").showPopover({ source: opener });
   // A second header's ▾ can be clicked before the first request resolves;
   // the token discards a stale response instead of clobbering the column
   // actually showing.
   const token = ++cvRequestToken;
-  let values: CommonValue[];
+  let values: CommonValue[] | null = null;
   try {
     values = await fetchCommonValues(cv.table, cv.column);
   } catch (err) {
     if (token !== cvRequestToken) return;
-    list.replaceChildren(el("p", "cv-empty", (err as Error).message), countButton(cv));
-    return;
+    showCv([], [el("p", "cv-note", (err as Error).message), countButton(cv)]);
   }
   if (token !== cvRequestToken) return;
-  renderCommonValues(values, cv);
+  if (values) renderCommonValues(values, cv);
+  const at = document.activeElement;
+  if (keyboard && (at === anchorOf($("cv-pop")) || $("cv-pop").contains(at))) focusFirstValue();
 }

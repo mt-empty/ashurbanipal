@@ -5,6 +5,7 @@ import {
   MySqlSource,
   mysqlColumnClass,
   mysqlColumnRender,
+  mysqlEnumLabels,
   mysqlRender,
   timedSelect,
   type Variant,
@@ -346,6 +347,22 @@ function runSuiteFor(label: string, envVar: "MYSQL_TEST_URL" | "MARIADB_TEST_URL
 runSuiteFor("MySQL", "MYSQL_TEST_URL", "mysql");
 runSuiteFor("MariaDB", "MARIADB_TEST_URL", "mariadb");
 
+describe("mysqlEnumLabels", () => {
+  it("reads the labels from the column type", () => {
+    expect(mysqlEnumLabels("enum", "enum('a','it''s','x,y')")?.labels).toEqual(["", "a", "it's", "x,y"]);
+    expect(mysqlEnumLabels("enum", "enum('a'")).toBeUndefined();
+    expect(mysqlEnumLabels("set", "set('a')")).toBeUndefined();
+  });
+
+  it("folds case only under a _ci collation", () => {
+    expect(mysqlEnumLabels("enum", "enum('Paid')", "utf8mb4_0900_ai_ci")).toEqual({
+      labels: ["", "Paid"],
+      foldCase: true,
+    });
+    expect(mysqlEnumLabels("enum", "enum('Paid')", "utf8mb4_bin")).toEqual({ labels: ["", "Paid"], foldCase: false });
+  });
+});
+
 describe("mysqlColumnRender", () => {
   it("gives the types CAST cannot read their own rendering", () => {
     for (const dt of ["geometry", "point", "geomcollection", "geometrycollection", "MULTIPOLYGON"]) {
@@ -377,8 +394,8 @@ describe("a MySQL vector column", () => {
     expect(page("v")).toMatch(/ order by CAST\(VECTOR_TO_STRING\(t0\.`v`\) AS CHAR\) asc limit \? offset \?$/);
     expect(page("p")).toMatch(/ order by t0\.`p` asc limit \? offset \?$/);
     expect(buildTableValueCounts(meta, "`t`", "v", [], JOIN_DIALECT).body).toContain(
-      "group by CAST(VECTOR_TO_STRING(`v`) AS CHAR) order by",
+      "group by CAST(VECTOR_TO_STRING(`v`) AS CHAR)) g0 order by",
     );
-    expect(buildTableValueCounts(meta, "`t`", "p", [], JOIN_DIALECT).body).toContain("group by `p` order by");
+    expect(buildTableValueCounts(meta, "`t`", "p", [], JOIN_DIALECT).body).toContain("group by `p`) g0 order by");
   });
 });

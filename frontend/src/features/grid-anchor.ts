@@ -22,6 +22,13 @@ export function anchorPopover(pop: HTMLElement, name: string, el: HTMLElement, f
   anchored.set(pop, { name, el, find });
 }
 
+/** The element `pop` is anchored to now, found again if a redraw replaced it. */
+export function anchorOf(pop: HTMLElement): HTMLElement | null {
+  const a = anchored.get(pop);
+  if (!a) return null;
+  return a.el.isConnected ? a.el : a.find();
+}
+
 /** After the grid redraws: moves each open popover to its new anchor, or closes it. */
 export function followGridAnchors(): void {
   for (const [pop, a] of anchored) {

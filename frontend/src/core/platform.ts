@@ -8,6 +8,7 @@ const platform =
 export const isMac = /mac|iphone|ipad/i.test(platform);
 
 export const modKeyLabel = isMac ? "⌘" : "Ctrl";
+export const shiftKeyLabel = isMac ? "⇧" : "Shift";
 
 export function hasModKey(e: MouseEvent | KeyboardEvent): boolean {
   return isMac ? e.metaKey : e.ctrlKey;

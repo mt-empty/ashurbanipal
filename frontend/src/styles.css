@@ -357,6 +357,13 @@ td.expandable .cell-text { cursor: zoom-in; }
 .copy, .filter-eq { background: none; border: none; cursor: pointer; font: inherit;
         color: inherit; padding: 0 .15rem; border-radius: 3px; }
 .copy:hover, .filter-eq:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
+/* A held key swaps the = for what the click will add, in the ='s own box (features/compose-keys.ts). */
+.filter-eq { position: relative; }
+:root[data-compose] .filter-eq .eq-glyph { visibility: hidden; }
+:root[data-compose] .filter-eq::after { position: absolute; inset: 0; display: grid; place-items: center; }
+:root[data-compose="and"] .filter-eq::after { content: "&"; }
+:root[data-compose="or"] .filter-eq::after { content: "|"; }
+:root[data-compose="not"] .filter-eq::after { content: "≠"; }
 /* Overlays the cell's right edge on hover/focus instead of reserving
    padding in every cell. Opacity (not display) so the buttons stay
    focusable and the reveal is keyboard-reachable. */
@@ -409,6 +416,9 @@ mark.json-match { background: var(--json-match-bg); color: inherit; border-radiu
 /* The ring goes round the whole field, so the count at its end reads as part of it. */
 #filter:focus-visible { outline: none; }
 #filter-wrap:has(#filter:focus-visible) { outline: 2px solid var(--chip-active-bg); outline-offset: 1px; }
+/* Dashed, as an unsaved join is: the text is not the filter behind the rows (features/filter-applied.ts). */
+#filter-wrap.unapplied { outline: 1px dashed var(--border-strong); outline-offset: 1px; }
+#filter-wrap.unapplied:has(#filter:focus-visible) { outline: 2px dashed var(--chip-active-bg); }
 #filter::selection { color: transparent; background: color-mix(in srgb, Highlight 40%, transparent); }
 #filter-hl { position: absolute; inset: 0; overflow: hidden; pointer-events: none;
              display: flex; align-items: center; white-space: pre; }
@@ -498,8 +508,15 @@ mark.json-match { background: var(--json-match-bg); color: inherit; border-radiu
 #protocol-warning button { background: none; border: none; cursor: pointer; font: inherit;
                            color: inherit; padding: 0 .15rem; border-radius: 3px; }
 #protocol-warning button:hover { background: var(--hover); }
-.empty td { text-align: center; opacity: .6; padding: 1rem; }
+.empty td { padding: 0; }
+/* Sticky and viewport-wide, like #load-bar, so a wide table's empty state stays in view. */
+.empty-box { position: sticky; left: calc(var(--tables-panel-w) + var(--gap-xl)); box-sizing: border-box;
+             width: min(100%, calc(100vw - var(--tables-panel-w) - 2 * var(--gap-xl)));
+             padding: 1rem; text-align: center; }
+.empty-box p { opacity: .6; }
+.empty-text { margin: 0; }
 .empty-hint { white-space: normal; max-width: 40rem; margin: 0 auto; font-family: inherit; }
+.empty-text + .btn { margin-top: .75rem; }
 
 /* Small uppercase heading inside dialogs and popovers. */
 .section-label { font-size: .7rem; text-transform: uppercase; letter-spacing: .04em;
@@ -575,8 +592,9 @@ mark.json-match { background: var(--json-match-bg); color: inherit; border-radiu
                  font-size: .75rem; color: var(--text-muted); line-height: 1.5; }
 #siblings-foot p { margin: 0; }
 #siblings-foot p + p { margin-top: .25rem; }
-#siblings-foot kbd, #cell-pop-hint kbd { font-family: var(--font-mono); font-size: .7rem; padding: 0 .25rem; border-radius: 4px;
-                     border: 1px solid var(--border-strong); }
+/* A key to press: a small keycap with a deeper bottom edge. */
+kbd { font-family: var(--font-mono); font-size: .7rem; line-height: 1.4; padding: 0 .3rem; border-radius: 4px;
+      border: 1px solid var(--border-strong); border-bottom-width: 2px; background: var(--hover); color: inherit; }
 
 /* ==== Pager ==== */
 /* Sticky left, same reasoning as #chrome above: #content (and #pager's
@@ -705,6 +723,7 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
    available space, and break-word's min-content is a single character —
    collapsing the box to a one-letter-wide column. Sizing to max-content
    (still clamped by max-width) fixes that without capping width. */
+/* A flex column, so the hint stays at the bottom while a collapsed tree is shorter than the held size. */
 #cell-pop { position: fixed; position-anchor: --cell-anchor;
             position-try-fallbacks: flip-block, flip-inline;
             inset: auto; top: calc(anchor(bottom) + .3rem); left: anchor(left);
@@ -712,6 +731,8 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
             border-radius: 8px; padding: 0; width: max-content;
             min-width: min(18rem, 90vw); max-width: min(40rem, 90vw);
             box-shadow: 0 4px 16px #0004; }
+#cell-pop:popover-open { display: flex; flex-direction: column; }
+#cell-pop > :is(pre, .json-tree) { flex: 1; }
 #cell-pop pre, #cell-pop .json-tree { margin: 0; padding: .6rem var(--gap-lg); overflow: auto;
                 max-height: 50vh; word-break: break-word; }
 #cell-pop pre { white-space: pre-wrap; }
@@ -728,18 +749,25 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
 
 #mod-hints { display: flex; }
 #mod-hints-btn { anchor-name: --mod-hints-anchor; }
-#mod-hints-btn.mod-word { width: auto; padding: 0 .45rem; font-size: .75rem; font-weight: 600; }
-:root[data-mod-held] #mod-hints-btn { background: var(--active); color: inherit; }
+#mod-hints-btn { width: auto; padding: 0 .45rem; font-size: .75rem; font-weight: 600; }
 /* A top-layer popover: #masthead is sticky, so a positioned child could not rise above #chrome. */
 #mod-hints-note { position: fixed; position-anchor: --mod-hints-anchor; inset: auto;
                   top: calc(anchor(bottom) + .4rem); right: anchor(right); margin: 0;
-                  width: max-content; max-width: 20rem; padding: .45rem .65rem; border-radius: 8px;
+                  width: max-content; max-width: 26rem; padding: .55rem .7rem; border-radius: 8px;
                   border: 1px solid var(--border-strong); box-shadow: 0 4px 16px #0004;
                   font-size: .8rem; line-height: 1.45; }
+/* One row per action: keys, what to click, what it does. */
+.mod-hints-rows { display: grid; grid-template-columns: auto auto 1fr; gap: .35rem .75rem; align-items: center; }
+.mod-hints-keys { display: flex; gap: .2rem; }
+.mod-hints-click { white-space: nowrap; }
+.mod-hints-sign { display: inline-block; min-width: 1.3em; text-align: center; font-family: var(--font-mono);
+                  border: 1px solid var(--border-strong); border-radius: 4px; }
+.mod-hints-foot { display: block; margin-top: .45rem; padding-top: .4rem; border-top: 1px solid var(--rule);
+                  color: var(--text-muted); font-size: .75rem; }
 .mod-hints-swatch { display: inline-block; width: 1.4em; height: .9em; vertical-align: -.1em; border-radius: 3px;
                     outline: 1.5px dashed var(--mod-hint); outline-offset: -2px;
                     background: color-mix(in srgb, var(--mod-hint) 6%, transparent); }
-:root:has(#mod-hints-note:popover-open) td.expandable, :root[data-mod-held] td.expandable {
+:root:has(#mod-hints-note:popover-open) td.expandable {
   outline: 1.5px dashed var(--mod-hint); outline-offset: -3px; border-radius: 6px;
   background-color: color-mix(in srgb, var(--mod-hint) 6%, transparent); }
 
@@ -750,10 +778,8 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
           position-try-fallbacks: flip-block, flip-inline;
           inset: auto; top: calc(anchor(bottom) + .3rem); left: anchor(left);
           margin: 0; border: 1px solid var(--border-strong);
-          border-radius: 8px; padding: .3rem; width: max-content;
-          max-width: min(20rem, 90vw);
+          border-radius: 8px; padding: .3rem .3rem 0; width: min(18rem, 90vw);
           max-height: 50vh; overflow: auto; box-shadow: 0 4px 16px #0004; }
-#cv-pop .cv-empty { opacity: .6; padding: .3rem .5rem; margin: 0; }
 #cv-pop button.cv-value { display: flex; justify-content: space-between; gap: .75rem;
           width: 100%; box-sizing: border-box; background: none; border: none;
           font: inherit; color: inherit; text-align: left; padding: .3rem .5rem;
@@ -763,19 +789,18 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
 #cv-pop .cv-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #cv-pop .cv-freq { flex-shrink: 0; opacity: .6; font-variant-numeric: tabular-nums; }
 /* An exact count: the bar is the value's share of the matching rows. */
-#cv-pop button.cv-counted { min-width: 13rem;
+#cv-pop button.cv-counted {
           background-image: linear-gradient(to right, var(--active) var(--share), transparent var(--share)); }
 #cv-pop button.cv-count { display: block; margin: .3rem .2rem .1rem; padding: .2rem .55rem;
           border: 1px solid var(--border-strong); border-radius: 6px; background: canvas;
           font: inherit; font-size: .75rem; color: CanvasText; cursor: pointer; }
-/* The counts' footer stays in sight while a long list scrolls. */
-#cv-pop .cv-counted ~ .cv-note { position: sticky; bottom: -.3rem; padding-bottom: .3rem;
-          background: canvas; opacity: 1; color: var(--text-muted); }
+/* One footer for the note, the count button, the spinner and the summary; it stays in sight while a long list scrolls. */
+#cv-pop-foot { position: sticky; bottom: 0; background: canvas; padding-bottom: .3rem; }
+#cv-pop-foot:empty { display: none; }
+#cv-pop-list:not(:empty) + #cv-pop-foot { border-top: 1px solid var(--border); margin-top: .2rem; }
 #cv-pop button.cv-count:hover { background: var(--hover); }
-#cv-pop .cv-value + .cv-count, #cv-pop .cv-note + .cv-count { margin-top: .4rem; }
-#cv-pop p.cv-empty:has(.count-spinner) { display: flex; align-items: center; gap: .35rem; }
-#cv-pop .cv-slow-row { display: flex; align-items: center; gap: .2rem; }
-#cv-pop .cv-slow { color: var(--warning); opacity: 1; text-decoration: underline dotted; text-underline-offset: 3px; }
+#cv-pop .cv-counting, #cv-pop .cv-slow-row { display: flex; align-items: center; gap: .3rem; }
+#cv-pop .cv-slow { color: var(--warning); text-decoration: underline dotted; text-underline-offset: 3px; }
 #cv-pop button.cv-again { min-width: 1.6rem; min-height: 1.6rem; padding: 0; border: none; border-radius: 6px;
           background: none; font: inherit; color: var(--text-muted); cursor: pointer; }
 #cv-pop button.cv-again:hover { background: var(--hover); color: CanvasText; }
@@ -784,9 +809,7 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
 #cv-pop .cv-note.stale { display: flex; align-items: center; justify-content: space-between; gap: .3rem;
           text-decoration: underline dotted; text-underline-offset: 3px; }
 #cv-pop .cv-note.stale .cv-again { min-width: 1.4rem; min-height: 1.4rem; text-decoration: none; }
-/* A set width, so the note neither stretches a wide popover nor wraps word by word in a narrow one. */
-#cv-pop .cv-note { width: 13rem; min-width: 100%; box-sizing: border-box; margin: .2rem 0 0;
-          padding: .3rem .5rem 0; border-top: 1px solid var(--border); opacity: .6; font-size: .85em; }
+#cv-pop .cv-note { margin: 0; padding: .3rem .5rem 0; color: var(--text-muted); font-size: .85em; }
 
 /* ==== referenced-by (§5.9): incoming-FK list, shared by the PK-cell
    popover and the record-dialog section ==== */

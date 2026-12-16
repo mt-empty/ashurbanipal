@@ -246,3 +246,34 @@ spaces, an uppercase UUID matches, and a value the type cannot read is a
 differently, so only the 25 returned groups are rendered. Neither change
 is additive. Both land under §7's alpha exception, with every port, the
 conformance runner and the bundled UI changed together.
+
+A filter value for a boolean is `true` or `false` in any case, or `1` or
+`0`, on every engine (§5.4.2). A Postgres `boolean` column refuses the
+other spellings Postgres reads (`yes`, `on`, `t`) with a 400
+`invalid_filter`. A MySQL/MariaDB `tinyint(1)` column and a SQLite
+`number` or `boolean` column read `true` and `false` as `1` and `0`; before,
+MySQL refused them and SQLite matched nothing. A value that is not one of a
+MySQL/MariaDB `ENUM` column's labels is a 400 `invalid_filter` instead of a
+filter that matches nothing. Changing what an existing filter returns is
+not additive, so this lands under §7's alpha exception, with every port and
+the conformance runner changed together.
+
+A filter item (§5.4.2, and §5.11.3's join filters) may be a group:
+`{"logic", "not", "group": [...]}`, whose items follow the same rules and
+are wrapped in parentheses, so `a AND (b OR c)` can be written. Groups nest
+at most 3 deep, and the limit of 10 conditions counts conditions at every
+depth. Every filter valid before keeps its meaning, so this is additive and
+v1 stands (§7's tenth instance).
+
+A comparison condition (§5.4.2, and §5.11.3's join filters) may carry
+`value_column: {"column", "join"}` in place of `value`, to compare two
+columns of the same row in their native types: `resolved_at < created_at`.
+The pair must be of one class, or float with number. Every filter valid
+before keeps its meaning, so this is additive and v1 stands (§7's eleventh
+instance).
+
+The §5.11.2 collation rule now covers any two columns that both report a
+`collation`, not only two `text` columns, and §5.4.1 sends MySQL/MariaDB's
+`collation_name` for every column that has one. Two `ENUM` columns of one
+label list under different collations failed in the engine (error 1267);
+they are now a 400.

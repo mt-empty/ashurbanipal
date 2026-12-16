@@ -14,13 +14,13 @@ import {
 } from "../core/state.js";
 import type { Column, Row, View, ViewData } from "../core/types.js";
 import type { KeyDescription } from "../lib/column-key.js";
-import { eqClause, filterClause } from "../lib/filter-dsl.js";
+import { eqClause, neClause } from "../lib/filter-dsl.js";
 import { formatCellValue, rendersAsJson } from "../lib/format.js";
 import { type RowChanges, rowKey } from "../lib/row-diff.js";
 import { eqButton, fkLink, keyIcon, typeChip } from "./column-parts.js";
 import { columnMinWidth } from "./column-widths.js";
 import { noteDrawnPage, syncCopyButtons } from "./copy-menu.js";
-import { applyFilter, commonValueSource, commonValuesButton } from "./filter-ui.js";
+import { applyFilter, bindCompose, commonValueSource, commonValuesButton } from "./filter-ui.js";
 import { anchorPopover, sameRowCell } from "./grid-anchor.js";
 import { gridIsStale, markGridDrawn } from "./grid-lock.js";
 import { switchToLeftJoin } from "./join-dialog.js";
@@ -34,6 +34,7 @@ import {
   tableGroups,
 } from "./join-view.js";
 import { caseOnlyHint, matchSpans } from "./json-path.js";
+import { holdSize, releaseSize } from "./popover-size.js";
 import { openRecordView } from "./record-view.js";
 import { openReferencedByPopover } from "./referenced-by.js";
 import { knownCount, onCountChange } from "./row-count.js";
@@ -116,7 +117,9 @@ export function renderHeader(columns: Column[]): void {
         col.join === undefined &&
         ((col.key === "pk" && singlePk) || tableMeta(source.table)?.uniqueColumns.has(source.column));
       if (!unique)
-        head.appendChild(commonValuesButton(source.table, source.column, filterColumn(col), fullName, col.join));
+        head.appendChild(
+          commonValuesButton(source.table, source.column, filterColumn(col), fullName, col.join, col.class),
+        );
     }
     th.append(head, typeChip(col));
     tr.appendChild(th);
@@ -126,21 +129,36 @@ export function renderHeader(columns: Column[]): void {
   if (bands) refreshBands();
 }
 
+function clearFilterButton(): HTMLButtonElement {
+  const btn = el("button", "btn", "Clear the filter");
+  btn.type = "button";
+  btn.onclick = () => {
+    applyFilter("");
+    $("filter").focus();
+  };
+  return btn;
+}
+
+// The box stays in the visible part of a wide table (styles.css .empty-box).
 function renderEmptyState(columnCount: number): void {
   const emptyRow = el("tr", "empty");
   const td = el("td");
   td.colSpan = columnCount;
+  const box = el("div", "empty-box");
   const join = joinInView();
   if (join && state.offset === 0 && state.filter === "" && join.def.joins.some((j) => j.type === "inner")) {
-    td.appendChild(buildEmptyJoin(switchToLeftJoin));
+    box.appendChild(buildEmptyJoin(switchToLeftJoin));
   } else {
     const hint = state.offset === 0 ? caseOnlyHint(getAppliedFilterAst()) : null;
+    const p = el("p", "empty-text");
     if (hint) {
-      const p = el("p", "empty-hint");
+      p.classList.add("empty-hint");
       p.append(el("strong", undefined, "No rows match."), ` ${hint}`);
-      td.appendChild(p);
-    } else td.textContent = state.offset > 0 ? "No more rows." : "No rows match this view.";
+    } else p.textContent = state.offset > 0 ? "No more rows." : "No rows match this view.";
+    box.appendChild(p);
+    if (state.offset === 0 && state.filter !== "") box.appendChild(clearFilterButton());
   }
+  td.appendChild(box);
   emptyRow.appendChild(td);
   $("tbody").replaceChildren(emptyRow);
 }
@@ -150,7 +168,11 @@ const jsonCells = new WeakSet<HTMLElement>();
 const rowActionTemplate = $<HTMLTemplateElement>("row-action-template");
 
 // ---- cell preview ----
+// Capture runs before a control's own handler, so a click inside never shrinks the popup (R17).
+$("cell-pop").addEventListener("click", () => holdSize($("cell-pop")), true);
+
 function showCellPop(e: MouseEvent, text: string, col: Column, row: Row): void {
+  releaseSize($("cell-pop"));
   fillValue($("cell-pre"), $("cell-json"), text, col, () => $("cell-pop").hidePopover());
   const cell = e.currentTarget as HTMLElement;
   anchorPopover($("cell-pop"), "--cell-anchor", cell, sameRowCell(row, cell));
@@ -212,14 +234,11 @@ function buildCell(col: Column, row: Row, { hidden, meta }: CellContext, changed
     td.appendChild(span);
     // Nothing to copy or expand for a null cell, but "filter by this
     // value" is still meaningful (IS NULL).
-    const clause = filterClause(filterColumn(col), "IS NULL");
+    const name = filterColumn(col);
     const actions = el("span", "cell-actions");
-    actions.appendChild(
-      eqButton(true, (e) => {
-        e.stopPropagation();
-        applyFilter(clause);
-      }),
-    );
+    const nullBtn = eqButton(true);
+    bindCompose(nullBtn, { eq: eqClause(name, null), ne: neClause(name, null) });
+    actions.appendChild(nullBtn);
     td.appendChild(actions);
     return td;
   }
@@ -231,11 +250,8 @@ function buildCell(col: Column, row: Row, { hidden, meta }: CellContext, changed
     e.stopPropagation();
     copyText(raw, btn);
   };
-  const eq = eqClause(filterColumn(col), raw);
-  filterBtn.onclick = (e) => {
-    e.stopPropagation();
-    applyFilter(eq);
-  };
+  const name = filterColumn(col);
+  bindCompose(filterBtn, { eq: eqClause(name, raw, col.class), ne: neClause(name, raw, col.class) });
   const link = fkLink(col, raw, row, meta);
   if (link) {
     cellText.classList.add("fk-cell");

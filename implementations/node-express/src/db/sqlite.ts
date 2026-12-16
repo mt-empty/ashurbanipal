@@ -1,6 +1,6 @@
 import type { Database } from "sqlite3";
 import { NotAllowedError } from "../errors.js";
-import type { Condition } from "../filter.js";
+import type { FilterItem } from "../filter.js";
 import {
   BadJoinError,
   buildJoinCount,
@@ -252,7 +252,8 @@ export const JOIN_DIALECT: JoinDialect = {
  * a number numerically and anything else as text.
  */
 export function sqliteTypedCompare(cls: ColumnClass): TypedCompare | undefined {
-  return ["number", "float", "temporal", "time"].includes(cls.kind) ? {} : undefined;
+  if (cls.kind === "number" || cls.kind === "boolean") return { boolWords: true };
+  return ["float", "temporal", "time"].includes(cls.kind) ? {} : undefined;
 }
 
 /** Recognised names first, then SQLite's own affinity rules (`docs/adapter-decisions.md` §5.11). */
@@ -367,7 +368,12 @@ export class SqliteSource implements DbSource {
     );
   }
 
-  async countTable(schema: string | undefined, table: string, filter: Condition[], timeoutMs: number): Promise<number> {
+  async countTable(
+    schema: string | undefined,
+    table: string,
+    filter: FilterItem[],
+    timeoutMs: number,
+  ): Promise<number> {
     checkSchema(schema);
     return bounded(this.db, timeoutMs, async () => {
       const realTable = requireExact(await allowedTablesUnbounded(this.db), table, "table");
@@ -383,7 +389,12 @@ export class SqliteSource implements DbSource {
     });
   }
 
-  async countJoin(schema: string | undefined, spec: JoinSpec, filter: Condition[], timeoutMs: number): Promise<number> {
+  async countJoin(
+    schema: string | undefined,
+    spec: JoinSpec,
+    filter: FilterItem[],
+    timeoutMs: number,
+  ): Promise<number> {
     checkSchema(schema);
     return bounded(this.db, timeoutMs, async () => {
       const plan = await this.planJoinUnbounded(spec, countJoinOpts(filter));
@@ -398,7 +409,7 @@ export class SqliteSource implements DbSource {
     schema: string | undefined,
     table: string,
     column: string,
-    filter: Condition[],
+    filter: FilterItem[],
     timeoutMs: number,
   ): Promise<ValueCounts> {
     checkSchema(schema);
@@ -416,7 +427,7 @@ export class SqliteSource implements DbSource {
     spec: JoinSpec,
     columnJoin: number,
     column: string,
-    filter: Condition[],
+    filter: FilterItem[],
     timeoutMs: number,
   ): Promise<ValueCounts> {
     checkSchema(schema);

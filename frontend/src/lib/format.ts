@@ -19,6 +19,18 @@ export function formatClock(at: Date): string {
 export function formatApproxCount(n: number | null | undefined): string {
   return n == null || n < 0 ? "?" : `~${n}`;
 }
+/**
+ * A value's share of the rows as a whole percent. A share above 0 never reads
+ * 0%, and only the sole value reads 100%.
+ */
+export function shareLabel(share: number, onlyValue: boolean): string {
+  if (share <= 0) return "0%";
+  if (onlyValue && share >= 1) return "100%";
+  const percent = Math.round(share * 100);
+  if (percent < 1) return "<1%";
+  return `${Math.min(percent, 99)}%`;
+}
+
 export const APPROX_COUNT_TITLE =
   "~ = approximate, from the backend's own statistics, not a live count; " +
   "? = no estimate available (e.g. table not yet analyzed)";

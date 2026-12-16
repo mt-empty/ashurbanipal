@@ -6,10 +6,10 @@ import type { FilterOp, PathStep } from "../core/types.js";
 
 export type TokenKind = "column" | "arrow" | "key" | "op" | "value" | "keyword" | "space" | "plain";
 
-// What the grammar allows next: a column (after start/AND/OR/NOT), a path key
-// (after ->), an operator (after a column or key), the tail of IS [NOT] NULL, IN or BETWEEN after a NOT, an
+// What the grammar allows next: a column (after start/AND/OR/NOT/a group's "("), a path key
+// (after ->), an operator (after a column or key), the tail of IS [NOT] NULL, the operator after a NOT, an
 // IN list's "(", item or "," / ")", a BETWEEN's low bound or its AND, a value,
-// AND/OR, or nothing ("error": the text already left the grammar).
+// AND/OR or a group's ")", or nothing ("error": the text already left the grammar).
 export type Expect =
   | "column"
   | "pathKey"
@@ -49,7 +49,7 @@ export interface Tokenized {
   path: PathStep[];
 }
 
-const SYMBOLS = [">=", "<=", "!=", ">", "<", "="];
+const SYMBOLS = [">=", "<=", "<>", "!=", ">", "<", "="];
 // A column, optionally qualified by a table alias, each part bare or "quoted". A quote
 // still open runs to the end of the text, and a trailing `alias.` with no name yet is
 // still one token, so either can be completed while it is typed.
@@ -86,6 +86,8 @@ export function tokenizeFilterDsl(text: string): Tokenized {
   let path: PathStep[] = [];
   // A condition that starts with NOT cannot negate its operator too.
   let negated = false;
+  // Groups opened and not yet closed.
+  let depth = 0;
   let i = 0;
   const push = (kind: TokenKind, start: number, end: number, next: Expect): void => {
     tokens.push({ kind, start, end, expect, column, path });
@@ -112,6 +114,12 @@ export function tokenizeFilterDsl(text: string): Tokenized {
       continue;
     }
     if (expect === "column") {
+      if (text[i] === "(") {
+        depth += 1;
+        negated = false;
+        push("op", s, i + 1, "column");
+        continue;
+      }
       if (keywordAt(text, i, "NOT")) {
         negated = true;
         push("keyword", s, i + 3, "column");
@@ -159,9 +167,9 @@ export function tokenizeFilterDsl(text: string): Tokenized {
         continue;
       }
     }
-    if (expect === "operator") {
+    if (expect === "operator" || expect === "notTail") {
       const word = keywordAt(text, i, "ILIKE") ? "ILIKE" : keywordAt(text, i, "LIKE") ? "LIKE" : null;
-      const symbol = SYMBOLS.find((sym) => text.startsWith(sym, i));
+      const symbol = expect === "operator" ? SYMBOLS.find((sym) => text.startsWith(sym, i)) : undefined;
       const op = word ?? symbol;
       if (op) {
         push("op", s, i + op.length, "value");
@@ -185,7 +193,7 @@ export function tokenizeFilterDsl(text: string): Tokenized {
     } else if (expect === "boundAnd" && keywordAt(text, i, "AND")) {
       push("keyword", s, i + 3, "value");
       continue;
-    } else if (expectsValue(expect) && !(expect === "listItem" && isListStop(text[i]))) {
+    } else if (expectsValue(expect) && !isListStop(text[i])) {
       const inList = expect === "listItem";
       let j = i;
       if (text[i] === "'") {
@@ -199,9 +207,13 @@ export function tokenizeFilterDsl(text: string): Tokenized {
           }
         }
       } else {
-        while (j < text.length && !isSpace(text[j]) && text[j] !== "'" && !(inList && isListStop(text[j]))) j++;
+        while (j < text.length && !isSpace(text[j]) && text[j] !== "'" && !isListStop(text[j])) j++;
       }
       push("value", s, j, inList ? "listNext" : expect === "lowBound" ? "boundAnd" : "joiner");
+      continue;
+    } else if (expect === "joiner" && text[i] === ")" && depth > 0) {
+      depth -= 1;
+      push("op", s, i + 1, "joiner");
       continue;
     } else if (expect === "joiner") {
       const word = keywordAt(text, i, "AND") ? "AND" : keywordAt(text, i, "OR") ? "OR" : null;
@@ -235,7 +247,7 @@ export interface Completion {
 export function completionAt(text: string): Completion {
   const { tokens, expect, column, path } = tokenizeFilterDsl(text);
   const last = tokens.at(-1);
-  // A list's ( or , and a path's arrow are complete on their own, like a space.
+  // A ( or , and a path's arrow are complete on their own, like a space.
   const punct =
     last?.kind === "arrow" || (last?.kind === "op" && (text[last.start] === "(" || text[last.start] === ","));
   if (!last || last.kind === "space" || punct) return { expect, partial: "", head: text, column, path };
@@ -265,19 +277,25 @@ export const FILTER_OPERATORS: readonly FilterOp[] = [
 
 // The words the grammar accepts next, for the tokens that are keywords.
 export function optionsFor(expect: Expect): readonly string[] {
-  if (expect === "operator") return [...FILTER_OPERATORS, "NOT IN", "NOT BETWEEN"];
+  if (expect === "operator") return [...FILTER_OPERATORS, "NOT IN", "NOT BETWEEN", "NOT LIKE", "NOT ILIKE"];
   if (expect === "joiner") return ["AND", "OR"];
   if (expect === "isTail") return ["NULL", "NOT NULL"];
-  if (expect === "notTail") return ["IN", "BETWEEN"];
+  if (expect === "notTail") return ["IN", "BETWEEN", "LIKE", "ILIKE"];
   if (expect === "boundAnd") return ["AND"];
   return [];
 }
 
 // True when the text ends in a word that could still grow into one the grammar
-// accepts there (`status I`, `a = 1 AN`), so it is unfinished rather than wrong.
+// accepts there (`status I`, `a = 1 AN`, `a = t`), so it is unfinished rather than wrong.
 export function endsInUnfinishedWord(text: string): boolean {
   const { expect, partial } = completionAt(text);
   if (partial === "") return false;
   const word = partial.toLowerCase();
+  // A value on its way to true, false or a number (`t`, `-`, `1e`).
+  if (
+    expectsValue(expect) &&
+    (["true", "false"].some((w) => w.startsWith(word)) || /^[+-]?\d*\.?\d*(e[+-]?)?$/.test(word))
+  )
+    return true;
   return optionsFor(expect).some((o) => o.toLowerCase().startsWith(word));
 }

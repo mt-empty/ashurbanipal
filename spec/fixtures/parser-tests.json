@@ -3,7 +3,7 @@
   "cases": [
     {
       "name": "V1",
-      "input": "status = completed",
+      "input": "status = 'completed'",
       "expect": [
         {
           "column": "status",
@@ -14,7 +14,7 @@
     },
     {
       "name": "V2",
-      "input": "status=completed",
+      "input": "status='completed'",
       "expect": [
         {
           "column": "status",
@@ -25,7 +25,7 @@
     },
     {
       "name": "V3",
-      "input": "session_id = 18d852af-77ae-4a95-9f7d-e37a77fda2fd",
+      "input": "session_id = '18d852af-77ae-4a95-9f7d-e37a77fda2fd'",
       "expect": [
         {
           "column": "session_id",
@@ -36,7 +36,7 @@
     },
     {
       "name": "V4",
-      "input": "created_at > 2016-01-01",
+      "input": "created_at > '2016-01-01'",
       "expect": [
         {
           "column": "created_at",
@@ -64,7 +64,7 @@
     },
     {
       "name": "V6",
-      "input": "status = completed AND created_at > 2016-01-01 OR is_active = true",
+      "input": "status = 'completed' AND created_at > '2016-01-01' OR is_active = true",
       "expect": [
         {
           "column": "status",
@@ -87,7 +87,7 @@
     },
     {
       "name": "V7",
-      "input": "name LIKE %smith%",
+      "input": "name LIKE '%smith%'",
       "expect": [
         {
           "column": "name",
@@ -207,7 +207,7 @@
     },
     {
       "name": "V17",
-      "input": "NOT status = completed",
+      "input": "NOT status = 'completed'",
       "expect": [
         {
           "not": true,
@@ -242,7 +242,7 @@
     },
     {
       "name": "V20",
-      "input": "not status = completed",
+      "input": "not status = 'completed'",
       "expect": [
         {
           "not": true,
@@ -265,7 +265,7 @@
     },
     {
       "name": "V22",
-      "input": "o.status = completed",
+      "input": "o.status = 'completed'",
       "aliases": [
         "o",
         "u"
@@ -297,7 +297,7 @@
     },
     {
       "name": "V24",
-      "input": "status = completed",
+      "input": "status = 'completed'",
       "aliases": [
         "o",
         "u"
@@ -388,7 +388,7 @@
     },
     {
       "name": "V29",
-      "input": "status NOT IN (a, 'b c')",
+      "input": "status NOT IN ('a', 'b c')",
       "expect": [
         {
           "not": true,
@@ -403,7 +403,7 @@
     },
     {
       "name": "V30",
-      "input": "NOT status IN (a)",
+      "input": "NOT status IN ('a')",
       "expect": [
         {
           "not": true,
@@ -445,7 +445,7 @@
     },
     {
       "name": "V33",
-      "input": "total BETWEEN 10 AND 20 AND status = a",
+      "input": "total BETWEEN 10 AND 20 AND status = 'a'",
       "expect": [
         {
           "column": "total",
@@ -465,7 +465,7 @@
     },
     {
       "name": "V34",
-      "input": "NOT created_at BETWEEN 2016-01-01 AND '2016-12-31 23:59'",
+      "input": "NOT created_at BETWEEN '2016-01-01' AND '2016-12-31 23:59'",
       "expect": [
         {
           "not": true,
@@ -537,7 +537,7 @@
     },
     {
       "name": "V38",
-      "input": "metadata->status = failed",
+      "input": "metadata->status = 'failed'",
       "expect": [
         {
           "column": "metadata",
@@ -551,7 +551,7 @@
     },
     {
       "name": "V39",
-      "input": "metadata->>status = failed",
+      "input": "metadata->>status = 'failed'",
       "expect": [
         {
           "column": "metadata",
@@ -565,7 +565,7 @@
     },
     {
       "name": "V40",
-      "input": "o.metadata->status = failed",
+      "input": "o.metadata->status = 'failed'",
       "aliases": [
         "o",
         "u"
@@ -600,7 +600,7 @@
     },
     {
       "name": "V42",
-      "input": "doc->'0' = x",
+      "input": "doc->'0' = 'x'",
       "expect": [
         {
           "column": "doc",
@@ -614,7 +614,7 @@
     },
     {
       "name": "V43",
-      "input": "doc->'it''s' = x",
+      "input": "doc->'it''s' = 'x'",
       "expect": [
         {
           "column": "doc",
@@ -729,7 +729,7 @@
     },
     {
       "name": "V49",
-      "input": "doc->'$'->'.'->'['->'*'->'ü' = x",
+      "input": "doc->'$'->'.'->'['->'*'->'ü' = 'x'",
       "expect": [
         {
           "column": "doc",
@@ -747,7 +747,7 @@
     },
     {
       "name": "V50",
-      "input": "\"first name\" = x",
+      "input": "\"first name\" = 'x'",
       "expect": [
         {
           "column": "first name",
@@ -842,12 +842,400 @@
     },
     {
       "name": "V57",
-      "input": "a = xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "input": "a = 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'",
       "expect": [
         {
           "column": "a",
           "op": "=",
           "value": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      ]
+    },
+    {
+      "name": "V58",
+      "input": "age <> 40",
+      "expect": [
+        {
+          "column": "age",
+          "op": "!=",
+          "value": "40"
+        }
+      ]
+    },
+    {
+      "name": "V59",
+      "input": "email NOT LIKE '%@x.com'",
+      "expect": [
+        {
+          "not": true,
+          "column": "email",
+          "op": "LIKE",
+          "value": "%@x.com"
+        }
+      ]
+    },
+    {
+      "name": "V60",
+      "input": "email not ilike '%TEST%'",
+      "expect": [
+        {
+          "not": true,
+          "column": "email",
+          "op": "ILIKE",
+          "value": "%TEST%"
+        }
+      ]
+    },
+    {
+      "name": "V61",
+      "input": "is_active = TRUE AND score > -1.5e3 AND n = .5 AND m = +7.",
+      "expect": [
+        {
+          "column": "is_active",
+          "op": "=",
+          "value": "TRUE"
+        },
+        {
+          "logic": "AND",
+          "column": "score",
+          "op": ">",
+          "value": "-1.5e3"
+        },
+        {
+          "logic": "AND",
+          "column": "n",
+          "op": "=",
+          "value": ".5"
+        },
+        {
+          "logic": "AND",
+          "column": "m",
+          "op": "=",
+          "value": "+7."
+        }
+      ]
+    },
+    {
+      "name": "V62",
+      "input": "age = '60'",
+      "expect": [
+        {
+          "column": "age",
+          "op": "=",
+          "value": "60"
+        }
+      ]
+    },
+    {
+      "name": "V63",
+      "input": "AGE > 60",
+      "columns": {
+        "names": [
+          [
+            "age",
+            "email"
+          ]
+        ],
+        "complete": true
+      },
+      "expect": [
+        {
+          "column": "age",
+          "op": ">",
+          "value": "60"
+        }
+      ]
+    },
+    {
+      "name": "V64",
+      "input": "age = 1",
+      "columns": {
+        "names": [
+          [
+            "age",
+            "AGE"
+          ]
+        ],
+        "complete": true
+      },
+      "expect": [
+        {
+          "column": "age",
+          "op": "=",
+          "value": "1"
+        }
+      ]
+    },
+    {
+      "name": "V65",
+      "input": "o.EMAIL = 'x'",
+      "aliases": [
+        "o",
+        "u"
+      ],
+      "columns": {
+        "names": [
+          [
+            "email"
+          ],
+          [
+            "email"
+          ]
+        ],
+        "complete": false
+      },
+      "expect": [
+        {
+          "column": "email",
+          "join": 0,
+          "op": "=",
+          "value": "x"
+        }
+      ]
+    },
+    {
+      "name": "V66",
+      "input": "nickname = 'x'",
+      "columns": {
+        "names": [
+          [
+            "age"
+          ]
+        ],
+        "complete": false
+      },
+      "expect": [
+        {
+          "column": "nickname",
+          "op": "=",
+          "value": "x"
+        }
+      ]
+    },
+    {
+      "name": "V67",
+      "input": "email = 'x'",
+      "columns": {
+        "names": [
+          [
+            "Email"
+          ]
+        ],
+        "complete": false
+      },
+      "expect": [
+        {
+          "column": "email",
+          "op": "=",
+          "value": "x"
+        }
+      ]
+    },
+    {
+      "name": "V68",
+      "input": "(status = 'a')",
+      "expect": [
+        {
+          "group": [
+            {
+              "column": "status",
+              "op": "=",
+              "value": "a"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "V69",
+      "input": "age > 60 AND (a = 1 OR b IS NULL)",
+      "expect": [
+        {
+          "column": "age",
+          "op": ">",
+          "value": "60"
+        },
+        {
+          "logic": "AND",
+          "group": [
+            {
+              "column": "a",
+              "op": "=",
+              "value": "1"
+            },
+            {
+              "logic": "OR",
+              "column": "b",
+              "op": "IS NULL"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "V70",
+      "input": "(a = 1 OR b = 2) AND c = 3",
+      "expect": [
+        {
+          "group": [
+            {
+              "column": "a",
+              "op": "=",
+              "value": "1"
+            },
+            {
+              "logic": "OR",
+              "column": "b",
+              "op": "=",
+              "value": "2"
+            }
+          ]
+        },
+        {
+          "logic": "AND",
+          "column": "c",
+          "op": "=",
+          "value": "3"
+        }
+      ]
+    },
+    {
+      "name": "V71",
+      "input": "NOT (a = 1 OR b = 2)",
+      "expect": [
+        {
+          "not": true,
+          "group": [
+            {
+              "column": "a",
+              "op": "=",
+              "value": "1"
+            },
+            {
+              "logic": "OR",
+              "column": "b",
+              "op": "=",
+              "value": "2"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "V72",
+      "input": "NOT(a = 1)AND(b IN (1, 2))",
+      "expect": [
+        {
+          "not": true,
+          "group": [
+            {
+              "column": "a",
+              "op": "=",
+              "value": "1"
+            }
+          ]
+        },
+        {
+          "logic": "AND",
+          "group": [
+            {
+              "column": "b",
+              "op": "IN",
+              "value": [
+                "1",
+                "2"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "V73",
+      "input": "(((a = 1)))",
+      "expect": [
+        {
+          "group": [
+            {
+              "group": [
+                {
+                  "group": [
+                    {
+                      "column": "a",
+                      "op": "=",
+                      "value": "1"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "V74",
+      "input": "NOT (NOT a = 1)",
+      "expect": [
+        {
+          "not": true,
+          "group": [
+            {
+              "not": true,
+              "column": "a",
+              "op": "=",
+              "value": "1"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "V75",
+      "input": "( o.status = 'x' OR u.id IS NULL )",
+      "aliases": [
+        "o",
+        "u"
+      ],
+      "expect": [
+        {
+          "group": [
+            {
+              "column": "status",
+              "join": 0,
+              "op": "=",
+              "value": "x"
+            },
+            {
+              "logic": "OR",
+              "column": "id",
+              "join": 1,
+              "op": "IS NULL"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "V76",
+      "input": "(A = 1)",
+      "columns": {
+        "names": [
+          [
+            "a"
+          ]
+        ],
+        "complete": true
+      },
+      "expect": [
+        {
+          "group": [
+            {
+              "column": "a",
+              "op": "=",
+              "value": "1"
+            }
+          ]
         }
       ]
     },
@@ -874,24 +1262,17 @@
     },
     {
       "name": "R4",
-      "input": "status == completed",
+      "input": "status == 'completed'",
       "expect_error": {}
     },
     {
       "name": "R5",
-      "input": "status = a AND",
+      "input": "status = 'a' AND",
       "expect_error": {}
     },
     {
-      "name": "R6",
-      "input": "(status = a)",
-      "expect_error": {
-        "position": 0
-      }
-    },
-    {
       "name": "R7",
-      "input": "status = a; DROP TABLE users",
+      "input": "status = 'a'; DROP TABLE users",
       "expect_error": {}
     },
     {
@@ -903,7 +1284,7 @@
     },
     {
       "name": "R9",
-      "input": "1abc = x",
+      "input": "1abc = 'x'",
       "expect_error": {
         "position": 0
       }
@@ -920,7 +1301,7 @@
     },
     {
       "name": "R12",
-      "input": "status NOT = completed",
+      "input": "status NOT = 'completed'",
       "expect_error": {}
     },
     {
@@ -930,7 +1311,7 @@
     },
     {
       "name": "R15",
-      "input": "NOT NOT status = completed",
+      "input": "NOT NOT status = 'completed'",
       "expect_error": {}
     },
     {
@@ -942,12 +1323,12 @@
     },
     {
       "name": "R17",
-      "input": "o.status = x",
+      "input": "o.status = 'x'",
       "expect_error": {}
     },
     {
       "name": "R18",
-      "input": "z.status = x",
+      "input": "z.status = 'x'",
       "aliases": [
         "o",
         "u"
@@ -956,7 +1337,7 @@
     },
     {
       "name": "R19",
-      "input": "o. status = x",
+      "input": "o. status = 'x'",
       "aliases": [
         "o",
         "u"
@@ -965,7 +1346,7 @@
     },
     {
       "name": "R20",
-      "input": "o.u.status = x",
+      "input": "o.u.status = 'x'",
       "aliases": [
         "o",
         "u"
@@ -974,7 +1355,7 @@
     },
     {
       "name": "R21",
-      "input": ".status = x",
+      "input": ".status = 'x'",
       "aliases": [
         "o",
         "u"
@@ -983,7 +1364,7 @@
     },
     {
       "name": "R22",
-      "input": "\"\".status = x",
+      "input": "\"\".status = 'x'",
       "aliases": [
         "o",
         "u"
@@ -1039,7 +1420,7 @@
     },
     {
       "name": "R30",
-      "input": "id IN (a AND b)",
+      "input": "id IN (1 AND 2)",
       "expect_error": {}
     },
     {
@@ -1090,91 +1471,91 @@
     },
     {
       "name": "R39",
-      "input": "metadata -> role = admin",
+      "input": "metadata -> role = 'admin'",
       "expect_error": {
         "position": 9
       }
     },
     {
       "name": "R40",
-      "input": "metadata-> role = admin",
+      "input": "metadata-> role = 'admin'",
       "expect_error": {
         "position": 11
       }
     },
     {
       "name": "R41",
-      "input": "data.status = x",
+      "input": "data.status = 'x'",
       "expect_error": {
         "position": 0
       }
     },
     {
       "name": "R42",
-      "input": "data[\"k\"] = x",
+      "input": "data[\"k\"] = 'x'",
       "expect_error": {
         "position": 4
       }
     },
     {
       "name": "R43",
-      "input": "data#>'{a}' = x",
+      "input": "data#>'{a}' = 'x'",
       "expect_error": {
         "position": 4
       }
     },
     {
       "name": "R44",
-      "input": "doc->'' = x",
+      "input": "doc->'' = 'x'",
       "expect_error": {
         "position": 5
       }
     },
     {
       "name": "R45",
-      "input": "doc->'say \"hi\"' = x",
+      "input": "doc->'say \"hi\"' = 'x'",
       "expect_error": {
         "position": 5
       }
     },
     {
       "name": "R46",
-      "input": "doc->'a\\b' = x",
+      "input": "doc->'a\\b' = 'x'",
       "expect_error": {
         "position": 5
       }
     },
     {
       "name": "R47",
-      "input": "doc->'a\u0001' = x",
+      "input": "doc->'a\u0001' = 'x'",
       "expect_error": {
         "position": 5
       }
     },
     {
       "name": "R48",
-      "input": "doc->'kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk' = x",
+      "input": "doc->'kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk' = 'x'",
       "expect_error": {
         "position": 5
       }
     },
     {
       "name": "R49",
-      "input": "doc->2147483648 = x",
+      "input": "doc->2147483648 = 'x'",
       "expect_error": {
         "position": 5
       }
     },
     {
       "name": "R50",
-      "input": "doc->= x",
+      "input": "doc->= 'x'",
       "expect_error": {
         "position": 5
       }
     },
     {
       "name": "R51",
-      "input": "doc->-1 = x",
+      "input": "doc->-1 = 'x'",
       "expect_error": {
         "position": 5
       }
@@ -1226,6 +1607,216 @@
       }
     },
     {
+      "name": "R58",
+      "input": "status = completed",
+      "expect_error": {
+        "position": 9
+      }
+    },
+    {
+      "name": "R59",
+      "input": "email = \"a@b.com\"",
+      "expect_error": {
+        "position": 8
+      }
+    },
+    {
+      "name": "R60",
+      "input": "name = null",
+      "expect_error": {
+        "position": 7
+      }
+    },
+    {
+      "name": "R61",
+      "input": "name != NULL",
+      "expect_error": {
+        "position": 8
+      }
+    },
+    {
+      "name": "R62",
+      "input": "name LIKE %smith%",
+      "expect_error": {
+        "position": 10
+      }
+    },
+    {
+      "name": "R63",
+      "input": "id IN (1, two)",
+      "expect_error": {
+        "position": 10
+      }
+    },
+    {
+      "name": "R64",
+      "input": "created_at BETWEEN 2016-01-01 AND '2017-01-01'",
+      "expect_error": {
+        "position": 19
+      }
+    },
+    {
+      "name": "R65",
+      "input": "age == 40",
+      "expect_error": {
+        "position": 4
+      }
+    },
+    {
+      "name": "R66",
+      "input": "age => 60",
+      "expect_error": {
+        "position": 4
+      }
+    },
+    {
+      "name": "R67",
+      "input": "a > 1 && a < 5",
+      "expect_error": {
+        "position": 6
+      }
+    },
+    {
+      "name": "R68",
+      "input": "a = 1 || b = 2",
+      "expect_error": {
+        "position": 6
+      }
+    },
+    {
+      "name": "R69",
+      "input": "age > 60 AND",
+      "expect_error": {
+        "position": 9
+      }
+    },
+    {
+      "name": "R71",
+      "input": "age > 60)",
+      "expect_error": {
+        "position": 8
+      }
+    },
+    {
+      "name": "R72",
+      "input": "Name = 'x'",
+      "columns": {
+        "names": [
+          [
+            "name",
+            "NAME"
+          ]
+        ],
+        "complete": true
+      },
+      "expect_error": {
+        "position": 0
+      }
+    },
+    {
+      "name": "R73",
+      "input": "emial = 'x'",
+      "columns": {
+        "names": [
+          [
+            "email"
+          ]
+        ],
+        "complete": true
+      },
+      "expect_error": {
+        "position": 0
+      }
+    },
+    {
+      "name": "R74",
+      "input": "\"AGE\" = 1",
+      "columns": {
+        "names": [
+          [
+            "age"
+          ]
+        ],
+        "complete": true
+      },
+      "expect_error": {
+        "position": 0
+      }
+    },
+    {
+      "name": "R75",
+      "input": "email NOT LIKE %x%",
+      "expect_error": {
+        "position": 15
+      }
+    },
+    {
+      "name": "R76",
+      "input": "(a = 1",
+      "expect_error": {
+        "position": 6
+      }
+    },
+    {
+      "name": "R77",
+      "input": "a = 1 AND ()",
+      "expect_error": {
+        "position": 11
+      }
+    },
+    {
+      "name": "R78",
+      "input": "((((a = 1))))",
+      "expect_error": {
+        "position": 3
+      }
+    },
+    {
+      "name": "R79",
+      "input": "(a = 1 OR a = 2 OR a = 3) AND (a = 4 OR a = 5 OR a = 6 OR a = 7 OR a = 8 OR a = 9 OR a = 10 OR a = 11)",
+      "expect_error": {}
+    },
+    {
+      "name": "R80",
+      "input": "NOT NOT (a = 1)",
+      "expect_error": {
+        "position": 4
+      }
+    },
+    {
+      "name": "R81",
+      "input": "(a = 1) b = 2",
+      "expect_error": {
+        "position": 8
+      }
+    },
+    {
+      "name": "R82",
+      "input": "a = 1 AND (b = 2))",
+      "expect_error": {
+        "position": 17
+      }
+    },
+    {
+      "name": "R83",
+      "input": "a IN (1, 2",
+      "expect_error": {}
+    },
+    {
+      "name": "R84",
+      "input": "a IN (1, 2)AND b = 1",
+      "expect_error": {
+        "position": 11
+      }
+    },
+    {
+      "name": "R85",
+      "input": "a IN (1)OR (b = 1)",
+      "expect_error": {
+        "position": 8
+      }
+    },
+    {
       "name": "A1",
       "input": "status = '''; DROP TABLE users; --'",
       "expect": [
@@ -1243,7 +1834,7 @@
     },
     {
       "name": "A3",
-      "input": "col\"name = x",
+      "input": "col\"name = 'x'",
       "expect_error": {}
     },
     {
@@ -1259,7 +1850,7 @@
     },
     {
       "name": "A5",
-      "input": "status = 𝕔𝕠𝘬𝘩𝗵𝗲𝘩𝗲𝗱",
+      "input": "status = '𝕔𝕠𝘬𝘩𝗵𝗲𝘩𝗲𝗱'",
       "expect": [
         {
           "column": "status",
@@ -1270,14 +1861,14 @@
     },
     {
       "name": "A6",
-      "input": "ｓｔａｔｕｓ = x",
+      "input": "ｓｔａｔｕｓ = 'x'",
       "expect_error": {
         "position": 0
       }
     },
     {
       "name": "A7",
-      "input": "statu\u0000s = x",
+      "input": "statu\u0000s = 'x'",
       "expect_error": {}
     },
     {
@@ -1362,6 +1953,13 @@
       "expect_error": {}
     },
     {
+      "name": "A9-deep",
+      "input": "((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((a = 1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))",
+      "expect_error": {
+        "position": 3
+      }
+    },
+    {
       "name": "A10",
       "input": "NOT pg_sleep = 1",
       "expect": [
@@ -1404,7 +2002,7 @@
     },
     {
       "name": "A13",
-      "input": "doc->''' OR 1=1 --' = x",
+      "input": "doc->''' OR 1=1 --' = 'x'",
       "expect": [
         {
           "column": "doc",
@@ -1418,7 +2016,7 @@
     },
     {
       "name": "A14",
-      "input": "email->domain = x",
+      "input": "email->domain = 'x'",
       "expect": [
         {
           "column": "email",

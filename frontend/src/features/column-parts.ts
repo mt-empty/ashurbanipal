@@ -43,7 +43,7 @@ export function fkLink(col: Column, raw: string, row: Row, meta: TableMeta | und
   const owner = columnTable(col);
   if (owner === null) return null;
   if (ref) {
-    const clause = filterClause(columnText(ref.column), "=", raw);
+    const clause = filterClause(columnText(ref.column), "=", raw, col.class);
     return { title: `go to ${refTarget(ref)} = ${raw}`, target: near(owner, ref.schema, ref.table), clause };
   }
   if (!fk?.columns.every((c) => row[c.from] != null)) return null;
@@ -53,11 +53,12 @@ export function fkLink(col: Column, raw: string, row: Row, meta: TableMeta | und
 
 // The `=` and copy buttons beside a value; the grid's non-null cells clone
 // the same markup from #cell-template.
-export function eqButton(isNull: boolean, onClick: (e: MouseEvent) => void): HTMLButtonElement {
-  const btn = el("button", "filter-eq", "=");
+// Its click is bound by bindCompose (filter-ui.ts); a held key swaps the `=` (styles.css).
+export function eqButton(isNull: boolean): HTMLButtonElement {
+  const btn = el("button", "filter-eq");
   btn.type = "button";
   btn.setAttribute("aria-label", isNull ? "filter by null" : "filter by this value");
-  btn.onclick = onClick;
+  btn.append(el("span", "eq-glyph", "="));
   return btn;
 }
 

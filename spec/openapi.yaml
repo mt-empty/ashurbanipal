@@ -175,7 +175,7 @@ paths:
                 type: array
                 maxItems: 10
                 items:
-                  $ref: "#/components/schemas/FilterCondition"
+                  $ref: "#/components/schemas/FilterItem"
               examples:
                 # Keyed to match the `orders` case above so a combined
                 # example request stays internally consistent (a real
@@ -457,7 +457,7 @@ paths:
                 type: array
                 maxItems: 10
                 items:
-                  $ref: "#/components/schemas/JoinFilterCondition"
+                  $ref: "#/components/schemas/JoinFilterItem"
         - name: sort
           in: query
           required: false
@@ -552,7 +552,7 @@ paths:
                 type: array
                 maxItems: 10
                 items:
-                  $ref: "#/components/schemas/FilterCondition"
+                  $ref: "#/components/schemas/FilterItem"
       responses:
         "200":
           description: The exact row count.
@@ -612,7 +612,7 @@ paths:
                 type: array
                 maxItems: 10
                 items:
-                  $ref: "#/components/schemas/JoinFilterCondition"
+                  $ref: "#/components/schemas/JoinFilterItem"
       responses:
         "200":
           description: The exact row count.
@@ -670,7 +670,7 @@ paths:
                 type: array
                 maxItems: 10
                 items:
-                  $ref: "#/components/schemas/FilterCondition"
+                  $ref: "#/components/schemas/FilterItem"
       responses:
         "200":
           description: The most common values and their counts.
@@ -750,7 +750,7 @@ paths:
                 type: array
                 maxItems: 10
                 items:
-                  $ref: "#/components/schemas/JoinFilterCondition"
+                  $ref: "#/components/schemas/JoinFilterItem"
       responses:
         "200":
           description: The most common values and their counts.
@@ -973,11 +973,11 @@ components:
         collation:
           type: string
           description: >
-            The column's collation where two text columns can clash in a
-            comparison (MySQL/MariaDB the catalog collation_name; Postgres an
-            explicit column collation, omitted for the database default;
-            never sent on SQLite). Two text columns join only when the
-            collations they report are equal.
+            The column's collation where two columns can clash in a
+            comparison (MySQL/MariaDB the catalog collation_name, ENUM and
+            SET included; Postgres an explicit column collation, omitted for
+            the database default; never sent on SQLite). Two columns join or
+            compare only when the collations they report are equal.
         key:
           type: string
           enum: [pk, fk]
@@ -1351,6 +1351,36 @@ components:
           items:
             type: string
 
+    FilterItem:
+      oneOf:
+        - $ref: "#/components/schemas/FilterCondition"
+        - $ref: "#/components/schemas/FilterGroup"
+
+    FilterGroup:
+      type: object
+      required: [group]
+      additionalProperties: false
+      description: >
+        Items in parentheses (spec/protocol.md §5.4.2). A group sits at
+        depth 1 to 3, the top-level array being depth 0; deeper yields 400.
+        Its conditions count toward the limit of 10; the group itself does
+        not.
+      properties:
+        logic:
+          type: string
+          enum: [AND, OR]
+          description: Absent on the first item of an array, required on every later one.
+        not:
+          type: boolean
+          default: false
+          description: Wraps the group's SQL in NOT (...).
+        group:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items:
+            $ref: "#/components/schemas/FilterItem"
+
     FilterCondition:
       type: object
       required: [column, op]
@@ -1359,9 +1389,9 @@ components:
           type: string
           enum: [AND, OR]
           description: >
-            Absent on the first condition, required on every subsequent
-            one. AND binds tighter than OR (SQL precedence); no
-            grouping/nesting exists.
+            Absent on the first item of an array, required on every later
+            one. AND binds tighter than OR (SQL precedence); a FilterGroup
+            changes that.
         not:
           type: boolean
           default: false
@@ -1416,6 +1446,8 @@ components:
             MariaDB UUID column, compare bare, so the collation decides
             case. LIKE / ILIKE, and the remaining columns, compare as
             text (spec/protocol.md §5.4.2).
+        value_column:
+          $ref: "#/components/schemas/ColumnOperand"
       # Listed after `properties` so the op enum above stays the first one
       # tools/check-frontend-api-reference.sh finds. No maxItems on IN's
       # 1000-item cap: a generator would build a URL that the HTTP layer
@@ -1436,12 +1468,27 @@ components:
               value: {type: array}
             required: [value]
         - if:
-            properties: {op: {enum: ["=", "!=", ">", "<", ">=", "<=", "LIKE", "ILIKE"]}}
+            properties: {op: {enum: ["=", "!=", ">", "<", ">=", "<="]}}
+            required: [op]
+          then:
+            properties:
+              value: {type: string}
+            oneOf:
+              - required: [value]
+              - required: [value_column]
+        - if:
+            properties: {op: {enum: [LIKE, ILIKE]}}
             required: [op]
           then:
             properties:
               value: {type: string}
             required: [value]
+        - if:
+            required: [value_column]
+          then:
+            properties:
+              op: {enum: ["=", "!=", ">", "<", ">=", "<="]}
+            not: {required: [path]}
         - if:
             properties: {op: {enum: ["IS NULL", "IS NOT NULL"]}}
             required: [op]
@@ -1517,6 +1564,54 @@ components:
         /schemas; the table must then be in that schema's /tables list.
         Absent means the request's resolved schema. Unknown yields 400
         `invalid_join`.
+
+    ColumnOperand:
+      type: object
+      required: [column]
+      additionalProperties: false
+      description: >
+        A column to compare with in place of `value`, on =, !=, >, <, >=
+        and <= only; a condition carries exactly one of the two, and never
+        with `path`. Both columns compare in their native types, so a NULL
+        on either side never matches. The pair must be of one class (two
+        enums of one enum_type, and one collation where both report one),
+        or float with number; json, array and other never compare. Anything
+        else yields 400 (spec/protocol.md §5.4.2).
+      properties:
+        column:
+          type: string
+          description: Validated like the condition's `column`; unknown yields 400.
+        join:
+          type: integer
+          minimum: 0
+          default: 0
+          description: >
+            Table position of the column, on /tables/join and its count
+            and value-count routes only; elsewhere it yields 400.
+
+    JoinFilterItem:
+      oneOf:
+        - $ref: "#/components/schemas/JoinFilterCondition"
+        - $ref: "#/components/schemas/JoinFilterGroup"
+
+    JoinFilterGroup:
+      type: object
+      required: [group]
+      additionalProperties: false
+      description: As FilterGroup; its conditions may name different join positions.
+      properties:
+        logic:
+          type: string
+          enum: [AND, OR]
+        not:
+          type: boolean
+          default: false
+        group:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items:
+            $ref: "#/components/schemas/JoinFilterItem"
 
     JoinFilterCondition:
       allOf:

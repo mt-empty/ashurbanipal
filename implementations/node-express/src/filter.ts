@@ -2,6 +2,8 @@ import { FilterError } from "./errors.js";
 
 /** Maximum conditions per filter request (spec/protocol.md §5.4.2). */
 export const MAX_CONDITIONS = 10;
+/** How deep a group may sit, the top-level array being depth 0. */
+export const MAX_GROUP_DEPTH = 3;
 
 /** Maximum items in an IN list (spec/protocol.md §5.4.2). */
 export const MAX_IN_ITEMS = 1000;
@@ -74,6 +76,17 @@ export function opIsPattern(op: string): boolean {
   return op === "LIKE" || op === "ILIKE";
 }
 
+/** The ops that may compare with a `value_column`. */
+export function opIsComparison(op: string): boolean {
+  return op === "=" || op === "!=" || op === ">" || op === "<" || op === ">=" || op === "<=";
+}
+
+/** A column compared with in place of a value (spec/protocol.md §5.4.2); `join` only on the join route. */
+export interface ColumnOperand {
+  column: string;
+  join?: number;
+}
+
 /** Untrusted filter input; tableWhereClause validates `column` before SQL (spec/protocol.md §5.4.2). */
 export interface Condition {
   logic?: "AND" | "OR";
@@ -85,19 +98,93 @@ export interface Condition {
   /** Table position, accepted only by {@link parseFilterForJoin} (spec/protocol.md §5.11.3). */
   join?: number;
   path?: PathStep[];
+  value_column?: ColumnOperand;
+}
+
+/** Items in parentheses (spec/protocol.md §5.4.2); the SQL builders map `C` to their resolved conditions. */
+export interface FilterGroup<C = Condition> {
+  logic?: "AND" | "OR";
+  not?: boolean;
+  group: FilterItem<C>[];
+}
+
+export type FilterItem<C = Condition> = C | FilterGroup<C>;
+
+export function isGroup<C extends object>(item: FilterItem<C>): item is FilterGroup<C> {
+  return "group" in item;
+}
+
+/** An item's index, dotted through the groups around it ("1.0"). */
+function position(prefix: string, i: number): string {
+  return prefix === "" ? String(i) : `${prefix}.${i}`;
+}
+
+/** Maps every condition and keeps the groups; `f` also gets the condition's dotted position. */
+export function mapItems<C extends object, D extends object>(
+  items: readonly FilterItem<C>[],
+  f: (c: C, at: string) => D,
+  prefix = "",
+): FilterItem<D>[] {
+  return items.map((item, i): FilterItem<D> => {
+    const at = position(prefix, i);
+    if (isGroup(item)) {
+      return { logic: item.logic, not: item.not, group: mapItems(item.group, f, at) };
+    }
+    return f(item, at);
+  });
+}
+
+/**
+ * The structural rules of spec/protocol.md §5.4.2 that span items: `logic`
+ * on every item but the first of each array, group depth and size, the
+ * condition count; and per condition its op and value shape.
+ */
+export function checkItems(items: readonly FilterItem[]): void {
+  let count = 0;
+  const walk = (list: readonly FilterItem[], prefix: string, depth: number): void => {
+    list.forEach((item, i) => {
+      const at = position(prefix, i);
+      if (i === 0 && item.logic !== undefined) {
+        throw new FilterError(
+          prefix === ""
+            ? "logic must be absent on the first condition"
+            : `condition ${at}: logic must be absent on the first item of a group`,
+        );
+      }
+      if (i > 0 && item.logic === undefined) {
+        throw new FilterError(`condition ${at} is missing logic ("AND" or "OR")`);
+      }
+      if (item.logic !== undefined && item.logic !== "AND" && item.logic !== "OR") {
+        throw new FilterError(`condition ${at} has invalid logic "${String(item.logic)}"`);
+      }
+      if (isGroup(item)) {
+        if (depth === MAX_GROUP_DEPTH)
+          throw new FilterError(`condition ${at}: groups nest at most ${MAX_GROUP_DEPTH} deep`);
+        if (item.group.length === 0) throw new FilterError(`condition ${at}: a group needs at least one item`);
+        walk(item.group, at, depth + 1);
+        return;
+      }
+      count += 1;
+      if (!VALID_OPS.has(item.op)) throw new FilterError(`condition ${at} has invalid op "${item.op}"`);
+      if (item.value_column !== undefined) checkValueColumn(item, at);
+      else checkValueShape(item, at);
+    });
+  };
+  walk(items, "", 0);
+  if (count > MAX_CONDITIONS) throw new FilterError(`too many conditions: ${count} (max ${MAX_CONDITIONS})`);
 }
 
 /** Validates JSON ASTs (spec/protocol.md §5.4.2); the frontend parses DSL text (spec/filter-dsl.md). */
-export function parseFilter(raw: string): Condition[] {
+export function parseFilter(raw: string): FilterItem[] {
   return parseFilterInner(raw, false);
 }
 
 /** {@link parseFilter} for GET /api/tables/join: a condition may carry a `join` table position. */
-export function parseFilterForJoin(raw: string): Condition[] {
+export function parseFilterForJoin(raw: string): FilterItem[] {
   return parseFilterInner(raw, true);
 }
 
-function parseFilterInner(raw: string, allowJoin: boolean): Condition[] {
+function parseFilterInner(raw: string, allowJoin: boolean): FilterItem[] {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -109,38 +196,53 @@ function parseFilterInner(raw: string, allowJoin: boolean): Condition[] {
   if (!Array.isArray(parsed)) {
     throw new FilterError("filter must be a JSON array of conditions");
   }
-  if (parsed.length > MAX_CONDITIONS) {
-    throw new FilterError(`too many conditions: ${parsed.length} (max ${MAX_CONDITIONS})`);
-  }
-
-  const conditions: Condition[] = parsed.map((raw, i) => validateConditionShape(raw, i, allowJoin));
-
-  conditions.forEach((cond, i) => {
-    if (i === 0 && cond.logic !== undefined) {
-      throw new FilterError("logic must be absent on the first condition");
-    }
-    if (i > 0 && cond.logic === undefined) {
-      throw new FilterError(`condition ${i} is missing logic ("AND" or "OR")`);
-    }
-    if (cond.logic !== undefined && cond.logic !== "AND" && cond.logic !== "OR") {
-      throw new FilterError(`condition ${i} has invalid logic "${String(cond.logic)}"`);
-    }
-    if (!VALID_OPS.has(cond.op)) {
-      throw new FilterError(`condition ${i} has invalid op "${cond.op}"`);
-    }
-    checkValueShape(cond, i);
-  });
-
-  return conditions;
+  const items = validateItems(parsed, "", 0, allowJoin);
+  checkItems(items);
+  return items;
 }
 
-// Positional validation stays in parseFilter because it sees the full array.
-function validateConditionShape(raw: unknown, index: number, allowJoin: boolean): Condition {
+// Depth is checked before descending, so a deeply nested group never grows the stack.
+function validateItems(list: unknown[], prefix: string, depth: number, allowJoin: boolean): FilterItem[] {
+  return list.map((raw, i) => validateItemShape(raw, position(prefix, i), depth, allowJoin));
+}
+
+// Positional validation stays in checkItems because it sees the whole array.
+function validateItemShape(raw: unknown, index: string, depth: number, allowJoin: boolean): FilterItem {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     throw new FilterError(`condition ${index} must be a JSON object`);
   }
   const obj = raw as Record<string, unknown>;
-  const allowedKeys = new Set(["logic", "not", "column", "op", "value", "path", ...(allowJoin ? ["join"] : [])]);
+  if ("group" in obj) {
+    for (const key of Object.keys(obj)) {
+      if (key !== "logic" && key !== "not" && key !== "group") {
+        throw new FilterError(`condition ${index}: a group carries only logic, not and group`);
+      }
+    }
+    if (!Array.isArray(obj.group)) throw new FilterError(`condition ${index}: "group" must be an array`);
+    if (depth === MAX_GROUP_DEPTH)
+      throw new FilterError(`condition ${index}: groups nest at most ${MAX_GROUP_DEPTH} deep`);
+    if (obj.logic !== undefined && typeof obj.logic !== "string") {
+      throw new FilterError(`condition ${index} has a non-string "logic"`);
+    }
+    if (obj.not !== undefined && typeof obj.not !== "boolean") {
+      throw new FilterError(`condition ${index} has a non-boolean "not"`);
+    }
+    return {
+      logic: obj.logic as "AND" | "OR" | undefined,
+      not: (obj.not as boolean | undefined) ?? false,
+      group: validateItems(obj.group, index, depth + 1, allowJoin),
+    };
+  }
+  const allowedKeys = new Set([
+    "logic",
+    "not",
+    "column",
+    "op",
+    "value",
+    "path",
+    "value_column",
+    ...(allowJoin ? ["join"] : []),
+  ]);
   for (const key of Object.keys(obj)) {
     if (!allowedKeys.has(key)) {
       throw new FilterError(`condition ${index} has unknown field "${key}"`);
@@ -170,6 +272,8 @@ function validateConditionShape(raw: unknown, index: number, allowJoin: boolean)
   }
   const path = obj.path ?? undefined;
   if (path !== undefined) checkPath(path, index);
+  const valueColumn = obj.value_column ?? undefined;
+  if (valueColumn !== undefined) checkOperandShape(valueColumn, index, allowJoin);
   return {
     logic: obj.logic as "AND" | "OR" | undefined,
     not: (obj.not as boolean | undefined) ?? false,
@@ -178,14 +282,43 @@ function validateConditionShape(raw: unknown, index: number, allowJoin: boolean)
     value: obj.value as string | string[] | undefined,
     ...(obj.join !== undefined ? { join: obj.join as number } : {}),
     ...(path !== undefined ? { path } : {}),
+    ...(valueColumn !== undefined ? { value_column: valueColumn } : {}),
   };
+}
+
+function checkOperandShape(raw: unknown, index: string, allowJoin: boolean): asserts raw is ColumnOperand {
+  const fail = (why: string): never => {
+    throw new FilterError(`condition ${index}: ${why}`);
+  };
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) fail("value_column must be an object");
+  const obj = raw as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (key === "join" && !allowJoin) fail("join is only valid on the join route");
+    if (key !== "column" && key !== "join") fail(`value_column has unknown field "${key}"`);
+  }
+  if (typeof obj.column !== "string") fail('value_column is missing a string "column"');
+  if (obj.join !== undefined && (typeof obj.join !== "number" || !Number.isInteger(obj.join) || obj.join < 0)) {
+    fail('value_column has an invalid "join" position');
+  }
+}
+
+/** A condition with a `value_column` takes a comparison op, and no `value` or `path` (spec/protocol.md §5.4.2). */
+export function checkValueColumn(cond: Condition, index: string | number): void {
+  const fail = (why: string): never => {
+    throw new FilterError(`condition ${index}: ${why}`);
+  };
+  if (!opIsComparison(cond.op)) {
+    fail(`op "${cond.op}" takes no value_column; only =, !=, >, <, >= and <= compare two columns`);
+  }
+  if (cond.value !== undefined) fail("give value or value_column, not both");
+  if (cond.path !== undefined) fail("a path can't be compared with a value_column");
 }
 
 /**
  * Checks a condition's path (spec/protocol.md §5.4.2). Keys a path string
  * could not hold literally are refused, so no dialect escapes one.
  */
-export function checkPath(path: unknown, index: number): asserts path is PathStep[] {
+export function checkPath(path: unknown, index: string | number): asserts path is PathStep[] {
   const fail = (why: string): never => {
     throw new FilterError(`condition ${index}: ${why}`);
   };
@@ -210,7 +343,7 @@ export function checkPath(path: unknown, index: number): asserts path is PathSte
 }
 
 /** Checks a condition's value against its op (spec/protocol.md §5.4.2). */
-export function checkValueShape(cond: Condition, index: number): void {
+export function checkValueShape(cond: Condition, index: string | number): void {
   const fail = (why: string): never => {
     throw new FilterError(`condition ${index}: ${why}`);
   };
@@ -250,7 +383,15 @@ export type ValueForm =
   | "pg-timestamp"
   | "pg-timestamptz"
   | "pg-time"
-  | "pg-timetz";
+  | "pg-timetz"
+  /** `true` or `false` in any case, or `1` or `0`, on every engine. */
+  | "boolean";
+
+/** `1` or `0` for a value of `true` or `false` in any case. */
+export function boolWord(v: string): "1" | "0" | undefined {
+  const lower = v.toLowerCase();
+  return lower === "true" ? "1" : lower === "false" ? "0" : undefined;
+}
 
 // Each form is the common one widened to every value its engine stores and
 // renders (spec/protocol.md §5.4.2), so a cell's own text always filters
@@ -338,6 +479,8 @@ export function formAccepts(form: ValueForm, v: string): boolean {
       return PG_TIME_RE.test(v);
     case "pg-timetz":
       return PG_TIME_TZ_RE.test(v);
+    case "boolean":
+      return boolWord(v) !== undefined || v === "1" || v === "0";
   }
 }
 
@@ -367,5 +510,7 @@ export function describeForm(form: ValueForm): string {
       return "a time such as 10:30 or 10:30:00.5";
     case "pg-timetz":
       return "a time such as 10:30, optionally with an offset such as +02:00";
+    case "boolean":
+      return "true, false, 1 or 0";
   }
 }

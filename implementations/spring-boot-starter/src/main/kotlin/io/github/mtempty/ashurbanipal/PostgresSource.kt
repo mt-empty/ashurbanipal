@@ -60,7 +60,11 @@ internal fun pgTypedCompare(dataType: String): TypedCompare? = when (dataType) {
  * column's catalog type where [PgColumnType.comparesInOwnType] holds.
  */
 internal fun pgColumnCompare(dataType: String, udtSchema: String, udtName: String, typed: Boolean): TypedCompare? =
-    pgTypedCompare(dataType) ?: if (typed) TypedCompare(null, "${quoteIdent(udtSchema)}.${quoteIdent(udtName)}") else null
+    pgTypedCompare(dataType) ?: if (typed) {
+        TypedCompare(ValueForm.BOOLEAN.takeIf { dataType == "boolean" }, "${quoteIdent(udtSchema)}.${quoteIdent(udtName)}")
+    } else {
+        null
+    }
 
 /** `spec/protocol.md` §5.11.2; the mapping is in `docs/adapter-decisions.md` §5.11. */
 internal fun pgColumnClass(dataType: String, udtSchema: String, udtName: String, isEnum: Boolean): ColumnClass =
@@ -606,7 +610,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
         return planJoin(spec, tables, opts) to realSchema
     }
 
-    override fun countTable(schema: String?, table: String, filter: List<Condition>?): Long = inReadOnlyTransaction {
+    override fun countTable(schema: String?, table: String, filter: List<FilterItem>?): Long = inReadOnlyTransaction {
         val realSchema = resolveSchema(schema)
         val meta = tableMeta(realSchema, table, readableTable(realSchema, table))
         val whereClause = filter?.let { tableWhereClause(it, meta, PG_DIALECT) } ?: WhereClause("", emptyList())
@@ -614,7 +618,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
         scanCount("select count(*) from ${quoteIdent(realSchema)}.${quoteIdent(table)}${whereClause.sql}", whereClause.values, table)
     }
 
-    override fun countJoin(schema: String?, spec: JoinSpec, filter: List<Condition>?): Long = inReadOnlyTransaction {
+    override fun countJoin(schema: String?, spec: JoinSpec, filter: List<FilterItem>?): Long = inReadOnlyTransaction {
         val (plan, _) = planJoinInTransaction(schema, spec, JoinOpts.forCount(filter))
         // Built from catalog names and generated aliases only.
         val (body, values) = buildJoinCount(plan, PG_DIALECT)
@@ -627,7 +631,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
         throw mapSelectError(e, table, null, values.isNotEmpty())
     }
 
-    override fun valueCounts(schema: String?, table: String, column: String, filter: List<Condition>?): ValueCounts =
+    override fun valueCounts(schema: String?, table: String, column: String, filter: List<FilterItem>?): ValueCounts =
         inReadOnlyTransaction {
             val realSchema = resolveSchema(schema)
             val meta = tableMeta(realSchema, table, readableTable(realSchema, table))
@@ -642,7 +646,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
         spec: JoinSpec,
         columnJoin: Int,
         column: String,
-        filter: List<Condition>?,
+        filter: List<FilterItem>?,
     ): ValueCounts = inReadOnlyTransaction {
         val (plan, _) = planJoinInTransaction(schema, spec, JoinOpts.forCount(filter))
         // Built from catalog names and generated aliases only.

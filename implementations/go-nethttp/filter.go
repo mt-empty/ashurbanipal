@@ -10,8 +10,11 @@ import (
 	"strings"
 )
 
-// MaxConditions caps conditions per request (spec/protocol.md §5.4.2).
+// MaxConditions caps conditions per request, counted inside groups too (spec/protocol.md §5.4.2).
 const MaxConditions = 10
+
+// MaxGroupDepth is how deep a group may sit, the top-level array being depth 0.
+const MaxGroupDepth = 3
 
 // MaxInItems caps an IN list (spec/protocol.md §5.4.2).
 const MaxInItems = 1000
@@ -81,24 +84,24 @@ func (v FilterValue) MarshalJSON() ([]byte, error) {
 }
 
 // checkValueShape checks a value against its op (spec/protocol.md §5.4.2).
-func checkValueShape(i int, op string, v *FilterValue) error {
+func checkValueShape(at string, op string, v *FilterValue) error {
 	switch {
 	case !opTakesValue(op) && v != nil:
-		return filterErr("condition %d: op %q takes no value", i, op)
+		return filterErr("condition %s: op %q takes no value", at, op)
 	case !opTakesValue(op):
 		return nil
 	case v == nil:
-		return filterErr("condition %d: op %q requires a value", i, op)
+		return filterErr("condition %s: op %q requires a value", at, op)
 	case op == "IN":
 		if !v.List || len(v.Items) < 1 || len(v.Items) > MaxInItems {
-			return filterErr("condition %d: op \"IN\" needs an array of 1 to %d strings", i, MaxInItems)
+			return filterErr("condition %s: op \"IN\" needs an array of 1 to %d strings", at, MaxInItems)
 		}
 	case op == "BETWEEN":
 		if !v.List || len(v.Items) != 2 {
-			return filterErr("condition %d: op \"BETWEEN\" needs an array of two strings, [low, high]", i)
+			return filterErr("condition %s: op \"BETWEEN\" needs an array of two strings, [low, high]", at)
 		}
 	case v.List:
-		return filterErr("condition %d: op %q needs a string value", i, op)
+		return filterErr("condition %s: op %q needs a string value", at, op)
 	}
 	return nil
 }
@@ -115,6 +118,55 @@ type Condition struct {
 	// (spec/protocol.md §5.11.3).
 	Join *int       `json:"join,omitempty"`
 	Path []PathStep `json:"path,omitempty"`
+	// ValueColumn names a column compared with in place of Value
+	// (spec/protocol.md §5.4.2).
+	ValueColumn *ColumnOperand `json:"value_column,omitempty"`
+	// Group, when not nil, makes this a group: its items in parentheses,
+	// with only Logic and Not besides (spec/protocol.md §5.4.2).
+	Group []Condition `json:"group,omitempty"`
+}
+
+// ColumnOperand is a value_column: a column, and its table position on the
+// join route only. Column is a pointer so an absent one is told from "".
+type ColumnOperand struct {
+	Column *string `json:"column"`
+	Join   *int    `json:"join,omitempty"`
+}
+
+// opIsComparison reports whether op may compare with a value_column.
+func opIsComparison(op string) bool {
+	switch op {
+	case "=", "!=", ">", "<", ">=", "<=":
+		return true
+	}
+	return false
+}
+
+// checkValueColumn holds the value_column rules: a comparison op, a column,
+// and no value or path beside it.
+func checkValueColumn(at string, c Condition) error {
+	switch {
+	case c.ValueColumn.Column == nil:
+		return filterErr("condition %s: value_column needs a column", at)
+	case !opIsComparison(c.Op):
+		return filterErr("condition %s: op %q takes no value_column; only =, !=, >, <, >= and <= compare two columns", at, c.Op)
+	case c.Value != nil:
+		return filterErr("condition %s: give value or value_column, not both", at)
+	case c.Path != nil:
+		return filterErr("condition %s: a path can't be compared with a value_column", at)
+	}
+	return nil
+}
+
+// IsGroup reports whether c is a group rather than a condition.
+func (c Condition) IsGroup() bool { return c.Group != nil }
+
+// position is an item's index, dotted through the groups around it ("1.0").
+func position(prefix string, i int) string {
+	if prefix == "" {
+		return strconv.Itoa(i)
+	}
+	return prefix + "." + strconv.Itoa(i)
 }
 
 // PathStep is one step of a condition's path into a JSON column: an object
@@ -147,22 +199,22 @@ func (s *PathStep) UnmarshalJSON(b []byte) error {
 
 // checkPath refuses keys a path string could not hold literally, so no
 // dialect escapes one (spec/protocol.md §5.4.2).
-func checkPath(i int, path []PathStep) error {
+func checkPath(at string, path []PathStep) error {
 	if len(path) < 1 || len(path) > MaxPathSteps {
-		return filterErr("condition %d: path needs 1 to %d steps, got %d", i, MaxPathSteps, len(path))
+		return filterErr("condition %s: path needs 1 to %d steps, got %d", at, MaxPathSteps, len(path))
 	}
 	for _, s := range path {
 		if s.IsIndex {
 			if s.Index < 0 || s.Index > MaxPathIndex {
-				return filterErr("condition %d: path index %d is not from 0 to %d", i, s.Index, MaxPathIndex)
+				return filterErr("condition %s: path index %d is not from 0 to %d", at, s.Index, MaxPathIndex)
 			}
 			continue
 		}
 		if len(s.Key) < 1 || len(s.Key) > MaxPathKeyBytes {
-			return filterErr("condition %d: path key must be 1 to %d bytes, got %d", i, MaxPathKeyBytes, len(s.Key))
+			return filterErr("condition %s: path key must be 1 to %d bytes, got %d", at, MaxPathKeyBytes, len(s.Key))
 		}
 		if strings.IndexFunc(s.Key, func(r rune) bool { return r == '"' || r == '\\' || r < 0x20 }) >= 0 {
-			return filterErr("condition %d: path key %q contains a quote, a backslash or a control character", i, s.Key)
+			return filterErr("condition %s: path key %q contains a quote, a backslash or a control character", at, s.Key)
 		}
 	}
 	return nil
@@ -190,7 +242,105 @@ func ParseFilterForJoin(raw string) ([]Condition, error) {
 	return parseFilter(raw, true)
 }
 
-var conditionKeys = keyShape{"logic": nil, "not": nil, "column": nil, "op": nil, "value": nil, "join": nil, "path": nil}
+var conditionKeys = keyShape{"logic": nil, "not": nil, "column": nil, "op": nil, "value": nil, "join": nil, "path": nil, "group": nil,
+	"value_column": {"column": nil, "join": nil}}
+
+func init() { conditionKeys["group"] = conditionKeys }
+
+// checkGroupKeys refuses a group that also carries a condition's field;
+// the typed decode cannot tell an absent field from a zero one.
+func checkGroupKeys(v any, prefix string) error {
+	items, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	for i, item := range items {
+		obj, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		group, isGroup := obj["group"]
+		if !isGroup {
+			continue
+		}
+		at := position(prefix, i)
+		for k := range obj {
+			if k != "logic" && k != "not" && k != "group" {
+				return filterErr("condition %s: a group carries only logic, not and group", at)
+			}
+		}
+		if err := checkGroupKeys(group, at); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkConditions holds the structural rules of spec/protocol.md §5.4.2
+// that span items: logic on every item but the first of each array, group
+// depth and size, the condition count; and per condition its op, value
+// shape, path and, unless allowJoin, the absence of join.
+func checkConditions(conditions []Condition, allowJoin bool) error {
+	count := 0
+	var walk func(items []Condition, prefix string, depth int) error
+	walk = func(items []Condition, prefix string, depth int) error {
+		for i, c := range items {
+			at := position(prefix, i)
+			switch {
+			case i == 0 && c.Logic != nil && prefix == "":
+				return filterErr("logic must be absent on the first condition")
+			case i == 0 && c.Logic != nil:
+				return filterErr("condition %s: logic must be absent on the first item of a group", at)
+			case i > 0 && c.Logic == nil:
+				return filterErr("condition %s is missing logic (\"AND\" or \"OR\")", at)
+			case c.Logic != nil && *c.Logic != "AND" && *c.Logic != "OR":
+				return filterErr("condition %s has invalid logic %q", at, *c.Logic)
+			}
+			if c.IsGroup() {
+				if depth == MaxGroupDepth {
+					return filterErr("condition %s: groups nest at most %d deep", at, MaxGroupDepth)
+				}
+				if len(c.Group) == 0 {
+					return filterErr("condition %s: a group needs at least one item", at)
+				}
+				if c.Column != "" || c.Op != "" || c.Value != nil || c.Join != nil || c.Path != nil || c.ValueColumn != nil {
+					return filterErr("condition %s: a group carries only logic, not and group", at)
+				}
+				if err := walk(c.Group, at, depth+1); err != nil {
+					return err
+				}
+				continue
+			}
+			count++
+			if (c.Join != nil || (c.ValueColumn != nil && c.ValueColumn.Join != nil)) && !allowJoin {
+				return filterErr("join is only valid on the join route")
+			}
+			if !validOps[c.Op] {
+				return filterErr("condition %s has invalid op %q", at, c.Op)
+			}
+			if c.ValueColumn != nil {
+				if err := checkValueColumn(at, c); err != nil {
+					return err
+				}
+			} else if err := checkValueShape(at, c.Op, c.Value); err != nil {
+				return err
+			}
+			if c.Path != nil {
+				if err := checkPath(at, c.Path); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	if err := walk(conditions, "", 0); err != nil {
+		return err
+	}
+	if count > MaxConditions {
+		return filterErr("too many conditions: %d (max %d)", count, MaxConditions)
+	}
+	return nil
+}
 
 func parseFilter(raw string, allowJoin bool) ([]Condition, error) {
 	decoder := json.NewDecoder(strings.NewReader(raw))
@@ -205,35 +355,14 @@ func parseFilter(raw string, allowJoin bool) ([]Condition, error) {
 	if err := checkKeys(raw, conditionKeys); err != nil {
 		return nil, filterErr("filter must be a JSON array of conditions: %s", err)
 	}
-
-	if len(conditions) > MaxConditions {
-		return nil, filterErr("too many conditions: %d (max %d)", len(conditions), MaxConditions)
-	}
-
-	for i, cond := range conditions {
-		if cond.Join != nil && !allowJoin {
-			return nil, filterErr("join is only valid on the join route")
-		}
-		if i == 0 && cond.Logic != nil {
-			return nil, filterErr("logic must be absent on the first condition")
-		}
-		if i > 0 && cond.Logic == nil {
-			return nil, filterErr("condition %d is missing logic (\"AND\" or \"OR\")", i)
-		}
-		if cond.Logic != nil && *cond.Logic != "AND" && *cond.Logic != "OR" {
-			return nil, filterErr("condition %d has invalid logic %q", i, *cond.Logic)
-		}
-		if !validOps[cond.Op] {
-			return nil, filterErr("condition %d has invalid op %q", i, cond.Op)
-		}
-		if err := checkValueShape(i, cond.Op, cond.Value); err != nil {
+	var shape any
+	if err := json.Unmarshal([]byte(raw), &shape); err == nil {
+		if err := checkGroupKeys(shape, ""); err != nil {
 			return nil, err
 		}
-		if cond.Path != nil {
-			if err := checkPath(i, cond.Path); err != nil {
-				return nil, err
-			}
-		}
+	}
+	if err := checkConditions(conditions, allowJoin); err != nil {
+		return nil, err
 	}
 	return conditions, nil
 }
@@ -301,6 +430,7 @@ const (
 	formPgTimestampTz // may carry a time-zone offset
 	formPgTime        // hours 00-23, or exactly 24:00
 	formPgTimeTz
+	formBoolean // true or false in any case, or 1 or 0, on every engine
 )
 
 const (
@@ -409,8 +539,22 @@ func (f valueForm) accepts(v string) bool {
 		return pgTimeRe.MatchString(v)
 	case formPgTimeTz:
 		return pgTimeTzRe.MatchString(v)
+	case formBoolean:
+		_, word := boolWord(v)
+		return word || v == "1" || v == "0"
 	}
 	return false
+}
+
+// boolWord is "1" or "0" for a value of true or false in any case.
+func boolWord(v string) (string, bool) {
+	switch {
+	case strings.EqualFold(v, "true"):
+		return "1", true
+	case strings.EqualFold(v, "false"):
+		return "0", true
+	}
+	return "", false
 }
 
 // describe names the expected form in an error title.
@@ -436,6 +580,8 @@ func (f valueForm) describe() string {
 		return "a date such as 2016-01-31, optionally with a time such as 10:30:00 and an offset such as +02:00"
 	case formPgTimeTz:
 		return "a time such as 10:30, optionally with an offset such as +02:00"
+	case formBoolean:
+		return "true, false, 1 or 0"
 	default:
 		return "a time such as 10:30 or 10:30:00.5"
 	}

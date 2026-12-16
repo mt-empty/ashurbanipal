@@ -70,7 +70,8 @@ internal val SQLITE_DIALECT = JoinDialect(
  * a number numerically and anything else as text.
  */
 internal fun sqliteTypedCompare(columnClass: ColumnClass): TypedCompare? = when (columnClass) {
-    ColumnClass.NUMBER, ColumnClass.FLOAT, ColumnClass.TEMPORAL, ColumnClass.TIME -> TypedCompare(form = null)
+    ColumnClass.NUMBER, ColumnClass.BOOLEAN -> TypedCompare(form = null, boolWords = true)
+    ColumnClass.FLOAT, ColumnClass.TEMPORAL, ColumnClass.TIME -> TypedCompare(form = null)
     else -> null
 }
 
@@ -257,7 +258,7 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
         return planJoin(spec, names.map { metas.getValue(it) }, opts)
     }
 
-    override fun countTable(schema: String?, table: String, filter: List<Condition>?): Long {
+    override fun countTable(schema: String?, table: String, filter: List<FilterItem>?): Long {
         checkSchema(schema)
         return bounded(queryTimeoutSecs) { conn ->
             val realTable = requireTableOn(conn, table)
@@ -270,7 +271,7 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
         }
     }
 
-    override fun countJoin(schema: String?, spec: JoinSpec, filter: List<Condition>?): Long {
+    override fun countJoin(schema: String?, spec: JoinSpec, filter: List<FilterItem>?): Long {
         checkSchema(schema)
         return bounded(queryTimeoutSecs) { conn ->
             val plan = planJoinOn(conn, spec, JoinOpts.forCount(filter))
@@ -280,7 +281,7 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
         }
     }
 
-    override fun valueCounts(schema: String?, table: String, column: String, filter: List<Condition>?): ValueCounts {
+    override fun valueCounts(schema: String?, table: String, column: String, filter: List<FilterItem>?): ValueCounts {
         checkSchema(schema)
         return bounded(queryTimeoutSecs) { conn ->
             val realTable = requireTableOn(conn, table)
@@ -296,7 +297,7 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
         spec: JoinSpec,
         columnJoin: Int,
         column: String,
-        filter: List<Condition>?,
+        filter: List<FilterItem>?,
     ): ValueCounts {
         checkSchema(schema)
         return bounded(queryTimeoutSecs) { conn ->

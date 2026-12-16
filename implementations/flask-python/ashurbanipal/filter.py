@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from typing import Any, Literal, TypeGuard, get_args
 
 MAX_CONDITIONS = 10
+# How deep a group may sit, the top-level array being depth 0.
+MAX_GROUP_DEPTH = 3
 MAX_IN_ITEMS = 1000
 MAX_PATH_STEPS = 8
 MAX_PATH_KEY_BYTES = 255
@@ -21,13 +23,17 @@ type PathStep = str | int
 type NullOp = Literal["IS NULL", "IS NOT NULL"]
 type ValueOp = Literal["=", "!=", ">", "<", ">=", "<=", "LIKE", "ILIKE"]
 type ListOp = Literal["IN", "BETWEEN"]
+# The ops that may compare with a value_column.
+type ComparisonOp = Literal["=", "!=", ">", "<", ">=", "<="]
 NULL_OPS: frozenset[str] = frozenset(get_args(NullOp.__value__))
 VALUE_OPS: frozenset[str] = frozenset(get_args(ValueOp.__value__))
 LIST_OPS: frozenset[str] = frozenset(get_args(ListOp.__value__))
+COMPARISON_OPS: frozenset[str] = frozenset(get_args(ComparisonOp.__value__))
 # LIKE/ILIKE always compare the text cast, whatever the column's class.
 PATTERN_OPS: frozenset[str] = frozenset({"LIKE", "ILIKE"})
 VALID_LOGIC = {"AND", "OR"}
-_CONDITION_FIELDS = {"logic", "not", "column", "op", "value", "path"}
+_CONDITION_FIELDS = {"logic", "not", "column", "op", "value", "path", "value_column"}
+_GROUP_FIELDS = {"logic", "not", "group"}
 
 
 def _is_null_op(op: str) -> TypeGuard[NullOp]:
@@ -40,6 +46,10 @@ def _is_value_op(op: str) -> TypeGuard[ValueOp]:
 
 def _is_list_op(op: str) -> TypeGuard[ListOp]:
     return op in LIST_OPS
+
+
+def _is_comparison_op(op: str) -> TypeGuard[ComparisonOp]:
+    return op in COMPARISON_OPS
 
 
 def list_shape_error(op: str, value: object) -> str | None:
@@ -109,8 +119,94 @@ class ListComparison(_ConditionBase):
             raise ValueError(f"ListComparison takes IN or BETWEEN and a valid list, not {self.op!r}")
 
 
+@dataclass(frozen=True, kw_only=True)
+class ColumnOperand:
+    """A column compared with in place of a value (spec/protocol.md §5.4.2);
+    `join` only on the join route."""
+
+    column: str
+    join: int | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class ColumnComparison(_ConditionBase):
+    """A comparison op against another column of the same row: nothing to bind."""
+
+    op: ComparisonOp
+    value_column: ColumnOperand
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if not _is_comparison_op(self.op) or self.path is not None:
+            raise ValueError(f"ColumnComparison takes a comparison operator and no path, not {self.op!r}")
+
+
 # A backend narrows on the class before binding, so a value is never missing.
-Condition = NullCheck | Comparison | ListComparison
+Condition = NullCheck | Comparison | ListComparison | ColumnComparison
+
+
+@dataclass(frozen=True, kw_only=True)
+class Group[T]:
+    """Items in parentheses (spec/protocol.md §5.4.2); the SQL builders map
+    `T` from a Condition to their resolved conditions."""
+
+    items: tuple[T | Group[T], ...]
+    logic: str | None = None
+    not_: bool = False
+
+
+type FilterItem = Condition | Group[Condition]
+
+
+def _position(prefix: str, i: int) -> str:
+    """An item's index, dotted through the groups around it ("1.0")."""
+    return f"{prefix}.{i}" if prefix else str(i)
+
+
+def map_items[U](
+    items: Sequence[FilterItem], f: Callable[[Condition, str], U], prefix: str = ""
+) -> list[U | Group[U]]:
+    """Maps every condition and keeps the groups; `f` also gets the condition's dotted position."""
+    out: list[U | Group[U]] = []
+    for i, item in enumerate(items):
+        at = _position(prefix, i)
+        if isinstance(item, Group):
+            out.append(Group(items=tuple(map_items(item.items, f, at)), logic=item.logic, not_=item.not_))
+        else:
+            out.append(f(item, at))
+    return out
+
+
+def check_items(items: Sequence[FilterItem]) -> None:
+    """The structural rules of spec/protocol.md §5.4.2 that span items:
+    `logic` on every item but the first of each array, group depth and size,
+    and the condition count."""
+    count = 0
+
+    def walk(lst: Sequence[FilterItem], prefix: str, depth: int) -> None:
+        nonlocal count
+        for i, item in enumerate(lst):
+            at = _position(prefix, i)
+            if i == 0 and item.logic is not None:
+                if not prefix:
+                    raise FilterError("logic must be absent on the first condition")
+                raise FilterError(f"condition {at}: logic must be absent on the first item of a group")
+            if i > 0 and item.logic is None:
+                raise FilterError(f'condition {at} is missing logic ("AND" or "OR")')
+            if item.logic is not None and (not isinstance(item.logic, str) or item.logic not in VALID_LOGIC):
+                raise FilterError(f'condition {at} has invalid logic {item.logic!r} (expected "AND" or "OR")')
+            if isinstance(item, Group):
+                if depth == MAX_GROUP_DEPTH:
+                    raise FilterError(f"condition {at}: groups nest at most {MAX_GROUP_DEPTH} deep")
+                if not item.items:
+                    raise FilterError(f"condition {at}: a group needs at least one item")
+                walk(item.items, at, depth + 1)
+            else:
+                count += 1
+
+    walk(items, "", 0)
+    if count > MAX_CONDITIONS:
+        raise FilterError(f"too many conditions: {count} (max {MAX_CONDITIONS})")
 
 
 def path_error(path: object) -> str | None:
@@ -138,7 +234,7 @@ def path_steps(path: Sequence[Any]) -> tuple[PathStep, ...]:
 
 def condition_values(cond: Condition) -> tuple[str, ...]:
     """The values a condition binds, in order."""
-    if isinstance(cond, NullCheck):
+    if isinstance(cond, (NullCheck, ColumnComparison)):
         return ()
     if isinstance(cond, Comparison):
         return (cond.value,)
@@ -162,41 +258,54 @@ def load_json(raw: str) -> Any:
     return value
 
 
-def parse(raw: str) -> list[Condition]:
+def parse(raw: str) -> list[FilterItem]:
     return _parse(raw, allow_join=False)
 
 
-def parse_for_join(raw: str) -> list[Condition]:
+def parse_for_join(raw: str) -> list[FilterItem]:
     """`parse` for GET /api/tables/join: a condition may carry a `join` table position."""
     return _parse(raw, allow_join=True)
 
 
-def _parse(raw: str, *, allow_join: bool) -> list[Condition]:
+def _parse(raw: str, *, allow_join: bool) -> list[FilterItem]:
     try:
         raw_conditions = load_json(raw)
     except ValueError as e:
         raise FilterError(f"filter must be a JSON array of conditions: {e}") from e
     if not isinstance(raw_conditions, list):
         raise FilterError("filter must be a JSON array of conditions")
-    if len(raw_conditions) > MAX_CONDITIONS:
-        raise FilterError(f"too many conditions: {len(raw_conditions)} (max {MAX_CONDITIONS})")
+    items = _items(raw_conditions, "", 0, allow_join=allow_join)
+    check_items(items)
+    return items
 
-    conditions: list[Condition] = []
-    for i, raw_cond in enumerate(raw_conditions):
+
+# Depth is checked before descending, so a deeply nested group never grows the stack.
+def _items(raw_conditions: list[Any], prefix: str, depth: int, *, allow_join: bool) -> list[FilterItem]:
+    conditions: list[FilterItem] = []
+    for index, raw_cond in enumerate(raw_conditions):
+        i = _position(prefix, index)
         if not isinstance(raw_cond, dict):
             raise FilterError(f"condition {i} must be a JSON object")
+        logic = raw_cond.get("logic")
+        if logic is not None and (not isinstance(logic, str) or logic not in VALID_LOGIC):
+            raise FilterError(f'condition {i} has invalid logic {logic!r} (expected "AND" or "OR")')
+
+        if "group" in raw_cond:
+            if set(raw_cond) - _GROUP_FIELDS:
+                raise FilterError(f"condition {i}: a group carries only logic, not and group")
+            group_not = raw_cond.get("not", False)
+            if not isinstance(group_not, bool):
+                raise FilterError(f'condition {i}\'s "not" must be a boolean')
+            if not isinstance(raw_cond["group"], list):
+                raise FilterError(f'condition {i}: "group" must be an array')
+            if depth == MAX_GROUP_DEPTH:
+                raise FilterError(f"condition {i}: groups nest at most {MAX_GROUP_DEPTH} deep")
+            items = _items(raw_cond["group"], i, depth + 1, allow_join=allow_join)
+            conditions.append(Group(items=tuple(items), logic=logic, not_=group_not))
+            continue
         unknown = set(raw_cond) - (_CONDITION_FIELDS | ({"join"} if allow_join else set()))
         if unknown:
             raise FilterError(f"condition {i} has unknown field(s): {sorted(unknown)}")
-
-        logic = raw_cond.get("logic")
-        if i == 0 and logic is not None:
-            raise FilterError("logic must be absent on the first condition")
-        if i > 0 and logic is None:
-            raise FilterError(f'condition {i} is missing logic ("AND" or "OR")')
-        if logic is not None and logic not in VALID_LOGIC:
-            raise FilterError(f'condition {i} has invalid logic {logic!r} (expected "AND" or "OR")')
-
         not_ = raw_cond.get("not", False)
         if not isinstance(not_, bool):
             raise FilterError(f'condition {i}\'s "not" must be a boolean')
@@ -219,7 +328,21 @@ def _parse(raw: str, *, allow_join: bool) -> list[Condition]:
         value = raw_cond.get("value")
         if not isinstance(op, str):
             raise FilterError(f"condition {i} has invalid op {op!r}")
-        if _is_null_op(op):
+        if raw_cond.get("value_column") is not None:
+            operand = _operand(raw_cond["value_column"], i, allow_join=allow_join)
+            if not _is_comparison_op(op):
+                raise FilterError(
+                    f"condition {i}: op {op!r} takes no value_column; "
+                    "only =, !=, >, <, >= and <= compare two columns"
+                )
+            if value is not None:
+                raise FilterError(f"condition {i}: give value or value_column, not both")
+            if path is not None:
+                raise FilterError(f"condition {i}: a path can't be compared with a value_column")
+            conditions.append(
+                ColumnComparison(column=column, op=op, logic=logic, not_=not_, join=join, value_column=operand)
+            )
+        elif _is_null_op(op):
             if value is not None:
                 raise FilterError(f"op {op!r} takes no value")
             conditions.append(NullCheck(column=column, op=op, logic=logic, not_=not_, join=join, path=path))
@@ -244,6 +367,22 @@ def _parse(raw: str, *, allow_join: bool) -> list[Condition]:
     return conditions
 
 
+def _operand(raw: object, i: str, *, allow_join: bool) -> ColumnOperand:
+    if not isinstance(raw, dict):
+        raise FilterError(f"condition {i}: value_column must be an object")
+    if "join" in raw and not allow_join:
+        raise FilterError("join is only valid on the join route")
+    if unknown := set(raw) - {"column", "join"}:
+        raise FilterError(f"condition {i}: value_column has unknown field(s): {sorted(unknown)}")
+    column = raw.get("column")
+    if not isinstance(column, str):
+        raise FilterError(f'condition {i}: value_column is missing a string "column"')
+    join = raw.get("join")
+    if join is not None and (not isinstance(join, int) or isinstance(join, bool) or join < 0):
+        raise FilterError(f'condition {i}: value_column has an invalid "join" position')
+    return ColumnOperand(column=column, join=join)
+
+
 # The form a value compared in its column's own type must have (spec/protocol.md §5.4.2).
 type ValueForm = Literal[
     "mysql-decimal",
@@ -258,7 +397,14 @@ type ValueForm = Literal[
     "pg-timestamptz",
     "pg-time",
     "pg-timetz",
+    "boolean",  # true or false in any case, or 1 or 0, on every engine
 ]
+
+
+def bool_word(v: str) -> str | None:
+    """`1` or `0` for a value of `true` or `false` in any case."""
+    return {"true": "1", "false": "0"}.get(v.lower())
+
 
 # Each form is the common one widened to every value its engine stores and
 # renders (spec/protocol.md §5.4.2), so a cell's own text always filters back
@@ -342,6 +488,8 @@ def form_accepts(form: ValueForm, v: str) -> bool:
             return _PG_TIME_RE.fullmatch(v) is not None
         case "pg-timetz":
             return _PG_TIME_TZ_RE.fullmatch(v) is not None
+        case "boolean":
+            return bool_word(v) is not None or v in ("1", "0")
 
 
 _TIMESTAMP_FORM = "a date such as 2016-01-31, optionally with a time such as 10:30:00"
@@ -362,4 +510,5 @@ def describe_form(form: ValueForm) -> str:
         "pg-timestamptz": f"{_TIMESTAMP_FORM} and an offset such as +02:00",
         "pg-time": "a time such as 10:30 or 10:30:00.5",
         "pg-timetz": "a time such as 10:30, optionally with an offset such as +02:00",
+        "boolean": "true, false, 1 or 0",
     }[form]

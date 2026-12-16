@@ -1,14 +1,19 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import type { FilterCondition } from "../src/core/types.ts";
 import {
   columnText,
+  composeFilter,
   eqClause,
+  type FilterColumns,
+  isFilterGroup,
+  neClause,
   parseFilterDsl,
-  pathEqClause,
+  parseFilterText,
+  pathClickClauses,
   pathText,
   quoteFilterValue,
-  quoteListItem,
 } from "../src/lib/filter-dsl.ts";
 
 // The single canonical DSL-text -> wire-AST parser (spec/filter-dsl.md). Cases
@@ -20,6 +25,7 @@ interface ParserCase {
   name: string;
   input: string;
   aliases?: string[];
+  columns?: FilterColumns;
   expect?: unknown[];
   expect_error?: { position?: number };
 }
@@ -30,11 +36,11 @@ const cases: ParserCase[] = JSON.parse(readFileSync(fixtureUrl, "utf8")).cases;
 for (const c of cases) {
   test(`${c.name}: ${JSON.stringify(c.input.slice(0, 60))}`, () => {
     if (c.expect) {
-      assert.deepEqual(parseFilterDsl(c.input, c.aliases), c.expect);
+      assert.deepEqual(parseFilterDsl(c.input, c.aliases, c.columns), c.expect);
       return;
     }
     assert.throws(
-      () => parseFilterDsl(c.input, c.aliases),
+      () => parseFilterDsl(c.input, c.aliases, c.columns),
       (err: unknown) => {
         assert.ok(err instanceof Error);
         // Every parse error carries a byte offset (spec/filter-dsl.md §4);
@@ -49,31 +55,85 @@ for (const c of cases) {
   });
 }
 
+// The first item of a filter that starts with a condition, not a group.
+function firstCondition(text: string): FilterCondition {
+  const [item] = parseFilterDsl(text);
+  assert.ok(item !== undefined && !isFilterGroup(item));
+  return item;
+}
+
 // The composition side (click-to-filter, FK nav, common values) writes text the
 // parser must accept back unchanged — the quoting shapes most likely to
 // silently diverge (spec/filter-dsl.md §6).
 test("quoteFilterValue output round-trips through the parser unchanged", () => {
-  const values = ["it's fine", "AND", "", "NOT", "% smith%", "plain", "NULL", "null"];
-  for (const v of values) {
-    const parsed = parseFilterDsl(`col = ${quoteFilterValue(v)}`);
-    assert.equal(parsed[0].value, v);
-  }
+  const values = ["it's fine", "AND", "", "NOT", "% smith%", "plain", "NULL", "null", "a,b", "(x)", "-1.5e3", "TRUE"];
+  for (const v of values)
+    for (const cls of [undefined, "text", "number"] as const) {
+      const q = quoteFilterValue(v, cls);
+      assert.equal(firstCondition(`col = ${q}`).value, v);
+      assert.deepEqual(firstCondition(`col BETWEEN ${q} AND ${q}`).value, [v, v]);
+      assert.deepEqual(firstCondition(`col IN (${q}, 'z')`).value, [v, "z"]);
+    }
 });
 
-// The filter box's value suggestions quote both BETWEEN bounds with quoteFilterValue.
-test("quoteFilterValue output round-trips as a BETWEEN bound, NULL included", () => {
-  for (const v of ["NULL", "null", "it's", "AND", "", "plain"]) {
-    const parsed = parseFilterDsl(`col BETWEEN ${quoteFilterValue(v)} AND ${quoteFilterValue(v)}`);
-    assert.deepEqual(parsed[0].value, [v, v]);
-  }
+test("quoteFilterValue writes a number or boolean bare only in a column of that class", () => {
+  assert.equal(quoteFilterValue("60", "number"), "60");
+  assert.equal(quoteFilterValue("60", "text"), "'60'");
+  assert.equal(quoteFilterValue("true", "boolean"), "true");
+  assert.equal(quoteFilterValue("NaN", "float"), "'NaN'");
+  assert.equal(quoteFilterValue("2016-01-01", "temporal"), "'2016-01-01'");
+  assert.equal(quoteFilterValue("7"), "7");
+  assert.equal(quoteFilterValue("pending"), "'pending'");
 });
 
-test("quoteListItem output round-trips through an IN list unchanged", () => {
-  const values = ["a,b", "(x)", "NULL", "null", "it's", "AND", "", "plain"];
-  for (const v of values) {
-    const parsed = parseFilterDsl(`col IN (${quoteListItem(v)}, z)`);
-    assert.deepEqual(parsed[0].value, [v, "z"]);
-  }
+// spec/filter-dsl.md fixes only accept or reject; these pin what the box says (story 79 §3, §4).
+test("parse errors name the fix", () => {
+  const messages: [string, string, FilterColumns?][] = [
+    ["status = completed", "put text in single quotes: 'completed' at position 9"],
+    ['email = "a@b.com"', "text takes single quotes: 'a@b.com' at position 8"],
+    ["name = null", "use IS NULL at position 7"],
+    ["name != NULL", "use IS NOT NULL at position 8"],
+    ["age > null", "NULL never matches; use IS NULL or IS NOT NULL at position 6"],
+    ["age == 40", "write =, not == at position 4"],
+    ["age => 60", "write >=, not => at position 4"],
+    ["age !== 1", "write !=, not !== at position 4"],
+    ["a > 1 && a < 5", "write AND, not && at position 6"],
+    ["a = 1 || b = 2", "write OR, not || at position 6"],
+    ["age > 60 AND", "a condition is missing after AND at position 9"],
+    ["age > 60 OR ", "a condition is missing after OR at position 9"],
+    ["(age > 60", "( is not closed at position 9"],
+    ["age > 60)", "unexpected ): no ( to close at position 8"],
+    ["a = 1 AND ()", "empty parentheses: a group needs a condition at position 11"],
+    ["(a = 1 OR)", "a condition is missing after OR at position 7"],
+    ["((((a = 1))))", "parentheses nest at most 3 deep at position 3"],
+    ["status NOT = 'x'", "NOT here must be followed by IN, BETWEEN, LIKE or ILIKE at position 7"],
+    [
+      "Name = 'x'",
+      'Name matches "name" and "NAME"; quote the one you mean at position 0',
+      { names: [["name", "NAME"]], complete: true },
+    ],
+    [
+      "emial = 'x'",
+      "unknown column emial; did you mean email? at position 0",
+      { names: [["email", "age"]], complete: true },
+    ],
+    ["zzz = 'x'", "unknown column zzz at position 0", { names: [["email"]], complete: true }],
+  ];
+  for (const [input, message, columns] of messages)
+    assert.throws(() => parseFilterDsl(input, undefined, columns), { message }, input);
+});
+
+test("parseFilterText rewrites a case-matched column to its own spelling", () => {
+  const columns = { names: [["age", "Email"]], complete: true };
+  assert.deepEqual(parseFilterText("AGE > 1 AND email = 'x' AND age < 9", undefined, columns), {
+    ast: [
+      { column: "age", op: ">", value: "1" },
+      { logic: "AND", column: "Email", op: "=", value: "x" },
+      { logic: "AND", column: "age", op: "<", value: "9" },
+    ],
+    text: "age > 1 AND Email = 'x' AND age < 9",
+  });
+  assert.equal(parseFilterText("u.AGE = 1", ["o", "u"], { names: [[], ["age"]], complete: false }).text, "u.age = 1");
 });
 
 // Click-to-filter, FK navigation and the referenced-by drill-in write columns with columnText.
@@ -109,15 +169,16 @@ test("a join alias spelled like a filter keyword parses once quoted", () => {
 });
 
 test("eqClause writes = or IS NULL, for a value of any length", () => {
-  assert.equal(eqClause("status", "pending"), "status = pending");
+  assert.equal(eqClause("status", "pending"), "status = 'pending'");
+  assert.equal(eqClause("age", "60", "number"), "age = 60");
   assert.equal(eqClause("o.note", "two words"), "o.note = 'two words'");
   assert.equal(eqClause("status", null), "status IS NULL");
-  assert.equal(eqClause("status", "x".repeat(5000)), `status = ${"x".repeat(5000)}`);
+  assert.equal(eqClause("status", "x".repeat(5000)), `status = '${"x".repeat(5000)}'`);
 });
 
 test("a filter longer than 1024 bytes parses", () => {
   const ids = Array.from({ length: 40 }, (_, i) => `'${String(i).padStart(36, "0")}'`);
-  assert.equal(parseFilterDsl(`id IN (${ids.join(", ")})`)[0].value?.length, 40);
+  assert.equal(firstCondition(`id IN (${ids.join(", ")})`).value?.length, 40);
 });
 
 test("pathText writes bare keys, digits for an index, and quotes the rest", () => {
@@ -136,8 +197,7 @@ test("pathText round-trips through the parser", () => {
     ["a", "b", "c", "d", "e", "f", "g", "h"],
   ];
   for (const path of paths) {
-    const parsed = parseFilterDsl(`${pathText("doc", path)} = 1`);
-    assert.deepEqual(parsed[0].path, path);
+    assert.deepEqual(firstCondition(`${pathText("doc", path)} = 1`).path, path);
   }
 });
 
@@ -147,14 +207,69 @@ test("pathText refuses a key the box can't write, and a path past 8 steps", () =
   assert.equal(pathText("doc", ["a", "b", "c", "d", "e", "f", "g", "h", "i"]), null);
 });
 
-test("pathEqClause writes = or IS NULL on the path", () => {
-  assert.equal(pathEqClause("metadata", ["prefs", "theme"], "dark"), "metadata->prefs->theme = dark");
+test("neClause writes != or IS NOT NULL", () => {
+  assert.equal(neClause("status", "pending"), "status != 'pending'");
+  assert.equal(neClause("age", "60", "number"), "age != 60");
+  assert.equal(neClause("status", null), "status IS NOT NULL");
+});
+
+test("pathClickClauses writes both clauses on the path, or null where pathText can't", () => {
+  assert.deepEqual(pathClickClauses("metadata", ["prefs", "theme"], "dark"), {
+    eq: "metadata->prefs->theme = 'dark'",
+    ne: "metadata->prefs->theme != 'dark'",
+  });
+  assert.deepEqual(pathClickClauses("metadata", ["x"], null), {
+    eq: "metadata->x IS NULL",
+    ne: "metadata->x IS NOT NULL",
+  });
+  assert.equal(pathClickClauses("doc", ['"'], "v"), null);
+});
+
+test("composeFilter appends the clause, wrapping a top-level OR before AND", () => {
+  const v = { eq: "region = 'us'", ne: "region != 'us'" };
+  const cases: [string, "and" | "or" | "not", string][] = [
+    ["", "and", "region = 'us'"],
+    ["  ", "or", "region = 'us'"],
+    ["", "not", "region != 'us'"],
+    ["status = 'a'", "and", "status = 'a' AND region = 'us'"],
+    ["status = 'a'", "or", "status = 'a' OR region = 'us'"],
+    ["status = 'a'", "not", "status = 'a' AND region != 'us'"],
+    [" status = 'a' ", "and", "status = 'a' AND region = 'us'"],
+    ["a = 1 OR b = 2", "and", "(a = 1 OR b = 2) AND region = 'us'"],
+    ["a = 1 OR b = 2", "not", "(a = 1 OR b = 2) AND region != 'us'"],
+    ["a = 1 OR b = 2", "or", "a = 1 OR b = 2 OR region = 'us'"],
+    ["a = 1 AND b = 2 or c = 3", "and", "(a = 1 AND b = 2 or c = 3) AND region = 'us'"],
+    ["(a = 1 OR b = 2) AND c = 3", "and", "(a = 1 OR b = 2) AND c = 3 AND region = 'us'"],
+    ["NOT (a = 1 OR b = 2)", "and", "NOT (a = 1 OR b = 2) AND region = 'us'"],
+    ["a = 1 OR b =< 2", "and", "(a = 1 OR b =< 2) AND region = 'us'"],
+    ["a = 1 OR b =< 2", "or", "a = 1 OR b =< 2 OR region = 'us'"],
+  ];
+  for (const [base, mode, want] of cases) assert.equal(composeFilter(base, v, mode), want, `${mode} on ${base}`);
+});
+
+test("composeFilter reads a join view's qualified columns", () => {
+  const v = { eq: "u.region = 'us'", ne: "u.region != 'us'" };
+  assert.equal(composeFilter("o.a = 1 OR u.b = 2", v, "and", ["o", "u"]), "(o.a = 1 OR u.b = 2) AND u.region = 'us'");
+});
+
+test("composeFilter output parses, for every mode on a parseable base", () => {
+  const bases = ["", "status = 'a'", "a = 1 OR b = 2", "(a = 1 OR b = 2) AND c = 3", "NOT (a = 1 OR b = 2)"];
+  const v = { eq: eqClause("note", "it's AND"), ne: neClause("note", null) };
+  for (const base of bases)
+    for (const mode of ["and", "or", "not"] as const)
+      assert.doesNotThrow(() => parseFilterDsl(composeFilter(base, v, mode)), `${mode} on ${base}`);
+});
+
+test("pathClickClauses writes = or IS NULL on the path", () => {
+  const pathEq = (c: string, p: (string | number)[], raw: string | null) => pathClickClauses(c, p, raw)?.eq ?? null;
+  assert.equal(pathEq("metadata", ["prefs", "theme"], "dark"), "metadata->prefs->theme = 'dark'");
+  assert.equal(pathEq("metadata", ["n"], "5"), "metadata->n = 5");
   assert.equal(
-    pathEqClause("metadata", ["beta_features", 0], "new dashboard"),
+    pathEq("metadata", ["beta_features", 0], "new dashboard"),
     "metadata->beta_features->0 = 'new dashboard'",
   );
-  assert.equal(pathEqClause("o.metadata", ["x"], null), "o.metadata->x IS NULL");
-  assert.equal(pathEqClause("doc", ['"'], "v"), null);
+  assert.equal(pathEq("o.metadata", ["x"], null), "o.metadata->x IS NULL");
+  assert.equal(pathEq("doc", ['"'], "v"), null);
 });
 
 test("the parser's path errors point where BU underlines", () => {
@@ -166,10 +281,16 @@ test("the parser's path errors point where BU underlines", () => {
     }
     return null;
   };
-  assert.equal(errorAt("metadata -> role = admin"), "remove the spaces around ->: write metadata->role at position 9");
-  assert.equal(errorAt("metadata-> role = admin"), "remove the spaces around ->: write metadata->role at position 11");
+  assert.equal(
+    errorAt("metadata -> role = 'admin'"),
+    "remove the spaces around ->: write metadata->role at position 9",
+  );
+  assert.equal(
+    errorAt("metadata-> role = 'admin'"),
+    "remove the spaces around ->: write metadata->role at position 11",
+  );
   assert.equal(errorAt("p->a->b->c->d->e->f->g->h->i = 1"), "a path has at most 8 steps at position 27");
-  assert.equal(errorAt(`metadata->'say "hi"' = yes`), "a key can't contain \" or \\ at position 10");
+  assert.equal(errorAt(`metadata->'say "hi"' = 'yes'`), "a key can't contain \" or \\ at position 10");
   assert.equal(errorAt('data["k"] = 1'), "write a JSON path with -> at position 4");
   assert.equal(errorAt("NOT NOT status = 1"), "double negation: NOT can't be repeated at position 4");
   assert.equal(errorAt("NOT not = 1"), "double negation: NOT can't be repeated at position 4");

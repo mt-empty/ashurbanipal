@@ -72,11 +72,11 @@ data class JoinOpts(
     val sort: String?,
     val sortJoin: Int?,
     val descending: Boolean,
-    val filter: List<Condition>?,
+    val filter: List<FilterItem>?,
 ) {
     companion object {
         /** A count reads no page and no sort (`spec/protocol.md` §5.12.2). */
-        fun forCount(filter: List<Condition>?) = JoinOpts(0, 0, null, null, false, filter)
+        fun forCount(filter: List<FilterItem>?) = JoinOpts(0, 0, null, null, false, filter)
     }
 }
 
@@ -217,6 +217,17 @@ data class ColumnClass(val kind: String, val enumType: String = "") {
 private val NOT_JOINABLE = setOf(ColumnClass.FLOAT, ColumnClass.JSON, ColumnClass.ARRAY, ColumnClass.OTHER)
 
 /**
+ * Whether a filter may compare columns of these classes (`spec/protocol.md`
+ * §5.4.2): ordering two floats of one row is exact, unlike joining on float
+ * equality.
+ */
+private fun comparesWith(a: ColumnClass, b: ColumnClass): Boolean {
+    val unusable = setOf(ColumnClass.JSON, ColumnClass.ARRAY, ColumnClass.OTHER)
+    if (a in unusable || b in unusable) return false
+    return a == b || setOf(a, b) == setOf(ColumnClass.NUMBER, ColumnClass.FLOAT)
+}
+
+/**
  * How a filter compares a column in its own type (`spec/protocol.md` §5.4.2):
  * the form a value must have, and the engine's cast target for the bound
  * value, from a hardcoded per-engine table or, on Postgres, the column's
@@ -234,7 +245,12 @@ data class TypedCompare(
      * keeps its index (Postgres compares int = numeric by converting the column).
      */
     val intCast: String? = null,
+    /** The column also takes `true` and `false`, bound as `1` and `0`. */
+    val boolWords: Boolean = false,
 ) {
+    /** The value as bound: `true` and `false` become `1` and `0` where [boolWords]. */
+    fun bound(value: String): String = boolWord(value)?.takeIf { boolWords } ?: value
+
     /** The cast target for one bound value. */
     fun castFor(value: String): String? =
         if (intCast != null && value.toLongOrNull() != null) intCast else cast
@@ -252,6 +268,22 @@ internal fun typedClass(t: TypedCompare?): ColumnClass? = when (t?.form) {
     ValueForm.MYSQL_DATE, ValueForm.MYSQL_DATETIME, ValueForm.PG_DATE, ValueForm.PG_TIMESTAMP, ValueForm.PG_TIMESTAMP_TZ ->
         ColumnClass.TEMPORAL
     ValueForm.MYSQL_TIME, ValueForm.PG_TIME, ValueForm.PG_TIME_TZ -> ColumnClass.TIME
+    ValueForm.BOOLEAN -> ColumnClass.BOOLEAN
+}
+
+/** The values a column can hold, as its catalog lists them (MySQL `ENUM`); [foldCase]: its collation ignores case. */
+data class EnumLabels(val labels: List<String>, val foldCase: Boolean) {
+    fun admits(v: String): Boolean = labels.any { it == v || (foldCase && it.lowercase() == v.lowercase()) }
+
+    /** Leaves out `''`, MySQL's value for an invalid one, which no one means to type. */
+    fun describe(): String {
+        val named = labels.filter { it.isNotEmpty() }.map { "'" + it.replace("'", "''") + "'" }
+        return "one of " + named.take(SHOWN_LABELS).joinToString(", ") + if (named.size > SHOWN_LABELS) ", …" else ""
+    }
+
+    private companion object {
+        const val SHOWN_LABELS = 10
+    }
 }
 
 /** How a column is read as text (`spec/protocol.md` §5.4.3); each dialect spells every value. */
@@ -288,6 +320,8 @@ data class ColMeta(
     /** Null: filters compare the column's text cast. */
     val compare: TypedCompare? = null,
     val render: CellRender = CellRender.CAST,
+    /** The only values a comparison may name, where the catalog lists them. */
+    val labels: EnumLabels? = null,
 ) {
     /** The §5.4.1 shape of this column. */
     fun columnInfo() = ColumnInfo(
@@ -374,7 +408,14 @@ data class TableMeta(
     }
 }
 
-internal data class ResolvedCondition(val cond: Condition, val pos: Int, val col: Int, val path: List<Any>? = null)
+/** [rhs] is a `value_column`'s (position, column index). */
+internal data class ResolvedCondition(
+    val cond: Condition,
+    val pos: Int,
+    val col: Int,
+    val path: List<Any>? = null,
+    val rhs: Pair<Int, Int>? = null,
+)
 
 /** A request resolved against the catalog; every name in SQL text comes from [tables], never the request. */
 class JoinPlan internal constructor(
@@ -385,7 +426,7 @@ class JoinPlan internal constructor(
     /** (position, column index) per returned column. */
     internal val selection: List<Pair<Int, Int>>,
     val labels: List<String>,
-    internal val filter: List<ResolvedCondition>,
+    internal val filter: List<Resolved<ResolvedCondition>>,
     internal val sort: Pair<Int, Int>?,
     internal val descending: Boolean,
 ) {
@@ -424,11 +465,36 @@ private fun checkPair(position: Int, lt: TableMeta, lc: ColMeta, rt: TableMeta, 
     if (leftColumnClass != rightColumnClass) {
         throw BadJoinException("join $position on: ${describe(lt, lc)} cannot be joined to ${describe(rt, rc)}")
     }
-    if (leftColumnClass == ColumnClass.TEXT && lc.collation != null && rc.collation != null && lc.collation != rc.collation) {
-        throw BadJoinException(
-            "join $position on: ${describe(lt, lc)} and ${describe(rt, rc)} use different text collations (${lc.collation} and ${rc.collation})",
-        )
+    collationClash(lc, rc)?.let {
+        throw BadJoinException("join $position on: ${describe(lt, lc)} and ${describe(rt, rc)} use different text collations ($it)")
     }
+}
+
+/**
+ * Two columns that both report a collation, and differ: the engine refuses to
+ * compare them (§5.11.2); on MySQL that includes two ENUMs of one label list (error 1267).
+ */
+private fun collationClash(lc: ColMeta, rc: ColMeta): String? =
+    if (lc.collation != null && rc.collation != null && lc.collation != rc.collation) {
+        "${lc.collation} and ${rc.collation}"
+    } else {
+        null
+    }
+
+/** A condition's `value_column`, found at its position and checked against the condition's own column (§5.4.2). */
+private fun resolveOperand(at: String, tables: List<TableMeta>, pos: Int, col: Int, operand: ColumnOperand): Pair<Int, Int> {
+    val rpos = operand.join ?: 0
+    if (rpos < 0 || rpos >= tables.size) throw FilterException("condition $at: value_column join position $rpos is not in the join")
+    val rcol = tables[rpos].index(operand.column)
+    val (lt, rt) = tables[pos] to tables[rpos]
+    val (lc, rc) = lt.columns[col] to rt.columns[rcol]
+    if (!comparesWith(lc.columnClass, rc.columnClass)) {
+        throw FilterException("condition $at: ${describe(lt, lc)} cannot be compared with ${describe(rt, rc)}")
+    }
+    collationClash(lc, rc)?.let {
+        throw FilterException("condition $at: ${describe(lt, lc)} and ${describe(rt, rc)} use different text collations ($it)")
+    }
+    return rpos to rcol
 }
 
 /** A column keeps its own name when that is unique among the returned columns, otherwise it becomes `name_join`; a numeric suffix breaks any remaining tie. */
@@ -468,17 +534,17 @@ fun planJoin(spec: JoinSpec, tables: List<TableMeta>, opts: JoinOpts): JoinPlan 
         selection.map { it.first },
     )
 
-    val filter = (opts.filter ?: emptyList()).mapIndexed { i, cond ->
+    val items = opts.filter ?: emptyList()
+    // Defends the SQL boundary when a caller bypasses FilterValidator.parse.
+    checkItems(items, allowJoin = true)
+    val filter = mapItems(items) { cond, i ->
         val pos = cond.join ?: 0
         if (pos < 0 || pos >= tables.size) throw FilterException("condition $i: join position $pos is not in the join")
-        // Defends the SQL boundary when a caller bypasses FilterValidator.parse.
-        if (cond.op !in VALID_OPS) throw FilterException("condition $i has invalid op ${cond.op}")
-        checkValueShape(cond, i)
-        if (i > 0 && cond.logic == null) throw FilterException("condition $i is missing logic")
         val col = tables[pos].index(cond.column)
         val path = checkPathColumn(i, tables[pos].columns[col], cond)
         checkTypedValues(tables[pos].columns[col], cond)
-        ResolvedCondition(cond, pos, col, path)
+        val rhs = cond.operand(i)?.let { resolveOperand(i, tables, pos, col, it) }
+        ResolvedCondition(cond, pos, col, path, rhs)
     }
 
     if (opts.sort == null && opts.sortJoin != null) throw BadParameterException("sort_join needs sort")
@@ -543,7 +609,7 @@ internal fun jsonPathString(path: List<Any>): String =
     "$" + path.joinToString("") { if (it is Int) "[$it]" else ".\"$it\"" }
 
 /** Re-checks a path for callers that bypass FilterValidator.parse; a path is valid only on a class json column. */
-private fun checkPathColumn(i: Int, col: ColMeta, cond: Condition): List<Any>? {
+private fun checkPathColumn(i: String, col: ColMeta, cond: Condition): List<Any>? {
     val path = cond.path ?: return null
     val steps = pathSteps(path, i)
     if (col.columnClass != ColumnClass.JSON) {
@@ -554,49 +620,74 @@ private fun checkPathColumn(i: Int, col: ColMeta, cond: Condition): List<Any>? {
 
 /** The column-typed half of the `spec/protocol.md` §5.4.2 value check. */
 private fun checkTypedValues(col: ColMeta, cond: Condition) {
-    val form = col.compare?.form ?: return
     if (cond.op in PATTERN_OPS || cond.path != null) return
-    cond.items().firstOrNull { !form.accepts(it) }?.let { bad ->
-        throw FilterException("value \"$bad\" for column \"${col.name}\" must be ${form.description}")
+    fun bad(v: String, expected: String) = FilterException("value \"$v\" for column \"${col.name}\" must be $expected")
+    for (v in cond.items()) {
+        col.labels?.takeIf { !it.admits(v) }?.let { throw bad(v, it.describe()) }
+        val compare = col.compare ?: continue
+        val form = compare.form ?: continue
+        if (!form.accepts(v) && !(compare.boolWords && boolWord(v) != null)) throw bad(v, form.description)
     }
 }
 
 /** One condition with its column resolved; [expr] is the column as SQL. */
-private class FilterTerm(val cond: Condition, val expr: String, val col: ColMeta, val path: List<Any>? = null)
+/** [rhs] is a `value_column` as SQL. */
+private class FilterTerm(
+    val cond: Condition,
+    val expr: String,
+    val col: ColMeta,
+    val path: List<Any>? = null,
+    val rhs: String? = null,
+)
 
-/** The conditions joined by their logic, without `where`, and the values in placeholder order. */
-private fun filterSql(terms: List<FilterTerm>, d: JoinDialect): Pair<String, List<String>> {
+/** The items joined by their logic, without `where`, and the values in placeholder order. */
+private fun filterSql(terms: List<Resolved<FilterTerm>>, d: JoinDialect): Pair<String, List<String>> {
     val values = mutableListOf<String>()
+    return itemsSql(terms, d, values) to values
+}
+
+/** One array of items, a group's in parentheses, each wrapped and joined by its logic. */
+private fun itemsSql(terms: List<Resolved<FilterTerm>>, d: JoinDialect, values: MutableList<String>): String {
     val clause = StringBuilder()
-    terms.forEachIndexed { i, t ->
-        val cond = t.cond
-        val items = cond.items()
-        val typed = t.col.compare.takeIf {
-            t.path == null && cond.op !in PATTERN_OPS && it?.namesZeroDate(items) != true
+    terms.forEachIndexed { i, item ->
+        val (logic, not, inner) = when (item) {
+            is Resolved.Leaf -> Triple(item.value.cond.logic, item.value.cond.not, termSql(item.value, d, values))
+            is Resolved.Group -> Triple(item.logic, item.not, itemsSql(item.items, d, values))
         }
-        fun ph(value: String) = typed?.castFor(value)?.let { d.castParam("?", it) } ?: "?"
-        val lhs = when {
-            t.path != null -> d.jsonPath(t.expr, t.path).let { (sql, pathValues) -> values.addAll(pathValues); sql }
-            typed != null -> t.expr
-            d.comparesBare(t.col, cond.op) -> t.expr
-            else -> d.render(t.expr, t.col.render)
-        }
-        val inner = when (cond.op) {
-            in OPS_WITHOUT_VALUE -> "$lhs ${opSqlKeyword(cond.op)}"
-            "IN" -> "$lhs IN (${items.joinToString(", ") { ph(it) }})"
-            "BETWEEN" -> "$lhs BETWEEN ${ph(items[0])} AND ${ph(items[1])}"
-            "ILIKE" -> when (d.ilike) {
-                "native" -> "$lhs ILIKE ${ph(items[0])}"
-                "like" -> "$lhs LIKE ${ph(items[0])}"
-                else -> "LOWER($lhs) LIKE LOWER(${ph(items[0])})"
-            }
-            else -> "$lhs ${opSqlKeyword(cond.op)} ${ph(items[0])}"
-        }
-        values.addAll(items)
-        if (i > 0) clause.append(if (cond.logic == "OR") " OR " else " AND ")
-        clause.append(if (cond.not) "(NOT ($inner))" else "($inner)")
+        if (i > 0) clause.append(if (logic == "OR") " OR " else " AND ")
+        clause.append(if (not) "(NOT ($inner))" else "($inner)")
     }
-    return clause.toString() to values
+    return clause.toString()
+}
+
+/** One condition's SQL, before any NOT; its values are appended to [values]. */
+private fun termSql(t: FilterTerm, d: JoinDialect, values: MutableList<String>): String {
+    val cond = t.cond
+    if (t.rhs != null) return "${t.expr} ${opSqlKeyword(cond.op)} ${t.rhs}"
+    val items = cond.items()
+    val typed = t.col.compare.takeIf {
+        t.path == null && cond.op !in PATTERN_OPS && it?.namesZeroDate(items) != true
+    }
+    fun ph(value: String) = typed?.castFor(typed.bound(value))?.let { d.castParam("?", it) } ?: "?"
+    val lhs = when {
+        t.path != null -> d.jsonPath(t.expr, t.path).let { (sql, pathValues) -> values.addAll(pathValues); sql }
+        typed != null -> t.expr
+        d.comparesBare(t.col, cond.op) -> t.expr
+        else -> d.render(t.expr, t.col.render)
+    }
+    val inner = when (cond.op) {
+        in OPS_WITHOUT_VALUE -> "$lhs ${opSqlKeyword(cond.op)}"
+        "IN" -> "$lhs IN (${items.joinToString(", ") { ph(it) }})"
+        "BETWEEN" -> "$lhs BETWEEN ${ph(items[0])} AND ${ph(items[1])}"
+        "ILIKE" -> when (d.ilike) {
+            "native" -> "$lhs ILIKE ${ph(items[0])}"
+            "like" -> "$lhs LIKE ${ph(items[0])}"
+            else -> "LOWER($lhs) LIKE LOWER(${ph(items[0])})"
+        }
+        else -> "$lhs ${opSqlKeyword(cond.op)} ${ph(items[0])}"
+    }
+    values.addAll(if (typed == null) items else items.map(typed::bound))
+    return inner
 }
 
 /**
@@ -604,16 +695,16 @@ private fun filterSql(terms: List<FilterTerm>, d: JoinDialect): Pair<String, Lis
  * each condition's column checked against the live catalog's columns
  * (`spec/protocol.md` §5.4.2).
  */
-internal fun tableWhereClause(conditions: List<Condition>, table: TableMeta, d: JoinDialect): WhereClause {
-    val terms = conditions.mapIndexed { i, cond ->
-        val col = table.columns[table.index(cond.column)]
-        // Defends the SQL boundary when a caller bypasses FilterValidator.parse.
-        if (cond.op !in VALID_OPS) throw FilterException("condition $i has invalid op ${cond.op}")
-        checkValueShape(cond, i)
-        if (i > 0 && cond.logic == null) throw FilterException("condition $i is missing logic")
+internal fun tableWhereClause(conditions: List<FilterItem>, table: TableMeta, d: JoinDialect): WhereClause {
+    // Defends the SQL boundary when a caller bypasses FilterValidator.parse.
+    checkItems(conditions, allowJoin = true)
+    val terms = mapItems(conditions) { cond, i ->
+        val index = table.index(cond.column)
+        val col = table.columns[index]
         val path = checkPathColumn(i, col, cond)
         checkTypedValues(col, cond)
-        FilterTerm(cond, d.quote(col.name), col, path)
+        val rhs = cond.operand(i)?.let { resolveOperand(i, listOf(table), 0, index, it) }
+        FilterTerm(cond, d.quote(col.name), col, path, rhs?.let { d.quote(table.columns[it.second].name) })
     }
     val (clause, values) = filterSql(terms, d)
     return WhereClause(if (clause.isEmpty()) "" else " where $clause", values)
@@ -726,7 +817,7 @@ internal fun buildTableValueCounts(
     table: TableMeta,
     from: String,
     column: String,
-    conditions: List<Condition>?,
+    conditions: List<FilterItem>?,
     d: JoinDialect,
 ): Pair<String, List<String>> {
     val col = table.columns[table.index(column)]
@@ -776,7 +867,10 @@ private fun joinFromWhere(plan: JoinPlan, d: JoinDialect): Pair<String, List<Str
     }
 
     val (clause, values) = filterSql(
-        plan.filter.map { rc -> FilterTerm(rc.cond, alias(rc.pos, rc.col), plan.tables[rc.pos].columns[rc.col], rc.path) },
+        plan.filter.mapLeaves { rc ->
+            val rhs = rc.rhs?.let { (p, c) -> alias(p, c) }
+            FilterTerm(rc.cond, alias(rc.pos, rc.col), plan.tables[rc.pos].columns[rc.col], rc.path, rhs)
+        },
         d,
     )
     if (clause.isNotEmpty()) sql.append(" where $clause")

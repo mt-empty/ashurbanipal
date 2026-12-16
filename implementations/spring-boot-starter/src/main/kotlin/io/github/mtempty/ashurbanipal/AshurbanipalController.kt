@@ -93,7 +93,7 @@ class AshurbanipalController(
     private fun defaultSourceName(): String = dbSources.keys.first()
 
     /** The `filter` param; blank, absent or `[]` means no filter (spec/protocol.md §5.4.2). */
-    private fun parseFilterParam(filter: String?, allowJoin: Boolean): List<Condition>? =
+    private fun parseFilterParam(filter: String?, allowJoin: Boolean): List<FilterItem>? =
         filter?.takeIf { it.isNotBlank() }?.let { filterValidator.parse(it, allowJoin) }?.takeIf { it.isNotEmpty() }
 
     /** Absent means the first-registered default; present requires an exact match (spec/protocol.md §1). */
@@ -332,10 +332,12 @@ class AshurbanipalController(
 
     // ==================== plumbing ====================
 
+    /** A preset content type stops Spring reading `Accept`, so any `Accept` gets the JSON body. */
     private fun <T : Any> apiOk(body: T): ResponseEntity<T> =
         ResponseEntity.ok()
             .header(PROTOCOL_HEADER, PROTOCOL_VERSION)
             .header(NOSNIFF_HEADER, "nosniff")
+            .contentType(MediaType.APPLICATION_JSON)
             .body(body)
 
     /** RFC 9457 Problem Details (`spec/protocol.md` §2). */

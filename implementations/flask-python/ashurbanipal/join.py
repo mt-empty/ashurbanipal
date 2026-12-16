@@ -32,16 +32,24 @@ from .db import (
 from .db import FilterParseError as _FilterParseError
 from .filter import (
     PATTERN_OPS,
+    ColumnComparison,
+    ColumnOperand,
     Comparison,
     Condition,
+    FilterItem,
+    Group,
     NullCheck,
     PathStep,
     ValueForm,
+    bool_word,
+    check_items,
     condition_values,
     describe_form,
     form_accepts,
     load_json,
+    map_items,
 )
+from .filter import FilterError as _FilterError
 
 MAX_JOIN_TABLES = 4
 MAX_JOIN_PAIRS = 3
@@ -223,6 +231,15 @@ OTHER = ColumnClass("other")
 _NOT_JOINABLE = frozenset({FLOAT, JSON, ARRAY, OTHER})
 
 
+def _compares_with(a: ColumnClass, b: ColumnClass) -> bool:
+    """Whether a filter may compare columns of these classes (spec/protocol.md
+    §5.4.2): ordering two floats of one row is exact, unlike joining on float
+    equality."""
+    if {a, b} & {JSON, ARRAY, OTHER}:
+        return False
+    return a == b or {a, b} == {NUMBER, FLOAT}
+
+
 def enum_class(identity: str) -> ColumnClass:
     return ColumnClass("enum", identity)
 
@@ -241,6 +258,12 @@ class TypedCompare:
     int_cast: str | None = None
     """The target for a whole number that fits 64 bits, so an integer column
     keeps its index (Postgres compares int = numeric by converting the column)."""
+    bool_words: bool = False
+    """The column also takes `true` and `false`, bound as `1` and `0`."""
+
+    def bound(self, value: str) -> str:
+        """The value as bound: `true` and `false` become `1` and `0` where `bool_words`."""
+        return (self.bool_words and bool_word(value)) or value
 
     def cast_for(self, value: str) -> str | None:
         """The cast target for one bound value."""
@@ -271,6 +294,8 @@ def typed_class(t: TypedCompare | None) -> ColumnClass | None:
             return TEMPORAL
         case "mysql-time" | "pg-time" | "pg-timetz":
             return TIME
+        case "boolean":
+            return BOOLEAN
         case _:
             assert_never(t.form)
 
@@ -294,6 +319,24 @@ class CellRender(Enum):
         return self in (CellRender.MARIADB_VECTOR, CellRender.MYSQL_VECTOR)
 
 
+@dataclass(frozen=True)
+class EnumLabels:
+    """The values a column can hold, as its catalog lists them (MySQL `ENUM`)."""
+
+    labels: tuple[str, ...]
+    fold_case: bool  # the column's collation ignores case
+
+    def admits(self, v: str) -> bool:
+        lower = v.lower()
+        return any(label == v or (self.fold_case and label.lower() == lower) for label in self.labels)
+
+    def describe(self) -> str:
+        """Leaves out `''`, MySQL's value for an invalid one, which no one means to type."""
+        shown = 10
+        named = ["'" + label.replace("'", "''") + "'" for label in self.labels if label]
+        return "one of " + ", ".join(named[:shown]) + (", …" if len(named) > shown else "")
+
+
 @dataclass
 class ColMeta:
     """One column as the live catalog reports it."""
@@ -303,6 +346,7 @@ class ColMeta:
     column_class: ColumnClass
     compare: TypedCompare | None = None  # None: filters compare the column's text cast
     collation: str | None = None  # set where two text collations can clash (`spec/protocol.md` §5.4.1)
+    labels: EnumLabels | None = None  # the only values a comparison may name, where the catalog lists them
     key: KeyKind | None = None
     references: ColumnRef | None = None
     comment: str | None = None
@@ -419,10 +463,10 @@ class JoinOpts:
     sort: str | None = None
     sort_join: int | None = None
     descending: bool = False
-    filter: list[Condition] | None = None
+    filter: list[FilterItem] | None = None
 
     @classmethod
-    def for_count(cls, timeout_secs: int, filter: list[Condition] | None) -> JoinOpts:
+    def for_count(cls, timeout_secs: int, filter: list[FilterItem] | None) -> JoinOpts:
         """The planning input of a join count: the filter, with no paging or sort."""
         return cls(limit=0, offset=0, timeout_secs=timeout_secs, filter=filter)
 
@@ -455,6 +499,8 @@ class _ResolvedCondition:
     cond: Condition
     pos: int
     col: int
+    # A value_column's (position, column index).
+    rhs: tuple[int, int] | None = None
 
 
 @dataclass
@@ -466,7 +512,7 @@ class JoinPlan:
     ons: list[list[tuple[int, int, int]]]  # per join entry: (left position, left column, right column)
     selection: list[tuple[int, int]]  # (position, column index) per returned column
     labels: list[str]
-    filter: list[_ResolvedCondition] = field(default_factory=list)
+    filter: list[_ResolvedCondition | Group[_ResolvedCondition]] = field(default_factory=list)
     sort: tuple[int, int] | None = None
     descending: bool = False
 
@@ -519,11 +565,40 @@ def _check_pair(position: int, lt: TableMeta, lc: ColMeta, rt: TableMeta, rc: Co
         raise _unjoinable(position, rt, rc)
     if lc.column_class != rc.column_class:
         raise BadJoin(f"join {position} on: {_describe(lt, lc)} cannot be joined to {_describe(rt, rc)}")
-    if lc.column_class == TEXT and lc.collation and rc.collation and lc.collation != rc.collation:
+    if clash := _collation_clash(lc, rc):
         raise BadJoin(
             f"join {position} on: {_describe(lt, lc)} and {_describe(rt, rc)} "
-            f"use different text collations ({lc.collation} and {rc.collation})"
+            f"use different text collations ({clash})"
         )
+
+
+def _collation_clash(lc: ColMeta, rc: ColMeta) -> str | None:
+    """Two columns that both report a collation, and differ: the engine refuses
+    to compare them (§5.11.2); on MySQL that includes two ENUMs of one label
+    list (error 1267)."""
+    if lc.collation and rc.collation and lc.collation != rc.collation:
+        return f"{lc.collation} and {rc.collation}"
+    return None
+
+
+def _resolve_operand(
+    at: str, tables: Sequence[TableMeta], pos: int, col: int, v: ColumnOperand
+) -> tuple[int, int]:
+    """A condition's value_column, found at its position and checked against
+    the condition's own column (spec/protocol.md §5.4.2)."""
+    rpos = v.join if v.join is not None else 0
+    if rpos < 0 or rpos >= len(tables):
+        raise _FilterParseError(f"condition {at}: value_column join position {rpos} is not in the join")
+    rcol = tables[rpos].index(v.column)
+    lt, rt = tables[pos], tables[rpos]
+    lc, rc = lt.columns[col], rt.columns[rcol]
+    if not _compares_with(lc.column_class, rc.column_class):
+        raise _FilterParseError(f"condition {at}: {_describe(lt, lc)} cannot be compared with {_describe(rt, rc)}")
+    if clash := _collation_clash(lc, rc):
+        raise _FilterParseError(
+            f"condition {at}: {_describe(lt, lc)} and {_describe(rt, rc)} use different text collations ({clash})"
+        )
+    return rpos, rcol
 
 
 def assign_labels(names: list[str], joins: list[int]) -> list[str]:
@@ -580,17 +655,21 @@ def plan_join(spec: JoinSpec, tables: list[TableMeta], opts: JoinOpts) -> JoinPl
         [p for p, _ in selection],
     )
 
-    resolved_filter = []
-    for i, cond in enumerate(opts.filter or []):
+    _check_structure(opts.filter or [])
+
+    def resolve(cond: Condition, at: str) -> _ResolvedCondition:
         pos = cond.join if cond.join is not None else 0
         if pos < 0 or pos >= len(tables):
-            raise _FilterParseError(f"condition {i}: join position {pos} is not in the join")
-        if i > 0 and cond.logic not in ("AND", "OR"):
-            raise _FilterParseError(f"condition {i} is missing logic")
+            raise _FilterParseError(f"condition {at}: join position {pos} is not in the join")
         col = tables[pos].index(cond.column)
-        _check_path_column(i, tables[pos].columns[col], cond)
+        _check_path_column(at, tables[pos].columns[col], cond)
         _check_typed_values(tables[pos].columns[col], cond)
-        resolved_filter.append(_ResolvedCondition(cond=cond, pos=pos, col=col))
+        rhs = None
+        if isinstance(cond, ColumnComparison):
+            rhs = _resolve_operand(at, tables, pos, col, cond.value_column)
+        return _ResolvedCondition(cond=cond, pos=pos, col=col, rhs=rhs)
+
+    resolved_filter = map_items(opts.filter or [], resolve)
 
     sort = None
     if opts.sort is None and opts.sort_join is not None:
@@ -670,7 +749,15 @@ def json_path_string(path: tuple[PathStep, ...]) -> str:
     return "$" + "".join(f"[{s}]" if isinstance(s, int) else f'."{s}"' for s in path)
 
 
-def _check_path_column(i: int, col: ColMeta, cond: Condition) -> None:
+def _check_structure(items: Sequence[FilterItem]) -> None:
+    """Defends the SQL boundary when a caller bypasses `filter.parse`."""
+    try:
+        check_items(items)
+    except _FilterError as e:
+        raise _FilterParseError(str(e)) from e
+
+
+def _check_path_column(i: str, col: ColMeta, cond: Condition) -> None:
     """A path (already checked when the condition was built) is valid only on
     a class json column."""
     if cond.path is not None and col.column_class != JSON:
@@ -710,77 +797,105 @@ def join_order_keys(
 
 def _check_typed_values(col: ColMeta, cond: Condition) -> None:
     """The column-typed half of the `spec/protocol.md` §5.4.2 value check."""
-    form = col.compare.form if col.compare is not None else None
-    if form is None or cond.op in PATTERN_OPS or cond.path is not None:
+    if cond.op in PATTERN_OPS or cond.path is not None:
         return
+    compare = col.compare
     for v in condition_values(cond):
-        if not form_accepts(form, v):
-            expected = describe_form(form)
-            raise _FilterParseError(f"value {v!r} for column {col.name!r} must be {expected}")
+        if col.labels is not None and not col.labels.admits(v):
+            raise _FilterParseError(f"value {v!r} for column {col.name!r} must be {col.labels.describe()}")
+        if compare is None or compare.form is None or form_accepts(compare.form, v):
+            continue
+        if not (compare.bool_words and bool_word(v)):
+            raise _FilterParseError(f"value {v!r} for column {col.name!r} must be {describe_form(compare.form)}")
 
 
-def _filter_sql(terms: list[tuple[Condition, str, ColMeta]], d: Dialect) -> tuple[str, list[str]]:
-    """The conditions joined by their logic, without `where`, and the values
-    in placeholder order. Each term is a condition, its column as SQL, and
-    that column's metadata."""
+# A condition, its column as SQL, that column's metadata, and a value_column as SQL.
+type _Term = tuple[Condition, str, ColMeta, str | None]
+
+
+def _filter_sql(terms: Sequence[_Term | Group[_Term]], d: Dialect) -> tuple[str, list[str]]:
+    """The items joined by their logic, without `where`, and the values in
+    placeholder order. Each term is a condition, its column as SQL, and that
+    column's metadata; a group's are in parentheses."""
     values: list[str] = []
     clause = ""
-    for i, (cond, expr, col) in enumerate(terms):
-        typed = col.compare
-        if (
-            cond.path is not None
-            or cond.op in PATTERN_OPS
-            or (typed is not None and typed.names_zero_date(condition_values(cond)))
-        ):
-            typed = None
-
-        def ph_for(value: str, typed: TypedCompare | None = typed) -> str:
-            target = typed.cast_for(value) if typed is not None else None
-            return d.placeholder if target is None else d.cast_param(d.placeholder, target)
-
-        if cond.path is not None:
-            lhs, path_values = d.json_path(expr, cond.path, d.placeholder)
-            values.extend(path_values)
+    for i, item in enumerate(terms):
+        if isinstance(item, Group):
+            inner, group_values = _filter_sql(item.items, d)
+            values.extend(group_values)
+            logic, not_ = item.logic, item.not_
         else:
-            bare = typed is not None or d.compares_bare(col, cond.op)
-            lhs = expr if bare else d.render(expr, col.render)
-        if isinstance(cond, NullCheck):
-            inner = f"{lhs} {OP_SQL[cond.op]}"
-        elif isinstance(cond, Comparison):
-            ph = ph_for(cond.value)
-            if cond.op == "ILIKE":
-                if d.ilike == "native":
-                    inner = f"{lhs} ILIKE {ph}"
-                elif d.ilike == "like":
-                    inner = f"{lhs} LIKE {ph}"
-                else:
-                    inner = f"LOWER({lhs}) LIKE LOWER({ph})"
-            else:
-                inner = f"{lhs} {OP_SQL[cond.op]} {ph}"
-        elif cond.op == "IN":
-            inner = f"{lhs} IN ({', '.join(ph_for(v) for v in cond.value)})"
-        else:
-            inner = f"{lhs} BETWEEN {ph_for(cond.value[0])} AND {ph_for(cond.value[1])}"
-        values.extend(condition_values(cond))
+            inner = _term_sql(item, d, values)
+            logic, not_ = item[0].logic, item[0].not_
         if i > 0:
-            clause += " OR " if cond.logic == "OR" else " AND "
-        clause += f"(NOT ({inner}))" if cond.not_ else f"({inner})"
+            clause += " OR " if logic == "OR" else " AND "
+        clause += f"(NOT ({inner}))" if not_ else f"({inner})"
     return clause, values
 
 
-def table_where_clause(conditions: list[Condition], table: TableMeta, d: Dialect) -> tuple[str, list[str]]:
+def _term_sql(term: _Term, d: Dialect, values: list[str]) -> str:
+    """One condition's SQL, before any NOT; its values are appended to `values`."""
+    cond, expr, col, rhs = term
+    if isinstance(cond, ColumnComparison):
+        assert rhs is not None
+        return f"{expr} {OP_SQL[cond.op]} {rhs}"
+    typed = col.compare
+    if (
+        cond.path is not None
+        or cond.op in PATTERN_OPS
+        or (typed is not None and typed.names_zero_date(condition_values(cond)))
+    ):
+        typed = None
+
+    def ph_for(value: str, typed: TypedCompare | None = typed) -> str:
+        target = typed.cast_for(typed.bound(value)) if typed is not None else None
+        return d.placeholder if target is None else d.cast_param(d.placeholder, target)
+
+    if cond.path is not None:
+        lhs, path_values = d.json_path(expr, cond.path, d.placeholder)
+        values.extend(path_values)
+    else:
+        bare = typed is not None or d.compares_bare(col, cond.op)
+        lhs = expr if bare else d.render(expr, col.render)
+    if isinstance(cond, NullCheck):
+        inner = f"{lhs} {OP_SQL[cond.op]}"
+    elif isinstance(cond, Comparison):
+        ph = ph_for(cond.value)
+        if cond.op == "ILIKE":
+            if d.ilike == "native":
+                inner = f"{lhs} ILIKE {ph}"
+            elif d.ilike == "like":
+                inner = f"{lhs} LIKE {ph}"
+            else:
+                inner = f"LOWER({lhs}) LIKE LOWER({ph})"
+        else:
+            inner = f"{lhs} {OP_SQL[cond.op]} {ph}"
+    elif cond.op == "IN":
+        inner = f"{lhs} IN ({', '.join(ph_for(v) for v in cond.value)})"
+    else:
+        inner = f"{lhs} BETWEEN {ph_for(cond.value[0])} AND {ph_for(cond.value[1])}"
+    values.extend(typed.bound(v) if typed is not None else v for v in condition_values(cond))
+    return inner
+
+
+def table_where_clause(conditions: list[FilterItem], table: TableMeta, d: Dialect) -> tuple[str, list[str]]:
     """The data route's ` where …` ("" without conditions) and its values, with
     each condition's column checked against the live catalog's columns
     (`spec/protocol.md` §5.4.2)."""
-    terms = []
-    for i, cond in enumerate(conditions):
-        col = table.columns[table.index(cond.column)]
-        if i > 0 and cond.logic not in ("AND", "OR"):
-            raise _FilterParseError(f"condition {i} is missing logic")
-        _check_path_column(i, col, cond)
+    _check_structure(conditions)
+
+    def term(cond: Condition, at: str) -> _Term:
+        index = table.index(cond.column)
+        col = table.columns[index]
+        _check_path_column(at, col, cond)
         _check_typed_values(col, cond)
-        terms.append((cond, d.quote(col.name), col))
-    clause, values = _filter_sql(terms, d)
+        rhs = None
+        if isinstance(cond, ColumnComparison):
+            _, rcol = _resolve_operand(at, [table], 0, index, cond.value_column)
+            rhs = d.quote(table.columns[rcol].name)
+        return (cond, d.quote(col.name), col, rhs)
+
+    clause, values = _filter_sql(map_items(conditions, term), d)
     return (f" where {clause}" if clause else ""), values
 
 
@@ -866,7 +981,7 @@ VALUE_COUNTS_LIMIT = 25
 
 
 def build_table_value_counts(
-    table: TableMeta, from_: str, column: str, conditions: list[Condition], d: Dialect
+    table: TableMeta, from_: str, column: str, conditions: list[FilterItem], d: Dialect
 ) -> tuple[str, list[str]]:
     """Renders the value-counts statement over one table's rows (no leading
     `select`, as `build_count`); `from_` is the table's quoted name, and
@@ -922,9 +1037,20 @@ def _join_from_where(plan: JoinPlan, d: Dialect) -> tuple[str, list[str]]:
         on = " and ".join(f"{alias(position, rc)} = {alias(lp, lc)}" for lp, lc, rc in plan.ons[i])
         sql += f" {'left join' if is_left else 'inner join'} {from_item(position)} on {on}"
 
-    clause, values = _filter_sql(
-        [(rc.cond, alias(rc.pos, rc.col), plan.tables[rc.pos].columns[rc.col]) for rc in plan.filter], d
-    )
+    def terms(items: Sequence[_ResolvedCondition | Group[_ResolvedCondition]]) -> list[_Term | Group[_Term]]:
+        return [
+            Group(items=tuple(terms(rc.items)), logic=rc.logic, not_=rc.not_)
+            if isinstance(rc, Group)
+            else (
+                rc.cond,
+                alias(rc.pos, rc.col),
+                plan.tables[rc.pos].columns[rc.col],
+                alias(*rc.rhs) if rc.rhs is not None else None,
+            )
+            for rc in items
+        ]
+
+    clause, values = _filter_sql(terms(plan.filter), d)
     if clause:
         sql += f" where {clause}"
     return sql, values

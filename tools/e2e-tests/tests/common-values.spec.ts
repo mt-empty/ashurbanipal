@@ -1,5 +1,14 @@
 import { expect, type Page, test } from "./support/fixtures";
-import { apiCall, gotoApp, holdRequests, problem, recordRequests, selectTable, waitForIdle } from "./support/helpers";
+import {
+  apiCall,
+  applyFilter,
+  gotoApp,
+  holdRequests,
+  problem,
+  recordRequests,
+  selectTable,
+  waitForIdle,
+} from "./support/helpers";
 import { gotoJoin, joinQuery, joinRequest, nextJoinResponse, ORDERS_USERS } from "./support/join";
 
 test("common-values dropdown is populated for a low-cardinality column", async ({ page }) => {
@@ -11,8 +20,20 @@ test("common-values dropdown is populated for a low-cardinality column", async (
   await expect(values.first()).toBeVisible();
   const count = await values.count();
   expect(count).toBeGreaterThan(0);
-  await expect(values.first().locator(".cv-freq")).toHaveText(/^\d+%$/);
-  await expect(page.locator("#cv-pop-list .cv-note")).toHaveCount(0);
+  await expect(values.first().locator(".cv-freq")).toHaveText(/^(<1|\d+)%$/);
+  await expect(page.locator("#cv-pop-foot .cv-note")).toHaveCount(0);
+});
+
+test("with a filter applied, the note says the shares are not of the filtered rows", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "orders");
+  await applyFilter(page, "total_cents > 0");
+  await page.locator('.common-values-btn[aria-label="common values for status"]').click();
+  await expect(page.locator("#cv-pop-list button.cv-value").first()).toBeVisible();
+  await expect(page.locator("#cv-pop-foot .cv-note")).toHaveText("Shares of all rows in orders, not the filtered rows");
+  await page.locator("#cv-pop-foot .cv-count").click();
+  await expect(page.locator("#cv-pop-foot .cv-note")).toHaveText(/ rows$/);
+  await expect(page.locator("#cv-pop-foot .cv-note")).not.toContainText("Shares");
 });
 
 test("a column unique on its own offers no common-values button", async ({ page }) => {
@@ -29,8 +50,8 @@ test("an empty common-values answer leaves just the count button", async ({ page
   await gotoApp(page);
   await selectTable(page, "orders");
   await page.locator('.common-values-btn[aria-label="common values for status"]').click();
-  await expect(page.locator("#cv-pop-list > *")).toHaveCount(1);
-  await expect(page.locator("#cv-pop-list .cv-count")).toHaveText("count values");
+  await expect(page.locator("#cv-pop-list > *")).toHaveCount(0);
+  await expect(page.locator("#cv-pop-foot .cv-count")).toHaveText("count values");
 });
 
 test("clicking a common value applies it as a filter", async ({ page }) => {
@@ -42,7 +63,7 @@ test("clicking a common value applies it as a filter", async ({ page }) => {
   await firstValue.click();
 
   await expect(page.locator("#cv-pop")).toBeHidden();
-  await expect(page.locator("#filter")).toHaveValue(`status = ${value}`);
+  await expect(page.locator("#filter")).toHaveValue(`status = '${value}'`);
   const statusCells = page.locator('#tbody td[data-col="status"] .cell-text');
   await expect
     .poll(async () => {
@@ -50,6 +71,55 @@ test("clicking a common value applies it as a filter", async ({ page }) => {
       return values.length > 0 && values.every((v) => v === value);
     })
     .toBe(true);
+});
+
+test("the keyboard opens the value list, moves through it, picks and closes it", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "orders");
+  const opener = page.locator('.common-values-btn[aria-label="common values for status"]');
+  const values = page.locator("#cv-pop-list button.cv-value");
+  await opener.focus();
+  await page.keyboard.press("Enter");
+  await expect(values.first()).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(values.last()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(values.first()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(values.nth(1)).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#cv-pop")).toBeHidden();
+  await expect(opener).toBeFocused();
+
+  await page.keyboard.press("Enter");
+  await expect(values.first()).toBeFocused();
+  const value = await values.first().locator(".cv-text").textContent();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#filter")).toHaveValue(`status = '${value}'`);
+  await waitForIdle(page);
+  await expect(opener).toBeFocused();
+});
+
+test("a mouse open leaves focus on the button, and ArrowDown moves into the list", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "orders");
+  const opener = page.locator('.common-values-btn[aria-label="common values for status"]');
+  await opener.click();
+  const first = page.locator("#cv-pop-list button.cv-value").first();
+  await expect(first).toBeVisible();
+  await expect(first).not.toBeFocused();
+  await opener.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(first).toBeFocused();
+});
+
+test("a keyboard open with no values focuses the count button", async ({ page }) => {
+  await page.route("**/tables/common-values?*", (route) => route.fulfill({ json: { values: [] } }));
+  await gotoApp(page);
+  await selectTable(page, "orders");
+  await page.locator('.common-values-btn[aria-label="common values for status"]').focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#cv-pop-foot .cv-count")).toBeFocused();
 });
 
 const cvButton = (page: Page, name: string) =>
@@ -65,8 +135,8 @@ test("a joined table's common values come from that table and filter the join", 
   expect([params.get("table"), params.get("column")]).toEqual(["users", "is_active"]);
 
   const firstValue = page.locator("#cv-pop-list button.cv-value").first();
-  await expect(firstValue.locator(".cv-freq")).toHaveText(/^\d+%$/);
-  await expect(page.locator("#cv-pop-list .cv-note")).toHaveText(
+  await expect(firstValue.locator(".cv-freq")).toHaveText(/^(<1|\d+)%$/);
+  await expect(page.locator("#cv-pop-foot .cv-note")).toHaveText(
     "Shares of all rows in users, not indicative of this join",
   );
   const value = await firstValue.locator("span").first().textContent();
@@ -91,7 +161,7 @@ test("each side of a self-join filters under its own alias", async ({ page }) =>
   const firstValue = page.locator("#cv-pop-list button.cv-value").first();
   const value = await firstValue.locator("span").first().textContent();
   await firstValue.click();
-  await expect(page.locator("#filter")).toHaveValue(`b.status = ${value}`);
+  await expect(page.locator("#filter")).toHaveValue(`b.status = '${value}'`);
   await waitForIdle(page);
   await expect(cvButton(page, "a.status")).toHaveCount(1);
   expect(structure).toHaveLength(1);
@@ -107,7 +177,7 @@ test("a quoted alias filters and suggests under its quoted name", async ({ page 
   const firstValue = page.locator("#cv-pop-list button.cv-value").first();
   const value = await firstValue.locator("span").first().textContent();
   await firstValue.click();
-  await expect(page.locator("#filter")).toHaveValue(`"and".status = ${value}`);
+  await expect(page.locator("#filter")).toHaveValue(`"and".status = '${value}'`);
   await waitForIdle(page);
   await expect(page.locator("#error")).toBeEmpty();
 });

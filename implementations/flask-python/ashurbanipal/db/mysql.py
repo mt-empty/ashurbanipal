@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import re
 from collections.abc import Iterator
 from typing import Any, assert_never
 from urllib.parse import urlsplit
@@ -22,6 +23,7 @@ from ..join import (
     ColMeta,
     ColumnClass,
     Dialect,
+    EnumLabels,
     JoinData,
     JoinOpts,
     JoinPlan,
@@ -222,11 +224,15 @@ _JOIN_DIALECT = Dialect(
     compares_bare=_compares_bare,
     page="key-first",
     json_path=_json_path,
+    # MySQL doesn't treat `group is null` as grouped when group is an
+    # expression, as for a vector (error 1055), so the groups are
+    # ordered and cut one level out, by g0.k.
     value_counts=lambda group, _text_tie, value, from_where: (
-        f"{value} as v, n, group_count, total from (select {group} as k, count(*) as n, "
-        f"count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total "
-        f"{from_where} group by {group} order by count(*) desc, {group} is null, {group} "
-        f"limit {VALUE_COUNTS_LIMIT}) g order by n desc, g.k is null, g.k"
+        f"{value} as v, n, group_count, total from (select g0.k, g0.n, g0.group_count, g0.total "
+        f"from (select {group} as k, count(*) as n, count(*) over () as group_count, "
+        f"cast(sum(count(*)) over () as signed) as total {from_where} group by {group}) g0 "
+        f"order by g0.n desc, g0.k is null, g0.k limit {VALUE_COUNTS_LIMIT}) g "
+        f"order by n desc, g.k is null, g.k"
     ),
 )
 
@@ -252,12 +258,14 @@ def _select_errors(table: str, filtered: bool) -> Iterator[None]:
         raise
 
 
-def typed_compare(data_type: str) -> TypedCompare | None:
+def typed_compare(data_type: str, column_type: str) -> TypedCompare | None:
     """The typed filter comparison for an `information_schema.COLUMNS.DATA_TYPE`
-    (`spec/protocol.md` §5.4.2); the casts are in `docs/adapter-decisions.md` §5.4.2."""
+    and `COLUMN_TYPE` (`spec/protocol.md` §5.4.2); the casts are in
+    `docs/adapter-decisions.md` §5.4.2. A `tinyint(1)` is MySQL's `BOOLEAN`."""
     t = data_type.lower()
     if t in ("tinyint", "smallint", "mediumint", "int", "integer", "bigint", "decimal", "numeric"):
-        return TypedCompare("mysql-decimal", "DECIMAL(65,30)")
+        bool_words = column_type.lower().startswith("tinyint(1)")
+        return TypedCompare("mysql-decimal", "DECIMAL(65,30)", bool_words=bool_words)
     return {
         "float": TypedCompare("mysql-float", "FLOAT"),
         "double": TypedCompare("mysql-float", "DOUBLE"),
@@ -268,9 +276,32 @@ def typed_compare(data_type: str) -> TypedCompare | None:
     }.get(t)
 
 
+_ENUM_LABEL_RE = re.compile(r"'((?:[^']|'')*)'(,|$)", re.S)
+
+
+def enum_labels(data_type: str, column_type: str, collation: str | None) -> EnumLabels | None:
+    """An `ENUM`'s labels from its `COLUMN_TYPE`, `enum('a','b')`; None if it
+    can't be read, so the value is not checked."""
+    if data_type.lower() != "enum" or not (column_type.startswith("enum(") and column_type.endswith(")")):
+        return None
+    rest = column_type[len("enum(") : -1]
+    labels = [""]  # MySQL stores '' for a value no label matched, and renders it so.
+    while rest:
+        m = _ENUM_LABEL_RE.match(rest)
+        if m is None:
+            return None
+        labels.append(m[1].replace("''", "'"))
+        rest = rest[m.end() :]
+        if m[2] == "," and not rest:
+            return None
+    if len(labels) == 1:
+        return None
+    return EnumLabels(tuple(labels), fold_case=(collation or "").endswith("_ci"))
+
+
 def column_class(data_type: str, column_type: str) -> ColumnClass:
     """`spec/protocol.md` §5.11.2; the mapping is in `docs/adapter-decisions.md` §5.11."""
-    if (typed := typed_class(typed_compare(data_type))) is not None:
+    if (typed := typed_class(typed_compare(data_type, column_type))) is not None:
         return typed
     t = data_type.lower()
     if t in ("char", "varchar", "tinytext", "text", "mediumtext", "longtext"):
@@ -566,7 +597,8 @@ class MySqlSource(DbSource):
                 # column_type keeps what data_type drops: tinyint(1), int unsigned, an enum's members.
                 type_name="json" if name in json_columns else column_type,
                 column_class=JSON if name in json_columns else column_class(data_type, column_type),
-                compare=None if name in json_columns else typed_compare(data_type),
+                compare=None if name in json_columns else typed_compare(data_type, column_type),
+                labels=enum_labels(data_type, column_type, collation or None),
                 render=column_render(data_type, variant == _MARIADB),
                 collation=collation or None,
                 key=column_key(name, pk_columns, fk_columns),

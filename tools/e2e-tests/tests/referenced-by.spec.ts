@@ -22,7 +22,7 @@ test("PK-cell popover lists incoming FKs and drills into a referrer filtered to 
 
   await waitForTable(page, "orders");
   await expect(pop).toBeHidden();
-  await expect(page.locator("#filter")).toHaveValue(`user_id = ${userId}`);
+  await expect(page.locator("#filter")).toHaveValue(`user_id = '${userId}'`);
   // The filter rides the URL (shareable view) but never localStorage (R6).
   await expect(page).toHaveURL(/[#&]filter=/);
   expect(await uiState(page)).not.toHaveProperty("filter");
@@ -53,7 +53,7 @@ test("the record dialog's 'referenced by' section drills in and closes the dialo
 
   await expect(dialog).toBeHidden();
   await waitForTable(page, "orders");
-  await expect(page.locator("#filter")).toHaveValue(`user_id = ${userId}`);
+  await expect(page.locator("#filter")).toHaveValue(`user_id = '${userId}'`);
 });
 
 test("a composite-key referrer drills in with an AND filter over both columns", async ({ page }) => {
@@ -70,7 +70,7 @@ test("a composite-key referrer drills in with an AND filter over both columns", 
   await pop.getByRole("button", { name: /^→ inventory_counts \(warehouse_code, bin_code\)/ }).click();
 
   await waitForTable(page, "inventory_counts");
-  await expect(page.locator("#filter")).toHaveValue(/^warehouse_code = .+ AND bin_code = .+$/);
+  await expect(page.locator("#filter")).toHaveValue(/^warehouse_code = '.+' AND bin_code = '.+'$/);
 
   const rows = page.locator("#tbody tr");
   await expect

@@ -191,6 +191,20 @@ async fn unnamed_malformed_filter_is_not_a_server_error() {
     }
 }
 
+/// A `logic` that is not a string is `invalid_filter`, on any item.
+#[tokio::test]
+async fn a_logic_that_is_not_a_string_is_invalid_filter() {
+    let srv = TestServer::spawn().await;
+    for filter in [
+        r#"[{"logic":[],"column":"status","op":"IS NULL"}]"#,
+        r#"[{"column":"status","op":"IS NULL"},{"logic":{},"column":"status","op":"IS NULL"}]"#,
+        r#"[{"column":"status","op":"IS NULL"},{"logic":["OR"],"group":[{"column":"status","op":"IS NULL"}]}]"#,
+    ] {
+        let resp = fetch(&srv, "orders", filter).await;
+        assert_problem_code(resp, 400, "invalid_filter", filter).await;
+    }
+}
+
 /// Empty param and empty JSON array both mean "no filter" (§5.4.2).
 #[tokio::test]
 async fn empty_param_and_empty_array_mean_no_filter() {
@@ -238,13 +252,10 @@ async fn equality_filter_narrows_rows() {
 #[tokio::test]
 async fn and_binds_tighter_than_or() {
     let srv = TestServer::spawn().await;
-    // `in_stock` is a boolean; a text-compared filter value renders it
-    // `true`/`false` on Postgres but `1`/`0` on MySQL/SQLite
-    // (docs/adapter-decisions.md §5.4.2).
     let ast = serde_json::json!([
         {"column": "category", "op": "=", "value": "electronics"},
         {"logic": "AND", "column": "created_on", "op": ">", "value": "2016-01-01"},
-        {"logic": "OR", "column": "in_stock", "op": "=", "value": Backend::current().bool_true_literal()},
+        {"logic": "OR", "column": "in_stock", "op": "=", "value": "true"},
     ]);
     let body = assert_ast_accepted(&srv, "precedence", "products", ast).await;
     let rows = body["rows"].as_array().unwrap();
@@ -252,6 +263,74 @@ async fn and_binds_tighter_than_or() {
         rows.iter().any(|r| r["sku"] == "TOYS-1001"),
         "TOYS-1001 should match via the OR branch under (A AND B) OR C grouping"
     );
+}
+
+/// A group keeps its grouping (spec/protocol.md §5.4.2): `A AND (B OR C)`
+/// returns exactly the rows that predicate picks from all orders, and
+/// `NOT (B OR C)` exactly the others.
+#[tokio::test]
+async fn a_group_keeps_its_grouping() {
+    let srv = TestServer::spawn().await;
+    let all = all_rows(&srv, "orders", &serde_json::Value::Null).await;
+    let total = |r: &serde_json::Value| r["total_cents"].as_str().unwrap().parse::<i64>().unwrap();
+    let mut totals: Vec<i64> = all.iter().map(total).collect();
+    totals.sort_unstable();
+    let cut = totals[totals.len() / 2];
+    let b_or_c = |r: &serde_json::Value| total(r) > cut || r["discount_pct"].is_null();
+    let ids = |rows: &[serde_json::Value]| {
+        let mut ids = texts(rows, "id");
+        ids.sort();
+        ids
+    };
+    let group = serde_json::json!([
+        {"column": "total_cents", "op": ">", "value": cut.to_string()},
+        {"logic": "OR", "column": "discount_pct", "op": "IS NULL"},
+    ]);
+
+    let ast = serde_json::json!([
+        {"column": "status", "op": "=", "value": "completed"},
+        {"logic": "AND", "group": group},
+    ]);
+    let expected: Vec<_> = all
+        .iter()
+        .filter(|r| r["status"] == "completed" && b_or_c(r))
+        .cloned()
+        .collect();
+    assert_eq!(
+        ids(&all_rows(&srv, "orders", &ast).await),
+        ids(&expected),
+        "A AND (B OR C)"
+    );
+
+    let ast = serde_json::json!([{"not": true, "group": group}]);
+    let expected: Vec<_> = all.iter().filter(|r| !b_or_c(r)).cloned().collect();
+    assert_eq!(
+        ids(&all_rows(&srv, "orders", &ast).await),
+        ids(&expected),
+        "NOT (B OR C)"
+    );
+}
+
+/// A group nested past depth 3, or deeper than any JSON decoder's limit, is
+/// a 400, never a 5xx.
+#[tokio::test]
+async fn deeply_nested_groups_are_rejected() {
+    let srv = TestServer::spawn().await;
+    for depth in [4, 1000] {
+        let deep = format!(
+            r#"[{}{{"column":"id","op":"IS NULL"}}{}]"#,
+            r#"{"group":["#.repeat(depth),
+            "]}".repeat(depth)
+        );
+        let resp = fetch(&srv, "orders", &deep).await;
+        assert_problem_code(
+            resp,
+            400,
+            "invalid_filter",
+            &format!("groups nested {depth} deep"),
+        )
+        .await;
+    }
 }
 
 /// `not: true` wraps the fragment in NOT (...): the complement of the 100
@@ -581,6 +660,48 @@ async fn a_value_that_does_not_fit_a_typed_column_is_invalid_filter() {
     }
 }
 
+/// A boolean column takes `true` and `false` in any case, or `1` and `0`, on
+/// every engine (spec/protocol.md §5.4.2): each spelling matches the same rows.
+/// Another spelling is `invalid_filter` where the engine checks values.
+#[tokio::test]
+async fn a_boolean_column_takes_true_false_1_and_0() {
+    let srv = TestServer::spawn().await;
+    let rows = |v: &'static str| {
+        let ast = serde_json::json!([{"column": "in_stock", "op": "=", "value": v}]);
+        let srv = &srv;
+        async move { texts(&all_rows(srv, "products", &ast).await, "sku") }
+    };
+    let (yes, no) = (rows("1").await, rows("0").await);
+    assert!(
+        !yes.is_empty() && !no.is_empty(),
+        "the seed has products in and out of stock"
+    );
+    assert_eq!(rows("true").await, yes);
+    assert_eq!(rows("TRUE").await, yes);
+    assert_eq!(rows("False").await, no);
+    let ast = serde_json::json!([{"column": "in_stock", "op": "=", "value": "yes"}]);
+    let resp = fetch(&srv, "products", &ast.to_string()).await;
+    if Backend::current().typed_value_check() == TypedValueCheck::Enforced {
+        assert_problem_code(resp, 400, "invalid_filter", &ast.to_string()).await;
+    } else {
+        assert_status(&resp, 200, &ast.to_string());
+    }
+}
+
+/// A value that is no label of an enum column is `invalid_filter` where the
+/// engine checks values (spec/protocol.md §5.4.2), not a filter that matches nothing.
+#[tokio::test]
+async fn an_enum_value_that_is_no_label_is_invalid_filter() {
+    let srv = TestServer::spawn().await;
+    let ast = serde_json::json!([{"column": "status", "op": "=", "value": "complete"}]);
+    let resp = fetch(&srv, "orders", &ast.to_string()).await;
+    if Backend::current().typed_value_check() == TypedValueCheck::Enforced {
+        assert_problem_code(resp, 400, "invalid_filter", &ast.to_string()).await;
+    } else {
+        assert_status(&resp, 200, &ast.to_string());
+    }
+}
+
 /// On Postgres a column compares in its own type (spec/protocol.md §5.4.2):
 /// a `uuid` matches its uppercase spelling, which its text does not, and a
 /// value the type cannot read is `invalid_filter`.
@@ -778,4 +899,98 @@ async fn a_typed_cells_own_text_filters_back_to_its_row() {
         failures.len(),
         failures.join("\n")
     );
+}
+
+// ==================== value_column ====================
+
+fn whole(row: &serde_json::Value, column: &str) -> Option<i64> {
+    row[column].as_str().and_then(|v| v.parse().ok())
+}
+
+/// A `value_column` compares two columns of each row in their own types
+/// (spec/protocol.md §5.4.2), and a NULL on either side never matches, so
+/// `NOT` leaves those rows out too.
+#[tokio::test]
+async fn a_column_compares_with_another_column_of_its_row() {
+    let srv = TestServer::spawn().await;
+    let all = all_rows(&srv, "users", &serde_json::Value::Null).await;
+    let pairs: Vec<(i64, i64)> = all
+        .iter()
+        .filter_map(|r| Some((whole(r, "login_count")?, whole(r, "age")?)))
+        .collect();
+    let above = pairs.iter().filter(|(l, a)| l > a).count();
+    assert!(
+        above > 0 && above < pairs.len(),
+        "the seed has users on both sides of login_count > age"
+    );
+
+    let ast = serde_json::json!([{"column": "login_count", "op": ">", "value_column": {"column": "age"}}]);
+    let rows = all_rows(&srv, "users", &ast).await;
+    assert_exact(rows.len(), above, "users with login_count > age");
+    assert!(
+        rows.iter()
+            .all(|r| whole(r, "login_count").unwrap() > whole(r, "age").unwrap()),
+        "every row has login_count > age"
+    );
+
+    let ast = serde_json::json!([{"not": true, "column": "login_count", "op": ">", "value_column": {"column": "age"}}]);
+    let rows = all_rows(&srv, "users", &ast).await;
+    assert_exact(
+        rows.len(),
+        pairs.len() - above,
+        "NOT (login_count > age) keeps no row with a NULL",
+    );
+}
+
+/// Two temporal columns compare in their type: `<` and `>=` split exactly
+/// the rows where both are set.
+#[tokio::test]
+async fn temporal_columns_compare_and_a_null_matches_neither_side() {
+    let srv = TestServer::spawn().await;
+    let all = all_rows(&srv, "support_tickets", &serde_json::Value::Null).await;
+    let both = all
+        .iter()
+        .filter(|r| !r["resolved_at"].is_null() && !r["created_at"].is_null())
+        .count();
+    assert!(
+        both > 0 && both < all.len(),
+        "the seed has resolved and open tickets"
+    );
+    let mut split = 0;
+    for op in ["<", ">="] {
+        let ast = serde_json::json!([{"column": "resolved_at", "op": op, "value_column": {"column": "created_at"}}]);
+        split += all_rows(&srv, "support_tickets", &ast).await.len();
+    }
+    assert_exact(
+        split,
+        both,
+        "resolved_at < created_at plus >= covers each set pair once",
+    );
+}
+
+/// A pair of columns that cannot be compared is `invalid_filter`; an
+/// unknown right-hand column is `unknown_column`, as a left-hand one is.
+#[tokio::test]
+async fn incomparable_and_unknown_value_columns_are_rejected() {
+    let srv = TestServer::spawn().await;
+    for (ast, code, what) in [
+        (
+            serde_json::json!([{"column": "age", "op": ">", "value_column": {"column": "email"}}]),
+            "invalid_filter",
+            "age > email",
+        ),
+        (
+            serde_json::json!([{"column": "email", "op": "=", "value_column": {"column": "pg_sleep"}}]),
+            "unknown_column",
+            "email = pg_sleep",
+        ),
+        (
+            serde_json::json!([{"column": "age", "op": "IN", "value_column": {"column": "login_count"}}]),
+            "invalid_filter",
+            "age IN login_count",
+        ),
+    ] {
+        let resp = fetch(&srv, "users", &ast.to_string()).await;
+        assert_problem_code(resp, 400, code, what).await;
+    }
 }

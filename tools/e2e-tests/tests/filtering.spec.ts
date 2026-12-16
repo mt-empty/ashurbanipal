@@ -1,5 +1,5 @@
 import { expect, test } from "./support/fixtures";
-import { applyFilter, clearFilterViaSearchEvent, gotoApp, selectTable } from "./support/helpers";
+import { applyFilter, clearFilterViaSearchEvent, gotoApp, selectTable, urlParam, waitForIdle } from "./support/helpers";
 
 // total_approx is the whole table's estimate whatever the filter, so these
 // assert on actual row content, not a count.
@@ -17,7 +17,7 @@ test("applying a filter narrows the visible rows to matching values only", async
   const unfiltered = await statusCells(page).allTextContents();
   expect(new Set(unfiltered).size).toBeGreaterThan(1); // sanity: mixed statuses exist
 
-  await applyFilter(page, "status = completed");
+  await applyFilter(page, "status = 'completed'");
   await expect(page.locator("#error")).toBeEmpty();
   await expect
     .poll(async () => {
@@ -30,18 +30,56 @@ test("applying a filter narrows the visible rows to matching values only", async
 test("clearing the filter via the search event resets to unfiltered", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "orders");
-  await applyFilter(page, "status = completed");
+  await applyFilter(page, "status = 'completed'");
   await expect.poll(async () => new Set(await statusCells(page).allTextContents()).size).toBe(1);
 
   await clearFilterViaSearchEvent(page);
   await expect.poll(async () => new Set(await statusCells(page).allTextContents()).size).toBeGreaterThan(1);
 });
 
-test("an invalid filter surfaces the backend's rejection text verbatim", async ({ page }) => {
+test("an unknown column is named, with the closest one, before any request", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "orders");
-  await applyFilter(page, "nonexistent_column = 1");
-  await expect(page.locator("#error")).toHaveText(/not allowed.*nonexistent_column/i);
+  const dataRequests: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().includes("/tables/data")) dataRequests.push(r.url());
+  });
+  await applyFilter(page, "stauts = 'completed'");
+  await expect(page.locator("#error")).toHaveText(/unknown column stauts; did you mean status\?/);
+  expect(dataRequests).toEqual([]);
+});
+
+test("an unquoted column matches ignoring case, and the box shows its own spelling", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "orders");
+  await applyFilter(page, "STATUS = 'completed'");
+  await expect.poll(async () => new Set(await statusCells(page).allTextContents())).toEqual(new Set(["completed"]));
+  await expect(page.locator("#filter")).toHaveValue("status = 'completed'");
+  expect(urlParam(page, "filter")).toBe("status = 'completed'");
+});
+
+test("a bare word asks for quotes and sends no request", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "orders");
+  const dataRequests: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().includes("/tables/data")) dataRequests.push(r.url());
+  });
+  await applyFilter(page, "status = completed");
+  await expect(page.locator("#error")).toHaveText(/put text in single quotes: 'completed'/);
+  expect(dataRequests).toEqual([]);
+});
+
+test("NOT LIKE and <> filter as SQL reads them", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "orders");
+  await applyFilter(page, "status NOT LIKE 'c%' AND status <> 'pending'");
+  await expect
+    .poll(async () =>
+      [...new Set(await statusCells(page).allTextContents())].some((s) => s.startsWith("c") || s === "pending"),
+    )
+    .toBe(false);
+  await expect(statusCells(page).first()).toBeVisible();
 });
 
 test("a grammar-invalid filter errors client-side and sends no request", async ({ page }) => {
@@ -61,7 +99,7 @@ test("the filter crosses the wire as a JSON AST, not DSL text", async ({ page })
   await selectTable(page, "orders");
   const requestPromise = page.waitForRequest((r) => r.url().includes("/tables/data") && r.url().includes("filter="));
   const filter = page.locator("#filter");
-  await filter.fill("status = completed");
+  await filter.fill("status = 'completed'");
   await filter.press("Enter");
   const request = await requestPromise;
   const filterParam = new URL(request.url()).searchParams.get("filter")!;
@@ -161,9 +199,64 @@ test("IN and BETWEEN cross the wire as arrays and narrow the rows", async ({ pag
     .toBe(true);
 });
 
+test("a group crosses the wire as a group and narrows the rows as SQL does", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "users");
+  const requestPromise = page.waitForRequest((r) => r.url().includes("/tables/data") && r.url().includes("filter="));
+  const filter = page.locator("#filter");
+  await filter.fill("age IS NOT NULL AND NOT (age < 20 OR age > 30)");
+  await filter.press("Enter");
+  const request = await requestPromise;
+  expect(JSON.parse(new URL(request.url()).searchParams.get("filter")!)).toEqual([
+    { column: "age", op: "IS NOT NULL" },
+    {
+      logic: "AND",
+      not: true,
+      group: [
+        { column: "age", op: "<", value: "20" },
+        { logic: "OR", column: "age", op: ">", value: "30" },
+      ],
+    },
+  ]);
+  await expect(page.locator("#error")).toBeEmpty();
+  await expect
+    .poll(async () => {
+      const values = (await ageCells(page).allTextContents()).map(Number);
+      return values.length > 0 && values.every((v) => v >= 20 && v <= 30);
+    })
+    .toBe(true);
+});
+
 test("a value that does not fit a number column shows the server's rejection", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "users");
-  await applyFilter(page, "age > abc");
+  await applyFilter(page, "age > 'abc'");
   await expect(page.locator("#error")).toHaveText(/abc.*age/);
+});
+
+test("the field is marked while its text is not the filter behind the rows", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "orders");
+  const wrap = page.locator("#filter-wrap");
+  const filter = page.locator("#filter");
+  await applyFilter(page, "status = 'completed'");
+  await expect(wrap).not.toHaveClass(/\bunapplied\b/);
+
+  await filter.fill("status = 'pending'");
+  await expect(wrap).toHaveClass(/\bunapplied\b/);
+  await expect(filter).toHaveAttribute("title", /showing: status = 'completed'/);
+  await filter.fill("status = 'completed'");
+  await expect(wrap).not.toHaveClass(/\bunapplied\b/);
+
+  // A refused filter leaves the earlier rows, and sorting keeps the mark.
+  await applyFilter(page, "status = pending");
+  await expect(page.locator("#error")).toHaveText(/single quotes/);
+  await page.locator('th[data-col="total_cents"] .sort-btn').click();
+  await waitForIdle(page);
+  await expect(wrap).toHaveClass(/\bunapplied\b/);
+  await expect(statusCells(page).first()).toHaveText("completed");
+
+  await filter.press("Escape");
+  await clearFilterViaSearchEvent(page);
+  await expect(wrap).not.toHaveClass(/\bunapplied\b/);
 });

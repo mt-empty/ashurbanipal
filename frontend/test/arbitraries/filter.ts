@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import type { FilterCondition, FilterOp, PathStep } from "../../src/core/types.ts";
-import { columnText, pathStepText, pathText, quoteFilterValue, quoteListItem } from "../../src/lib/filter-dsl.ts";
+import type { FilterCondition, FilterItem, FilterOp, PathStep } from "../../src/core/types.ts";
+import { columnText, pathStepText, pathText, quoteFilterValue } from "../../src/lib/filter-dsl.ts";
 import { fc, keywordSpelling, TRICKY_CHARS } from "../support/property.ts";
 
 // Generators for spec/filter-dsl.md text and the wire AST it parses to (spec/protocol.md §5.4.2).
@@ -15,7 +15,10 @@ export const name = fc.oneof(
 export const value = fc.oneof(
   { weight: 4, arbitrary: fc.string({ unit: "binary", maxLength: 12 }) },
   { weight: 1, arbitrary: filterKeyword },
-  { weight: 1, arbitrary: fc.constantFrom("", "'", "''", "a b", ",", "(x)", "->", "-1", "%_", ...TRICKY_CHARS) },
+  {
+    weight: 1,
+    arbitrary: fc.constantFrom("", "'", "''", "a b", ",", "(x)", "->", "-1", "1.5e3", "TRUE", "%_", ...TRICKY_CHARS),
+  },
 );
 
 // Any column name, including ones the box must double-quote.
@@ -44,9 +47,26 @@ const ALIAS_COUNT = 3;
 const aliases = (alias: fc.Arbitrary<string>) =>
   fc.uniqueArray(alias, { minLength: ALIAS_COUNT, maxLength: ALIAS_COUNT });
 
+// Where groups sit: a leaf, or a group of 1 to 3 items, at most 3 deep (spec/protocol.md §5.4.2).
+// The items of a list at `depth` may be groups only while that group's depth, depth + 1, is in range.
+type Shape = "leaf" | { not: boolean; items: Shape[] };
+const leafShape = fc.constant<Shape>("leaf");
+function shapes(depth: number): fc.Arbitrary<Shape[]> {
+  const item: fc.Arbitrary<Shape> =
+    depth < 3
+      ? fc.oneof(
+          { weight: 4, arbitrary: leafShape },
+          { weight: 1, arbitrary: fc.record({ not: fc.boolean(), items: shapes(depth + 1) }) },
+        )
+      : leafShape;
+  return fc.array(item, { minLength: 1, maxLength: 3 });
+}
+const leafCount = (list: Shape[]): number => list.reduce((n, s) => n + (s === "leaf" ? 1 : leafCount(s.items)), 0);
+
 // A valid AST in the exact shape the parser emits: optional fields omitted, `logic` on
-// every condition but the first, and `join` on every condition when there are aliases.
-export function filterAst(aliasCount: number): fc.Arbitrary<FilterCondition[]> {
+// every item but the first of each array, `join` on every condition when there are
+// aliases, and at most 10 conditions across groups.
+export function filterAst(aliasCount: number): fc.Arbitrary<FilterItem[]> {
   const condition = fc.record({
     not: fc.boolean(),
     join: aliasCount > 0 ? fc.nat({ max: aliasCount - 1 }) : fc.constant(0),
@@ -55,40 +75,61 @@ export function filterAst(aliasCount: number): fc.Arbitrary<FilterCondition[]> {
     predicate,
     logic: fc.constantFrom<"AND" | "OR">("AND", "OR"),
   });
-  return fc.array(condition, { minLength: 1, maxLength: 10 }).map((cs) =>
-    cs.map(
-      (c, i): FilterCondition => ({
-        ...(i > 0 ? { logic: c.logic } : {}),
-        ...(c.not ? { not: true } : {}),
-        column: c.column,
-        ...(aliasCount > 0 ? { join: c.join } : {}),
-        ...(c.path.length > 0 ? { path: c.path } : {}),
-        op: c.predicate.op,
-        ...(c.predicate.value !== undefined ? { value: c.predicate.value } : {}),
-      }),
-    ),
+  const plan = fc.oneof(
+    { weight: 2, arbitrary: fc.array(leafShape, { minLength: 1, maxLength: 10 }) },
+    { weight: 1, arbitrary: shapes(0).filter((s) => leafCount(s) <= 10) },
   );
+  return fc
+    .tuple(
+      plan,
+      fc.array(condition, { minLength: 10, maxLength: 10 }),
+      fc.array(fc.constantFrom<"AND" | "OR">("AND", "OR"), { minLength: 30, maxLength: 30 }),
+    )
+    .map(([shape, cs, logics]) => {
+      let next = 0;
+      let nextLogic = 0;
+      const build = (list: Shape[]): FilterItem[] =>
+        list.map((s, i): FilterItem => {
+          const logic = i > 0 ? { logic: logics[nextLogic++ % logics.length] } : {};
+          if (s !== "leaf") return { ...logic, ...(s.not ? { not: true } : {}), group: build(s.items) };
+          const c = cs[next++];
+          return {
+            ...logic,
+            ...(c.not ? { not: true } : {}),
+            column: c.column,
+            ...(aliasCount > 0 ? { join: c.join } : {}),
+            ...(c.path.length > 0 ? { path: c.path } : {}),
+            op: c.predicate.op,
+            ...(c.predicate.value !== undefined ? { value: c.predicate.value } : {}),
+          };
+        });
+      return build(shape);
+    });
 }
 
 // A join view's aliases with a filter over them; `alias` narrows what an alias may be.
 export function joinViewFilter(
   alias = fc.string({ unit: "binary", minLength: 1, maxLength: 6 }),
-): fc.Arbitrary<[string[], FilterCondition[]]> {
+): fc.Arbitrary<[string[], FilterItem[]]> {
   return fc.tuple(aliases(alias), filterAst(ALIAS_COUNT));
 }
 
 // AST -> box text, built only from the module's own quoting helpers, the same calls the
 // UI makes when it writes a clause.
-export function printFilter(conditions: FilterCondition[], aliasNames?: readonly string[]): string {
-  return conditions
+export function printFilter(items: readonly FilterItem[], aliasNames?: readonly string[]): string {
+  return items
     .map((c) => {
+      if ("group" in c) {
+        const group = `${c.not ? "NOT " : ""}(${printFilter(c.group, aliasNames)})`;
+        return c.logic ? `${c.logic} ${group}` : group;
+      }
       const column = pathText(columnText(c.column), c.path ?? []);
       assert.ok(column !== null, `generator made an unwritable path: ${JSON.stringify(c.path)}`);
       const qualifier = c.join !== undefined && aliasNames ? `"${aliasNames[c.join].replace(/"/g, '""')}".` : "";
       const lhs = qualifier + column;
       const v = c.value;
       let clause: string;
-      if (c.op === "IN") clause = `${lhs} IN (${(v as string[]).map(quoteListItem).join(", ")})`;
+      if (c.op === "IN") clause = `${lhs} IN (${(v as string[]).map((item) => quoteFilterValue(item)).join(", ")})`;
       else if (c.op === "BETWEEN") {
         const [lo, hi] = v as string[];
         clause = `${lhs} BETWEEN ${quoteFilterValue(lo)} AND ${quoteFilterValue(hi)}`;

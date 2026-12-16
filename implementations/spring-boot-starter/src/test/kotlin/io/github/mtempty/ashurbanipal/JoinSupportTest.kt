@@ -10,6 +10,18 @@ import java.sql.SQLTimeoutException
 
 /** Planning and SQL building are covered per engine by `spec/fixtures/join-builder-tests.json` ([JoinBuilderFixtureTest]). */
 class JoinSupportTest {
+    @Test
+    fun `enum labels read the column type`() {
+        assertEquals(listOf("", "a", "it's", "x,y"), mysqlEnumLabels("enum", "enum('a','it''s','x,y')", null)?.labels)
+        assertEquals(null, mysqlEnumLabels("enum", "enum('a'", null))
+        assertEquals(null, mysqlEnumLabels("set", "set('a')", null))
+        val ci = mysqlEnumLabels("enum", "enum('Paid')", "utf8mb4_0900_ai_ci")!!
+        assertTrue(ci.admits("PAID") && ci.admits("") && !ci.admits("paid "))
+        val bin = mysqlEnumLabels("enum", "enum('Paid')", "utf8mb4_bin")!!
+        assertTrue(bin.admits("Paid") && !bin.admits("paid"))
+        assertEquals("one of 'Paid'", bin.describe())
+    }
+
     private fun col(name: String, type: String, columnClass: ColumnClass) = ColMeta(name, type, columnClass)
 
     private fun orders() = TableMeta(
@@ -157,10 +169,35 @@ class JoinSupportTest {
     }
 
     @Test
+    fun `groups parse and their errors name a dotted position`() {
+        val items = FilterValidator().parse(
+            """[{"column":"a","op":"IS NULL"},{"logic":"OR","not":true,"group":[{"column":"b","op":"=","value":"1"}]}]""",
+        )
+        val group = items[1] as FilterGroup
+        assertEquals(Triple("OR", true, 1), Triple(group.logic, group.not, group.group.size))
+        for ((raw, want) in listOf(
+            """[{"group":[{"column":"a","op":"IS NULL"},{"column":"b","op":"IS NULL"}]}]""" to "condition 0.1 is missing logic",
+            """[{"group":[{"column":"a","op":"IN","value":[]}]}]""" to "condition 0.0: ",
+            """[{"op":"IS NULL","group":[{"column":"a","op":"IS NULL"}]}]""" to "a group carries only",
+            """[{"group":[{"column":"a","join":0,"op":"IS NULL"}]}]""" to "join is only valid",
+        )) {
+            val e = assertThrows(FilterException::class.java) { FilterValidator().parse(raw) }
+            assertTrue(e.message!!.contains(want), "$raw: ${e.message}")
+        }
+        FilterValidator().parse("""[{"group":[{"column":"a","join":0,"op":"IS NULL"}]}]""", allowJoin = true)
+    }
+
+    @Test
+    fun `deep group nesting is an error, not a crash`() {
+        val deep = "[" + """{"group":[""".repeat(20000) + """{"column":"a","op":"IS NULL"}""" + "]}".repeat(20000) + "]"
+        assertThrows(FilterException::class.java) { FilterValidator().parse(deep) }
+    }
+
+    @Test
     fun `a join key in a filter is only accepted when the route allows it`() {
         val raw = """[{"join":1,"column":"email","op":"IS NULL"}]"""
         assertThrows(FilterException::class.java) { FilterValidator().parse(raw) }
-        assertEquals(1, FilterValidator().parse(raw, allowJoin = true)[0].join)
+        assertEquals(1, (FilterValidator().parse(raw, allowJoin = true)[0] as Condition).join)
         assertThrows(FilterException::class.java) { FilterValidator().parse("""[{"join":-1,"column":"e","op":"IS NULL"}]""", allowJoin = true) }
     }
 
@@ -190,9 +227,9 @@ class JoinSupportTest {
         assertTrue(page("v").endsWith(" order by CAST(VECTOR_TO_STRING(t0.`v`) AS CHAR) asc limit ? offset ?"), page("v"))
         assertTrue(page("p").endsWith(" order by t0.`p` asc limit ? offset ?"), page("p"))
         val (vector, _) = buildTableValueCounts(meta, "`t`", "v", null, MYSQL_DIALECT)
-        assertTrue(vector.startsWith("g.k as v,") && vector.contains("group by CAST(VECTOR_TO_STRING(`v`) AS CHAR) order by"), vector)
+        assertTrue(vector.startsWith("g.k as v,") && vector.contains("group by CAST(VECTOR_TO_STRING(`v`) AS CHAR)) g0 order by"), vector)
         val (point, _) = buildTableValueCounts(meta, "`t`", "p", null, MYSQL_DIALECT)
-        assertTrue(point.contains("group by `p` order by"), point)
+        assertTrue(point.contains("group by `p`) g0 order by"), point)
     }
 
     @Test

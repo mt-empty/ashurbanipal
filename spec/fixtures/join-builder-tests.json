@@ -905,6 +905,50 @@
       }
     },
     {
+      "name": "filter-group-spans-two-positions",
+      "join": {
+        "table": "orders",
+        "joins": [{"type": "inner", "table": "users", "on": [{"left": {"join": 0, "column": "user_id"}, "right": "id"}]}],
+        "columns": [{"join": 0, "column": "id"}]
+      },
+      "filter": [
+        {"column": "total_cents", "op": ">", "value": "100"},
+        {"logic": "AND", "not": true, "group": [
+          {"join": 1, "column": "email", "op": "=", "value": "ada@example.com"},
+          {"logic": "OR", "column": "total_cents", "op": "<=", "value": "10.5"}
+        ]}
+      ],
+      "expect": {
+        "postgres": {
+          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" > $3::int8) AND (NOT ((t1.\"email\" = $4::\"pg_catalog\".\"text\") OR (t0.\"total_cents\" <= $5::numeric))) order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
+          "values": ["100", "ada@example.com", "10.5"],
+          "labels": ["id"]
+        },
+        "mysql": {
+          "sql": "CAST(t0.`id` AS CHAR) as c0 from (select t0.`id` as r0_0, t0.`id` as k0 from `ashurbanipal`.`orders` t0 inner join `ashurbanipal`.`users` t1 on t1.`id` = t0.`user_id` where (t0.`total_cents` > CAST(? AS DECIMAL(65,30))) AND (NOT ((t1.`email` = ?) OR (t0.`total_cents` <= CAST(? AS DECIMAL(65,30))))) order by t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`orders` t0 on t0.`id` = s.r0_0 order by s.k0 asc",
+          "values": ["100", "ada@example.com", "10.5"],
+          "labels": ["id"]
+        },
+        "sqlite": {
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" > ?) AND (NOT ((CAST(t1.\"email\" AS TEXT) = ?) OR (t0.\"total_cents\" <= ?))) order by t0.\"id\" asc limit ? offset ?",
+          "values": ["100", "ada@example.com", "10.5"],
+          "labels": ["id"]
+        }
+      }
+    },
+    {
+      "name": "filter-group-join-position-out-of-range",
+      "join": {"table": "orders", "joins": [{"type": "inner", "table": "users", "on": [{"left": {"join": 0, "column": "user_id"}, "right": "id"}]}]},
+      "filter": [{"group": [{"join": 2, "column": "id", "op": "=", "value": "1"}]}],
+      "expect_error": "invalid_filter"
+    },
+    {
+      "name": "filter-group-four-deep",
+      "join": {"table": "orders", "joins": [{"type": "inner", "table": "users", "on": [{"left": {"join": 0, "column": "user_id"}, "right": "id"}]}]},
+      "filter": [{"group": [{"group": [{"group": [{"group": [{"column": "id", "op": "=", "value": "1"}]}]}]}]}],
+      "expect_error": "invalid_filter"
+    },
+    {
       "name": "filter-logic-on-first-condition",
       "join": {"table": "orders", "joins": [{"type": "inner", "table": "users", "on": [{"left": {"join": 0, "column": "user_id"}, "right": "id"}]}]},
       "filter": [{"logic": "AND", "column": "id", "op": "=", "value": "1"}],
@@ -1389,6 +1433,114 @@
       "join": {"table": "orders", "joins": [{"type": "inner", "table": "users", "on": [{"left": {"join": 0, "column": "user_id"}, "right": "id"}]}], "columns": [{"join": 0, "column": "id"}]},
       "filter": [{"join": 1, "column": "email", "path": ["domain"], "op": "=", "value": "x"}],
       "expect_error": "invalid_filter"
+    },
+    {
+      "name": "filter-compares-columns-of-two-tables",
+      "join": {
+        "table": "orders",
+        "joins": [{"type": "inner", "table": "users", "on": [{"left": {"join": 0, "column": "user_id"}, "right": "id"}]}],
+        "columns": [{"join": 0, "column": "id"}]
+      },
+      "filter": [{"join": 0, "column": "created_at", "op": "<", "value_column": {"column": "created_at", "join": 1}}],
+      "expect": {
+        "postgres": {
+          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"created_at\" < t1.\"created_at\") order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
+          "values": [],
+          "labels": ["id"]
+        },
+        "mysql": {
+          "sql": "CAST(t0.`id` AS CHAR) as c0 from (select t0.`id` as r0_0, t0.`id` as k0 from `ashurbanipal`.`orders` t0 inner join `ashurbanipal`.`users` t1 on t1.`id` = t0.`user_id` where (t0.`created_at` < t1.`created_at`) order by t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`orders` t0 on t0.`id` = s.r0_0 order by s.k0 asc",
+          "values": [],
+          "labels": ["id"]
+        },
+        "sqlite": {
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"created_at\" < t1.\"created_at\") order by t0.\"id\" asc limit ? offset ?",
+          "values": [],
+          "labels": ["id"]
+        }
+      }
+    },
+    {
+      "name": "filter-compares-a-joined-column-with-the-start-table",
+      "join": {
+        "table": "orders",
+        "joins": [{"type": "inner", "table": "users", "on": [{"left": {"join": 0, "column": "user_id"}, "right": "id"}]}],
+        "columns": [{"join": 0, "column": "id"}]
+      },
+      "filter": [{"join": 1, "column": "created_at", "op": ">=", "value_column": {"column": "created_at"}}],
+      "expect": {
+        "postgres": {
+          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t1.\"created_at\" >= t0.\"created_at\") order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
+          "values": [],
+          "labels": ["id"]
+        },
+        "mysql": {
+          "sql": "CAST(t0.`id` AS CHAR) as c0 from (select t0.`id` as r0_0, t0.`id` as k0 from `ashurbanipal`.`orders` t0 inner join `ashurbanipal`.`users` t1 on t1.`id` = t0.`user_id` where (t1.`created_at` >= t0.`created_at`) order by t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`orders` t0 on t0.`id` = s.r0_0 order by s.k0 asc",
+          "values": [],
+          "labels": ["id"]
+        },
+        "sqlite": {
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t1.\"created_at\" >= t0.\"created_at\") order by t0.\"id\" asc limit ? offset ?",
+          "values": [],
+          "labels": ["id"]
+        }
+      }
+    },
+    {
+      "name": "filter-value-column-position-out-of-range",
+      "join": {
+        "table": "orders",
+        "joins": [{"type": "inner", "table": "users", "on": [{"left": {"join": 0, "column": "user_id"}, "right": "id"}]}],
+        "columns": [{"join": 0, "column": "id"}]
+      },
+      "filter": [{"column": "created_at", "op": "<", "value_column": {"column": "created_at", "join": 2}}],
+      "expect_error": "invalid_filter"
+    },
+    {
+      "name": "filter-value-column-unknown-on-its-table",
+      "join": {
+        "table": "orders",
+        "joins": [{"type": "inner", "table": "users", "on": [{"left": {"join": 0, "column": "user_id"}, "right": "id"}]}],
+        "columns": [{"join": 0, "column": "id"}]
+      },
+      "filter": [{"column": "created_at", "op": "<", "value_column": {"column": "status", "join": 1}}],
+      "expect_error": "unknown_column"
+    },
+    {
+      "name": "filter-compares-columns-of-different-classes",
+      "join": {
+        "table": "orders",
+        "joins": [{"type": "inner", "table": "users", "on": [{"left": {"join": 0, "column": "user_id"}, "right": "id"}]}],
+        "columns": [{"join": 0, "column": "id"}]
+      },
+      "filter": [{"column": "total_cents", "op": "=", "value_column": {"column": "email", "join": 1}}],
+      "expect_error": "invalid_filter"
+    },
+    {
+      "name": "filter-value-column-in-a-group",
+      "join": {
+        "table": "orders",
+        "joins": [{"type": "inner", "table": "users", "on": [{"left": {"join": 0, "column": "user_id"}, "right": "id"}]}],
+        "columns": [{"join": 0, "column": "id"}]
+      },
+      "filter": [{"group": [{"column": "created_at", "op": "<", "value_column": {"column": "last_login_at", "join": 1}}, {"logic": "OR", "join": 1, "column": "last_login_at", "op": "IS NULL"}]}],
+      "expect": {
+        "postgres": {
+          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" where ((t0.\"created_at\" < t1.\"last_login_at\") OR (t1.\"last_login_at\" IS NULL)) order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
+          "values": [],
+          "labels": ["id"]
+        },
+        "mysql": {
+          "sql": "CAST(t0.`id` AS CHAR) as c0 from (select t0.`id` as r0_0, t0.`id` as k0 from `ashurbanipal`.`orders` t0 inner join `ashurbanipal`.`users` t1 on t1.`id` = t0.`user_id` where ((t0.`created_at` < t1.`last_login_at`) OR (t1.`last_login_at` IS NULL)) order by t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`orders` t0 on t0.`id` = s.r0_0 order by s.k0 asc",
+          "values": [],
+          "labels": ["id"]
+        },
+        "sqlite": {
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t1.\"id\" = t0.\"user_id\" where ((t0.\"created_at\" < t1.\"last_login_at\") OR (CAST(t1.\"last_login_at\" AS TEXT) IS NULL)) order by t0.\"id\" asc limit ? offset ?",
+          "values": [],
+          "labels": ["id"]
+        }
+      }
     }
   ]
 }
