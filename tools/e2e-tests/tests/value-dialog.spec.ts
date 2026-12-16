@@ -138,7 +138,7 @@ test("hovering or keyboard-focusing the top bar's ⌘ / Ctrl button outlines the
   await failedPaymentJson(page);
   const btn = page.locator("#mod-hints-btn");
   const note = page.locator("#mod-hints-note");
-  await expect(btn).toHaveText(/^(⌘|Ctrl)$/);
+  await expect(btn).toHaveText(/^(⌘\/⇧|Ctrl\/Shift)$/);
   const jsonCell = page.locator("#tbody tr").first().locator('td[data-col="gateway_response"]');
   const outline = () => jsonCell.evaluate((td) => getComputedStyle(td).outlineStyle);
   expect(await outline()).toBe("none");

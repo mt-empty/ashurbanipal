@@ -61,9 +61,10 @@ Holding a key changes what the buttons do, and their icon shows it:
   (`features/grid.ts`). Space always replaces: only Chromium passes the held
   keys on to the click it makes.
 - **Undo.** Back undoes a composed filter like any other (R16).
-- **Found by.** The ⌘/Ctrl note in the top bar (`features/mod-hints.ts`)
-  gets one line for the held keys. The design canvas's value-window board
-  (CM) leaves room for more modifier-click actions there.
+- **Found by.** The top bar's key button, labelled `Ctrl/Shift` (`⌘/⇧` on
+  a Mac), opens a note (`features/mod-hints.ts`) with one row per action:
+  the keys as keycaps, what to click (the sign `=` shows while they are
+  held) and what the click does. It grew from the value-window board (CM).
 
 ## 3. Constraints
 
