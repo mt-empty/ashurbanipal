@@ -398,9 +398,9 @@ def test_a_vector_sorts_and_groups_by_its_text() -> None:
     assert page("v").endswith(" order by CAST(VECTOR_TO_STRING(t0.`v`) AS CHAR) asc limit %s offset %s")
     assert page("p").endswith(" order by t0.`p` asc limit %s offset %s")
     body, _ = build_table_value_counts(meta, "`t`", "v", [], _JOIN_DIALECT)
-    assert body.startswith("g.k as v,") and "group by CAST(VECTOR_TO_STRING(`v`) AS CHAR) order by" in body
+    assert body.startswith("g.k as v,") and "group by CAST(VECTOR_TO_STRING(`v`) AS CHAR)) g0 order by" in body
     body, _ = build_table_value_counts(meta, "`t`", "p", [], _JOIN_DIALECT)
-    assert "group by `p` order by" in body
+    assert "group by `p`) g0 order by" in body
 
 
 def test_percent_signs_in_names_reach_sql_as_literal_text(seeded) -> None:

@@ -394,8 +394,8 @@ describe("a MySQL vector column", () => {
     expect(page("v")).toMatch(/ order by CAST\(VECTOR_TO_STRING\(t0\.`v`\) AS CHAR\) asc limit \? offset \?$/);
     expect(page("p")).toMatch(/ order by t0\.`p` asc limit \? offset \?$/);
     expect(buildTableValueCounts(meta, "`t`", "v", [], JOIN_DIALECT).body).toContain(
-      "group by CAST(VECTOR_TO_STRING(`v`) AS CHAR) order by",
+      "group by CAST(VECTOR_TO_STRING(`v`) AS CHAR)) g0 order by",
     );
-    expect(buildTableValueCounts(meta, "`t`", "p", [], JOIN_DIALECT).body).toContain("group by `p` order by");
+    expect(buildTableValueCounts(meta, "`t`", "p", [], JOIN_DIALECT).body).toContain("group by `p`) g0 order by");
   });
 });

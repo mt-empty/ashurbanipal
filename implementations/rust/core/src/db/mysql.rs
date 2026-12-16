@@ -103,11 +103,15 @@ macro_rules! listed_table_type_sql {
     };
 }
 
+// MySQL doesn't treat `{group} is null` as grouped when `{group}` is an
+// expression, as for a vector (error 1055), so the groups are
+// ordered and cut one level out, by `g0.k`.
 fn value_counts(group: &str, _text_tie: Option<&str>, value: &str, from_where: &str) -> String {
     format!(
-        "{value} as v, n, group_count, total from (select {group} as k, count(*) as n, \
-         count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total \
-         {from_where} group by {group} order by count(*) desc, {group} is null, {group} limit {}) g \
+        "{value} as v, n, group_count, total from (select g0.k, g0.n, g0.group_count, g0.total \
+         from (select {group} as k, count(*) as n, count(*) over () as group_count, \
+         cast(sum(count(*)) over () as signed) as total {from_where} group by {group}) g0 \
+         order by g0.n desc, g0.k is null, g0.k limit {}) g \
          order by n desc, g.k is null, g.k",
         crate::join::VALUE_COUNTS_LIMIT
     )
@@ -2019,13 +2023,13 @@ mod tests {
         let (sql, _) = join::build_table_value_counts(&meta, "`t`", "v", &[], &DIALECT).unwrap();
         assert!(
             sql.starts_with("g.k as v,")
-                && sql.contains("group by CAST(VECTOR_TO_STRING(`v`) AS CHAR) order by"),
+                && sql.contains("group by CAST(VECTOR_TO_STRING(`v`) AS CHAR)) g0 order by"),
             "{sql}"
         );
         let (sql, _) = join::build_table_value_counts(&meta, "`t`", "p", &[], &DIALECT).unwrap();
         assert!(
             sql.starts_with("CAST(CASE WHEN ST_SRID(g.k) = 0")
-                && sql.contains("group by `p` order by"),
+                && sql.contains("group by `p`) g0 order by"),
             "{sql}"
         );
     }
