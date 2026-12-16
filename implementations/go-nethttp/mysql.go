@@ -90,10 +90,14 @@ var mysqlJoinDialect = joinDialect{
 	comparesBare: mysqlComparesBare,
 	page:         pageKeyFirst,
 	jsonPath:     mysqlJSONPath,
+	// MySQL doesn't treat `group is null` as grouped when group is an
+	// expression, as for a vector (error 1055), so the groups are
+	// ordered and cut one level out, by g0.k.
 	valueCounts: func(group, _, value, fromWhere string) string {
-		return fmt.Sprintf(`%[2]s as v, n, group_count, total from (select %[1]s as k, count(*) as n, `+
-			`count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total `+
-			`%[3]s group by %[1]s order by count(*) desc, %[1]s is null, %[1]s limit %[4]d) g `+
+		return fmt.Sprintf(`%[2]s as v, n, group_count, total from (select g0.k, g0.n, g0.group_count, g0.total `+
+			`from (select %[1]s as k, count(*) as n, count(*) over () as group_count, `+
+			`cast(sum(count(*)) over () as signed) as total %[3]s group by %[1]s) g0 `+
+			`order by g0.n desc, g0.k is null, g0.k limit %[4]d) g `+
 			`order by n desc, g.k is null, g.k`,
 			group, value, fromWhere, valueCountsLimit)
 	},
