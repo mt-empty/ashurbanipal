@@ -235,3 +235,8 @@ should block on.
   replaces the current entry rather than adding one. *(Derives from: user
   control and freedom; Baymard's back-button study, where users treat each
   filter and sort state as a page of its own.)*
+- **R17 — An open pop-up never shrinks.** A click inside a pop-up can make
+  it grow but never smaller, and a list keeps one width in every state, so
+  nothing moves under the pointer. The next open starts at its natural
+  size again (`features/popover-size.ts`). *(Derives from: consistency and
+  standards; a target that moves under the pointer invites a misclick.)*

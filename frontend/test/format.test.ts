@@ -11,6 +11,7 @@ import {
   listCount,
   listCountTitle,
   rendersAsJson,
+  shareLabel,
   typeNameClass,
   VIEW_TITLE,
   whitespaceTitle,
@@ -207,4 +208,14 @@ test("kindLabel names only the kinds it knows", () => {
   assert.equal(kindLabel("something_new"), "");
   assert.equal(listCountTitle("view"), VIEW_TITLE);
   assert.equal(listCountTitle(undefined), APPROX_COUNT_TITLE);
+});
+
+test("shareLabel never shows 0% for a share above 0, nor 100% beside other values", () => {
+  assert.equal(shareLabel(0, false), "0%");
+  assert.equal(shareLabel(0.004, false), "<1%");
+  assert.equal(shareLabel(0.005, false), "1%");
+  assert.equal(shareLabel(0.5, false), "50%");
+  assert.equal(shareLabel(0.996, false), "99%");
+  assert.equal(shareLabel(1, false), "99%");
+  assert.equal(shareLabel(1, true), "100%");
 });

@@ -1,5 +1,14 @@
 import { expect, type Page, test } from "./support/fixtures";
-import { apiCall, gotoApp, holdRequests, problem, recordRequests, selectTable, waitForIdle } from "./support/helpers";
+import {
+  apiCall,
+  applyFilter,
+  gotoApp,
+  holdRequests,
+  problem,
+  recordRequests,
+  selectTable,
+  waitForIdle,
+} from "./support/helpers";
 import { gotoJoin, joinQuery, joinRequest, nextJoinResponse, ORDERS_USERS } from "./support/join";
 
 test("common-values dropdown is populated for a low-cardinality column", async ({ page }) => {
@@ -11,8 +20,20 @@ test("common-values dropdown is populated for a low-cardinality column", async (
   await expect(values.first()).toBeVisible();
   const count = await values.count();
   expect(count).toBeGreaterThan(0);
-  await expect(values.first().locator(".cv-freq")).toHaveText(/^\d+%$/);
-  await expect(page.locator("#cv-pop-list .cv-note")).toHaveCount(0);
+  await expect(values.first().locator(".cv-freq")).toHaveText(/^(<1|\d+)%$/);
+  await expect(page.locator("#cv-pop-foot .cv-note")).toHaveCount(0);
+});
+
+test("with a filter applied, the note says the shares are not of the filtered rows", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "orders");
+  await applyFilter(page, "total_cents > 0");
+  await page.locator('.common-values-btn[aria-label="common values for status"]').click();
+  await expect(page.locator("#cv-pop-list button.cv-value").first()).toBeVisible();
+  await expect(page.locator("#cv-pop-foot .cv-note")).toHaveText("Shares of all rows in orders, not the filtered rows");
+  await page.locator("#cv-pop-foot .cv-count").click();
+  await expect(page.locator("#cv-pop-foot .cv-note")).toHaveText(/ rows$/);
+  await expect(page.locator("#cv-pop-foot .cv-note")).not.toContainText("Shares");
 });
 
 test("a column unique on its own offers no common-values button", async ({ page }) => {
@@ -29,8 +50,8 @@ test("an empty common-values answer leaves just the count button", async ({ page
   await gotoApp(page);
   await selectTable(page, "orders");
   await page.locator('.common-values-btn[aria-label="common values for status"]').click();
-  await expect(page.locator("#cv-pop-list > *")).toHaveCount(1);
-  await expect(page.locator("#cv-pop-list .cv-count")).toHaveText("count values");
+  await expect(page.locator("#cv-pop-list > *")).toHaveCount(0);
+  await expect(page.locator("#cv-pop-foot .cv-count")).toHaveText("count values");
 });
 
 test("clicking a common value applies it as a filter", async ({ page }) => {
@@ -65,8 +86,8 @@ test("a joined table's common values come from that table and filter the join", 
   expect([params.get("table"), params.get("column")]).toEqual(["users", "is_active"]);
 
   const firstValue = page.locator("#cv-pop-list button.cv-value").first();
-  await expect(firstValue.locator(".cv-freq")).toHaveText(/^\d+%$/);
-  await expect(page.locator("#cv-pop-list .cv-note")).toHaveText(
+  await expect(firstValue.locator(".cv-freq")).toHaveText(/^(<1|\d+)%$/);
+  await expect(page.locator("#cv-pop-foot .cv-note")).toHaveText(
     "Shares of all rows in users, not indicative of this join",
   );
   const value = await firstValue.locator("span").first().textContent();
