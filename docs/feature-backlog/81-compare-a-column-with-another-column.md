@@ -1,12 +1,26 @@
 # Compare a column with another column
 
-> **Status:** OPEN · **Priority:** P1 · **Area:** spec, ports, conformance, frontend, docs, e2e
+> **Status:** OPEN · **Priority:** P2 · **Area:** spec, ports, conformance, frontend, docs, e2e
 
 Let a filter compare two columns of the same row, as SQL does:
 `resolved_at < created_at`.
 
-From the 2026-12-15 review of the filter against DBeaver and dbflux. Ship it
-with [[71-group-filter-conditions]], so the wire AST changes once.
+From the 2026-12-15 review of the filter against DBeaver and dbflux. After
+[[01-click-to-filter-compose-vs-replace]]: it is additive, like
+[[71-group-filter-conditions]], so it needs no shared wire change.
+
+Decided (2026-12-15):
+
+- The right side is a separate `value_column: {"column", "join"}` field,
+  exactly one of `value`/`value_column`, on the six comparison operators
+  only. `path` with `value_column` is a 400.
+- A filter asks "do the engines compare these sensibly?", not the join
+  rule's "is this a safe key?". Same class compares, and so do float with
+  float, for all six operators, and number with float. Real against double
+  precision and very large numbers compare at double precision: a quirk for
+  `docs/adapter-decisions.md`, not a reason to refuse.
+- With this story a bare word on the right is a column, so the "unknown
+  column" message must still suggest quoting the value.
 
 ## 1. What exists today
 

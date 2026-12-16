@@ -1,5 +1,5 @@
 import { NotAllowedError } from "../errors.js";
-import type { Condition } from "../filter.js";
+import type { FilterItem } from "../filter.js";
 import type { ColMeta, JoinData, JoinOpts, JoinSpec } from "../join.js";
 
 export type KeyKind = "pk" | "fk";
@@ -126,7 +126,7 @@ export interface QueryOpts {
   offset: number;
   sort?: string;
   descending: boolean;
-  filter: Condition[];
+  filter: FilterItem[];
 }
 
 /** The `/api/sources` engine names (`spec/protocol.md` §5.8); MariaDB is `mysql`. */
@@ -153,15 +153,15 @@ export interface DbSource {
   /** Rows from the tables a join names (`spec/protocol.md` §5.11). */
   queryJoin(schema: string | undefined, spec: JoinSpec, opts: JoinOpts, timeoutMs: number): Promise<JoinData>;
   /** The exact number of rows `queryTable` returns across all pages for `filter` (`spec/protocol.md` §5.12.1). */
-  countTable(schema: string | undefined, table: string, filter: Condition[], timeoutMs: number): Promise<number>;
+  countTable(schema: string | undefined, table: string, filter: FilterItem[], timeoutMs: number): Promise<number>;
   /** The exact number of rows `queryJoin` returns across all pages for `spec` and `filter` (`spec/protocol.md` §5.12.2). */
-  countJoin(schema: string | undefined, spec: JoinSpec, filter: Condition[], timeoutMs: number): Promise<number>;
+  countJoin(schema: string | undefined, spec: JoinSpec, filter: FilterItem[], timeoutMs: number): Promise<number>;
   /** The rows `queryTable` returns across all pages for `filter`, grouped by `column` (`spec/protocol.md` §5.13.1). */
   valueCounts(
     schema: string | undefined,
     table: string,
     column: string,
-    filter: Condition[],
+    filter: FilterItem[],
     timeoutMs: number,
   ): Promise<ValueCounts>;
   /** The rows `queryJoin` returns across all pages for `spec` and `filter`, grouped by `column` of the table at `columnJoin` (`spec/protocol.md` §5.13.2). */
@@ -170,7 +170,7 @@ export interface DbSource {
     spec: JoinSpec,
     columnJoin: number,
     column: string,
-    filter: Condition[],
+    filter: FilterItem[],
     timeoutMs: number,
   ): Promise<ValueCounts>;
 }

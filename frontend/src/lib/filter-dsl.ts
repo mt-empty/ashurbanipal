@@ -1,13 +1,14 @@
-import type { ColumnClass, FilterCondition, FilterOp, PathStep } from "../core/types.js";
+import type { ColumnClass, FilterCondition, FilterGroup, FilterItem, FilterOp, PathStep } from "../core/types.js";
 
 // ==== Filter DSL parser (box text → wire AST) ====
 // The single canonical implementation of spec/filter-dsl.md — no backend
 // (reference or port) parses DSL text; they all consume the AST this
-// emits (spec/protocol.md §5.4.2). Iterative — one flat condition loop,
-// no recursive descent — so pathological input can't grow the call stack
-// (filter-dsl.md A9). Error positions are UTF-8 byte offsets into the
+// emits (spec/protocol.md §5.4.2). Iterative — one condition loop with an
+// explicit stack of open groups, no recursive descent — so pathological input
+// can't grow the call stack (filter-dsl.md A9). Error positions are UTF-8 byte offsets into the
 // input, same convention the DSL-era backend parser reported.
 const FILTER_MAX_CONDITIONS = 10;
+const FILTER_MAX_DEPTH = 3;
 // spec/protocol.md §5.4.2: the server refuses anything past these, so the parser does too.
 const PATH_MAX_STEPS = 8;
 const PATH_MAX_KEY_BYTES = 255;
@@ -19,7 +20,6 @@ const utf8 = new TextEncoder();
 const RESERVED_WORD_RE = /^(AND|OR|NOT)$/i;
 // What a value may be without quotes, as in SQL: a number, true or false.
 const BARE_VALUE_RE = /^(?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|true|false)$/i;
-const PARENS = "parentheses aren't supported yet";
 // Operators from other languages, checked before the real ones so `!==` isn't read as `!=`.
 const OPERATOR_TYPOS = [
   ["!==", "!="],
@@ -93,7 +93,7 @@ function closestName(name: string, known: readonly string[]): string | null {
 // `aliases` are a join view's table aliases in position order (spec/filter-dsl.md
 // §3): qualified columns resolve against them and every condition carries its
 // `join`. Without it a qualified column is a parse error.
-export function parseFilterDsl(input: string, aliases?: readonly string[], columns?: FilterColumns): FilterCondition[] {
+export function parseFilterDsl(input: string, aliases?: readonly string[], columns?: FilterColumns): FilterItem[] {
   return parseFilterText(input, aliases, columns).ast;
 }
 
@@ -103,7 +103,7 @@ export function parseFilterText(
   input: string,
   aliases?: readonly string[],
   columns?: FilterColumns,
-): { ast: FilterCondition[]; text: string } {
+): { ast: FilterItem[]; text: string } {
   const renames: { start: number; end: number; name: string }[] = [];
   const ast = parseConditions(input, aliases, columns, renames);
   let text = input;
@@ -116,7 +116,7 @@ function parseConditions(
   aliases: readonly string[] | undefined,
   columns: FilterColumns | undefined,
   renames: { start: number; end: number; name: string }[],
-): FilterCondition[] {
+): FilterItem[] {
   const err = (message: string, index: number): FilterDslError => {
     const position = new TextEncoder().encode(input.slice(0, index)).length;
     return new FilterDslError(message, position, index);
@@ -325,7 +325,7 @@ function parseConditions(
       c = peek();
     }
     const value = input.slice(start, pos);
-    if (value === "") throw err(c === "(" ? PARENS : "expected value", start);
+    if (value === "") throw err(c === "(" ? "a value can't be in parentheses" : "expected value", start);
     if (BARE_VALUE_RE.test(value)) return value;
     if (RESERVED_WORD_RE.test(value))
       throw err(`bare ${value} is always a keyword here; quote it to use as a value`, start);
@@ -419,18 +419,33 @@ function parseConditions(
     return { ...ref, op, value: parseValue(comparisonNull(op)) };
   };
 
-  const conditions: FilterCondition[] = [];
+  // The items of the innermost open group (the filter itself at the bottom),
+  // and for each open group the items around it and what its "(" carried.
+  let items: FilterItem[] = [];
+  const open: { outer: FilterItem[]; logic: "AND" | "OR" | null; not: boolean }[] = [];
+  let leaves = 0;
   let pendingLogic: "AND" | "OR" | null = null;
   for (;;) {
     let not = false;
     const notStart = pos;
     if (matchKeyword("NOT")) {
       pos += 3;
-      skipWsRequired();
+      skipWsOptional();
+      if (peek() !== "(" && pos === notStart + 3) throw err("expected whitespace", pos);
       not = true;
       if (matchKeyword("NOT")) throw err("double negation: NOT can't be repeated", pos);
     }
-    if (peek() === "(") throw err(PARENS, pos);
+    if (peek() === "(") {
+      if (open.length === FILTER_MAX_DEPTH) throw err(`parentheses nest at most ${FILTER_MAX_DEPTH} deep`, pos);
+      open.push({ outer: items, logic: pendingLogic, not });
+      items = [];
+      pendingLogic = null;
+      pos += 1;
+      skipWsOptional();
+      if (pos >= input.length) throw err("( is not closed", pos);
+      if (peek() === ")") throw err("empty parentheses: a group needs a condition", pos);
+      continue;
+    }
     const simple = parseSimpleCondition();
     if (not && simple.not) throw err("double negation", notStart);
     not = not || simple.not === true;
@@ -444,31 +459,67 @@ function parseConditions(
       op: simple.op,
       ...(simple.value !== undefined ? { value: simple.value } : {}),
     };
-    conditions.push(condition);
-    if (conditions.length > FILTER_MAX_CONDITIONS) throw err(`too many conditions (max ${FILTER_MAX_CONDITIONS})`, pos);
-    const gapStart = pos;
+    items.push(condition);
+    leaves += 1;
+    if (leaves > FILTER_MAX_CONDITIONS) throw err(`too many conditions (max ${FILTER_MAX_CONDITIONS})`, pos);
+    let gapStart = pos;
+    let closedGroup = false;
     skipWsOptional();
-    if (pos >= input.length) break;
+    while (peek() === ")") {
+      const group = open.pop();
+      if (!group) throw err("unexpected ): no ( to close", pos);
+      const closed: FilterGroup = {
+        ...(group.logic ? { logic: group.logic } : {}),
+        ...(group.not ? { not: true } : {}),
+        group: items,
+      };
+      items = group.outer;
+      items.push(closed);
+      pos += 1;
+      gapStart = pos;
+      closedGroup = true;
+      skipWsOptional();
+    }
+    if (pos >= input.length) {
+      if (open.length > 0) throw err("( is not closed", pos);
+      break;
+    }
     const logicStart = pos;
     const symbolic = input.startsWith("&&", pos) ? "AND" : input.startsWith("||", pos) ? "OR" : null;
     if (symbolic) throw err(`write ${symbolic}, not ${input.slice(pos, pos + 2)}`, logicStart);
-    if (peek() === ")") throw err(PARENS, logicStart);
-    if (pos === gapStart) throw err("expected whitespace", pos);
+    if (pos === gapStart && !closedGroup) throw err("expected whitespace", pos);
     if (consumeKeyword("AND")) pendingLogic = "AND";
     else if (consumeKeyword("OR")) pendingLogic = "OR";
     else throw err("expected AND or OR", logicStart);
     const afterLogic = pos;
     skipWsOptional();
-    if (pos >= input.length) throw err(`a condition is missing after ${pendingLogic}`, logicStart);
-    if (pos === afterLogic) throw err("expected whitespace", pos);
+    if (pos >= input.length || peek() === ")") throw err(`a condition is missing after ${pendingLogic}`, logicStart);
+    if (pos === afterLogic && peek() !== "(") throw err("expected whitespace", pos);
   }
-  return conditions;
+  return items;
+}
+
+export function isFilterGroup(item: FilterItem): item is FilterGroup {
+  return "group" in item;
+}
+
+// Every condition of a filter in text order, groups opened; `negated` says a
+// group around it carries NOT.
+export function filterLeaves(items: readonly FilterItem[]): { condition: FilterCondition; negated: boolean }[] {
+  const leaves: { condition: FilterCondition; negated: boolean }[] = [];
+  const walk = (list: readonly FilterItem[], negated: boolean): void => {
+    for (const item of list)
+      if (isFilterGroup(item)) walk(item.group, negated || item.not === true);
+      else leaves.push({ condition: item, negated });
+  };
+  walk(items, false);
+  return leaves;
 }
 
 // Non-throwing sibling for restore paths (URL-sourced filter) that must
 // discard a bad filter silently (ui-guidelines R5) rather than surface it,
 // unlike a live submission through submitFilter().
-export function tryParseFilterDsl(input: string, aliases?: readonly string[]): FilterCondition[] | null {
+export function tryParseFilterDsl(input: string, aliases?: readonly string[]): FilterItem[] | null {
   try {
     return parseFilterDsl(input, aliases);
   } catch {

@@ -367,6 +367,51 @@ async fn filter_on_a_joined_table_column() {
     );
 }
 
+/// P5.11-FILTER-GROUP: the conditions of one group may name different
+/// positions, and the group keeps its grouping.
+#[tokio::test]
+async fn a_filter_group_spans_join_positions() {
+    let srv = TestServer::spawn().await;
+    let orders = table_data(&srv, "orders", &[("limit", "2".into())]).await;
+    let first_user = orders["rows"][0]["user_id"].as_str().unwrap().to_string();
+    let other_order = orders["rows"][1]["id"].as_str().unwrap().to_string();
+    let user = table_data(
+        &srv,
+        "users",
+        &[(
+            "filter",
+            json!([{"column": "id", "op": "=", "value": first_user}]).to_string(),
+        )],
+    )
+    .await;
+    let email = user["rows"][0]["email"].as_str().unwrap().to_string();
+
+    let mut join = orders_users("inner");
+    join["columns"] = json!([{"join": 0, "column": "id"}, {"join": 1, "column": "email"}]);
+    let filter = json!([{"group": [
+        {"join": 1, "column": "email", "op": "=", "value": email},
+        {"logic": "OR", "join": 0, "column": "id", "op": "=", "value": other_order},
+    ]}]);
+    let body = ok_body(&srv, &join, &[("filter", filter.to_string())]).await;
+    let (id_label, email_label) = (label(&body, 0, "id"), label(&body, 1, "email"));
+    assert!(
+        rows(&body)
+            .iter()
+            .all(|r| r[&email_label] == json!(email) || r[&id_label] == json!(other_order)),
+        "{body:#?}"
+    );
+    assert!(
+        rows(&body)
+            .iter()
+            .any(|r| r[&id_label] == json!(other_order)),
+        "the OR branch on position 0 matches: {body:#?}"
+    );
+    assert!(
+        rows(&body).iter().any(|r| r[&email_label] == json!(email)),
+        "the branch on position 1 matches: {body:#?}"
+    );
+}
+
 /// P5.11-FILTER-TYPED: a joined number column compares numerically, and a
 /// value that does not fit it is `invalid_filter` where the engine checks it.
 #[tokio::test]

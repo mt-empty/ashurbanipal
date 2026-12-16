@@ -1124,7 +1124,7 @@ thead tr.bands + tr th { top: var(--band-h); }
         <form id="filter-form">
           <div id="filter-wrap">
             <div id="filter-hl" aria-hidden="true"><span id="filter-hl-text"></span></div>
-            <input id="filter" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="filter-suggest-list" spellcheck="false" enterkeyhint="search" placeholder="filter: col = 'text' AND n > 5 … — OP: = != > < >= <= LIKE ILIKE (or col IS [NOT] NULL)" title="filter: col = 'text' AND n > 5 … — OP: = != > < >= <= LIKE ILIKE (or col IS [NOT] NULL)" autocomplete="off">
+            <input id="filter" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="filter-suggest-list" spellcheck="false" enterkeyhint="search" placeholder="filter: col = 'text' AND (n > 5 OR m IS NULL) … — OP: = != > < >= <= LIKE ILIKE (or col IS [NOT] NULL)" title="filter: col = 'text' AND (n > 5 OR m IS NULL) … — OP: = != > < >= <= LIKE ILIKE (or col IS [NOT] NULL)" autocomplete="off">
             <div id="filter-suggest" hidden><div id="filter-suggest-heading" class="section-label" hidden></div><div id="filter-suggest-list" role="listbox" aria-label="filter suggestions"></div></div>
             <span id="row-count"><button id="count-btn" type="button" disabled>count rows</button><span id="count-result" tabindex="-1" hidden></span><button id="count-again" type="button" hidden aria-label="count again" title="count again">↻</button></span>
           </div>
@@ -1773,12 +1773,13 @@ function buildApiReference() {
       }
     ],
     filter: {
-      wire_format: "URL-encoded JSON array of condition objects: [{logic?, not?, column, path?, op, value?}, ...]",
+      wire_format: "URL-encoded JSON array of items, each a condition {logic?, not?, column, path?, op, value?} or a group {logic?, not?, group: [items]}",
       operators: ["=", "!=", ">", ">=", "<", "<=", "LIKE", "ILIKE", "IN", "BETWEEN", "IS NULL", "IS NOT NULL"],
       limits: { max_conditions: 10 },
       notes: [
-        '`logic` ("AND" | "OR") must be absent on the first condition and present on every later one; AND binds tighter than OR (SQL precedence \u2014 no parentheses/nesting exist).',
-        "`not: true` negates its single condition; optional, defaults to false.",
+        '`logic` ("AND" | "OR") must be absent on the first item of an array and present on every later one; AND binds tighter than OR (SQL precedence).',
+        "a group's items follow the same rules and are wrapped in parentheses, so a AND (b OR c) can be written. A group holds at least one item, sits at most 3 deep, and carries only logic, not and group. The limit of 10 counts conditions inside groups; a group counts as none.",
+        "`not: true` negates its condition or group; optional, defaults to false.",
         "`value` is a JSON string, except: IN takes an array of 1 to 1000 strings, BETWEEN takes [low, high] (inclusive), and IS NULL / IS NOT NULL take none. There is no NOT IN op \u2014 use `not: true` with IN.",
         "a column whose `class` is number, float, temporal or time compares in its own type for every operator except LIKE/ILIKE, so age > 9 includes 10 and price = 1 matches 1.00. Its value must look like one: a decimal number (no exponent; float also allows one), YYYY-MM-DD for a date, an optional HH:MM[:SS[.ffffff]] after it for a timestamp, HH:MM[:SS[.ffffff]] for a time. A value is read in the database session's time zone; an offset (+02:00, Z) is allowed only on a column whose type has a time zone (Postgres timestamptz/timetz), which renders its own values with one \u2014 anything else is a 400 invalid_filter. Every value the database itself shows for such a column is also accepted (Postgres NaN, infinity, BC dates, 24:00; MySQL TIME beyond 24 hours, the zero date), so a cell's own text always filters back to its row.",
         "on Postgres every other column whose type has an ordering (text, uuid, enum, boolean, jsonb, arrays of them, ...) also compares in its own type, so an enum orders by its declared labels, an uppercase uuid matches, and a value the type cannot read is a 400 invalid_filter. On MySQL and MariaDB a utf8mb4 text, ENUM or SET column and a MariaDB UUID column compare bare, so the collation decides case: comparisons, IN, BETWEEN and LIKE ignore case on a case-insensitive column but not on a binary one, and ILIKE ignores case on both. Every LIKE/ILIKE and every remaining column (json, geometric, composite, ...) compares as text: the column's text rendering, so a boolean is 1/0 on MySQL and SQLite.",
@@ -1807,13 +1808,13 @@ $("api-help-copy").onclick = () => copyText($("api-help-pre").textContent ?? "",
 
 // src/lib/filter-dsl.ts
 var FILTER_MAX_CONDITIONS = 10;
+var FILTER_MAX_DEPTH = 3;
 var PATH_MAX_STEPS = 8;
 var PATH_MAX_KEY_BYTES = 255;
 var PATH_MAX_INDEX = 2 ** 31 - 1;
 var utf8 = new TextEncoder();
 var RESERVED_WORD_RE = /^(AND|OR|NOT)$/i;
 var BARE_VALUE_RE = /^(?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|true|false)$/i;
-var PARENS = "parentheses aren't supported yet";
 var OPERATOR_TYPOS = [
   ["!==", "!="],
   ["==", "="],
@@ -2063,7 +2064,7 @@ function parseConditions(input3, aliases, columns, renames) {
       c = peek();
     }
     const value = input3.slice(start, pos);
-    if (value === "") throw err(c === "(" ? PARENS : "expected value", start);
+    if (value === "") throw err(c === "(" ? "a value can't be in parentheses" : "expected value", start);
     if (BARE_VALUE_RE.test(value)) return value;
     if (RESERVED_WORD_RE.test(value))
       throw err(`bare ${value} is always a keyword here; quote it to use as a value`, start);
@@ -2084,14 +2085,14 @@ function parseConditions(input3, aliases, columns, renames) {
     pos += 1;
     skipWsOptional();
     if (peek() === ")") throw err("empty list", pos);
-    const items = [];
+    const items2 = [];
     for (; ; ) {
-      items.push(parseListItem());
+      items2.push(parseListItem());
       skipWsOptional();
       const c = peek();
       if (c === null) throw err("unterminated list", pos);
       pos += 1;
-      if (c === ")") return items;
+      if (c === ")") return items2;
       if (c !== ",") throw err("expected , or )", pos - 1);
       skipWsOptional();
     }
@@ -2151,18 +2152,31 @@ function parseConditions(input3, aliases, columns, renames) {
     skipWsOptional();
     return { ...ref, op, value: parseValue(comparisonNull(op)) };
   };
-  const conditions = [];
+  let items = [];
+  const open2 = [];
+  let leaves = 0;
   let pendingLogic = null;
   for (; ; ) {
     let not = false;
     const notStart = pos;
     if (matchKeyword("NOT")) {
       pos += 3;
-      skipWsRequired();
+      skipWsOptional();
+      if (peek() !== "(" && pos === notStart + 3) throw err("expected whitespace", pos);
       not = true;
       if (matchKeyword("NOT")) throw err("double negation: NOT can't be repeated", pos);
     }
-    if (peek() === "(") throw err(PARENS, pos);
+    if (peek() === "(") {
+      if (open2.length === FILTER_MAX_DEPTH) throw err(`parentheses nest at most ${FILTER_MAX_DEPTH} deep`, pos);
+      open2.push({ outer: items, logic: pendingLogic, not });
+      items = [];
+      pendingLogic = null;
+      pos += 1;
+      skipWsOptional();
+      if (pos >= input3.length) throw err("( is not closed", pos);
+      if (peek() === ")") throw err("empty parentheses: a group needs a condition", pos);
+      continue;
+    }
     const simple = parseSimpleCondition();
     if (not && simple.not) throw err("double negation", notStart);
     not = not || simple.not === true;
@@ -2175,25 +2189,57 @@ function parseConditions(input3, aliases, columns, renames) {
       op: simple.op,
       ...simple.value !== void 0 ? { value: simple.value } : {}
     };
-    conditions.push(condition);
-    if (conditions.length > FILTER_MAX_CONDITIONS) throw err(`too many conditions (max ${FILTER_MAX_CONDITIONS})`, pos);
-    const gapStart = pos;
+    items.push(condition);
+    leaves += 1;
+    if (leaves > FILTER_MAX_CONDITIONS) throw err(`too many conditions (max ${FILTER_MAX_CONDITIONS})`, pos);
+    let gapStart = pos;
+    let closedGroup = false;
     skipWsOptional();
-    if (pos >= input3.length) break;
+    while (peek() === ")") {
+      const group = open2.pop();
+      if (!group) throw err("unexpected ): no ( to close", pos);
+      const closed = {
+        ...group.logic ? { logic: group.logic } : {},
+        ...group.not ? { not: true } : {},
+        group: items
+      };
+      items = group.outer;
+      items.push(closed);
+      pos += 1;
+      gapStart = pos;
+      closedGroup = true;
+      skipWsOptional();
+    }
+    if (pos >= input3.length) {
+      if (open2.length > 0) throw err("( is not closed", pos);
+      break;
+    }
     const logicStart = pos;
     const symbolic = input3.startsWith("&&", pos) ? "AND" : input3.startsWith("||", pos) ? "OR" : null;
     if (symbolic) throw err(`write ${symbolic}, not ${input3.slice(pos, pos + 2)}`, logicStart);
-    if (peek() === ")") throw err(PARENS, logicStart);
-    if (pos === gapStart) throw err("expected whitespace", pos);
+    if (pos === gapStart && !closedGroup) throw err("expected whitespace", pos);
     if (consumeKeyword("AND")) pendingLogic = "AND";
     else if (consumeKeyword("OR")) pendingLogic = "OR";
     else throw err("expected AND or OR", logicStart);
     const afterLogic = pos;
     skipWsOptional();
-    if (pos >= input3.length) throw err(`a condition is missing after ${pendingLogic}`, logicStart);
-    if (pos === afterLogic) throw err("expected whitespace", pos);
+    if (pos >= input3.length || peek() === ")") throw err(`a condition is missing after ${pendingLogic}`, logicStart);
+    if (pos === afterLogic && peek() !== "(") throw err("expected whitespace", pos);
   }
-  return conditions;
+  return items;
+}
+function isFilterGroup(item) {
+  return "group" in item;
+}
+function filterLeaves(items) {
+  const leaves = [];
+  const walk = (list, negated) => {
+    for (const item of list)
+      if (isFilterGroup(item)) walk(item.group, negated || item.not === true);
+      else leaves.push({ condition: item, negated });
+  };
+  walk(items, false);
+  return leaves;
 }
 function tryParseFilterDsl(input3, aliases) {
   try {
@@ -3614,7 +3660,7 @@ function filterColumn(col, def = joinInView()?.def) {
 function columnNamed(name) {
   if (name === null) return void 0;
   const [c] = tryParseFilterDsl(`${name} IS NULL`, joinInView()?.def.tables.map(effectiveName)) ?? [];
-  return c === void 0 ? void 0 : conditionColumn(c);
+  return c === void 0 || isFilterGroup(c) ? void 0 : conditionColumn(c);
 }
 function filterColumnsInView() {
   const columns = columnsInView();
@@ -4160,6 +4206,7 @@ function tokenizeFilterDsl(text) {
   let column = null;
   let path = [];
   let negated = false;
+  let depth = 0;
   let i = 0;
   const push = (kind, start, end, next) => {
     tokens.push({ kind, start, end, expect, column, path });
@@ -4182,6 +4229,12 @@ function tokenizeFilterDsl(text) {
       continue;
     }
     if (expect === "column") {
+      if (text[i] === "(") {
+        depth += 1;
+        negated = false;
+        push("op", s, i + 1, "column");
+        continue;
+      }
       if (keywordAt(text, i, "NOT")) {
         negated = true;
         push("keyword", s, i + 3, "column");
@@ -4272,6 +4325,10 @@ function tokenizeFilterDsl(text) {
         while (j2 < text.length && !isSpace(text[j2]) && text[j2] !== "'" && !isListStop(text[j2])) j2++;
       }
       push("value", s, j2, inList ? "listNext" : expect === "lowBound" ? "boundAnd" : "joiner");
+      continue;
+    } else if (expect === "joiner" && text[i] === ")" && depth > 0) {
+      depth -= 1;
+      push("op", s, i + 1, "joiner");
       continue;
     } else if (expect === "joiner") {
       const word = keywordAt(text, i, "AND") ? "AND" : keywordAt(text, i, "OR") ? "OR" : null;
@@ -6928,7 +6985,7 @@ function filterName(c) {
   return (c.path && pathText(column, c.path)) ?? column;
 }
 function pathColumnProblem(ast) {
-  for (const c of ast) {
+  for (const { condition: c } of filterLeaves(ast)) {
     const col = c.path && conditionColumn(c);
     if (col && col.class !== "json")
       return `${columnKey(col)} is ${truncateType(col.type)}. Only json and jsonb columns take a path (->).`;
@@ -6937,7 +6994,7 @@ function pathColumnProblem(ast) {
 }
 var NUMBER_LIKE = /^\s*-?[0-9]+(?:\.[0-9]+)?\s*$/;
 function textOrderNotice(ast) {
-  for (const c of ast) {
+  for (const { condition: c } of filterLeaves(ast)) {
     if (!c.path || !["<", ">", "<=", ">=", "BETWEEN"].includes(c.op)) continue;
     const values = Array.isArray(c.value) ? c.value : [c.value ?? ""];
     if (values.some((v) => NUMBER_LIKE.test(v))) return `${filterName(c)} is compared as text, so 10 comes before 9.`;
@@ -6946,9 +7003,10 @@ function textOrderNotice(ast) {
 }
 function caseOnlyHint(ast) {
   const data = lastRowsForView();
-  if (data === null || ast.length !== 1) return null;
-  for (const c of ast) {
-    if (!c.path || c.op !== "=" || c.not || typeof c.value !== "string") continue;
+  const leaves = filterLeaves(ast);
+  if (data === null || leaves.length !== 1) return null;
+  for (const { condition: c, negated } of leaves) {
+    if (!c.path || c.op !== "=" || c.not || negated || typeof c.value !== "string") continue;
     const col = conditionColumn(c, data.columns);
     if (!col) continue;
     const typed = c.value;
@@ -6961,17 +7019,21 @@ function caseOnlyHint(ast) {
   return null;
 }
 function olderServerMessage(e, ast) {
-  if (!(e instanceof ApiError) || e.code !== "invalid_filter" || !ast.some((c) => c.path)) return null;
+  if (!(e instanceof ApiError) || e.code !== "invalid_filter") return null;
+  if (!filterLeaves(ast).some(({ condition }) => condition.path)) return null;
   if (!/\b(?:unknown|unrecognized)\b/i.test(e.message) || !/\bpath\b/.test(e.message)) return null;
   return "This server doesn't support JSON paths yet. Update ashurbanipal on the host to use them.";
 }
 var CHECKABLE_OPS = /* @__PURE__ */ new Set(["=", "!=", "IN", "IS NOT NULL"]);
 function markableConditions(col) {
-  return getAppliedFilterAst().filter((c) => c.path && !c.not && c.op !== "IS NULL" && conditionNames(c, col));
+  return filterLeaves(getAppliedFilterAst()).filter(({ condition: c, negated }) => c.path && !c.not && !negated && c.op !== "IS NULL" && conditionNames(c, col)).map(({ condition }) => condition);
+}
+function hasOr(items) {
+  return items.some((item) => item.logic === "OR" || isFilterGroup(item) && hasOr(item.group));
 }
 function matchedIn(doc, conditions) {
   const paths = [];
-  const anyOr = getAppliedFilterAst().some((c) => c.logic === "OR");
+  const anyOr = hasOr(getAppliedFilterAst());
   for (const c of conditions) {
     if (anyOr && !CHECKABLE_OPS.has(c.op)) continue;
     const path = c.path ?? [];

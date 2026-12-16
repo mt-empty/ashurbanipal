@@ -10,7 +10,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 if TYPE_CHECKING:
-    from ..filter import Condition
+    from ..filter import FilterItem
     from ..join import JoinData, JoinOpts, JoinSpec
 
 
@@ -195,7 +195,7 @@ class QueryOpts:
     timeout_secs: int
     sort: str | None = None
     descending: bool = False
-    filter: list[Condition] | None = None
+    filter: list[FilterItem] | None = None
 
 
 @dataclass
@@ -203,7 +203,7 @@ class CountOpts:
     """Options of `GET /api/tables/count` (`spec/protocol.md` §5.12.1)."""
 
     timeout_secs: int
-    filter: list[Condition] | None = None
+    filter: list[FilterItem] | None = None
 
 
 @dataclass
@@ -212,7 +212,7 @@ class ValueCountsOpts:
 
     timeout_secs: int
     column: str
-    filter: list[Condition] | None = None
+    filter: list[FilterItem] | None = None
 
 
 @dataclass

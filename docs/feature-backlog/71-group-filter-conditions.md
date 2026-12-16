@@ -4,8 +4,8 @@
 
 Let a filter say `a AND (b OR c)`.
 
-From story 33, item S2. Ship it with [[81-compare-a-column-with-another-column]],
-after [[79-filter-ux-fixes]] §3, so the wire AST changes once.
+From story 33, item S2. Step 3 of [[79-filter-ux-fixes]]. It is additive,
+so it ships on its own, before [[81-compare-a-column-with-another-column]].
 
 ## 1. What exists today
 
@@ -16,11 +16,25 @@ after [[79-filter-ux-fixes]] §3, so the wire AST changes once.
 
 The filter stays one plain text field ([[10-structured-filter-builder-ui]]
 was declined), so grouping means parentheses in the text DSL
-(`spec/filter-dsl.md`) and a group node in the JSON AST. Decide under §7
-whether a new node type is additive. Adjacent to [[24-jsonb-path-filter]]
-and to story 01: with groups, an `AND` click on a filter with a top-level
-`OR` could wrap the filter instead of repeating the condition in every
-branch.
+(`spec/filter-dsl.md`) and a group item in the JSON AST. Adjacent to
+[[24-jsonb-path-filter]] and to story 01: with groups, an `AND` click on a
+filter with a top-level `OR` can wrap the filter instead of repeating the
+condition in every branch.
+
+Decided (2026-12-15), after a review of the alternatives:
+
+- **A group is one more item** in today's `logic`-joined array:
+  `{"logic", "not", "group": [...]}`. Its items follow the array rules. A
+  nested `and`/`or` tree was rejected: the frontend would have to resolve
+  precedence, and every port would need rules for empty and one-child
+  nodes, for no gain, since nothing turns the AST back into text.
+- **Additive under §7**, so v1 stands: every filter valid before keeps its
+  meaning. No alpha exception.
+- **Limits.** Groups nest at most 3 deep. The 10-condition limit counts
+  conditions at every depth; a group counts as none. A group of one item is
+  legal, so `NOT (a = 1)` needs no special form.
+- **Every pair of parentheses is a group** in the AST, as written.
+- Errors name a dotted position: `condition 1.0`.
 
 ## What "done" means
 

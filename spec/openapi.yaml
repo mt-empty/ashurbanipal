@@ -175,7 +175,7 @@ paths:
                 type: array
                 maxItems: 10
                 items:
-                  $ref: "#/components/schemas/FilterCondition"
+                  $ref: "#/components/schemas/FilterItem"
               examples:
                 # Keyed to match the `orders` case above so a combined
                 # example request stays internally consistent (a real
@@ -457,7 +457,7 @@ paths:
                 type: array
                 maxItems: 10
                 items:
-                  $ref: "#/components/schemas/JoinFilterCondition"
+                  $ref: "#/components/schemas/JoinFilterItem"
         - name: sort
           in: query
           required: false
@@ -552,7 +552,7 @@ paths:
                 type: array
                 maxItems: 10
                 items:
-                  $ref: "#/components/schemas/FilterCondition"
+                  $ref: "#/components/schemas/FilterItem"
       responses:
         "200":
           description: The exact row count.
@@ -612,7 +612,7 @@ paths:
                 type: array
                 maxItems: 10
                 items:
-                  $ref: "#/components/schemas/JoinFilterCondition"
+                  $ref: "#/components/schemas/JoinFilterItem"
       responses:
         "200":
           description: The exact row count.
@@ -670,7 +670,7 @@ paths:
                 type: array
                 maxItems: 10
                 items:
-                  $ref: "#/components/schemas/FilterCondition"
+                  $ref: "#/components/schemas/FilterItem"
       responses:
         "200":
           description: The most common values and their counts.
@@ -750,7 +750,7 @@ paths:
                 type: array
                 maxItems: 10
                 items:
-                  $ref: "#/components/schemas/JoinFilterCondition"
+                  $ref: "#/components/schemas/JoinFilterItem"
       responses:
         "200":
           description: The most common values and their counts.
@@ -1351,6 +1351,36 @@ components:
           items:
             type: string
 
+    FilterItem:
+      oneOf:
+        - $ref: "#/components/schemas/FilterCondition"
+        - $ref: "#/components/schemas/FilterGroup"
+
+    FilterGroup:
+      type: object
+      required: [group]
+      additionalProperties: false
+      description: >
+        Items in parentheses (spec/protocol.md §5.4.2). A group sits at
+        depth 1 to 3, the top-level array being depth 0; deeper yields 400.
+        Its conditions count toward the limit of 10; the group itself does
+        not.
+      properties:
+        logic:
+          type: string
+          enum: [AND, OR]
+          description: Absent on the first item of an array, required on every later one.
+        not:
+          type: boolean
+          default: false
+          description: Wraps the group's SQL in NOT (...).
+        group:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items:
+            $ref: "#/components/schemas/FilterItem"
+
     FilterCondition:
       type: object
       required: [column, op]
@@ -1359,9 +1389,9 @@ components:
           type: string
           enum: [AND, OR]
           description: >
-            Absent on the first condition, required on every subsequent
-            one. AND binds tighter than OR (SQL precedence); no
-            grouping/nesting exists.
+            Absent on the first item of an array, required on every later
+            one. AND binds tighter than OR (SQL precedence); a FilterGroup
+            changes that.
         not:
           type: boolean
           default: false
@@ -1517,6 +1547,30 @@ components:
         /schemas; the table must then be in that schema's /tables list.
         Absent means the request's resolved schema. Unknown yields 400
         `invalid_join`.
+
+    JoinFilterItem:
+      oneOf:
+        - $ref: "#/components/schemas/JoinFilterCondition"
+        - $ref: "#/components/schemas/JoinFilterGroup"
+
+    JoinFilterGroup:
+      type: object
+      required: [group]
+      additionalProperties: false
+      description: As FilterGroup; its conditions may name different join positions.
+      properties:
+        logic:
+          type: string
+          enum: [AND, OR]
+        not:
+          type: boolean
+          default: false
+        group:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items:
+            $ref: "#/components/schemas/JoinFilterItem"
 
     JoinFilterCondition:
       allOf:

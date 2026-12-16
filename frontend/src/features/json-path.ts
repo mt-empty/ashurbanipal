@@ -1,7 +1,7 @@
 import { ApiError } from "../core/api.js";
 import { getAppliedFilterAst, lastRowsForView } from "../core/state.js";
-import type { Column, FilterCondition, FilterOp, PathStep, ViewData } from "../core/types.js";
-import { columnText, pathText } from "../lib/filter-dsl.js";
+import type { Column, FilterCondition, FilterItem, FilterOp, PathStep, ViewData } from "../core/types.js";
+import { columnText, filterLeaves, isFilterGroup, pathText } from "../lib/filter-dsl.js";
 import { truncateType } from "../lib/join-types.js";
 import { compareText, type Doc, nodeAt, scanJson, spanAt, valuesAt } from "../lib/json-doc.js";
 import { columnKey, conditionColumn, conditionNames, filterColumn } from "./join-view.js";
@@ -46,8 +46,8 @@ function filterName(c: FilterCondition): string {
 
 // Why a path is refused before sending: the server takes one only on a class
 // json column. Null when every path is on one, or the columns aren't known yet.
-export function pathColumnProblem(ast: readonly FilterCondition[]): string | null {
-  for (const c of ast) {
+export function pathColumnProblem(ast: readonly FilterItem[]): string | null {
+  for (const { condition: c } of filterLeaves(ast)) {
     const col = c.path && conditionColumn(c);
     if (col && col.class !== "json")
       return `${columnKey(col)} is ${truncateType(col.type)}. Only json and jsonb columns take a path (->).`;
@@ -59,8 +59,8 @@ const NUMBER_LIKE = /^\s*-?[0-9]+(?:\.[0-9]+)?\s*$/;
 
 // A path compares as text, so an order comparison against a number surprises:
 // '10' < '9'. Dates and words order correctly as text, so they get no note.
-export function textOrderNotice(ast: readonly FilterCondition[]): string | null {
-  for (const c of ast) {
+export function textOrderNotice(ast: readonly FilterItem[]): string | null {
+  for (const { condition: c } of filterLeaves(ast)) {
     if (!c.path || !["<", ">", "<=", ">=", "BETWEEN"].includes(c.op)) continue;
     const values = Array.isArray(c.value) ? c.value : [c.value ?? ""];
     if (values.some((v) => NUMBER_LIKE.test(v))) return `${filterName(c)} is compared as text, so 10 comes before 9.`;
@@ -71,11 +71,12 @@ export function textOrderNotice(ast: readonly FilterCondition[]): string | null 
 // Text inside JSON matches exactly, so a value that differs from a loaded one
 // only by case finds nothing. Names that loaded value; null when there is none.
 // Only for a lone condition: with others, any of them could have emptied the result.
-export function caseOnlyHint(ast: readonly FilterCondition[]): string | null {
+export function caseOnlyHint(ast: readonly FilterItem[]): string | null {
   const data = lastRowsForView();
-  if (data === null || ast.length !== 1) return null;
-  for (const c of ast) {
-    if (!c.path || c.op !== "=" || c.not || typeof c.value !== "string") continue;
+  const leaves = filterLeaves(ast);
+  if (data === null || leaves.length !== 1) return null;
+  for (const { condition: c, negated } of leaves) {
+    if (!c.path || c.op !== "=" || c.not || negated || typeof c.value !== "string") continue;
     const col = conditionColumn(c, data.columns);
     if (!col) continue;
     const typed = c.value;
@@ -90,8 +91,9 @@ export function caseOnlyHint(ast: readonly FilterCondition[]): string | null {
 
 // A server from before paths refuses the field as unknown, in one of a few
 // wordings ("unknown field", "unknown key", "Unrecognized field").
-export function olderServerMessage(e: unknown, ast: readonly FilterCondition[]): string | null {
-  if (!(e instanceof ApiError) || e.code !== "invalid_filter" || !ast.some((c) => c.path)) return null;
+export function olderServerMessage(e: unknown, ast: readonly FilterItem[]): string | null {
+  if (!(e instanceof ApiError) || e.code !== "invalid_filter") return null;
+  if (!filterLeaves(ast).some(({ condition }) => condition.path)) return null;
   if (!/\b(?:unknown|unrecognized)\b/i.test(e.message) || !/\bpath\b/.test(e.message)) return null;
   return "This server doesn't support JSON paths yet. Update ashurbanipal on the host to use them.";
 }
@@ -101,7 +103,13 @@ const CHECKABLE_OPS = new Set<FilterOp>(["=", "!=", "IN", "IS NOT NULL"]);
 // The applied filter's path conditions on this column that a document can show
 // a match for. IS NULL matches by absence, so there is nothing to mark.
 function markableConditions(col: Column): FilterCondition[] {
-  return getAppliedFilterAst().filter((c) => c.path && !c.not && c.op !== "IS NULL" && conditionNames(c, col));
+  return filterLeaves(getAppliedFilterAst())
+    .filter(({ condition: c, negated }) => c.path && !c.not && !negated && c.op !== "IS NULL" && conditionNames(c, col))
+    .map(({ condition }) => condition);
+}
+
+function hasOr(items: readonly FilterItem[]): boolean {
+  return items.some((item) => item.logic === "OR" || (isFilterGroup(item) && hasOr(item.group)));
 }
 
 // The members a document matched: equal to the value for = and IN, not equal
@@ -109,7 +117,7 @@ function markableConditions(col: Column): FilterCondition[] {
 // Under OR a row can pass by another branch, so the page marks only what it can check here.
 function matchedIn(doc: Doc, conditions: readonly FilterCondition[]): PathStep[][] {
   const paths: PathStep[][] = [];
-  const anyOr = getAppliedFilterAst().some((c) => c.logic === "OR");
+  const anyOr = hasOr(getAppliedFilterAst());
   for (const c of conditions) {
     if (anyOr && !CHECKABLE_OPS.has(c.op)) continue;
     const path = c.path ?? [];

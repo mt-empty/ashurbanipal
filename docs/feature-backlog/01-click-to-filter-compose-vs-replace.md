@@ -38,11 +38,11 @@ say what the click will do.
   whether it has a top-level `OR`, from that AST. It needs no separate
   tracking model, and a hand-edited filter is no different from a composed
   one.
-- **No parentheses, and `AND` binds tighter than `OR`**
-  (`spec/filter-dsl.md` §1). Appending `OR x` is always safe. Appending
-  `AND x` is safe only with no top-level `OR`; otherwise it binds to the
-  last term. Then an AND-compose must repeat the condition in every `OR`
-  branch or fall back.
+- **`AND` binds tighter than `OR`** (`spec/filter-dsl.md` §1). Appending
+  `OR x` is always safe. Appending `AND x` is safe only with no top-level
+  `OR`; otherwise it binds to the last term. Since story 71, an
+  AND-compose can wrap the filter instead: `(a OR b) AND x`. Groups nest at
+  most 3 deep.
 - **`IN` keeps a same-column group one condition** (`spec/filter-dsl.md`
   §2). `region = us AND status IN (active, closed)` needs no `OR`. Only
   `IS NULL` can't join an `IN` list, so a null plus a value on one column

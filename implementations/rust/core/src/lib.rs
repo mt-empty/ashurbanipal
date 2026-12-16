@@ -26,7 +26,7 @@ pub use db::{
     NotAllowedDetail, NotAllowedKind, ProblemDetails, QueryOpts, ReferencedBy, SchemaListing,
     Source, Structure, TableData, TableInfo, TableKind, ValueCount, ValueCounts, ValueCountsOpts,
 };
-pub use filter::{Condition, FilterError, FilterOp, FilterValue, Logic};
+pub use filter::{Condition, FilterError, FilterGroup, FilterItem, FilterOp, FilterValue, Logic};
 pub use host_allow_list::HostAllowList;
 pub use join::{JoinColumnInfo, JoinData, JoinError, JoinOpts, JoinSpec};
 pub use siblings::{SiblingChecker, SiblingStatus, SiblingsResponse};

@@ -121,7 +121,9 @@ Each entry in `cases`:
     `unexpected_value`, `bad_value` (wrong value shape for the op: an
     array where a string belongs, or a bad `IN`/`BETWEEN` list),
     `missing_logic`, `unexpected_logic`, `too_many_conditions`,
-    `bad_path` (a `path` that breaks the step rules) —
+    `bad_path` (a `path` that breaks the step rules), `bad_group` (a
+    group that is empty, too deep, not an array, or carries a condition's
+    fields), `unexpected_join` (a `join` on the table route) —
     structural validation, rejected before any schema access. A unit
     runner asserts only that the parse fails, not which kind; error
     message text is implementation-defined (`spec/protocol.md` §2).

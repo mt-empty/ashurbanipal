@@ -478,7 +478,7 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
         return planJoin(spec, tables, opts) to realSchema
     }
 
-    override fun countTable(schema: String?, table: String, filter: List<Condition>?): Long = inReadOnlyTransaction {
+    override fun countTable(schema: String?, table: String, filter: List<FilterItem>?): Long = inReadOnlyTransaction {
         val variant = variant()
         val realSchema = resolveSchema(variant, schema)
         val realTable = requireTable(variant, realSchema, table)
@@ -489,7 +489,7 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
         scanCount(timedSelect(variant, queryTimeoutSecs, body), whereClause.values, realTable)
     }
 
-    override fun countJoin(schema: String?, spec: JoinSpec, filter: List<Condition>?): Long = inReadOnlyTransaction {
+    override fun countJoin(schema: String?, spec: JoinSpec, filter: List<FilterItem>?): Long = inReadOnlyTransaction {
         val variant = variant()
         val (plan, _) = planJoinInTransaction(variant, schema, spec, JoinOpts.forCount(filter))
         // Built from catalog names and generated aliases only.
@@ -503,7 +503,7 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
         throw mapSelectError(e, table, values.isNotEmpty())
     }
 
-    override fun valueCounts(schema: String?, table: String, column: String, filter: List<Condition>?): ValueCounts =
+    override fun valueCounts(schema: String?, table: String, column: String, filter: List<FilterItem>?): ValueCounts =
         inReadOnlyTransaction {
             val variant = variant()
             val realSchema = resolveSchema(variant, schema)
@@ -520,7 +520,7 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
         spec: JoinSpec,
         columnJoin: Int,
         column: String,
-        filter: List<Condition>?,
+        filter: List<FilterItem>?,
     ): ValueCounts = inReadOnlyTransaction {
         val variant = variant()
         val (plan, _) = planJoinInTransaction(variant, schema, spec, JoinOpts.forCount(filter))

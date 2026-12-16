@@ -72,11 +72,11 @@ data class JoinOpts(
     val sort: String?,
     val sortJoin: Int?,
     val descending: Boolean,
-    val filter: List<Condition>?,
+    val filter: List<FilterItem>?,
 ) {
     companion object {
         /** A count reads no page and no sort (`spec/protocol.md` §5.12.2). */
-        fun forCount(filter: List<Condition>?) = JoinOpts(0, 0, null, null, false, filter)
+        fun forCount(filter: List<FilterItem>?) = JoinOpts(0, 0, null, null, false, filter)
     }
 }
 
@@ -408,7 +408,7 @@ class JoinPlan internal constructor(
     /** (position, column index) per returned column. */
     internal val selection: List<Pair<Int, Int>>,
     val labels: List<String>,
-    internal val filter: List<ResolvedCondition>,
+    internal val filter: List<Resolved<ResolvedCondition>>,
     internal val sort: Pair<Int, Int>?,
     internal val descending: Boolean,
 ) {
@@ -491,13 +491,12 @@ fun planJoin(spec: JoinSpec, tables: List<TableMeta>, opts: JoinOpts): JoinPlan 
         selection.map { it.first },
     )
 
-    val filter = (opts.filter ?: emptyList()).mapIndexed { i, cond ->
+    val items = opts.filter ?: emptyList()
+    // Defends the SQL boundary when a caller bypasses FilterValidator.parse.
+    checkItems(items, allowJoin = true)
+    val filter = mapItems(items) { cond, i ->
         val pos = cond.join ?: 0
         if (pos < 0 || pos >= tables.size) throw FilterException("condition $i: join position $pos is not in the join")
-        // Defends the SQL boundary when a caller bypasses FilterValidator.parse.
-        if (cond.op !in VALID_OPS) throw FilterException("condition $i has invalid op ${cond.op}")
-        checkValueShape(cond, i)
-        if (i > 0 && cond.logic == null) throw FilterException("condition $i is missing logic")
         val col = tables[pos].index(cond.column)
         val path = checkPathColumn(i, tables[pos].columns[col], cond)
         checkTypedValues(tables[pos].columns[col], cond)
@@ -566,7 +565,7 @@ internal fun jsonPathString(path: List<Any>): String =
     "$" + path.joinToString("") { if (it is Int) "[$it]" else ".\"$it\"" }
 
 /** Re-checks a path for callers that bypass FilterValidator.parse; a path is valid only on a class json column. */
-private fun checkPathColumn(i: Int, col: ColMeta, cond: Condition): List<Any>? {
+private fun checkPathColumn(i: String, col: ColMeta, cond: Condition): List<Any>? {
     val path = cond.path ?: return null
     val steps = pathSteps(path, i)
     if (col.columnClass != ColumnClass.JSON) {
@@ -590,39 +589,53 @@ private fun checkTypedValues(col: ColMeta, cond: Condition) {
 /** One condition with its column resolved; [expr] is the column as SQL. */
 private class FilterTerm(val cond: Condition, val expr: String, val col: ColMeta, val path: List<Any>? = null)
 
-/** The conditions joined by their logic, without `where`, and the values in placeholder order. */
-private fun filterSql(terms: List<FilterTerm>, d: JoinDialect): Pair<String, List<String>> {
+/** The items joined by their logic, without `where`, and the values in placeholder order. */
+private fun filterSql(terms: List<Resolved<FilterTerm>>, d: JoinDialect): Pair<String, List<String>> {
     val values = mutableListOf<String>()
+    return itemsSql(terms, d, values) to values
+}
+
+/** One array of items, a group's in parentheses, each wrapped and joined by its logic. */
+private fun itemsSql(terms: List<Resolved<FilterTerm>>, d: JoinDialect, values: MutableList<String>): String {
     val clause = StringBuilder()
-    terms.forEachIndexed { i, t ->
-        val cond = t.cond
-        val items = cond.items()
-        val typed = t.col.compare.takeIf {
-            t.path == null && cond.op !in PATTERN_OPS && it?.namesZeroDate(items) != true
+    terms.forEachIndexed { i, item ->
+        val (logic, not, inner) = when (item) {
+            is Resolved.Leaf -> Triple(item.value.cond.logic, item.value.cond.not, termSql(item.value, d, values))
+            is Resolved.Group -> Triple(item.logic, item.not, itemsSql(item.items, d, values))
         }
-        fun ph(value: String) = typed?.castFor(typed.bound(value))?.let { d.castParam("?", it) } ?: "?"
-        val lhs = when {
-            t.path != null -> d.jsonPath(t.expr, t.path).let { (sql, pathValues) -> values.addAll(pathValues); sql }
-            typed != null -> t.expr
-            d.comparesBare(t.col, cond.op) -> t.expr
-            else -> d.render(t.expr, t.col.render)
-        }
-        val inner = when (cond.op) {
-            in OPS_WITHOUT_VALUE -> "$lhs ${opSqlKeyword(cond.op)}"
-            "IN" -> "$lhs IN (${items.joinToString(", ") { ph(it) }})"
-            "BETWEEN" -> "$lhs BETWEEN ${ph(items[0])} AND ${ph(items[1])}"
-            "ILIKE" -> when (d.ilike) {
-                "native" -> "$lhs ILIKE ${ph(items[0])}"
-                "like" -> "$lhs LIKE ${ph(items[0])}"
-                else -> "LOWER($lhs) LIKE LOWER(${ph(items[0])})"
-            }
-            else -> "$lhs ${opSqlKeyword(cond.op)} ${ph(items[0])}"
-        }
-        values.addAll(if (typed == null) items else items.map(typed::bound))
-        if (i > 0) clause.append(if (cond.logic == "OR") " OR " else " AND ")
-        clause.append(if (cond.not) "(NOT ($inner))" else "($inner)")
+        if (i > 0) clause.append(if (logic == "OR") " OR " else " AND ")
+        clause.append(if (not) "(NOT ($inner))" else "($inner)")
     }
-    return clause.toString() to values
+    return clause.toString()
+}
+
+/** One condition's SQL, before any NOT; its values are appended to [values]. */
+private fun termSql(t: FilterTerm, d: JoinDialect, values: MutableList<String>): String {
+    val cond = t.cond
+    val items = cond.items()
+    val typed = t.col.compare.takeIf {
+        t.path == null && cond.op !in PATTERN_OPS && it?.namesZeroDate(items) != true
+    }
+    fun ph(value: String) = typed?.castFor(typed.bound(value))?.let { d.castParam("?", it) } ?: "?"
+    val lhs = when {
+        t.path != null -> d.jsonPath(t.expr, t.path).let { (sql, pathValues) -> values.addAll(pathValues); sql }
+        typed != null -> t.expr
+        d.comparesBare(t.col, cond.op) -> t.expr
+        else -> d.render(t.expr, t.col.render)
+    }
+    val inner = when (cond.op) {
+        in OPS_WITHOUT_VALUE -> "$lhs ${opSqlKeyword(cond.op)}"
+        "IN" -> "$lhs IN (${items.joinToString(", ") { ph(it) }})"
+        "BETWEEN" -> "$lhs BETWEEN ${ph(items[0])} AND ${ph(items[1])}"
+        "ILIKE" -> when (d.ilike) {
+            "native" -> "$lhs ILIKE ${ph(items[0])}"
+            "like" -> "$lhs LIKE ${ph(items[0])}"
+            else -> "LOWER($lhs) LIKE LOWER(${ph(items[0])})"
+        }
+        else -> "$lhs ${opSqlKeyword(cond.op)} ${ph(items[0])}"
+    }
+    values.addAll(if (typed == null) items else items.map(typed::bound))
+    return inner
 }
 
 /**
@@ -630,13 +643,11 @@ private fun filterSql(terms: List<FilterTerm>, d: JoinDialect): Pair<String, Lis
  * each condition's column checked against the live catalog's columns
  * (`spec/protocol.md` §5.4.2).
  */
-internal fun tableWhereClause(conditions: List<Condition>, table: TableMeta, d: JoinDialect): WhereClause {
-    val terms = conditions.mapIndexed { i, cond ->
+internal fun tableWhereClause(conditions: List<FilterItem>, table: TableMeta, d: JoinDialect): WhereClause {
+    // Defends the SQL boundary when a caller bypasses FilterValidator.parse.
+    checkItems(conditions, allowJoin = true)
+    val terms = mapItems(conditions) { cond, i ->
         val col = table.columns[table.index(cond.column)]
-        // Defends the SQL boundary when a caller bypasses FilterValidator.parse.
-        if (cond.op !in VALID_OPS) throw FilterException("condition $i has invalid op ${cond.op}")
-        checkValueShape(cond, i)
-        if (i > 0 && cond.logic == null) throw FilterException("condition $i is missing logic")
         val path = checkPathColumn(i, col, cond)
         checkTypedValues(col, cond)
         FilterTerm(cond, d.quote(col.name), col, path)
@@ -752,7 +763,7 @@ internal fun buildTableValueCounts(
     table: TableMeta,
     from: String,
     column: String,
-    conditions: List<Condition>?,
+    conditions: List<FilterItem>?,
     d: JoinDialect,
 ): Pair<String, List<String>> {
     val col = table.columns[table.index(column)]
@@ -802,7 +813,7 @@ private fun joinFromWhere(plan: JoinPlan, d: JoinDialect): Pair<String, List<Str
     }
 
     val (clause, values) = filterSql(
-        plan.filter.map { rc -> FilterTerm(rc.cond, alias(rc.pos, rc.col), plan.tables[rc.pos].columns[rc.col], rc.path) },
+        plan.filter.mapLeaves { rc -> FilterTerm(rc.cond, alias(rc.pos, rc.col), plan.tables[rc.pos].columns[rc.col], rc.path) },
         d,
     )
     if (clause.isNotEmpty()) sql.append(" where $clause")

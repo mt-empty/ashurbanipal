@@ -299,12 +299,14 @@ function buildApiReference() {
       },
     ],
     filter: {
-      wire_format: "URL-encoded JSON array of condition objects: [{logic?, not?, column, path?, op, value?}, ...]",
+      wire_format:
+        "URL-encoded JSON array of items, each a condition {logic?, not?, column, path?, op, value?} or a group {logic?, not?, group: [items]}",
       operators: ["=", "!=", ">", ">=", "<", "<=", "LIKE", "ILIKE", "IN", "BETWEEN", "IS NULL", "IS NOT NULL"],
       limits: { max_conditions: 10 },
       notes: [
-        '`logic` ("AND" | "OR") must be absent on the first condition and present on every later one; AND binds tighter than OR (SQL precedence — no parentheses/nesting exist).',
-        "`not: true` negates its single condition; optional, defaults to false.",
+        '`logic` ("AND" | "OR") must be absent on the first item of an array and present on every later one; AND binds tighter than OR (SQL precedence).',
+        "a group's items follow the same rules and are wrapped in parentheses, so a AND (b OR c) can be written. A group holds at least one item, sits at most 3 deep, and carries only logic, not and group. The limit of 10 counts conditions inside groups; a group counts as none.",
+        "`not: true` negates its condition or group; optional, defaults to false.",
         "`value` is a JSON string, except: IN takes an array of 1 to 1000 strings, BETWEEN takes [low, high] (inclusive), and IS NULL / IS NOT NULL take none. There is no NOT IN op — use `not: true` with IN.",
         "a column whose `class` is number, float, temporal or time compares in its own type for every operator except LIKE/ILIKE, so age > 9 includes 10 and price = 1 matches 1.00. Its value must look like one: a decimal number (no exponent; float also allows one), YYYY-MM-DD for a date, an optional HH:MM[:SS[.ffffff]] after it for a timestamp, HH:MM[:SS[.ffffff]] for a time. A value is read in the database session's time zone; an offset (+02:00, Z) is allowed only on a column whose type has a time zone (Postgres timestamptz/timetz), which renders its own values with one — anything else is a 400 invalid_filter. Every value the database itself shows for such a column is also accepted (Postgres NaN, infinity, BC dates, 24:00; MySQL TIME beyond 24 hours, the zero date), so a cell's own text always filters back to its row.",
         "on Postgres every other column whose type has an ordering (text, uuid, enum, boolean, jsonb, arrays of them, ...) also compares in its own type, so an enum orders by its declared labels, an uppercase uuid matches, and a value the type cannot read is a 400 invalid_filter. On MySQL and MariaDB a utf8mb4 text, ENUM or SET column and a MariaDB UUID column compare bare, so the collation decides case: comparisons, IN, BETWEEN and LIKE ignore case on a case-insensitive column but not on a binary one, and ILIKE ignores case on both. Every LIKE/ILIKE and every remaining column (json, geometric, composite, ...) compares as text: the column's text rendering, so a boolean is 1/0 on MySQL and SQLite.",

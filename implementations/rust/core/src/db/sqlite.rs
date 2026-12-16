@@ -1587,15 +1587,17 @@ mod tests {
                 "columns":[{"join":0,"column":"id"},{"join":1,"column":"email"},{"join":2,"column":"gift_message"}]}"#,
         );
         let mut opts = join_opts();
-        opts.filter = Some(vec![crate::filter::Condition {
-            logic: None,
-            not: false,
-            column: "email".into(),
-            op: crate::filter::FilterOp::Like,
-            value: Some("a@%".into()),
-            join: Some(1),
-            path: None,
-        }]);
+        opts.filter = Some(vec![crate::filter::FilterItem::Condition(
+            crate::filter::Condition {
+                logic: None,
+                not: false,
+                column: "email".into(),
+                op: crate::filter::FilterOp::Like,
+                value: Some("a@%".into()),
+                join: Some(1),
+                path: None,
+            },
+        )]);
         opts.sort = Some("email".into());
         opts.sort_join = Some(1);
         let data = source.query_join(None, &three, opts).await.unwrap();

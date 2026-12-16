@@ -12,7 +12,7 @@ import {
   tableInView,
   tableLabelOf,
 } from "../core/state.js";
-import type { Column, ColumnClass, CommonValue, FilterCondition, TableRef } from "../core/types.js";
+import type { Column, ColumnClass, CommonValue, FilterItem, TableRef } from "../core/types.js";
 import { eqClause, filterClause, parseFilterText, pathStepText, quoteFilterValue } from "../lib/filter-dsl.js";
 import { type Completion, completionAt, expectsValue, nameOf, optionsFor, stepOf } from "../lib/filter-tokens.js";
 import { truncateType } from "../lib/join-types.js";
@@ -26,7 +26,7 @@ import { keyDescriptionOf, tableMeta } from "./table-meta.js";
 import { countValues, dropValueCounts, onValueCountsStale, type ValueCounts } from "./value-counts.js";
 
 export function submitFilter(text: string): void {
-  let ast: FilterCondition[] = [];
+  let ast: FilterItem[] = [];
   if (text) {
     try {
       ({ ast, text } = parseFilterText(text, joinAliases(), filterColumnsInView()));

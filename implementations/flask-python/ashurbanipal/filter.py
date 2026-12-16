@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from typing import Any, Literal, TypeGuard, get_args
 
 MAX_CONDITIONS = 10
+# How deep a group may sit, the top-level array being depth 0.
+MAX_GROUP_DEPTH = 3
 MAX_IN_ITEMS = 1000
 MAX_PATH_STEPS = 8
 MAX_PATH_KEY_BYTES = 255
@@ -28,6 +30,7 @@ LIST_OPS: frozenset[str] = frozenset(get_args(ListOp.__value__))
 PATTERN_OPS: frozenset[str] = frozenset({"LIKE", "ILIKE"})
 VALID_LOGIC = {"AND", "OR"}
 _CONDITION_FIELDS = {"logic", "not", "column", "op", "value", "path"}
+_GROUP_FIELDS = {"logic", "not", "group"}
 
 
 def _is_null_op(op: str) -> TypeGuard[NullOp]:
@@ -113,6 +116,70 @@ class ListComparison(_ConditionBase):
 Condition = NullCheck | Comparison | ListComparison
 
 
+@dataclass(frozen=True, kw_only=True)
+class Group[T]:
+    """Items in parentheses (spec/protocol.md §5.4.2); the SQL builders map
+    `T` from a Condition to their resolved conditions."""
+
+    items: tuple[T | Group[T], ...]
+    logic: str | None = None
+    not_: bool = False
+
+
+type FilterItem = Condition | Group[Condition]
+
+
+def _position(prefix: str, i: int) -> str:
+    """An item's index, dotted through the groups around it ("1.0")."""
+    return f"{prefix}.{i}" if prefix else str(i)
+
+
+def map_items[U](
+    items: Sequence[FilterItem], f: Callable[[Condition, str], U], prefix: str = ""
+) -> list[U | Group[U]]:
+    """Maps every condition and keeps the groups; `f` also gets the condition's dotted position."""
+    out: list[U | Group[U]] = []
+    for i, item in enumerate(items):
+        at = _position(prefix, i)
+        if isinstance(item, Group):
+            out.append(Group(items=tuple(map_items(item.items, f, at)), logic=item.logic, not_=item.not_))
+        else:
+            out.append(f(item, at))
+    return out
+
+
+def check_items(items: Sequence[FilterItem]) -> None:
+    """The structural rules of spec/protocol.md §5.4.2 that span items:
+    `logic` on every item but the first of each array, group depth and size,
+    and the condition count."""
+    count = 0
+
+    def walk(lst: Sequence[FilterItem], prefix: str, depth: int) -> None:
+        nonlocal count
+        for i, item in enumerate(lst):
+            at = _position(prefix, i)
+            if i == 0 and item.logic is not None:
+                if not prefix:
+                    raise FilterError("logic must be absent on the first condition")
+                raise FilterError(f"condition {at}: logic must be absent on the first item of a group")
+            if i > 0 and item.logic is None:
+                raise FilterError(f'condition {at} is missing logic ("AND" or "OR")')
+            if item.logic is not None and (not isinstance(item.logic, str) or item.logic not in VALID_LOGIC):
+                raise FilterError(f'condition {at} has invalid logic {item.logic!r} (expected "AND" or "OR")')
+            if isinstance(item, Group):
+                if depth == MAX_GROUP_DEPTH:
+                    raise FilterError(f"condition {at}: groups nest at most {MAX_GROUP_DEPTH} deep")
+                if not item.items:
+                    raise FilterError(f"condition {at}: a group needs at least one item")
+                walk(item.items, at, depth + 1)
+            else:
+                count += 1
+
+    walk(items, "", 0)
+    if count > MAX_CONDITIONS:
+        raise FilterError(f"too many conditions: {count} (max {MAX_CONDITIONS})")
+
+
 def path_error(path: object) -> str | None:
     """Why `path` is not a valid path (spec/protocol.md §5.4.2), or None. Keys
     a path string could not hold literally are refused, so no dialect escapes one."""
@@ -162,41 +229,54 @@ def load_json(raw: str) -> Any:
     return value
 
 
-def parse(raw: str) -> list[Condition]:
+def parse(raw: str) -> list[FilterItem]:
     return _parse(raw, allow_join=False)
 
 
-def parse_for_join(raw: str) -> list[Condition]:
+def parse_for_join(raw: str) -> list[FilterItem]:
     """`parse` for GET /api/tables/join: a condition may carry a `join` table position."""
     return _parse(raw, allow_join=True)
 
 
-def _parse(raw: str, *, allow_join: bool) -> list[Condition]:
+def _parse(raw: str, *, allow_join: bool) -> list[FilterItem]:
     try:
         raw_conditions = load_json(raw)
     except ValueError as e:
         raise FilterError(f"filter must be a JSON array of conditions: {e}") from e
     if not isinstance(raw_conditions, list):
         raise FilterError("filter must be a JSON array of conditions")
-    if len(raw_conditions) > MAX_CONDITIONS:
-        raise FilterError(f"too many conditions: {len(raw_conditions)} (max {MAX_CONDITIONS})")
+    items = _items(raw_conditions, "", 0, allow_join=allow_join)
+    check_items(items)
+    return items
 
-    conditions: list[Condition] = []
-    for i, raw_cond in enumerate(raw_conditions):
+
+# Depth is checked before descending, so a deeply nested group never grows the stack.
+def _items(raw_conditions: list[Any], prefix: str, depth: int, *, allow_join: bool) -> list[FilterItem]:
+    conditions: list[FilterItem] = []
+    for index, raw_cond in enumerate(raw_conditions):
+        i = _position(prefix, index)
         if not isinstance(raw_cond, dict):
             raise FilterError(f"condition {i} must be a JSON object")
+        logic = raw_cond.get("logic")
+        if logic is not None and (not isinstance(logic, str) or logic not in VALID_LOGIC):
+            raise FilterError(f'condition {i} has invalid logic {logic!r} (expected "AND" or "OR")')
+
+        if "group" in raw_cond:
+            if set(raw_cond) - _GROUP_FIELDS:
+                raise FilterError(f"condition {i}: a group carries only logic, not and group")
+            group_not = raw_cond.get("not", False)
+            if not isinstance(group_not, bool):
+                raise FilterError(f'condition {i}\'s "not" must be a boolean')
+            if not isinstance(raw_cond["group"], list):
+                raise FilterError(f'condition {i}: "group" must be an array')
+            if depth == MAX_GROUP_DEPTH:
+                raise FilterError(f"condition {i}: groups nest at most {MAX_GROUP_DEPTH} deep")
+            items = _items(raw_cond["group"], i, depth + 1, allow_join=allow_join)
+            conditions.append(Group(items=tuple(items), logic=logic, not_=group_not))
+            continue
         unknown = set(raw_cond) - (_CONDITION_FIELDS | ({"join"} if allow_join else set()))
         if unknown:
             raise FilterError(f"condition {i} has unknown field(s): {sorted(unknown)}")
-
-        logic = raw_cond.get("logic")
-        if i == 0 and logic is not None:
-            raise FilterError("logic must be absent on the first condition")
-        if i > 0 and logic is None:
-            raise FilterError(f'condition {i} is missing logic ("AND" or "OR")')
-        if logic is not None and logic not in VALID_LOGIC:
-            raise FilterError(f'condition {i} has invalid logic {logic!r} (expected "AND" or "OR")')
-
         not_ = raw_cond.get("not", False)
         if not isinstance(not_, bool):
             raise FilterError(f'condition {i}\'s "not" must be a boolean')

@@ -34,7 +34,9 @@ pub use ashurbanipal::{
     Constraints, CountOpts, DbError, DbSource, IndexInfo, QueryOpts, ReferencedBy, Structure,
     TableData, TableInfo, TableKind, ValueCount, ValueCounts, ValueCountsOpts,
 };
-pub use ashurbanipal::{Condition, FilterError, FilterOp, FilterValue, Logic};
+pub use ashurbanipal::{
+    Condition, FilterError, FilterGroup, FilterItem, FilterOp, FilterValue, Logic,
+};
 pub use ashurbanipal::{Config, ConfigError, Instance, Limits, Sibling};
 pub use ashurbanipal::{JoinColumnInfo, JoinData, JoinError, JoinOpts, JoinSpec};
 pub use routes::router;
