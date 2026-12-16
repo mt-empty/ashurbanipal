@@ -746,13 +746,17 @@ func pgUniqueKeys(parts []pgIndexPart, unkeyedParent bool) []uniqueKey {
 }
 
 // beginRead opens the read-only transaction every operation runs on. Typed
-// filters read values in ISO form, and a cell's text must be one.
+// filters read values in ISO form, and a cell's text must be one. The server
+// timeout still holds if the driver's cancel request on a context deadline
+// never reaches Postgres. One statement, since a host's driver may prepare
+// every query.
 func (c *PostgresSource) beginRead(ctx context.Context) (*sql.Tx, error) {
 	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.ExecContext(ctx, "set local datestyle = 'ISO'"); err != nil {
+	timeout := strconv.FormatInt(c.timeout.Milliseconds(), 10)
+	if _, err := tx.ExecContext(ctx, "select set_config('datestyle', 'ISO', true), set_config('statement_timeout', $1, true)", timeout); err != nil {
 		tx.Rollback()
 		return nil, err
 	}
