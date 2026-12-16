@@ -1799,6 +1799,7 @@ mod tests {
                 value: Some("B@X.%".into()),
                 join: Some(0),
                 path: None,
+                value_column: None,
             },
         )]);
         let one = source.query_join(None, &left, opts).await.unwrap();
@@ -1866,6 +1867,7 @@ mod tests {
                 value: Some(value),
                 join: None,
                 path: None,
+                value_column: None,
             })
         };
         // The binary column is case-sensitive and the _ci column folds case;

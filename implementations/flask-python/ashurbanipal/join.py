@@ -32,6 +32,8 @@ from .db import (
 from .db import FilterParseError as _FilterParseError
 from .filter import (
     PATTERN_OPS,
+    ColumnComparison,
+    ColumnOperand,
     Comparison,
     Condition,
     FilterItem,
@@ -227,6 +229,15 @@ OTHER = ColumnClass("other")
 
 # Classes whose columns cannot be joined (§5.11.2).
 _NOT_JOINABLE = frozenset({FLOAT, JSON, ARRAY, OTHER})
+
+
+def _compares_with(a: ColumnClass, b: ColumnClass) -> bool:
+    """Whether a filter may compare columns of these classes (spec/protocol.md
+    §5.4.2): ordering two floats of one row is exact, unlike joining on float
+    equality."""
+    if {a, b} & {JSON, ARRAY, OTHER}:
+        return False
+    return a == b or {a, b} == {NUMBER, FLOAT}
 
 
 def enum_class(identity: str) -> ColumnClass:
@@ -488,6 +499,8 @@ class _ResolvedCondition:
     cond: Condition
     pos: int
     col: int
+    # A value_column's (position, column index).
+    rhs: tuple[int, int] | None = None
 
 
 @dataclass
@@ -552,11 +565,40 @@ def _check_pair(position: int, lt: TableMeta, lc: ColMeta, rt: TableMeta, rc: Co
         raise _unjoinable(position, rt, rc)
     if lc.column_class != rc.column_class:
         raise BadJoin(f"join {position} on: {_describe(lt, lc)} cannot be joined to {_describe(rt, rc)}")
-    if lc.column_class == TEXT and lc.collation and rc.collation and lc.collation != rc.collation:
+    if clash := _collation_clash(lc, rc):
         raise BadJoin(
             f"join {position} on: {_describe(lt, lc)} and {_describe(rt, rc)} "
-            f"use different text collations ({lc.collation} and {rc.collation})"
+            f"use different text collations ({clash})"
         )
+
+
+def _collation_clash(lc: ColMeta, rc: ColMeta) -> str | None:
+    """Two columns that both report a collation, and differ: the engine refuses
+    to compare them (§5.11.2); on MySQL that includes two ENUMs of one label
+    list (error 1267)."""
+    if lc.collation and rc.collation and lc.collation != rc.collation:
+        return f"{lc.collation} and {rc.collation}"
+    return None
+
+
+def _resolve_operand(
+    at: str, tables: Sequence[TableMeta], pos: int, col: int, v: ColumnOperand
+) -> tuple[int, int]:
+    """A condition's value_column, found at its position and checked against
+    the condition's own column (spec/protocol.md §5.4.2)."""
+    rpos = v.join if v.join is not None else 0
+    if rpos < 0 or rpos >= len(tables):
+        raise _FilterParseError(f"condition {at}: value_column join position {rpos} is not in the join")
+    rcol = tables[rpos].index(v.column)
+    lt, rt = tables[pos], tables[rpos]
+    lc, rc = lt.columns[col], rt.columns[rcol]
+    if not _compares_with(lc.column_class, rc.column_class):
+        raise _FilterParseError(f"condition {at}: {_describe(lt, lc)} cannot be compared with {_describe(rt, rc)}")
+    if clash := _collation_clash(lc, rc):
+        raise _FilterParseError(
+            f"condition {at}: {_describe(lt, lc)} and {_describe(rt, rc)} use different text collations ({clash})"
+        )
+    return rpos, rcol
 
 
 def assign_labels(names: list[str], joins: list[int]) -> list[str]:
@@ -622,7 +664,10 @@ def plan_join(spec: JoinSpec, tables: list[TableMeta], opts: JoinOpts) -> JoinPl
         col = tables[pos].index(cond.column)
         _check_path_column(at, tables[pos].columns[col], cond)
         _check_typed_values(tables[pos].columns[col], cond)
-        return _ResolvedCondition(cond=cond, pos=pos, col=col)
+        rhs = None
+        if isinstance(cond, ColumnComparison):
+            rhs = _resolve_operand(at, tables, pos, col, cond.value_column)
+        return _ResolvedCondition(cond=cond, pos=pos, col=col, rhs=rhs)
 
     resolved_filter = map_items(opts.filter or [], resolve)
 
@@ -764,7 +809,8 @@ def _check_typed_values(col: ColMeta, cond: Condition) -> None:
             raise _FilterParseError(f"value {v!r} for column {col.name!r} must be {describe_form(compare.form)}")
 
 
-type _Term = tuple[Condition, str, ColMeta]
+# A condition, its column as SQL, that column's metadata, and a value_column as SQL.
+type _Term = tuple[Condition, str, ColMeta, str | None]
 
 
 def _filter_sql(terms: Sequence[_Term | Group[_Term]], d: Dialect) -> tuple[str, list[str]]:
@@ -789,7 +835,10 @@ def _filter_sql(terms: Sequence[_Term | Group[_Term]], d: Dialect) -> tuple[str,
 
 def _term_sql(term: _Term, d: Dialect, values: list[str]) -> str:
     """One condition's SQL, before any NOT; its values are appended to `values`."""
-    cond, expr, col = term
+    cond, expr, col, rhs = term
+    if isinstance(cond, ColumnComparison):
+        assert rhs is not None
+        return f"{expr} {OP_SQL[cond.op]} {rhs}"
     typed = col.compare
     if (
         cond.path is not None
@@ -836,10 +885,15 @@ def table_where_clause(conditions: list[FilterItem], table: TableMeta, d: Dialec
     _check_structure(conditions)
 
     def term(cond: Condition, at: str) -> _Term:
-        col = table.columns[table.index(cond.column)]
+        index = table.index(cond.column)
+        col = table.columns[index]
         _check_path_column(at, col, cond)
         _check_typed_values(col, cond)
-        return (cond, d.quote(col.name), col)
+        rhs = None
+        if isinstance(cond, ColumnComparison):
+            _, rcol = _resolve_operand(at, [table], 0, index, cond.value_column)
+            rhs = d.quote(table.columns[rcol].name)
+        return (cond, d.quote(col.name), col, rhs)
 
     clause, values = _filter_sql(map_items(conditions, term), d)
     return (f" where {clause}" if clause else ""), values
@@ -987,7 +1041,12 @@ def _join_from_where(plan: JoinPlan, d: Dialect) -> tuple[str, list[str]]:
         return [
             Group(items=tuple(terms(rc.items)), logic=rc.logic, not_=rc.not_)
             if isinstance(rc, Group)
-            else (rc.cond, alias(rc.pos, rc.col), plan.tables[rc.pos].columns[rc.col])
+            else (
+                rc.cond,
+                alias(rc.pos, rc.col),
+                plan.tables[rc.pos].columns[rc.col],
+                alias(*rc.rhs) if rc.rhs is not None else None,
+            )
             for rc in items
         ]
 

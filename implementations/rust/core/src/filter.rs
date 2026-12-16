@@ -55,6 +55,14 @@ impl FilterOp {
         matches!(self, Self::Like | Self::Ilike)
     }
 
+    /// The ops that may compare with a `value_column`.
+    pub fn is_comparison(self) -> bool {
+        matches!(
+            self,
+            Self::Eq | Self::Ne | Self::Gt | Self::Lt | Self::Ge | Self::Le
+        )
+    }
+
     pub fn as_wire(self) -> &'static str {
         match self {
             Self::Eq => "=",
@@ -88,6 +96,18 @@ pub struct Condition {
     pub join: Option<usize>,
     #[serde(default)]
     pub path: Option<Vec<PathStep>>,
+    #[serde(default)]
+    pub value_column: Option<ColumnOperand>,
+}
+
+/// A column compared with in place of a value (`spec/protocol.md` §5.4.2);
+/// `join` is accepted only by [`parse_for_join`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ColumnOperand {
+    pub column: String,
+    #[serde(default)]
+    pub join: Option<usize>,
 }
 
 /// One item of a filter (`spec/protocol.md` §5.4.2): a condition, or items
@@ -165,6 +185,8 @@ struct RawItem {
     join: Option<usize>,
     #[serde(default)]
     path: Option<Vec<PathStep>>,
+    #[serde(default)]
+    value_column: Option<ColumnOperand>,
     group: Option<Vec<RawItem>>,
 }
 
@@ -178,7 +200,8 @@ fn from_raw(raw: Vec<RawItem>, prefix: &str) -> Result<Vec<FilterItem>, FilterEr
                     || r.op.is_some()
                     || r.value.is_some()
                     || r.join.is_some()
-                    || r.path.is_some();
+                    || r.path.is_some()
+                    || r.value_column.is_some();
                 if condition_field {
                     return Err(err(format!(
                         "condition {at}: a group carries only logic, not and group"
@@ -202,6 +225,7 @@ fn from_raw(raw: Vec<RawItem>, prefix: &str) -> Result<Vec<FilterItem>, FilterEr
                 value: r.value,
                 join: r.join,
                 path: r.path,
+                value_column: r.value_column,
             }),
         });
     }
@@ -258,11 +282,15 @@ pub fn check_items(items: &[FilterItem], allow_join: bool) -> Result<(), FilterE
                 }
                 FilterItem::Condition(c) => {
                     *count += 1;
-                    if c.join.is_some() && !allow_join {
+                    let operand_join = c.value_column.as_ref().and_then(|v| v.join);
+                    if (c.join.is_some() || operand_join.is_some()) && !allow_join {
                         return Err(err("join is only valid on the join route"));
                     }
-                    check_value_shape(c.op, c.value.as_ref())
-                        .map_err(|e| err(format!("condition {at}: {e}")))?;
+                    match &c.value_column {
+                        Some(_) => check_value_column(c),
+                        None => check_value_shape(c.op, c.value.as_ref()),
+                    }
+                    .map_err(|e| err(format!("condition {at}: {e}")))?;
                     if let Some(path) = &c.path {
                         check_path(path).map_err(|e| err(format!("condition {at}: {e}")))?;
                     }
@@ -382,6 +410,24 @@ impl From<String> for FilterValue {
     fn from(v: String) -> Self {
         Self::One(v)
     }
+}
+
+/// A condition with a `value_column` takes a comparison op, and no `value`
+/// or `path` (`spec/protocol.md` §5.4.2).
+fn check_value_column(c: &Condition) -> Result<(), FilterError> {
+    if !c.op.is_comparison() {
+        return Err(err(format!(
+            "op {:?} takes no value_column; only =, !=, >, <, >= and <= compare two columns",
+            c.op.as_wire()
+        )));
+    }
+    if c.value.is_some() {
+        return Err(err("give value or value_column, not both"));
+    }
+    if c.path.is_some() {
+        return Err(err("a path can't be compared with a value_column"));
+    }
+    Ok(())
 }
 
 /// Checks a condition's value against its op (`spec/protocol.md` §5.4.2).

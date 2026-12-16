@@ -206,6 +206,19 @@ export interface ColumnClass {
 const classKey = (c: ColumnClass): string => `${c.kind}:${c.enumType ?? ""}`;
 
 const NOT_JOINABLE = new Set<ColumnClassName>(["float", "json", "array", "other"]);
+const NOT_COMPARABLE = new Set<ColumnClassName>(["json", "array", "other"]);
+
+/**
+ * Whether a filter may compare columns of these classes (spec/protocol.md
+ * §5.4.2): ordering two floats of one row is exact, unlike joining on float
+ * equality.
+ */
+function comparesWith(a: ColumnClass, b: ColumnClass): boolean {
+  if (NOT_COMPARABLE.has(a.kind) || NOT_COMPARABLE.has(b.kind)) return false;
+  if (classKey(a) === classKey(b)) return true;
+  const kinds = new Set([a.kind, b.kind]);
+  return kinds.has("number") && kinds.has("float");
+}
 
 /**
  * How a filter compares a column in its own type (spec/protocol.md §5.4.2):
@@ -457,6 +470,8 @@ interface ResolvedCondition {
   cond: Condition;
   pos: number;
   col: number;
+  /** A `value_column`'s [position, column index]. */
+  rhs?: [number, number];
 }
 
 /** A request resolved against the catalog; every name in SQL text comes from `tables`, never the request. */
@@ -499,11 +514,41 @@ function checkPair(position: number, lt: TableMeta, lc: ColMeta, rt: TableMeta, 
   if (classKey(lc.class) !== classKey(rc.class)) {
     throw new BadJoinError(`join ${position} on: ${describe(lt, lc)} cannot be joined to ${describe(rt, rc)}`);
   }
-  if (lc.class.kind === "text" && lc.collation && rc.collation && lc.collation !== rc.collation) {
+  const clash = collationClash(lc, rc);
+  if (clash) {
     throw new BadJoinError(
-      `join ${position} on: ${describe(lt, lc)} and ${describe(rt, rc)} use different text collations (${lc.collation} and ${rc.collation})`,
+      `join ${position} on: ${describe(lt, lc)} and ${describe(rt, rc)} use different text collations (${clash})`,
     );
   }
+}
+
+/** Two columns that both report a collation, and differ: the engine refuses to compare them (§5.11.2); on MySQL that includes two ENUMs of one label list (error 1267). */
+function collationClash(lc: ColMeta, rc: ColMeta): string | undefined {
+  return lc.collation && rc.collation && lc.collation !== rc.collation
+    ? `${lc.collation} and ${rc.collation}`
+    : undefined;
+}
+
+/** A condition's `value_column`, found at its position and checked against the condition's column (§5.4.2). */
+function resolveOperand(at: string, tables: TableMeta[], pos: number, col: number, cond: Condition): [number, number] {
+  const operand = cond.value_column as NonNullable<Condition["value_column"]>;
+  const rpos = operand.join ?? 0;
+  if (!Number.isInteger(rpos) || rpos < 0 || rpos >= tables.length) {
+    throw new FilterError(`condition ${at}: value_column join position ${rpos} is not in the join`);
+  }
+  const rcol = columnIndex(tables[rpos], operand.column);
+  const [lt, rt] = [tables[pos], tables[rpos]];
+  const [lc, rc] = [lt.columns[col], rt.columns[rcol]];
+  if (!comparesWith(lc.class, rc.class)) {
+    throw new FilterError(`condition ${at}: ${describe(lt, lc)} cannot be compared with ${describe(rt, rc)}`);
+  }
+  const clash = collationClash(lc, rc);
+  if (clash) {
+    throw new FilterError(
+      `condition ${at}: ${describe(lt, lc)} and ${describe(rt, rc)} use different text collations (${clash})`,
+    );
+  }
+  return [rpos, rcol];
 }
 
 /**
@@ -567,7 +612,8 @@ export function planJoin(spec: JoinSpec, tables: TableMeta[], opts: JoinOpts): J
     const col = columnIndex(tables[pos], cond.column);
     checkPathColumn(tables[pos].columns[col], cond, at);
     checkTypedValues(tables[pos].columns[col], cond);
-    return { cond, pos, col };
+    const rhs = cond.value_column ? resolveOperand(at, tables, pos, col, cond) : undefined;
+    return { cond, pos, col, ...(rhs ? { rhs } : {}) };
   });
 
   let sort: [number, number] | undefined;
@@ -665,6 +711,8 @@ interface FilterTerm {
   cond: Condition;
   expr: string;
   col: ColMeta;
+  /** A `value_column` as SQL. */
+  rhs?: string;
 }
 
 /** Numbered placeholders of a page statement start after limit and offset. */
@@ -703,7 +751,8 @@ function itemsSql(terms: FilterItem<FilterTerm>[], d: JoinDialect, bind: (v: str
 }
 
 /** One condition's SQL, before any NOT. */
-function termSql({ cond, expr, col }: FilterTerm, d: JoinDialect, bind: (v: string) => string): string {
+function termSql({ cond, expr, col, rhs }: FilterTerm, d: JoinDialect, bind: (v: string) => string): string {
+  if (rhs !== undefined) return `${expr} ${opSql(cond.op)} ${rhs}`;
   const items = valueItems(cond);
   const typed =
     cond.path !== undefined || opIsPattern(cond.op) || namesZeroDate(col.compare, items) ? undefined : col.compare;
@@ -751,10 +800,13 @@ export function tableWhereClause(
   // Defends the SQL boundary when a caller bypasses parseFilter.
   checkItems(conditions);
   const terms = mapItems(conditions, (cond, at): FilterTerm => {
-    const col = table.columns[columnIndex(table, cond.column)];
+    const index = columnIndex(table, cond.column);
+    const col = table.columns[index];
     checkPathColumn(col, cond, at);
     checkTypedValues(col, cond);
-    return { cond, expr: d.quote(col.name), col };
+    if (!cond.value_column) return { cond, expr: d.quote(col.name), col };
+    const [, rcol] = resolveOperand(at, [table], 0, index, cond);
+    return { cond, expr: d.quote(col.name), col, rhs: d.quote(table.columns[rcol].name) };
   });
   const { clause, values } = filterSql(terms, d, firstParam);
   return { where: clause ? ` where ${clause}` : "", values };
@@ -947,10 +999,11 @@ function joinFromWhere(plan: JoinPlan, d: JoinDialect, firstParam: number): { sq
   });
 
   const { clause, values } = filterSql(
-    mapItems(plan.filter, ({ cond, pos, col }) => ({
+    mapItems(plan.filter, ({ cond, pos, col, rhs }) => ({
       cond,
       expr: alias(pos, col),
       col: plan.tables[pos].columns[col],
+      ...(rhs ? { rhs: alias(rhs[0], rhs[1]) } : {}),
     })),
     d,
     firstParam,

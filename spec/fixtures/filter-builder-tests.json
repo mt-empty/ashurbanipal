@@ -2132,6 +2132,175 @@
       "expect": {
         "mysql": {"where": "(`ref` = ?) OR (CAST(`ref` AS CHAR) LIKE ?) OR (`ref` IS NULL)", "values": ["ABCDEF01-0000-0000-0000-000000000000", "abc%"]}
       }
+    },
+    {
+      "name": "column-compare-temporal",
+      "table": "users",
+      "conditions": [{"column": "last_login_at", "op": ">", "value_column": {"column": "created_at"}}],
+      "expect": {
+        "postgres": {"where": "(\"last_login_at\" > \"created_at\")", "values": []},
+        "mysql": {"where": "(`last_login_at` > `created_at`)", "values": []},
+        "sqlite": {"where": "(\"last_login_at\" > \"created_at\")", "values": []}
+      }
+    },
+    {
+      "name": "column-compare-number-with-float",
+      "table": "typed_samples",
+      "conditions": [{"column": "integer_v", "op": "<", "value_column": {"column": "real_v"}}],
+      "expect": {
+        "postgres": {"where": "(\"integer_v\" < \"real_v\")", "values": []},
+        "sqlite": {"where": "(\"integer_v\" < \"real_v\")", "values": []}
+      }
+    },
+    {
+      "name": "column-compare-float-with-float",
+      "table": "typed_samples",
+      "conditions": [{"column": "real_v", "op": "=", "value_column": {"column": "double_v"}}],
+      "expect": {
+        "postgres": {"where": "(\"real_v\" = \"double_v\")", "values": []}
+      }
+    },
+    {
+      "name": "column-compare-mysql-int-with-double",
+      "table": "typed_samples",
+      "conditions": [{"column": "int_v", "op": ">=", "value_column": {"column": "double_v"}}],
+      "expect": {
+        "mysql": {"where": "(`int_v` >= `double_v`)", "values": []}
+      }
+    },
+    {
+      "name": "column-compare-mysql-float-with-double",
+      "table": "typed_samples",
+      "conditions": [{"column": "float_v", "op": "!=", "value_column": {"column": "double_v"}}],
+      "expect": {
+        "mysql": {"where": "(`float_v` != `double_v`)", "values": []}
+      }
+    },
+    {
+      "name": "column-compare-not-in-a-group-binds-later-values",
+      "table": "users",
+      "conditions": [{"not": true, "group": [{"column": "age", "op": "<", "value_column": {"column": "login_count"}}]}, {"logic": "AND", "column": "age", "op": ">", "value": "1"}],
+      "expect": {
+        "postgres": {"where": "(NOT ((\"age\" < \"login_count\"))) AND (\"age\" > $3::int8)", "values": ["1"]},
+        "mysql": {"where": "(NOT ((`age` < `login_count`))) AND (`age` > CAST(? AS DECIMAL(65,30)))", "values": ["1"]},
+        "sqlite": {"where": "(NOT ((\"age\" < \"login_count\"))) AND (\"age\" > ?)", "values": ["1"]}
+      }
+    },
+    {
+      "name": "column-compare-classes-differ",
+      "table": "users",
+      "conditions": [{"column": "age", "op": ">", "value_column": {"column": "email"}}],
+      "expect_error": "invalid_value"
+    },
+    {
+      "name": "column-compare-collations-differ",
+      "table": "collated",
+      "conditions": [{"column": "name_a", "op": "=", "value_column": {"column": "name_b"}}],
+      "expect": {
+        "postgres": {"error": "invalid_value"},
+        "mysql": {"error": "invalid_value"},
+        "sqlite": {"where": "(\"name_a\" = \"name_b\")", "values": []}
+      }
+    },
+    {
+      "name": "column-compare-json-never-compares",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "op": "=", "value_column": {"column": "doc"}}],
+      "expect_error": "invalid_value"
+    },
+    {
+      "name": "column-compare-unknown-right-column",
+      "table": "users",
+      "conditions": [{"column": "email", "op": "=", "value_column": {"column": "pg_sleep"}}],
+      "expect_error": "unknown_column"
+    },
+    {
+      "name": "column-compare-with-a-value-too",
+      "table": "users",
+      "conditions": [{"column": "age", "op": ">", "value": "1", "value_column": {"column": "login_count"}}],
+      "expect_error": "bad_value_column"
+    },
+    {
+      "name": "column-compare-on-is-null",
+      "table": "users",
+      "conditions": [{"column": "age", "op": "IS NULL", "value_column": {"column": "login_count"}}],
+      "expect_error": "bad_value_column"
+    },
+    {
+      "name": "column-compare-on-in",
+      "table": "users",
+      "conditions": [{"column": "age", "op": "IN", "value_column": {"column": "login_count"}}],
+      "expect_error": "bad_value_column"
+    },
+    {
+      "name": "column-compare-on-between",
+      "table": "users",
+      "conditions": [{"column": "age", "op": "BETWEEN", "value_column": {"column": "login_count"}}],
+      "expect_error": "bad_value_column"
+    },
+    {
+      "name": "column-compare-on-like",
+      "table": "users",
+      "conditions": [{"column": "email", "op": "LIKE", "value_column": {"column": "full_name"}}],
+      "expect_error": "bad_value_column"
+    },
+    {
+      "name": "column-compare-with-a-path",
+      "table": "users",
+      "conditions": [{"column": "metadata", "path": ["plan"], "op": "=", "value_column": {"column": "email"}}],
+      "expect_error": "bad_value_column"
+    },
+    {
+      "name": "column-compare-not-an-object",
+      "table": "users",
+      "conditions": [{"column": "age", "op": ">", "value_column": "login_count"}],
+      "expect_error": "bad_value_column"
+    },
+    {
+      "name": "column-compare-column-not-a-string",
+      "table": "users",
+      "conditions": [{"column": "age", "op": ">", "value_column": {"column": 5}}],
+      "expect_error": "bad_value_column"
+    },
+    {
+      "name": "column-compare-without-a-column",
+      "table": "users",
+      "conditions": [{"column": "age", "op": ">", "value_column": {}}],
+      "expect_error": "bad_value_column"
+    },
+    {
+      "name": "column-compare-with-another-member",
+      "table": "users",
+      "conditions": [{"column": "age", "op": ">", "value_column": {"column": "login_count", "path": ["x"]}}],
+      "expect_error": "bad_value_column"
+    },
+    {
+      "name": "column-compare-join-on-table-route",
+      "table": "users",
+      "conditions": [{"column": "age", "op": ">", "value_column": {"column": "login_count", "join": 0}}],
+      "expect_error": "unexpected_join"
+    },
+    {
+      "name": "column-compare-on-a-group",
+      "table": "users",
+      "conditions": [{"group": [{"column": "age", "op": "IS NULL"}], "value_column": {"column": "login_count"}}],
+      "expect_error": "bad_group"
+    },
+    {
+      "name": "column-compare-mysql-enums-of-different-collations",
+      "table": "compare_kinds",
+      "conditions": [{"column": "legacy_kind", "op": "<", "value_column": {"column": "kind"}}],
+      "expect": {
+        "mysql": {"error": "invalid_value"}
+      }
+    },
+    {
+      "name": "column-compare-mysql-enum-with-itself",
+      "table": "compare_kinds",
+      "conditions": [{"column": "kind", "op": "=", "value_column": {"column": "kind"}}],
+      "expect": {
+        "mysql": {"where": "(`kind` = `kind`)", "values": []}
+      }
     }
   ]
 }

@@ -368,13 +368,13 @@ per-engine source is in `spec/openapi.yaml`.
   Two `enum` columns join only when their `enum_type` values are equal. It is
   an identifier to compare, never to display: `type` names a domain over an
   enum by the domain's name, while `enum_type` names the enum beneath it.
-- `collation` — the column's collation, sent where two text columns can clash
+- `collation` — the column's collation, sent where two columns can clash
   in a comparison and omitted otherwise. MySQL/MariaDB: the catalog's
-  `collation_name` for each text column. Postgres: an explicit column
+  `collation_name` for each column that has one, `ENUM` and `SET` included. Postgres: an explicit column
   collation (`name`, or `schema.name` outside `pg_catalog`); omitted for the
   database default, which yields to an explicit collation in a comparison.
-  SQLite: never sent. Two `text` columns join only when the two collations
-  they report, if both report one, are equal (§5.11.2).
+  SQLite: never sent. Two columns join only when the two collations they
+  report, if both report one, are equal (§5.11.2).
 - `key` — `"pk"` or `"fk"`. A column that is simultaneously its own
   table's primary key *and* a foreign key (the 1:1 "detail table" shape,
   e.g. `order_extra.order_id integer primary key references orders(id)`)
@@ -419,6 +419,7 @@ implementation parses filter text. Decoded example:
   {"logic": "AND", "column": "deleted_at", "op": "IS NULL"},
   {"logic": "AND", "column": "id", "op": "IN", "value": ["7", "9", "12"]},
   {"logic": "AND", "column": "total_cents", "op": "BETWEEN", "value": ["100", "5000"]},
+  {"logic": "AND", "column": "last_login_at", "op": ">", "value_column": {"column": "created_at"}},
   {"logic": "AND", "not": true, "group": [
     {"column": "user_id", "op": "IS NULL"},
     {"logic": "OR", "column": "discount_pct", "op": ">", "value": "50"}
@@ -436,8 +437,8 @@ Structural rules (violations → 400):
   and present on every later one, at every depth.
 - A **group** is an object with a `group` member: an array of 1 or more
   items that follows these same rules. Besides `group` it MAY carry only
-  `logic` and `not`; a `column`, `op`, `value`, `path` or `join` on a group
-  → 400. The top-level array is depth 0, and a group MAY sit at depth 1 to
+  `logic` and `not`; a `column`, `op`, `value`, `value_column`, `path` or
+  `join` on a group → 400. The top-level array is depth 0, and a group MAY sit at depth 1 to
   3; a group deeper than that → 400. A group of one item is legal, so
   `NOT (a = 1)` needs no special form.
 - Every other item is a **condition**, and MUST carry `column` and `op`.
@@ -446,6 +447,11 @@ Structural rules (violations → 400):
   an array of 1 to 1000 JSON strings; for `BETWEEN`, an array of exactly
   two JSON strings, the inclusive lower and upper bound. For every other
   op it MUST be a JSON string.
+- `value_column` names a column to compare with in place of a value: an
+  object with `column`, a column name as a JSON string, and nothing else
+  (§5.11.3 adds `join`). A comparison op (`=`, `!=`, `>`, `<`, `>=`, `<=`)
+  MUST carry exactly one of `value` and `value_column`. Both, neither,
+  `value_column` on any other op, or `value_column` with a `path` → 400.
 - `path` is optional, and `null` means no path. Otherwise it MUST be an
   array of 1 to 8 steps.
   A step is either a JSON string, an object key of 1 to 255 UTF-8 bytes
@@ -455,7 +461,7 @@ Structural rules (violations → 400):
   `0` are different steps.
 - At most **10** conditions, counted at every depth; more → 400. An `IN`
   or `BETWEEN` condition counts as one, and so does a condition with a
-  `path`. A group counts as none.
+  `path` or a `value_column`. A group counts as none.
 - Input these rules do not name, such as a key repeated within one object or
   a lone UTF-16 surrogate escape, MAY be accepted or rejected with 400, but
   MUST NOT produce a 5xx. The same holds for `join` (§5.11.1).
@@ -481,6 +487,14 @@ Evaluation rules:
   each operator promises still holds — see `docs/adapter-decisions.md`.
 - Each `value` MUST be bound as a query parameter, never concatenated
   into SQL text.
+- A `value_column`'s `column` is validated against the real columns exactly
+  as `column` is; unknown → 400. The condition compares the two columns of
+  the same row in their native types, with no cast and no bound value, so a
+  NULL on either side never matches. The pair MUST be comparable: both of
+  one §5.11.2 class other than `json`, `array` and `other`, with an equal
+  `enum_type` for two enums and the same `collation` for two columns that
+  both report one; or `float` with `float`; or `number` with `float`. Any other pair → 400 `invalid_filter`, whose `title` names both
+  columns and their types. The value checks below do not apply to it.
 - How a value is compared depends on the engine and the column. A
   comparison op (`=`, `!=`, `>`, `<`, `>=`, `<=`, `IN`, `BETWEEN`) is either
   typed or bare when the column allows it; `LIKE` and `ILIKE` always
@@ -1123,9 +1137,10 @@ the statement; a mismatch or a column that cannot be joined → 400
 | `array`    | array types; **not joinable** |
 | `other`    | any type not named above (`money`, `interval`, `inet`, `xml`, geometric types, extension types, ...); **not joinable** |
 
-Two `text` columns that both report a `collation` (§5.4.1) MUST report the
-same one; otherwise the pair is a 400 `invalid_join` naming it, because the
-engine would refuse the comparison.
+Two columns that both report a `collation` (§5.4.1) MUST report the same
+one; otherwise the pair is a 400 `invalid_join` naming it, because the
+engine would refuse the comparison. On MySQL/MariaDB this covers two `ENUM`
+columns of one label list as well as two `text` columns.
 
 The per-engine mapping from native types to classes, and any engine that
 cannot meet this check exactly, is in `docs/adapter-decisions.md`. The `ON`
@@ -1139,12 +1154,13 @@ comparison uses the columns' native types.
   addition: each condition MAY carry `join`, an integer position,
   default `0`. Out of range → 400 `invalid_filter`. A condition's `column`
   MUST match a real column of the table at that position. A `path`
-  applies to that column, as §5.4.2.
+  applies to that column, as §5.4.2. A `value_column` MAY carry `join` by
+  the same rules, so a condition can compare columns of two tables.
 - The comparison follows that column's class and the value checks of §5.4.2.
   Conditions are combined as §5.4.2 specifies, and the conditions of one
   group MAY name different positions.
-- On §5.4, a condition that carries `join`, at any depth → 400
-  `invalid_filter`.
+- On §5.4, a condition or a `value_column` that carries `join`, at any
+  depth → 400 `invalid_filter`.
 - `sort` orders by the native type of the column at `sort_join`, as §5.4,
   including its 400 `unsortable_column`. The column need not be in `columns`.
 - Row order follows the keys, as §5.4: after `sort`, the query orders by
@@ -1424,7 +1440,8 @@ These hold across all routes:
   configured, and changes no response a listed host receives. §5.12's two
   count routes are the eighth: wholly new routes. §5.13's two value-count
   routes are the ninth, for the same reason. The §5.4.2 filter group is
-  the tenth: every filter valid before it keeps its meaning.
+  the tenth: every filter valid before it keeps its meaning. The §5.4.2
+  `value_column` is the eleventh, for the same reason.
   The §2 change from plain-text error bodies to problem+json *is* a
   serialization change, and would bump the version under the rule above —
   but it landed before any external consumer existed, so this document

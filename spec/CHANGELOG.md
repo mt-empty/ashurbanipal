@@ -264,3 +264,16 @@ are wrapped in parentheses, so `a AND (b OR c)` can be written. Groups nest
 at most 3 deep, and the limit of 10 conditions counts conditions at every
 depth. Every filter valid before keeps its meaning, so this is additive and
 v1 stands (§7's tenth instance).
+
+A comparison condition (§5.4.2, and §5.11.3's join filters) may carry
+`value_column: {"column", "join"}` in place of `value`, to compare two
+columns of the same row in their native types: `resolved_at < created_at`.
+The pair must be of one class, or float with number. Every filter valid
+before keeps its meaning, so this is additive and v1 stands (§7's eleventh
+instance).
+
+The §5.11.2 collation rule now covers any two columns that both report a
+`collation`, not only two `text` columns, and §5.4.1 sends MySQL/MariaDB's
+`collation_name` for every column that has one. Two `ENUM` columns of one
+label list under different collations failed in the engine (error 1267);
+they are now a 400.
