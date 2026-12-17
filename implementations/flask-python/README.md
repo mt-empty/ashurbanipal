@@ -20,6 +20,7 @@ uv add ashurbanipal-flask               # SQLite needs no extra
 import os
 
 from flask import Flask
+from psycopg_pool import ConnectionPool
 
 from ashurbanipal import Config, router
 from ashurbanipal.db.postgres import PgSource
@@ -28,7 +29,7 @@ app = Flask(__name__)
 # your own routes
 
 config = Config(enabled=True)
-source = PgSource(dsn=os.environ["DATABASE_URL"])
+source = PgSource(ConnectionPool(os.environ["DATABASE_URL"], open=True))
 app.register_blueprint(router(config, [("primary", source)]))
 ```
 
@@ -64,12 +65,16 @@ app.register_blueprint(bp)
 ## MySQL, MariaDB, or SQLite
 
 ```python
+import pymysql
+from sqlalchemy.pool import QueuePool
+
 from ashurbanipal.db.mysql import MySqlSource, connect_kwargs_from_url
 
-source = MySqlSource(**connect_kwargs_from_url(os.environ["MYSQL_URL"]))  # mysql://user:pass@host:3306/db
+kwargs = connect_kwargs_from_url(os.environ["MYSQL_URL"])  # mysql://user:pass@host:3306/db
+source = MySqlSource(QueuePool(lambda: pymysql.connect(**kwargs), pool_size=5))
 ```
 
-`MySqlSource` also takes `pymysql.connect()` keyword arguments, for example `MySqlSource(host="localhost", user="app", password="...", database="app")`.
+With Flask-SQLAlchemy on a `mysql+pymysql://` URL, pass its pool: `MySqlSource(db.engine.pool)`.
 
 ```python
 from ashurbanipal.db.sqlite import SqliteSource
@@ -85,8 +90,8 @@ Pass more than one source. The first one is the default:
 router(
     config,
     [
-        ("orders", PgSource(dsn=os.environ["ORDERS_DATABASE_URL"])),
-        ("billing", PgSource(dsn=os.environ["BILLING_DATABASE_URL"])),
+        ("orders", PgSource(ConnectionPool(os.environ["ORDERS_DATABASE_URL"], open=True))),
+        ("billing", PgSource(ConnectionPool(os.environ["BILLING_DATABASE_URL"], open=True))),
     ],
 )
 ```

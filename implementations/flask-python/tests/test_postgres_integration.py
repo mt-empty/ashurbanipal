@@ -10,6 +10,7 @@ import pytest
 from _env import require_env
 from flask import Flask
 from psycopg.conninfo import make_conninfo
+from psycopg_pool import ConnectionPool
 
 from ashurbanipal import Config, router
 from ashurbanipal.db import (
@@ -39,7 +40,8 @@ pytestmark = [
 
 @pytest.fixture
 def source():
-    return PgSource(DATABASE_URL)
+    with ConnectionPool(DATABASE_URL, min_size=1, max_size=2, open=True) as pool:
+        yield PgSource(pool)
 
 
 def test_list_schemas_excludes_system_namespaces(source) -> None:
@@ -53,12 +55,14 @@ def test_list_schemas_excludes_system_namespaces(source) -> None:
 
 def test_no_default_schema_reports_none_and_rejects_an_absent_schema() -> None:
     # A search_path naming no existing schema makes current_schema() NULL.
-    bare = PgSource(make_conninfo(DATABASE_URL, options="-c search_path=ashb_test_no_such_schema"))
-    assert bare.list_schemas().default is None
+    conninfo = make_conninfo(DATABASE_URL, options="-c search_path=ashb_test_no_such_schema")
+    with ConnectionPool(conninfo, min_size=1, open=True) as pool:
+        bare = PgSource(pool)
+        assert bare.list_schemas().default is None
 
-    app = Flask(__name__)
-    app.register_blueprint(router(Config(enabled=True), [("bare", bare)]))
-    resp = app.test_client().get("/__ashurbanipal/api/tables")
+        app = Flask(__name__)
+        app.register_blueprint(router(Config(enabled=True), [("bare", bare)]))
+        resp = app.test_client().get("/__ashurbanipal/api/tables")
     assert resp.status_code == 400
     assert json.loads(resp.data)["code"] == "unknown_schema"
 

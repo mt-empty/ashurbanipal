@@ -5,11 +5,14 @@ from __future__ import annotations
 import contextlib
 import re
 from collections.abc import Iterator
-from typing import Any, assert_never
+from typing import TYPE_CHECKING, Any, assert_never
 from urllib.parse import urlsplit
 
 import pymysql
 from pymysql.cursors import Cursor
+
+if TYPE_CHECKING:
+    from sqlalchemy.pool import Pool
 
 from ..filter import PATTERN_OPS, PathStep
 from ..join import (
@@ -320,29 +323,28 @@ def column_class(data_type: str, column_type: str) -> ColumnClass:
 class MySqlSource(DbSource):
     engine: Engine = "mysql"
 
-    def __init__(self, **connect_kwargs: Any) -> None:
-        self._connect_kwargs = connect_kwargs
+    def __init__(self, pool: Pool) -> None:
+        """Takes the host's SQLAlchemy pool of PyMySQL connections."""
+        self._pool = pool
         self._variant: str | None = None
-
-    def _connect(self) -> pymysql.connections.Connection:
-        conn = pymysql.connect(**self._connect_kwargs)
-        try:
-            # The operation's one transaction, ended by its commit (`spec/protocol.md` §6).
-            conn.query("START TRANSACTION READ ONLY")
-        except BaseException:
-            conn.close()
-            raise
-        return conn
 
     @contextlib.contextmanager
     def _operation(self) -> Iterator[pymysql.connections.Connection]:
-        """One connection and read-only transaction per operation, committed on success."""
-        conn = self._connect()
+        """One pooled connection and read-only transaction per operation, committed on success."""
+        pooled = self._pool.connect()
         try:
-            yield conn
-            conn.commit()
+            conn: pymysql.connections.Connection = pooled.dbapi_connection  # type: ignore[assignment]
+            # The operation's one transaction, ended by its commit (`spec/protocol.md` §6).
+            conn.query("START TRANSACTION READ ONLY")
+            try:
+                yield conn
+                conn.commit()
+            except BaseException:
+                with contextlib.suppress(pymysql.Error):
+                    conn.rollback()
+                raise
         finally:
-            conn.close()
+            pooled.close()
 
     def _variant_of(self, conn: pymysql.connections.Connection) -> str:
         """Cache whether SELECT VERSION() contains MariaDB (`spec/protocol.md` §6)."""
@@ -538,13 +540,13 @@ class MySqlSource(DbSource):
                 # aliases only; every value is a bound parameter.
                 body, filter_values = build_select(plan, _JOIN_DIALECT)
                 sql = _timed_select(variant, timeout, body)
-                conn.use_unicode = False
+                use_unicode, conn.use_unicode = conn.use_unicode, False
                 try:
                     with _select_errors(table, bool(filter_values)):
                         cur.execute(sql, (*filter_values, opts.limit, opts.offset))
                         mysql_rows = cur.fetchall()
                 finally:
-                    conn.use_unicode = True
+                    conn.use_unicode = use_unicode
                 rows = [
                     {col.name: _decode_cell(value, conn.encoding) for col, value in zip(columns, row, strict=True)}
                     for row in mysql_rows
@@ -722,13 +724,13 @@ class MySqlSource(DbSource):
         conn: pymysql.connections.Connection, cur: Any, sql: str, values: list[str], table: str
     ) -> ValueCounts:
         """Runs a value-counts statement, reading each value as query_join reads a cell."""
-        conn.use_unicode = False
+        use_unicode, conn.use_unicode = conn.use_unicode, False
         try:
             with _select_errors(table, bool(values)):
                 cur.execute(sql, values)
                 rows = cur.fetchall()
         finally:
-            conn.use_unicode = True
+            conn.use_unicode = use_unicode
         return ValueCounts.from_rows(rows, lambda v: _decode_cell(v, conn.encoding))
 
     @wrap_driver_errors(pymysql.Error)
@@ -744,13 +746,13 @@ class MySqlSource(DbSource):
                 # The statement is built from catalog names and generated
                 # aliases only; every value is a bound parameter.
                 body, values = build_select(plan, _JOIN_DIALECT)
-                conn.use_unicode = False
+                use_unicode, conn.use_unicode = conn.use_unicode, False
                 try:
                     with _select_errors(spec.table, bool(values)):
                         cur.execute(_timed_select(variant, timeout, body), (*values, opts.limit + 1, opts.offset))
                         mysql_rows = cur.fetchall()
                 finally:
-                    conn.use_unicode = True
+                    conn.use_unicode = use_unicode
                 rows, has_more = plan.rows_from(mysql_rows, opts.limit, lambda v: _decode_cell(v, conn.encoding))
             return JoinData(columns=plan.column_infos(resolved_schema), rows=rows, has_more=has_more)
 
