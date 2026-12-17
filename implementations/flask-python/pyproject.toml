@@ -25,7 +25,7 @@ Homepage = "https://github.com/mt-empty/ashurbanipal/tree/main/implementations/f
 
 [project.optional-dependencies]
 postgres = ["psycopg[binary,pool]>=3.3.6"]
-mysql = ["pymysql>=1.1.1", "sqlalchemy>=2.0.20"]
+mysql = ["pymysql>=1.2.4", "sqlalchemy>=2.0.20"]
 # sqlite uses the stdlib sqlite3 module — no extra dependency.
 dev = [
     "ashurbanipal-flask[postgres,mysql]",
