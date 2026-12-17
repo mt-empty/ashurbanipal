@@ -201,12 +201,13 @@ def typed_compare(cls: ColumnClass) -> TypedCompare | None:
     return TypedCompare(None) if cls in (FLOAT, TEMPORAL, TIME) else None
 
 
-def column_class(declared: str) -> ColumnClass:
+def column_class(declared: str, strict: bool = False) -> ColumnClass:
     """Recognised names first, then SQLite's own affinity rules
-    (`docs/adapter-decisions.md` §5.11).
+    (`docs/adapter-decisions.md` §5.11). An `ANY` column of a `STRICT` table
+    has no affinity, so it is untyped.
     """
     upper = declared.strip().upper()
-    if not upper:
+    if not upper or (strict and upper == "ANY"):
         return UNTYPED
     base = upper.split("(")[0].strip()
     if base == "UUID":
@@ -284,7 +285,18 @@ class SqliteSource(DbSource):
             cur.execute("select cid, name from pragma_table_info(?) order by cid", (table,))
         return [row[1] for row in cur.fetchall()]
 
+    def _is_strict(self, cur: sqlite3.Cursor, table: str) -> bool:
+        # pragma_table_list needs SQLite 3.37, and an older library can't
+        # open a STRICT table, so an error means no.
+        try:
+            cur.execute("select strict from pragma_table_list where schema = 'main' and name = ?", (table,))
+        except sqlite3.OperationalError:
+            return False
+        row = cur.fetchone()
+        return row is not None and row[0] == 1
+
     def _table_meta(self, cur: sqlite3.Cursor, table: str) -> TableMeta:
+        strict = self._is_strict(cur, table)
         with _view_must_resolve(table):
             cur.execute("select cid, name, type from pragma_table_info(?) order by cid", (table,))
             declared_columns = cur.fetchall()
@@ -294,7 +306,7 @@ class SqliteSource(DbSource):
                 name=col,
                 # A declared type can be empty (""); a stable label beats emitting "".
                 type_name=declared or "unknown",
-                column_class=(cls := column_class(declared or "")),
+                column_class=(cls := column_class(declared or "", strict)),
                 compare=typed_compare(cls),
                 key=column_key(col, pk_columns, fk_columns),
                 references=fk_columns.get(col),

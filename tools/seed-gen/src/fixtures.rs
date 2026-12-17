@@ -124,7 +124,16 @@ pub fn engine_tables(d: &Dialect) -> Vec<Table> {
             "A value larger than MySQL's sort buffer, which a sort on the whole\n\
              value can't hold (error 1038).",
         )],
-        Engine::Postgres | Engine::Sqlite => Vec::new(),
+        Engine::Sqlite => vec![table(
+            "strict_types",
+            vec![col("id", Ty::Int).pk(), col("any_v", Ty::Raw("ANY"))],
+        )
+        .strict()
+        .note(
+            "An `ANY` column of a `STRICT` table keeps each value's storage class,\n\
+             with no affinity to convert a compared value.",
+        )],
+        Engine::Postgres => Vec::new(),
     }
 }
 
@@ -153,7 +162,13 @@ insert into `long_values` values\n\
     \x20   (1, repeat('x', 300000), repeat('y', 300000)),\n\
     \x20   (2, 'a', 'b'),\n\
     \x20   (3, null, null);\n\n",
-        Engine::Postgres | Engine::Sqlite => "",
+        Engine::Sqlite => "insert into strict_types values\n\
+    \x20   (1, 1),\n\
+    \x20   (2, '2'),\n\
+    \x20   (3, 1.5),\n\
+    \x20   (4, 'abc'),\n\
+    \x20   (5, null);\n\n",
+        Engine::Postgres => "",
     }
 }
 

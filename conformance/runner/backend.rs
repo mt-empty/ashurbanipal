@@ -274,7 +274,8 @@ impl Backend {
     pub fn engine_tables(self) -> &'static [&'static str] {
         match self {
             Backend::Mysql => &["mysql_types", "long_values"],
-            Backend::Postgres | Backend::Sqlite => &[],
+            Backend::Sqlite => &["strict_types"],
+            Backend::Postgres => &[],
         }
     }
 

@@ -285,6 +285,9 @@ class JoinSupportTest {
         assertEquals(ColumnClass.FLOAT, sqliteColumnClass("REAL"))
         assertEquals(ColumnClass.FLOAT, sqliteColumnClass("DOUBLE PRECISION"))
         assertEquals(ColumnClass.JSON, sqliteColumnClass("JSON"))
+        assertEquals(ColumnClass.NUMBER, sqliteColumnClass("ANY"))
+        assertEquals(ColumnClass.UNTYPED, sqliteColumnClass("any", strict = true))
+        assertEquals(ColumnClass.NUMBER, sqliteColumnClass("INTEGER", strict = true))
     }
 
     @Test

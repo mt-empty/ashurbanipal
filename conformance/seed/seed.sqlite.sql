@@ -10,6 +10,7 @@ pragma foreign_keys = off;
 
 drop view if exists active_users;
 drop table if exists _conformance_meta;
+drop table if exists strict_types;
 drop table if exists json_docs;
 drop table if exists typed_samples;
 drop table if exists page_hits;
@@ -223,6 +224,13 @@ create table json_docs (
     doc JSON,
     doc_json JSON
 );
+
+-- An `ANY` column of a `STRICT` table keeps each value's storage class,
+-- with no affinity to convert a compared value.
+create table strict_types (
+    id INTEGER primary key not null,
+    any_v ANY
+) strict;
 
 -- Conformance sentinel: the runner reads it to check the seed's version and
 -- dialect. Never analyzed: its row is inserted last, after the analyze pass.
@@ -53061,6 +53069,13 @@ insert into json_docs (id, doc, doc_json) values
     (5, NULL, NULL),
     (6, 'not json', 'not json');
 
+insert into strict_types values
+    (1, 1),
+    (2, '2'),
+    (3, 1.5),
+    (4, 'abc'),
+    (5, null);
+
 -- Refreshes the row estimates; feature_flags is left out: the
 -- never-analyzed fixture.
 analyze users;
@@ -53079,8 +53094,9 @@ analyze inventory_counts;
 analyze page_hits;
 analyze typed_samples;
 analyze json_docs;
+analyze strict_types;
 
 -- /api/tables lists views with their kind (spec §5.2); a view keeps no row estimate.
 create view active_users as select id, email, full_name from users where is_active;
 
-insert into _conformance_meta (seed_version, dialect, checksum, generated_at) values ('15', 'sqlite', 'af8444048326e989', datetime('2026-07-19 00:00:00', '-0 minutes'));
+insert into _conformance_meta (seed_version, dialect, checksum, generated_at) values ('16', 'sqlite', 'c4f430f316c493d0', datetime('2026-07-19 00:00:00', '-0 minutes'));

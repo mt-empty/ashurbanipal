@@ -5,6 +5,8 @@ The source opens one connection per operation, so `:memory:` would not persist s
 
 from __future__ import annotations
 
+import dataclasses
+import json
 import os
 import re
 import sqlite3
@@ -26,6 +28,7 @@ from ashurbanipal.db import (
     wrap_driver_errors,
 )
 from ashurbanipal.db.sqlite import SqliteSource, _bound, _execute_filtered, partial_index_predicate
+from ashurbanipal.filter import parse as parse_filter
 from ashurbanipal.routes import _column_to_dict, _table_to_dict
 
 
@@ -203,6 +206,32 @@ def test_structure_reports_indexes_partial_predicate_unique_and_fk_actions() -> 
             source.structure(None, "no_such_table")
         with pytest.raises(NotAllowed):
             source.structure("other", "users")
+    finally:
+        Path(path).unlink()
+
+
+def test_an_any_column_of_a_strict_table_is_untyped_and_filters_by_its_text() -> None:
+    path = _tmp_sqlite_path(
+        """
+        create table s (id integer primary key, v any) strict;
+        insert into s values (1, 1), (2, '2'), (3, 1.5);
+        create table loose (id integer primary key, v any);
+        """
+    )
+    try:
+        source = SqliteSource(path)
+        opts = QueryOpts(limit=10, offset=0, timeout_secs=5)
+        assert source.query_table(None, "s", opts).columns[1].column_class == "untyped"
+        for row_id, text in (("1", "1"), ("2", "2"), ("3", "1.5")):
+            found = source.query_table(
+                None,
+                "s",
+                dataclasses.replace(
+                    opts, filter=parse_filter(json.dumps([{"column": "v", "op": "=", "value": text}]))
+                ),
+            )
+            assert [r["id"] for r in found.rows] == [row_id], text
+        assert source.query_table(None, "loose", opts).columns[1].column_class == "number"
     finally:
         Path(path).unlink()
 

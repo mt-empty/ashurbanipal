@@ -97,10 +97,10 @@ func sqliteTypedCompare(class columnClass) *typedCompare {
 // sqliteColumnClass maps a declared type to a spec/protocol.md §5.11.2 class:
 // recognised names first, then SQLite's affinity rules
 // (docs/adapter-decisions.md §5.11).
-func sqliteColumnClass(declared string) columnClass {
+func sqliteColumnClass(declared string, strict bool) columnClass {
 	upper := strings.ToUpper(strings.TrimSpace(declared))
 	switch base := strings.TrimSpace(strings.SplitN(upper, "(", 2)[0]); {
-	case upper == "":
+	case upper == "", strict && upper == "ANY":
 		return classUntyped
 	case base == "UUID":
 		return classUUID
@@ -124,7 +124,20 @@ func sqliteColumnClass(declared string) columnClass {
 	return classNumber
 }
 
+// sqliteIsStrict reports whether table is STRICT. pragma_table_list needs
+// SQLite 3.37, and an older library can't open a STRICT table, so an error
+// means no.
+func (c *SQLiteSource) sqliteIsStrict(ctx context.Context, q queryer, table string) bool {
+	metaCtx, cancel := c.bounded(ctx)
+	defer cancel()
+	var strict int64
+	err := q.QueryRowContext(metaCtx,
+		"select strict from pragma_table_list where schema = 'main' and name = ?", table).Scan(&strict)
+	return err == nil && strict != 0
+}
+
 func (c *SQLiteSource) tableMeta(ctx context.Context, q queryer, table string) (tableMeta, error) {
+	strict := c.sqliteIsStrict(ctx, q, table)
 	metaCtx, cancel := c.bounded(ctx)
 	rows, err := q.QueryContext(metaCtx,
 		"select cid, name, type from pragma_table_info(?) order by cid", table)
@@ -145,7 +158,7 @@ func (c *SQLiteSource) tableMeta(ctx context.Context, q queryer, table string) (
 		if typeName == "" {
 			typeName = "unknown"
 		}
-		class := sqliteColumnClass(declared)
+		class := sqliteColumnClass(declared, strict)
 		meta.columns = append(meta.columns, colMeta{
 			name: name, typeName: typeName, class: class, compare: sqliteTypedCompare(class),
 		})

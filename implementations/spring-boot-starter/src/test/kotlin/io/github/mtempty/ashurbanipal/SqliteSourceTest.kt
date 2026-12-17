@@ -71,6 +71,24 @@ class SqliteSourceTest {
     }
 
     @Test
+    fun `an ANY column of a STRICT table is untyped and filters by its text`() {
+        dataSourceFor(
+            "create table s (id integer primary key, v any) strict",
+            "insert into s values (1, 1), (2, '2'), (3, 1.5)",
+            "create table loose (id integer primary key, v any)",
+        ).use { ds ->
+            val source = SqliteSource(ds, 5)
+            val all = QueryOpts(10, 0, null, false, null)
+            assertEquals("untyped", source.queryTable(null, "s", all).columns[1].columnClass)
+            for ((id, text) in listOf("1" to "1", "2" to "2", "3" to "1.5")) {
+                val found = source.queryTable(null, "s", all.copy(filter = listOf(Condition(column = "v", op = "=", value = text))))
+                assertEquals(listOf(id), found.rows.map { it["id"] }, "v = $text")
+            }
+            assertEquals("number", source.queryTable(null, "loose", all).columns[1].columnClass)
+        }
+    }
+
+    @Test
     fun `list tables and query table round trip`() {
         val ds = seededDataSource()
         try {

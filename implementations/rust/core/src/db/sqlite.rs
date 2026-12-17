@@ -252,10 +252,11 @@ fn typed_compare(class: &ColumnClass) -> Option<TypedCompare> {
 }
 
 /// `spec/protocol.md` §5.11.2: recognised names first, then SQLite's own
-/// affinity rules (`docs/adapter-decisions.md` §5.11).
-fn column_class(declared: &str) -> ColumnClass {
+/// affinity rules (`docs/adapter-decisions.md` §5.11). An `ANY` column of a
+/// `STRICT` table has no affinity, so it is untyped.
+fn column_class(declared: &str, strict: bool) -> ColumnClass {
     let upper = declared.trim().to_ascii_uppercase();
-    if upper.is_empty() {
+    if upper.is_empty() || (strict && upper == "ANY") {
         return ColumnClass::Untyped;
     }
     let base = upper.split('(').next().unwrap_or("").trim();
@@ -336,6 +337,20 @@ const DIALECT: Dialect = Dialect {
     page: PageShape::Plain,
 };
 
+/// Whether `table` is `STRICT`. `pragma_table_list` needs SQLite 3.37, and
+/// an older library can't open a `STRICT` table, so an error means no.
+async fn is_strict(conn: &mut sqlx::SqliteConnection, table: &Ident) -> bool {
+    sqlx::query_scalar::<_, i64>(
+        "select strict from pragma_table_list where schema = 'main' and name = ?",
+    )
+    .bind(table.as_str())
+    .fetch_optional(&mut *conn)
+    .await
+    .ok()
+    .flatten()
+    .is_some_and(|strict| strict != 0)
+}
+
 async fn table_meta(
     conn: &mut sqlx::SqliteConnection,
     table: &Ident,
@@ -349,11 +364,12 @@ async fn table_meta(
     .map_err(|e| map_unresolved_view(e, table.as_str()))?;
     let (pk_columns, fk_columns) = key_metadata_on(conn, table).await?;
     let unique_keys = unique_keys_on(conn, table, &pk_columns).await?;
+    let strict = is_strict(conn, table).await;
     let columns: Vec<ColMeta> = columns
         .into_iter()
         .map(|(_, name, declared)| {
             let (key, references) = column_key(&name, pk_columns.contains(&name), &fk_columns);
-            let class = column_class(&declared);
+            let class = column_class(&declared, strict);
             ColMeta {
                 render: Render::Cast,
                 sorts_by_prefix: false,
@@ -1329,6 +1345,54 @@ mod tests {
         assert_eq!(wire[3]["type"], "unknown");
     }
 
+    #[tokio::test]
+    async fn an_any_column_of_a_strict_table_is_untyped_and_filters_by_its_text() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(
+            "create table s (id integer primary key, v any) strict; \
+             insert into s values (1, 1), (2, '2'), (3, 1.5); \
+             create table loose (id integer primary key, v any);"
+                .to_string(),
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let source = SqliteSource::new(pool);
+        let opts = |filter: Option<&str>| QueryOpts {
+            limit: 10,
+            offset: 0,
+            sort: None,
+            descending: false,
+            timeout_secs: 5,
+            filter: filter.map(|v| {
+                vec![crate::filter::FilterItem::Condition(
+                    crate::filter::Condition {
+                        logic: None,
+                        not: false,
+                        column: "v".into(),
+                        op: crate::filter::FilterOp::Eq,
+                        value: Some(v.into()),
+                        join: None,
+                        path: None,
+                        value_column: None,
+                    },
+                )]
+            }),
+        };
+        let data = source.query_table(None, "s", opts(None)).await.unwrap();
+        assert_eq!(data.columns[1].class, ColumnClass::Untyped);
+        for (id, text) in [("1", "1"), ("2", "2"), ("3", "1.5")] {
+            let found = source
+                .query_table(None, "s", opts(Some(text)))
+                .await
+                .unwrap();
+            let ids: Vec<_> = found.rows.iter().map(|r| r["id"].clone()).collect();
+            assert_eq!(ids, [serde_json::json!(id)], "v = {text:?}");
+        }
+        let loose = source.query_table(None, "loose", opts(None)).await.unwrap();
+        assert_eq!(loose.columns[1].class, ColumnClass::Number);
+    }
+
     // Same shorthand-FK bug, forward direction: `key_metadata_on` (which
     // supplies `query_table`'s per-column `references`) shares
     // `referenced_by`'s pre-fix bug — `pragma_foreign_key_list.to` is NULL
@@ -1664,14 +1728,17 @@ mod tests {
             ("TIME", Time),
             ("JSON", Json),
             ("", Untyped),
+            ("ANY", Number),
         ] {
-            assert_eq!(column_class(declared), expected, "{declared:?}");
+            assert_eq!(column_class(declared, false), expected, "{declared:?}");
         }
+        assert_eq!(column_class("any", true), Untyped);
+        assert_eq!(column_class("INTEGER", true), Number);
     }
 
     fn fixture_column(c: &serde_json::Value) -> ColMeta {
         let declared = c["declared"].as_str().unwrap();
-        let class = column_class(declared);
+        let class = column_class(declared, false);
         ColMeta {
             name: Ident::for_test(c["name"].as_str().unwrap()),
             type_name: if declared.is_empty() {
