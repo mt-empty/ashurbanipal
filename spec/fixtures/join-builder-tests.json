@@ -1021,7 +1021,7 @@
           "labels": ["id"]
         },
         "mysql": {
-          "sql": "CAST(t0.`id` AS CHAR) as c0 from (select t0.`id` as r0_0, t1.`full_name` as k0, t0.`id` as k1 from `ashurbanipal`.`orders` t0 inner join `ashurbanipal`.`users` t1 on t1.`id` = t0.`user_id` order by t1.`full_name` asc, t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`orders` t0 on t0.`id` = s.r0_0 order by s.k0 asc, s.k1 asc",
+          "sql": "CAST(t0.`id` AS CHAR) as c0 from (select t0.`id` as r0_0, LEFT(t1.`full_name`, 3072) as k0, t0.`id` as k1 from `ashurbanipal`.`orders` t0 inner join `ashurbanipal`.`users` t1 on t1.`id` = t0.`user_id` order by LEFT(t1.`full_name`, 3072) asc, t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`orders` t0 on t0.`id` = s.r0_0 order by s.k0 asc, s.k1 asc",
           "values": [],
           "labels": ["id"]
         },

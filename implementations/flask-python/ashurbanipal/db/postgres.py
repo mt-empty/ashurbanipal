@@ -150,7 +150,7 @@ def _quote_ident(ident: str) -> str:
     return quote_ident(ident).replace("%", "%%")
 
 
-def _value_counts(group: str, text_tie: str | None, value: str, from_where: str) -> str:
+def _value_counts(group: str, text_tie: str | None, _sort_tie: str | None, value: str, from_where: str) -> str:
     # collate "C" makes a text tie byte order, whatever the column's collation.
     tie = group if text_tie is None else f'{text_tie} collate "C"'
     return (

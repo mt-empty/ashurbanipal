@@ -74,7 +74,7 @@ export const JOIN_DIALECT: JoinDialect = {
   // NULL (text "(,)") is NULL; every other untyped op compares the text.
   comparesBare: (_col, op) => op === "IS NULL" || op === "IS NOT NULL",
   // collate "C" makes a text tie byte order, whatever the column's collation.
-  valueCounts: (group, textTie, value, fromWhere) => {
+  valueCounts: (group, textTie, _sortTie, value, fromWhere) => {
     const tie = textTie === undefined ? group : `${textTie} collate "C"`;
     return (
       `${value} as v, n, group_count, total from (select ${group} as k, ${tie} as t, ` +

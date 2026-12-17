@@ -141,6 +141,9 @@ on an explicit request.
   `value`, byte by byte" is not exact for groups with equal counts whose
   values share their first 1,024 bytes, and at the 25-entry cut either
   one may be kept. Accepted gap, for `docs/adapter-decisions.md`.
+  A later probe (2026-12-17) found MySQL 8.4 compares the whole value
+  instead, and fails once one outgrows the sort buffer; every port now
+  sorts a text or blob on a prefix (`docs/adapter-decisions.md` §5.4).
 - A timeout is a 500 with `code: "query_timeout"`.
 
 `GET {mount}/api/tables/join/value-counts`

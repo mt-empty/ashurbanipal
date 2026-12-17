@@ -331,6 +331,18 @@ function orderExpr(d: JoinDialect, expr: string, render: CellRender | undefined)
   return ordersByText(render) ? d.render(expr, render) : expr;
 }
 
+/**
+ * How much of a {@link ColMeta.sortsByPrefix} column a sort compares. InnoDB's
+ * longest index prefix is 3072 bytes, so a unique prefix key stays unique.
+ */
+export const SORT_PREFIX_CHARS = 3072;
+
+/** {@link orderExpr}, cut to its first {@link SORT_PREFIX_CHARS} characters where the column sorts by a prefix. */
+function sortExpr(d: JoinDialect, expr: string, col: ColMeta): string {
+  const e = orderExpr(d, expr, col.render);
+  return col.sortsByPrefix ? `LEFT(${e}, ${SORT_PREFIX_CHARS})` : e;
+}
+
 /** One column as the live catalog reports it. */
 export interface ColMeta {
   name: string;
@@ -347,6 +359,8 @@ export interface ColMeta {
   key?: KeyKind;
   references?: ColumnRef;
   comment?: string;
+  /** MySQL compares a whole text or blob when sorting, and fails (error 1038) once one value outgrows the sort buffer. */
+  sortsByPrefix?: boolean;
 }
 
 export interface TableMeta {
@@ -657,11 +671,19 @@ export interface JoinDialect {
    * The value-counts statement without its leading `select`
    * (spec/protocol.md §5.13), given the group expression, the text of a
    * column without a {@link TypedCompare}, whose type may have equality but no
-   * ordering (undefined for a typed column), the rendering of the subquery's
-   * group column `g.k`, and the `from … [where …]` it groups.
+   * ordering (undefined for a typed column), the expression ties sort by
+   * where it is not the group (undefined unless {@link ColMeta.sortsByPrefix}),
+   * the rendering of the subquery's group column `g.k`, and the
+   * `from … [where …]` it groups.
    * Columns: `v` the rendering, `n` its count, `group_count`, `total`.
    */
-  valueCounts(group: string, textTie: string | undefined, value: string, fromWhere: string): string;
+  valueCounts(
+    group: string,
+    textTie: string | undefined,
+    sortTie: string | undefined,
+    value: string,
+    fromWhere: string,
+  ): string;
   page: PageShape;
 }
 
@@ -886,7 +908,7 @@ function termList(plan: JoinPlan, d: JoinDialect, terms: [number, number][]): st
 }
 
 function planOrderExpr(plan: JoinPlan, d: JoinDialect, [p, c]: [number, number]): string {
-  return orderExpr(d, joinAlias(plan, d, p, c), plan.tables[p].columns[c].render);
+  return sortExpr(d, joinAlias(plan, d, p, c), plan.tables[p].columns[c]);
 }
 
 /**
@@ -959,7 +981,8 @@ export function buildTableValueCounts(
 function valueCountsSql(d: JoinDialect, col: ColMeta, expr: string, fromWhere: string): string {
   const textTie = col.compare === undefined ? d.render(expr, col.render) : undefined;
   const value = ordersByText(col.render) ? "g.k" : d.render("g.k", col.render);
-  return d.valueCounts(orderExpr(d, expr, col.render), textTie, value, fromWhere);
+  const sortTie = col.sortsByPrefix ? sortExpr(d, expr, col) : undefined;
+  return d.valueCounts(orderExpr(d, expr, col.render), textTie, sortTie, value, fromWhere);
 }
 
 /** Renders the value-counts statement over a join's rows, grouped by `column` of the table at `pos` (spec/protocol.md §5.13.2). */

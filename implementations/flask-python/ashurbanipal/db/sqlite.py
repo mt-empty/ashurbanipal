@@ -166,7 +166,7 @@ _JOIN_DIALECT = Dialect(
     placeholder="?",
     ilike="like",
     json_path=_json_path,
-    value_counts=lambda group, _text_tie, value, from_where: (
+    value_counts=lambda group, _text_tie, _sort_tie, value, from_where: (
         f"{value} as v, n, group_count, total from (select {group} as k, count(*) as n, "
         f"count(*) over () as group_count, sum(count(*)) over () as total "
         f"{from_where} group by {group} order by count(*) desc, {group} is null, {group} "

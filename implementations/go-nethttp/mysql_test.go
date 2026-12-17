@@ -574,6 +574,23 @@ func TestMySQLVectorSortsAndGroupsByItsText(t *testing.T) {
 	}
 }
 
+func TestMySQLTextSortsOnAPrefixButGroupsWhole(t *testing.T) {
+	if !mysqlSortsByPrefix("LONGTEXT") || !mysqlSortsByPrefix("blob") || mysqlSortsByPrefix("varchar") || mysqlSortsByPrefix("json") {
+		t.Error("only text and blob types sort by a prefix")
+	}
+	meta := tableMeta{name: "t", columns: []colMeta{{name: "body", class: classText, sortsByPrefix: true}}}
+	body := "body"
+	if got := tablePageSQL(t, meta, QueryOpts{Sort: &body, Descending: true}, mysqlJoinDialect); !strings.HasSuffix(got, " order by LEFT(t0.`body`, 3072) desc limit ? offset ?") {
+		t.Errorf("text sort: %q", got)
+	}
+	sql, _, err := buildTableValueCounts(meta, "`t`", "body", nil, mysqlJoinDialect)
+	if err != nil || !strings.Contains(sql, "(select `body` as k, LEFT(`body`, 3072) as o, count(*)") ||
+		!strings.Contains(sql, "group by `body`) g0 order by g0.n desc, g0.k is null, g0.o") ||
+		!strings.HasSuffix(sql, "order by n desc, g.k is null, g.o") {
+		t.Errorf("text value counts: %v %s", err, sql)
+	}
+}
+
 func TestMysqlEnumLabelsReadTheColumnType(t *testing.T) {
 	got := mysqlEnumLabels("enum", "enum('a','it''s','x,y')", nil)
 	if got == nil || strings.Join(got.labels, "|") != "|a|it's|x,y" {

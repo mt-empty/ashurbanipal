@@ -189,6 +189,21 @@ _GEOMETRY_TYPES = frozenset(
 )
 
 
+def sorts_by_prefix(data_type: str) -> bool:
+    """A text or blob, which MySQL sorts by its whole value. json is left out:
+    a prefix would sort it as text."""
+    return data_type.lower() in {
+        "tinytext",
+        "text",
+        "mediumtext",
+        "longtext",
+        "tinyblob",
+        "blob",
+        "mediumblob",
+        "longblob",
+    }
+
+
 def column_render(data_type: str, mariadb: bool) -> CellRender:
     """The rendering for the types a plain `CAST(… AS CHAR)` can't read:
     MariaDB refuses them (error 4079) and MySQL returns NULL
@@ -218,6 +233,20 @@ def _compares_bare(col: ColMeta, op: str) -> bool:
             return utf8mb4 and col.type_name.startswith("set(")
 
 
+# MySQL doesn't treat `group is null` as grouped when group is an expression,
+# as for a vector (error 1055), so the groups are ordered and cut one level
+# out, by g0.k, or by g0.o where ties sort on a prefix of the group.
+def _value_counts(group: str, _text_tie: str | None, sort_tie: str | None, value: str, from_where: str) -> str:
+    tie_select, tie_carry, tie = ("", "", "k") if sort_tie is None else (f", {sort_tie} as o", ", g0.o", "o")
+    return (
+        f"{value} as v, n, group_count, total from (select g0.k{tie_carry}, g0.n, g0.group_count, g0.total "
+        f"from (select {group} as k{tie_select}, count(*) as n, count(*) over () as group_count, "
+        f"cast(sum(count(*)) over () as signed) as total {from_where} group by {group}) g0 "
+        f"order by g0.n desc, g0.k is null, g0.{tie} limit {VALUE_COUNTS_LIMIT}) g "
+        f"order by n desc, g.k is null, g.{tie}"
+    )
+
+
 _JOIN_DIALECT = Dialect(
     quote=_quote_ident,
     render=_render,
@@ -227,16 +256,7 @@ _JOIN_DIALECT = Dialect(
     compares_bare=_compares_bare,
     page="key-first",
     json_path=_json_path,
-    # MySQL doesn't treat `group is null` as grouped when group is an
-    # expression, as for a vector (error 1055), so the groups are
-    # ordered and cut one level out, by g0.k.
-    value_counts=lambda group, _text_tie, value, from_where: (
-        f"{value} as v, n, group_count, total from (select g0.k, g0.n, g0.group_count, g0.total "
-        f"from (select {group} as k, count(*) as n, count(*) over () as group_count, "
-        f"cast(sum(count(*)) over () as signed) as total {from_where} group by {group}) g0 "
-        f"order by g0.n desc, g0.k is null, g0.k limit {VALUE_COUNTS_LIMIT}) g "
-        f"order by n desc, g.k is null, g.k"
-    ),
+    value_counts=_value_counts,
 )
 
 
@@ -602,6 +622,7 @@ class MySqlSource(DbSource):
                 compare=None if name in json_columns else typed_compare(data_type, column_type),
                 labels=enum_labels(data_type, column_type, collation or None),
                 render=column_render(data_type, variant == _MARIADB),
+                sorts_by_prefix=sorts_by_prefix(data_type),
                 collation=collation or None,
                 key=column_key(name, pk_columns, fk_columns),
                 references=fk_columns.get(name),

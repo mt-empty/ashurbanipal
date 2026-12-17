@@ -322,6 +322,8 @@ data class ColMeta(
     val render: CellRender = CellRender.CAST,
     /** The only values a comparison may name, where the catalog lists them. */
     val labels: EnumLabels? = null,
+    /** MySQL compares a whole text or blob when sorting, and fails (error 1038) once one value outgrows the sort buffer. */
+    val sortsByPrefix: Boolean = false,
 ) {
     /** The §5.4.1 shape of this column. */
     fun columnInfo() = ColumnInfo(
@@ -366,6 +368,15 @@ fun groupUniqueKeys(parts: List<KeyPart>): List<UniqueKey> {
 /** The expression a column sorts and groups by. */
 internal fun orderExpr(d: JoinDialect, expr: String, render: CellRender): String =
     if (render.ordersByText) d.render(expr, render) else expr
+
+/** How much of a [ColMeta.sortsByPrefix] column a sort compares. InnoDB's longest index prefix is 3072 bytes, so a unique prefix key stays unique. */
+internal const val SORT_PREFIX_CHARS = 3072
+
+/** [orderExpr], cut to its first [SORT_PREFIX_CHARS] characters where the column [ColMeta.sortsByPrefix]. */
+internal fun sortExpr(d: JoinDialect, expr: String, col: ColMeta): String {
+    val e = orderExpr(d, expr, col.render)
+    return if (col.sortsByPrefix) "LEFT($e, $SORT_PREFIX_CHARS)" else e
+}
 
 /** ` order by` over [n] terms in the order [orderByClause] gave them, the first being the sort when [sorted]. */
 internal fun resortClause(sorted: Boolean, n: Int, descending: Boolean, term: (Int) -> String): String =
@@ -579,11 +590,12 @@ internal class JoinDialect(
      * The value-counts statement without its leading `select` (`spec/protocol.md`
      * §5.13), given the group expression, the text of a column without a
      * [TypedCompare], whose type may have equality but no ordering (null for a
-     * typed column), the rendering of the subquery's group column `g.k`, and the
-     * `from … [where …]` it groups.
+     * typed column), the expression ties sort by where it is not the group (null
+     * unless [ColMeta.sortsByPrefix]), the rendering of the subquery's group
+     * column `g.k`, and the `from … [where …]` it groups.
      * Columns: the rendering, its count, the group count and the row total.
      */
-    val valueCounts: (group: String, textTie: String?, value: String, fromWhere: String) -> String,
+    val valueCounts: (group: String, textTie: String?, sortTie: String?, value: String, fromWhere: String) -> String,
     /** Whether a condition without a typed comparison or a JSON path compares the column as stored rather than its text. */
     val comparesBare: (ColMeta, String) -> Boolean = { _, _ -> false },
     val page: PageShape = PageShape.PLAIN,
@@ -771,7 +783,7 @@ private fun termList(plan: JoinPlan, d: JoinDialect, terms: List<Pair<Int, Int>>
     terms.mapIndexed { j, t -> "${planOrderExpr(plan, d, t)} as k$j" }
 
 private fun planOrderExpr(plan: JoinPlan, d: JoinDialect, key: Pair<Int, Int>): String =
-    orderExpr(d, joinAlias(plan, d, key.first, key.second), plan.tables[key.first].columns[key.second].render)
+    sortExpr(d, joinAlias(plan, d, key.first, key.second), plan.tables[key.first].columns[key.second])
 
 /**
  * The page cut from each selected table's unique key and the sort terms, then
@@ -832,7 +844,8 @@ internal fun buildTableValueCounts(
 private fun valueCountsSql(d: JoinDialect, col: ColMeta, expr: String, fromWhere: String): String {
     val textTie = if (col.compare == null) d.render(expr, col.render) else null
     val value = if (col.render.ordersByText) "g.k" else d.render("g.k", col.render)
-    return d.valueCounts(orderExpr(d, expr, col.render), textTie, value, fromWhere)
+    val sortTie = if (col.sortsByPrefix) sortExpr(d, expr, col) else null
+    return d.valueCounts(orderExpr(d, expr, col.render), textTie, sortTie, value, fromWhere)
 }
 
 /** Renders the value-counts statement over a join's rows, grouped by [column] of the table at [pos] (`spec/protocol.md` §5.13.2). */

@@ -104,6 +104,7 @@ Out of scope for this runner — see [Explicitly out of scope](#explicitly-out-o
 | `P5.4-ORDER-INVALID` | `order` invalid value → 400 | `table_data::invalid_order_value_is_rejected` |
 | `P5.4-LIMIT-CLAMPED` | `limit` clamped to `[1, max_page_size]`, never rejected | `table_data::limit_defaults_to_fifty_and_clamps_to_configured_range`, `table_data::limit_boundary_values_are_not_off_by_one` |
 | `P5.4-SORT-NATIVE-TYPE` | Sort uses native type ordering, not text rendering | `table_data::sort_and_order_are_respected` (basic asc/desc), `table_data::sort_on_a_numeric_column_is_numeric_not_lexicographic` (the native-type edge case) |
+| `P5.4-SORT-LONG-VALUE` | A MySQL/MariaDB text or blob sorts on its first 3072 characters, so a value larger than the sort buffer sorts and value-counts, on a table and through a join | `engine_types::mysql_long_text_and_blob_sort_and_count` |
 | `P5.4-TOTAL-ORDER` | Ties break on the primary key in key order, else the shortest unique key whose columns are all NOT NULL, in the `order` direction; with no `sort`, key order and `order` ignored | `table_data::paging_over_a_repeated_sort_column_returns_every_row_once`, `table_data::rows_with_no_sort_come_in_primary_key_order`, `table_data::ties_follow_the_primary_key_in_the_order_direction`, `table_data::a_table_without_a_primary_key_orders_by_its_shortest_not_null_unique_key`. A table with no usable key has no tie-break, so nothing is asserted for it |
 
 ### §5.4.1 Column metadata

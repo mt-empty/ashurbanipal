@@ -226,7 +226,7 @@ export const JOIN_DIALECT: JoinDialect = {
   numbered: false,
   ilike: "like",
   comparesBare: () => false,
-  valueCounts: (group, _textTie, value, fromWhere) =>
+  valueCounts: (group, _textTie, _sortTie, value, fromWhere) =>
     `${value} as v, n, group_count, total from (select ${group} as k, count(*) as n, ` +
     `count(*) over () as group_count, sum(count(*)) over () as total ` +
     `${fromWhere} group by ${group} order by count(*) desc, ${group} is null, ${group} limit ${VALUE_COUNTS_LIMIT}) g ` +

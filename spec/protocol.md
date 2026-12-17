@@ -303,7 +303,10 @@ Paginated, filtered, sorted rows for a single table.
   (e.g. numeric columns sort numerically), not the text rendering of the
   serialized values. A column whose type the engine cannot order (Postgres
   `json`, `xml` and the geometric types) → 400 `unsortable_column`, never a
-  500; MySQL/MariaDB and SQLite order every type.
+  500; MySQL/MariaDB and SQLite order every type. On MySQL/MariaDB a text
+  or blob column sorts on its first 3072 characters, so a value larger than
+  the server's sort buffer still sorts; rows that differ only after that
+  point tie, and the tie-break key orders them.
 - **Row order follows a key**, so paging over a keyed table never repeats
   or skips a row. The query MUST order by, in this sequence:
   1. the `sort` column, if given;

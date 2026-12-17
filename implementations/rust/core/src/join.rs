@@ -347,6 +347,21 @@ fn order_expr(d: &Dialect, expr: String, render: Render) -> String {
     }
 }
 
+/// The characters a [`ColMeta::sorts_by_prefix`] column sorts on. InnoDB's
+/// longest index prefix is 3072 bytes, so a unique prefix key stays unique.
+pub const SORT_PREFIX_CHARS: usize = 3072;
+
+/// The expression a column sorts by: [`order_expr`], cut to its first
+/// [`SORT_PREFIX_CHARS`] characters where [`ColMeta::sorts_by_prefix`].
+fn sort_expr(d: &Dialect, expr: String, col: &ColMeta) -> String {
+    let expr = order_expr(d, expr, col.render);
+    if col.sorts_by_prefix {
+        format!("LEFT({expr}, {SORT_PREFIX_CHARS})")
+    } else {
+        expr
+    }
+}
+
 /// The values a column can hold, as its catalog lists them (MySQL `ENUM`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Labels {
@@ -401,6 +416,9 @@ pub struct ColMeta {
     pub key: Option<KeyKind>,
     pub references: Option<ColumnRef>,
     pub comment: Option<String>,
+    /// MySQL compares a whole text or blob when sorting, and fails (error
+    /// 1038) once one value outgrows the sort buffer, so it sorts on a prefix.
+    pub sorts_by_prefix: bool,
 }
 
 impl From<ColMeta> for ColumnInfo {
@@ -999,10 +1017,11 @@ pub struct Dialect {
     /// The value-counts statement without its leading `select`
     /// (`spec/protocol.md` §5.13), given the group expression, the text of
     /// a column without a [`TypedCompare`] (whose type may have equality
-    /// but no ordering), the rendering of the subquery's group column `g.k`,
-    /// and the `from … [where …]` it groups. Columns: the rendering, its
-    /// count, the group count and the row total.
-    pub value_counts: fn(&str, Option<&str>, &str, &str) -> String,
+    /// but no ordering), the expression ties sort by where it is not the
+    /// group ([`ColMeta::sorts_by_prefix`]), the rendering of the subquery's
+    /// group column `g.k`, and the `from … [where …]` it groups. Columns:
+    /// the rendering, its count, the group count and the row total.
+    pub value_counts: fn(&str, Option<&str>, Option<&str>, &str, &str) -> String,
     pub page: PageShape,
 }
 
@@ -1326,11 +1345,7 @@ fn term_list<'a>(
 }
 
 fn plan_order_expr(plan: &Plan, d: &Dialect, (p, c): (usize, usize)) -> String {
-    order_expr(
-        d,
-        join_alias(plan, d, p, c),
-        plan.tables[p].columns[c].render,
-    )
+    sort_expr(d, join_alias(plan, d, p, c), &plan.tables[p].columns[c])
 }
 
 /// The page cut from each selected table's unique key and the sort terms,
@@ -1428,8 +1443,17 @@ fn value_counts_sql(d: &Dialect, col: &ColMeta, column: String, from_where: &str
     } else {
         (d.render)("g.k", col.render)
     };
+    let sort_tie = col
+        .sorts_by_prefix
+        .then(|| sort_expr(d, column.clone(), col));
     let group = order_expr(d, column, col.render);
-    (d.value_counts)(&group, text_tie.as_deref(), &value, from_where)
+    (d.value_counts)(
+        &group,
+        text_tie.as_deref(),
+        sort_tie.as_deref(),
+        &value,
+        from_where,
+    )
 }
 
 /// Builds the value-counts statement over a join's rows, grouped by
@@ -1518,6 +1542,7 @@ mod tests {
             key: None,
             references: None,
             comment: None,
+            sorts_by_prefix: false,
         }
     }
 
@@ -1635,7 +1660,7 @@ mod tests {
             ilike: IlikeStyle::Native,
             compares_bare: |_, _| false,
             json_path: |_, _, _| unreachable!(),
-            value_counts: |_, _, _, _| unreachable!(),
+            value_counts: |_, _, _, _, _| unreachable!(),
             page: PageShape::RenderAfterLimit,
         };
         let table = TableMeta {

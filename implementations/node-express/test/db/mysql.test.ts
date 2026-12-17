@@ -7,6 +7,7 @@ import {
   mysqlColumnRender,
   mysqlEnumLabels,
   mysqlRender,
+  mysqlSortsByPrefix,
   timedSelect,
   type Variant,
 } from "../../src/db/mysql.js";
@@ -397,5 +398,29 @@ describe("a MySQL vector column", () => {
       "group by CAST(VECTOR_TO_STRING(`v`) AS CHAR)) g0 order by",
     );
     expect(buildTableValueCounts(meta, "`t`", "p", [], JOIN_DIALECT).body).toContain("group by `p`) g0 order by");
+  });
+});
+
+describe("a MySQL text or blob column", () => {
+  it("is the only kind that sorts by a prefix", () => {
+    expect(mysqlSortsByPrefix("LONGTEXT") && mysqlSortsByPrefix("blob")).toBe(true);
+    expect(mysqlSortsByPrefix("varchar") || mysqlSortsByPrefix("json")).toBe(false);
+  });
+
+  it("sorts on a prefix but groups whole", () => {
+    const meta: TableMeta = {
+      name: "t",
+      columns: [{ name: "body", type: "longtext", class: { kind: "text" }, sortsByPrefix: true }],
+      orderKeys: [],
+    };
+    const page = buildJoinSelect(
+      planTable(meta, { limit: 50, offset: 0, sort: "body", descending: true, filter: [] }),
+      JOIN_DIALECT,
+    ).body;
+    expect(page).toMatch(/ order by LEFT\(t0\.`body`, 3072\) desc limit \? offset \?$/);
+    const counts = buildTableValueCounts(meta, "`t`", "body", [], JOIN_DIALECT).body;
+    expect(counts).toContain("(select `body` as k, LEFT(`body`, 3072) as o, count(*)");
+    expect(counts).toContain("group by `body`) g0 order by g0.n desc, g0.k is null, g0.o");
+    expect(counts.endsWith("order by n desc, g.k is null, g.o")).toBe(true);
   });
 });

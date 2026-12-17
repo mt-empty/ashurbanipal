@@ -6,6 +6,7 @@ import {
   mysqlColumnRender,
   JOIN_DIALECT as mysqlDialect,
   mysqlEnumLabels,
+  mysqlSortsByPrefix,
   mysqlTypedCompare,
 } from "../src/db/mysql.js";
 import { pgColumnClass, pgColumnCompare, JOIN_DIALECT as pgDialect } from "../src/db/postgres.js";
@@ -86,6 +87,7 @@ export const engines: Engine[] = [
           type: str(c, "column_type"),
           class: mysqlColumnClass(str(c, "data_type"), str(c, "column_type")),
           ...withRender(mysqlColumnRender(str(c, "data_type"), false)),
+          ...(mysqlSortsByPrefix(str(c, "data_type")) ? { sortsByPrefix: true } : {}),
         },
         mysqlTypedCompare(str(c, "data_type"), str(c, "column_type")),
         c.collation,

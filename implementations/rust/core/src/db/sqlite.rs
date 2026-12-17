@@ -307,7 +307,13 @@ fn json_path(
     )
 }
 
-fn value_counts(group: &str, _text_tie: Option<&str>, value: &str, from_where: &str) -> String {
+fn value_counts(
+    group: &str,
+    _text_tie: Option<&str>,
+    _sort_tie: Option<&str>,
+    value: &str,
+    from_where: &str,
+) -> String {
     format!(
         "{value} as v, n, group_count, total from (select {group} as k, count(*) as n, \
          count(*) over () as group_count, sum(count(*)) over () as total \
@@ -349,6 +355,7 @@ async fn table_meta(
             let class = column_class(&declared);
             ColMeta {
                 render: Render::Cast,
+                sorts_by_prefix: false,
                 compare: typed_compare(&class),
                 class,
                 collation: None,
@@ -1674,6 +1681,7 @@ mod tests {
             compare: typed_compare(&class),
             class,
             render: Render::Cast,
+            sorts_by_prefix: false,
             collation: None,
             labels: None,
             key: None,

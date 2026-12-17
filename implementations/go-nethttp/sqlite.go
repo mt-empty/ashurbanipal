@@ -58,7 +58,7 @@ var sqliteJoinDialect = joinDialect{
 	numbered:  false,
 	ilike:     ilikeLike,
 	jsonPath:  sqliteJSONPath,
-	valueCounts: func(group, _, value, fromWhere string) string {
+	valueCounts: func(group, _, _, value, fromWhere string) string {
 		return fmt.Sprintf(`%[2]s as v, n, group_count, total from (select %[1]s as k, count(*) as n, `+
 			`count(*) over () as group_count, sum(count(*)) over () as total `+
 			`%[3]s group by %[1]s order by count(*) desc, %[1]s is null, %[1]s limit %[4]d) g `+

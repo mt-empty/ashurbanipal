@@ -233,6 +233,19 @@ class JoinSupportTest {
     }
 
     @Test
+    fun `a MySQL text or blob sorts on a prefix but groups whole`() {
+        assertTrue(mysqlSortsByPrefix("LONGTEXT") && mysqlSortsByPrefix("blob"))
+        assertFalse(mysqlSortsByPrefix("varchar") || mysqlSortsByPrefix("json"))
+        val meta = TableMeta("t", listOf(ColMeta("body", "longtext", ColumnClass.TEXT, sortsByPrefix = true)))
+        val page = buildJoinSelect(planTable(meta, QueryOpts(50, 0, "body", true, null)), MYSQL_DIALECT).first
+        assertTrue(page.endsWith(" order by LEFT(t0.`body`, 3072) desc limit ? offset ?"), page)
+        val (counts, _) = buildTableValueCounts(meta, "`t`", "body", null, MYSQL_DIALECT)
+        assertTrue(counts.contains("(select `body` as k, LEFT(`body`, 3072) as o, count(*)"), counts)
+        assertTrue(counts.contains("group by `body`) g0 order by g0.n desc, g0.k is null, g0.o"), counts)
+        assertTrue(counts.endsWith("order by n desc, g.k is null, g.o"), counts)
+    }
+
+    @Test
     fun `column classes follow the engine's catalog types`() {
         assertEquals(ColumnClass.NUMBER, pgColumnClass("integer", "", "", false))
         assertEquals(ColumnClass.enum("public.mood"), pgColumnClass("USER-DEFINED", "public", "mood", true))

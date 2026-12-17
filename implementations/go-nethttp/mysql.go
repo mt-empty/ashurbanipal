@@ -93,14 +93,29 @@ var mysqlJoinDialect = joinDialect{
 	// MySQL doesn't treat `group is null` as grouped when group is an
 	// expression, as for a vector (error 1055), so the groups are
 	// ordered and cut one level out, by g0.k.
-	valueCounts: func(group, _, value, fromWhere string) string {
-		return fmt.Sprintf(`%[2]s as v, n, group_count, total from (select g0.k, g0.n, g0.group_count, g0.total `+
-			`from (select %[1]s as k, count(*) as n, count(*) over () as group_count, `+
+	// Ties sort by g0.o, a prefix of the group, where the column sortsByPrefix.
+	valueCounts: func(group, _, sortTie, value, fromWhere string) string {
+		tieSelect, tieCarry, tie := "", "", "k"
+		if sortTie != "" {
+			tieSelect, tieCarry, tie = ", "+sortTie+" as o", ", g0.o", "o"
+		}
+		return fmt.Sprintf(`%[2]s as v, n, group_count, total from (select g0.k%[6]s, g0.n, g0.group_count, g0.total `+
+			`from (select %[1]s as k%[5]s, count(*) as n, count(*) over () as group_count, `+
 			`cast(sum(count(*)) over () as signed) as total %[3]s group by %[1]s) g0 `+
-			`order by g0.n desc, g0.k is null, g0.k limit %[4]d) g `+
-			`order by n desc, g.k is null, g.k`,
-			group, value, fromWhere, valueCountsLimit)
+			`order by g0.n desc, g0.k is null, g0.%[7]s limit %[4]d) g `+
+			`order by n desc, g.k is null, g.%[7]s`,
+			group, value, fromWhere, valueCountsLimit, tieSelect, tieCarry, tie)
 	},
+}
+
+// mysqlSortsByPrefix reports a text or blob, which MySQL sorts by its whole
+// value. json is left out: a prefix would sort it as text.
+func mysqlSortsByPrefix(dataType string) bool {
+	switch strings.ToLower(dataType) {
+	case "tinytext", "text", "mediumtext", "longtext", "tinyblob", "blob", "mediumblob", "longblob":
+		return true
+	}
+	return false
 }
 
 // mysqlRender: ST_AsWKT and VEC_ToText return utf8mb3; the outer cast reads
@@ -455,6 +470,7 @@ func (c *MySQLSource) tableMeta(ctx context.Context, tx queryer, variant mysqlVa
 		col := colMeta{
 			name: name, typeName: columnType, class: mysqlColumnClass(dataType, columnType),
 			render: mysqlColumnRender(dataType, variant), compare: mysqlTypedCompare(dataType, columnType), comment: comment,
+			sortsByPrefix: mysqlSortsByPrefix(dataType),
 		}
 		if jsonColumns[name] {
 			col.typeName, col.class, col.compare = "json", classJSON, nil

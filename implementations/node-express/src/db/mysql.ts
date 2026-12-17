@@ -109,6 +109,11 @@ const GEOMETRY_TYPES = new Set([
 ]);
 
 /** The types a plain `CAST(… AS CHAR)` can't read: MariaDB refuses them (error 4079) and MySQL returns NULL (spec/protocol.md §5.4.3). */
+/** A text or blob, which MySQL sorts by its whole value; `json` is left out, as a prefix would sort it as text. */
+export function mysqlSortsByPrefix(dataType: string): boolean {
+  return /^(tiny|medium|long)?(text|blob)$/i.test(dataType);
+}
+
 export function mysqlColumnRender(dataType: string, mariadb: boolean): CellRender | undefined {
   const dt = dataType.toLowerCase();
   if (GEOMETRY_TYPES.has(dt)) return "wkt";
@@ -146,13 +151,20 @@ export const JOIN_DIALECT: JoinDialect = {
   comparesBare: mysqlComparesBare,
   // MySQL doesn't treat `group is null` as grouped when group is an
   // expression, as for a vector (error 1055), so the groups are
-  // ordered and cut one level out, by g0.k.
-  valueCounts: (group, _textTie, value, fromWhere) =>
-    `${value} as v, n, group_count, total from (select g0.k, g0.n, g0.group_count, g0.total ` +
-    `from (select ${group} as k, count(*) as n, count(*) over () as group_count, ` +
-    `cast(sum(count(*)) over () as signed) as total ${fromWhere} group by ${group}) g0 ` +
-    `order by g0.n desc, g0.k is null, g0.k limit ${VALUE_COUNTS_LIMIT}) g ` +
-    `order by n desc, g.k is null, g.k`,
+  // ordered and cut one level out, by g0.k, or by g0.o where ties sort on a
+  // prefix of the group.
+  valueCounts: (group, _textTie, sortTie, value, fromWhere) => {
+    const tie = sortTie === undefined ? "k" : "o";
+    const tieSelect = sortTie === undefined ? "" : `, ${sortTie} as o`;
+    const tieCarry = sortTie === undefined ? "" : ", g0.o";
+    return (
+      `${value} as v, n, group_count, total from (select g0.k${tieCarry}, g0.n, g0.group_count, g0.total ` +
+      `from (select ${group} as k${tieSelect}, count(*) as n, count(*) over () as group_count, ` +
+      `cast(sum(count(*)) over () as signed) as total ${fromWhere} group by ${group}) g0 ` +
+      `order by g0.n desc, g0.k is null, g0.${tie} limit ${VALUE_COUNTS_LIMIT}) g ` +
+      `order by n desc, g.k is null, g.${tie}`
+    );
+  },
   // Only JSON_EXTRACT takes a bound path; the CASE maps a JSON null to SQL
   // NULL, with CONVERT for MariaDB's collation check. Left uncast so the
   // utf8mb4_bin text compares case-sensitively.
@@ -569,6 +581,7 @@ export class MySqlSource implements DbSource {
       if (labels) col.labels = labels;
       const render = mysqlColumnRender(r.data_type as string, variant === "mariadb");
       if (render) col.render = render;
+      if (mysqlSortsByPrefix(r.data_type as string)) col.sortsByPrefix = true;
       if (r.collation_name) col.collation = r.collation_name as string;
       applyKeys(col, pkColumns, fkColumns);
       const comment = r.column_comment as string;

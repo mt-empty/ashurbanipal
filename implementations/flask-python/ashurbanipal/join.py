@@ -351,6 +351,9 @@ class ColMeta:
     references: ColumnRef | None = None
     comment: str | None = None
     render: CellRender = CellRender.CAST
+    # MySQL compares a whole text or blob when sorting, and fails (error 1038)
+    # once one value outgrows the sort buffer, so it sorts on a prefix.
+    sorts_by_prefix: bool = False
 
     def column_info(self) -> ColumnInfo:
         """The §5.4.1 shape of this column."""
@@ -440,6 +443,17 @@ class TableMeta:
 def _order_expr(d: Dialect, expr: str, render: CellRender) -> str:
     """The expression a column sorts and groups by."""
     return d.render(expr, render) if render.orders_by_text else expr
+
+
+# How much of a sorts_by_prefix column a sort compares. InnoDB's longest index
+# prefix is 3072 bytes, so a unique prefix key stays unique.
+SORT_PREFIX_CHARS = 3072
+
+
+def _sort_expr(d: Dialect, expr: str, col: ColMeta) -> str:
+    """_order_expr, cut to its first SORT_PREFIX_CHARS characters where the column sorts_by_prefix."""
+    e = _order_expr(d, expr, col.render)
+    return f"LEFT({e}, {SORT_PREFIX_CHARS})" if col.sorts_by_prefix else e
 
 
 def resort_clause(prefix: str, n: int, sorted_: bool, descending: bool) -> str:
@@ -726,10 +740,11 @@ class Dialect:
     # The value-counts statement without its leading select (spec/protocol.md
     # §5.13), given the group expression, the text of a column without a
     # TypedCompare (whose type may have equality but no ordering), the
-    # rendering of the subquery's group column g.k, and the "from … [where …]"
-    # it groups. Columns: the rendering, its count, the group count and the
-    # row total.
-    value_counts: Callable[[str, str | None, str, str], str]
+    # expression ties sort by where it is not the group (None unless
+    # sorts_by_prefix), the rendering of the subquery's group column g.k, and
+    # the "from … [where …]" it groups. Columns: the rendering, its count, the
+    # group count and the row total.
+    value_counts: Callable[[str, str | None, str | None, str, str], str]
     # Whether a condition without a typed comparison or a JSON path compares
     # the column as stored rather than its text.
     compares_bare: Callable[[ColMeta, str], bool] = lambda _col, _op: False
@@ -942,7 +957,7 @@ def _term_list(plan: JoinPlan, d: Dialect, terms: list[tuple[int, int]]) -> list
 
 
 def _plan_order_expr(plan: JoinPlan, d: Dialect, key: tuple[int, int]) -> str:
-    return _order_expr(d, _join_alias(plan, d, *key), plan.tables[key[0]].columns[key[1]].render)
+    return _sort_expr(d, _join_alias(plan, d, *key), plan.tables[key[0]].columns[key[1]])
 
 
 def _key_first_select(
@@ -996,7 +1011,8 @@ def _value_counts_sql(d: Dialect, col: ColMeta, expr: str, from_where: str) -> s
     column itself, and only the returned groups rendered (`spec/protocol.md` §5.13.1)."""
     text_tie = d.render(expr, col.render) if col.compare is None else None
     value = "g.k" if col.render.orders_by_text else d.render("g.k", col.render)
-    return d.value_counts(_order_expr(d, expr, col.render), text_tie, value, from_where)
+    sort_tie = _sort_expr(d, expr, col) if col.sorts_by_prefix else None
+    return d.value_counts(_order_expr(d, expr, col.render), text_tie, sort_tie, value, from_where)
 
 
 def build_value_counts(plan: JoinPlan, d: Dialect, pos: int, column: str) -> tuple[str, list[str]]:
