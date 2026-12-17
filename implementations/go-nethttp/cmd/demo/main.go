@@ -90,6 +90,7 @@ func main() {
 		}
 		defer secondaryDB.Close()
 		secondaryDB.SetMaxOpenConns(5)
+		secondaryDB.SetMaxIdleConns(5)
 		sources = append(sources, ashurbanipal.NamedSource{
 			Name:   "other_schema",
 			Source: ashurbanipal.NewPostgresSource(secondaryDB, timeout),
@@ -130,6 +131,7 @@ func openDB(driver, dsn string) *sql.DB {
 		log.Fatalf("opening %s database: %v", driver, err)
 	}
 	db.SetMaxOpenConns(5)
+	db.SetMaxIdleConns(5)
 	return db
 }
 

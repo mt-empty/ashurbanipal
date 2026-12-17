@@ -266,3 +266,27 @@ func TestSlowJoinIsAQueryTimeoutAndReleasesTheConnection(t *testing.T) {
 		t.Errorf("the pool must still work after a timeout: %v %+v", err, ok)
 	}
 }
+
+func TestBeginReadBoundsQueriesOnTheServer(t *testing.T) {
+	source := pgSource(t, 7)
+	ctx := context.Background()
+	tx, err := source.beginRead(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var timeout, datestyle string
+	if err := tx.QueryRowContext(ctx, "select current_setting('statement_timeout'), current_setting('datestyle')").Scan(&timeout, &datestyle); err != nil {
+		t.Fatal(err)
+	}
+	tx.Rollback()
+	if timeout != "7s" || !strings.HasPrefix(datestyle, "ISO") {
+		t.Errorf("inside the transaction: statement_timeout = %q, datestyle = %q", timeout, datestyle)
+	}
+	source.db.SetMaxOpenConns(1)
+	if err := source.db.QueryRowContext(ctx, "select current_setting('statement_timeout')").Scan(&timeout); err != nil {
+		t.Fatal(err)
+	}
+	if timeout == "7s" {
+		t.Error("statement_timeout leaked onto the pooled connection")
+	}
+}
