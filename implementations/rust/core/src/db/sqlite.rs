@@ -338,18 +338,15 @@ const DIALECT: Dialect = Dialect {
     page: PageShape::Plain,
 };
 
-/// Whether `table` is `STRICT`. `pragma_table_list` needs SQLite 3.37, and
-/// an older library can't open a `STRICT` table, so an error means no.
-async fn is_strict(conn: &mut sqlx::SqliteConnection, table: &Ident) -> bool {
-    sqlx::query_scalar::<_, i64>(
+/// Whether `table` is `STRICT`.
+async fn is_strict(conn: &mut sqlx::SqliteConnection, table: &Ident) -> Result<bool, DbError> {
+    let strict = sqlx::query_scalar::<_, i64>(
         "select strict from pragma_table_list where schema = 'main' and name = ?",
     )
     .bind(table.as_str())
     .fetch_optional(&mut *conn)
-    .await
-    .ok()
-    .flatten()
-    .is_some_and(|strict| strict != 0)
+    .await?;
+    Ok(strict.is_some_and(|strict| strict != 0))
 }
 
 async fn table_meta(
@@ -365,7 +362,7 @@ async fn table_meta(
     .map_err(|e| map_unresolved_view(e, table.as_str()))?;
     let (pk_columns, fk_columns) = key_metadata_on(conn, table).await?;
     let unique_keys = unique_keys_on(conn, table, &pk_columns).await?;
-    let strict = is_strict(conn, table).await;
+    let strict = is_strict(conn, table).await?;
     let columns: Vec<ColMeta> = columns
         .into_iter()
         .map(|(_, name, declared)| {

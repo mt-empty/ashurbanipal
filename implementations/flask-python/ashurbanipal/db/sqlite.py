@@ -58,7 +58,6 @@ from . import (
     CountOpts,
     DbSource,
     Engine,
-    FilterParseError,
     IndexInfo,
     NotAllowed,
     NotAllowedKind,
@@ -176,21 +175,6 @@ _JOIN_DIALECT = Dialect(
 )
 
 
-def _execute_filtered(cur: sqlite3.Cursor, sql: str, params: tuple[object, ...]) -> None:
-    """`cur.execute` for a filtered query. A system SQLite before 3.32 allows
-    only 999 bound values, so a long `IN` list is a filter error there."""
-    if len(params) > cur.connection.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER):
-        raise FilterParseError(f"filter binds {len(params)} values, more than this SQLite allows")
-    try:
-        cur.execute(sql, params)
-    except sqlite3.OperationalError as e:
-        # The system SQLite may be built without JSON functions; only a path
-        # filter adds json_valid, so this is that filter's error, not a 500.
-        if "no such function: json_" in str(e) and "json_valid(" in sql:
-            raise FilterParseError("this source's SQLite has no JSON functions, so a path filter can't run") from e
-        raise
-
-
 def typed_compare(cls: ColumnClass) -> TypedCompare | None:
     """The typed filter comparison for a column class (`spec/protocol.md`
     §5.4.2). A stored value need not match its declared type, so values are
@@ -254,6 +238,10 @@ class SqliteSource(DbSource):
     engine: Engine = "sqlite"
 
     def __init__(self, path: str):
+        if sqlite3.sqlite_version_info < (3, 38):
+            raise RuntimeError(
+                f"ashurbanipal needs SQLite 3.38 or later; this Python links SQLite {sqlite3.sqlite_version}"
+            )
         self._path = path
 
     def _connect(self) -> sqlite3.Connection:
@@ -290,12 +278,7 @@ class SqliteSource(DbSource):
         return [row[1] for row in cur.fetchall()]
 
     def _is_strict(self, cur: sqlite3.Cursor, table: str) -> bool:
-        # pragma_table_list needs SQLite 3.37, and an older library can't
-        # open a STRICT table, so an error means no.
-        try:
-            cur.execute("select strict from pragma_table_list where schema = 'main' and name = ?", (table,))
-        except sqlite3.OperationalError:
-            return False
+        cur.execute("select strict from pragma_table_list where schema = 'main' and name = ?", (table,))
         row = cur.fetchone()
         return row is not None and row[0] == 1
 
@@ -413,7 +396,7 @@ class SqliteSource(DbSource):
             sql = f"select {body}"
 
             with _bound(conn, opts.timeout_secs):
-                _execute_filtered(cur, sql, (*filter_values, opts.limit, opts.offset))
+                cur.execute(sql, (*filter_values, opts.limit, opts.offset))
                 sqlite_rows = cur.fetchall()
 
             rows = [
@@ -457,7 +440,7 @@ class SqliteSource(DbSource):
             meta = self._table_meta(cur, table)
             where_clause, values = table_where_clause(opts.filter or [], meta, _JOIN_DIALECT)
             # Identifiers are catalog-validated as in query_table; every value is a bound parameter.
-            _execute_filtered(cur, f"select count(*) from {quote_ident(table)}{where_clause}", tuple(values))
+            cur.execute(f"select count(*) from {quote_ident(table)}{where_clause}", tuple(values))
             return int(one_row(cur)[0])
 
     @wrap_driver_errors(sqlite3.Error)
@@ -468,7 +451,7 @@ class SqliteSource(DbSource):
             plan = self._plan_join(cur, spec, join_opts)
             # Built from catalog names and generated aliases only.
             body, values = build_count(plan, _JOIN_DIALECT)
-            _execute_filtered(cur, f"select {body}", tuple(values))
+            cur.execute(f"select {body}", tuple(values))
             return int(one_row(cur)[0])
 
     @wrap_driver_errors(sqlite3.Error)
@@ -482,7 +465,7 @@ class SqliteSource(DbSource):
             body, values = build_table_value_counts(
                 meta, quote_ident(table), opts.column, opts.filter or [], _JOIN_DIALECT
             )
-            _execute_filtered(cur, f"select {body}", tuple(values))
+            cur.execute(f"select {body}", tuple(values))
             return ValueCounts.from_rows(cur.fetchall(), lambda v: v)
 
     @wrap_driver_errors(sqlite3.Error)
@@ -495,7 +478,7 @@ class SqliteSource(DbSource):
             plan = self._plan_join(cur, spec, join_opts)
             # Built from catalog names and generated aliases only.
             body, values = build_value_counts(plan, _JOIN_DIALECT, column_join, opts.column)
-            _execute_filtered(cur, f"select {body}", tuple(values))
+            cur.execute(f"select {body}", tuple(values))
             return ValueCounts.from_rows(cur.fetchall(), lambda v: v)
 
     @wrap_driver_errors(sqlite3.Error)
@@ -509,7 +492,7 @@ class SqliteSource(DbSource):
             # The statement is built from catalog names and generated
             # aliases only; every value is a bound parameter.
             body, values = build_select(plan, _JOIN_DIALECT)
-            _execute_filtered(cur, f"select {body}", (*values, opts.limit + 1, opts.offset))
+            cur.execute(f"select {body}", (*values, opts.limit + 1, opts.offset))
             rows, has_more = plan.rows_from(cur.fetchall(), opts.limit, lambda v: None if v is None else str(v))
         return JoinData(columns=plan.column_infos(ONLY_SCHEMA), rows=rows, has_more=has_more)
 

@@ -128,20 +128,24 @@ func sqliteColumnClass(declared string, strict bool) columnClass {
 	return classNumber
 }
 
-// sqliteIsStrict reports whether table is STRICT. pragma_table_list needs
-// SQLite 3.37, and an older library can't open a STRICT table, so an error
-// means no.
-func (c *SQLiteSource) sqliteIsStrict(ctx context.Context, q queryer, table string) bool {
+// sqliteIsStrict reports whether table is STRICT.
+func (c *SQLiteSource) sqliteIsStrict(ctx context.Context, q queryer, table string) (bool, error) {
 	metaCtx, cancel := c.bounded(ctx)
 	defer cancel()
 	var strict int64
 	err := q.QueryRowContext(metaCtx,
 		"select strict from pragma_table_list where schema = 'main' and name = ?", table).Scan(&strict)
-	return err == nil && strict != 0
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return strict != 0, err
 }
 
 func (c *SQLiteSource) tableMeta(ctx context.Context, q queryer, table string) (tableMeta, error) {
-	strict := c.sqliteIsStrict(ctx, q, table)
+	strict, err := c.sqliteIsStrict(ctx, q, table)
+	if err != nil {
+		return tableMeta{}, err
+	}
 	metaCtx, cancel := c.bounded(ctx)
 	rows, err := q.QueryContext(metaCtx,
 		"select cid, name, type from pragma_table_info(?) order by cid", table)

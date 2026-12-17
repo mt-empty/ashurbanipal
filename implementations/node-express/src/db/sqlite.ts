@@ -279,16 +279,13 @@ export function sqliteColumnClass(declared: string, strict = false): ColumnClass
   return { kind: "number" };
 }
 
-/**
- * Whether `table` is `STRICT`. pragma_table_list needs SQLite 3.37, and an
- * older library can't open a `STRICT` table, so an error means no.
- */
+/** Whether `table` is `STRICT`. */
 async function isStrict(db: Database, table: string): Promise<boolean> {
   const rows = await dbAll<{ strict: number }>(
     db,
     "select strict from pragma_table_list where schema = 'main' and name = ?",
     [table],
-  ).catch(() => []);
+  );
   return rows[0]?.strict === 1;
 }
 

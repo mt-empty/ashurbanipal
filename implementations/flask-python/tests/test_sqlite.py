@@ -17,7 +17,6 @@ from pathlib import Path
 import pytest
 
 from ashurbanipal.db import (
-    FilterParseError,
     KeyKind,
     NotAllowed,
     NotAllowedKind,
@@ -27,7 +26,7 @@ from ashurbanipal.db import (
     TableInfo,
     wrap_driver_errors,
 )
-from ashurbanipal.db.sqlite import SqliteSource, _bound, _execute_filtered, partial_index_predicate
+from ashurbanipal.db.sqlite import SqliteSource, _bound, partial_index_predicate
 from ashurbanipal.filter import parse as parse_filter
 from ashurbanipal.routes import _column_to_dict, _table_to_dict
 
@@ -476,20 +475,8 @@ def test_slow_query_is_aborted_by_the_progress_handler_not_left_to_run(seeded_pa
     conn.close()
 
 
-def test_too_many_bound_values_is_a_filter_error() -> None:
-    # A system SQLite before 3.32 caps bound values at 999.
-    conn = sqlite3.connect(":memory:")
-    conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
-    params = tuple(str(i) for i in range(1000))
-    with pytest.raises(FilterParseError, match="1000 values"):
-        _execute_filtered(conn.cursor(), f"select 1 where 1 in ({', '.join('?' * 1000)})", params)
-
-
-def test_a_sqlite_without_json_functions_makes_a_path_filter_a_filter_error() -> None:
-    # Stands in for a system SQLite built without JSON1: the function is missing.
-    conn = sqlite3.connect(":memory:")
-    sql = "select 1 where json_nope('{}') and json_valid('{}')"
-    with pytest.raises(FilterParseError, match="no JSON functions"):
-        _execute_filtered(conn.cursor(), sql, ())
-    with pytest.raises(sqlite3.OperationalError):
-        _execute_filtered(conn.cursor(), "select json_nope('{}')", ())
+def test_a_sqlite_below_the_floor_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sqlite3, "sqlite_version_info", (3, 37, 2))
+    monkeypatch.setattr(sqlite3, "sqlite_version", "3.37.2")
+    with pytest.raises(RuntimeError, match=r"needs SQLite 3\.38 or later; this Python links SQLite 3\.37\.2"):
+        SqliteSource(":memory:")

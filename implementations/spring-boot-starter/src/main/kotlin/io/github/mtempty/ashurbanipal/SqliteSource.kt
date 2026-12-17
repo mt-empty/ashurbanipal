@@ -146,14 +146,11 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
     private fun requireTableOn(conn: Connection, table: String): String =
         requireExact(allowedTablesOn(conn), table, NotAllowedKind.TABLE)
 
-    /** Whether [table] is `STRICT`. `pragma_table_list` needs SQLite 3.37, and an older library can't open a `STRICT` table, so an error means no. */
-    private fun isStrict(conn: Connection, table: String): Boolean = try {
+    /** Whether [table] is `STRICT`. */
+    private fun isStrict(conn: Connection, table: String): Boolean =
         query(conn, "select strict from pragma_table_list where schema = 'main' and name = ?", listOf(table)) { rs ->
             rs.getInt(1)
         }.firstOrNull() == 1
-    } catch (_: SQLException) {
-        false
-    }
 
     private fun tableMeta(conn: Connection, table: String): TableMeta {
         val strict = isStrict(conn, table)
