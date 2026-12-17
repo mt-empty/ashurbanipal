@@ -430,7 +430,7 @@ impl PgPoolSource {
              where nspname not in ('pg_catalog', 'information_schema') \
                and nspname not like 'pg_toast%' \
                and nspname not like 'pg_temp\\_%' escape '\\' \
-               and has_schema_privilege(nspname, 'USAGE') \
+               and has_schema_privilege(oid, 'USAGE') \
              order by nspname",
         )
         .fetch_all(&mut **tx)
