@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./support/fixtures";
-import { apiCall, failRequests, gotoApp, urlParam, waitForTable } from "./support/helpers";
+import { apiCall, failRequests, gotoApp, holdRequests, tableList, urlParam, waitForTable } from "./support/helpers";
 import { expandTableChips, joinParam, pick, showResult, storedSavedJoins, writeSql } from "./support/join";
 
 // A join across two schemas of one source (backlog story 44; boards BE and BG).
@@ -17,6 +17,56 @@ async function openFromShipments(page: Page) {
   await page.locator("#join-btn").click();
   await expect(page.locator("#join-dialog")).toBeVisible();
 }
+
+test("the table menu of another schema tags the table the start table has a foreign key to", async ({ page }) => {
+  await openFromShipments(page);
+  const listed = page.waitForResponse(apiCall("/tables", { schema: "public" }));
+  await pick(page, "join 1 schema", "public");
+  await listed;
+  await page.getByRole("button", { name: "join 1 table", exact: true }).click();
+  await expect(page.locator('#dd-pop .dd-row[data-value="orders"] .dd-tag')).toHaveAttribute(
+    "title",
+    "shipments.order_id → orders.id",
+  );
+  await expect(page.locator('#dd-pop .dd-row[data-value="products"] .dd-tag')).toHaveCount(0);
+});
+
+test("a table menu opened while another schema's tables load fills in where it is", async ({ page }) => {
+  await openFromShipments(page);
+  const release = await holdRequests(page, tableList("public"));
+  await pick(page, "join 1 schema", "public");
+  await page.getByRole("button", { name: "join 1 table", exact: true }).click();
+  const menu = page.locator("#dd-pop");
+  await expect(menu.locator(".dd-row")).toHaveText(["loading…"]);
+  const before = await menu.boundingBox();
+  release();
+  await expect(menu.locator('.dd-row[data-value="orders"]')).toBeVisible();
+  const after = await menu.boundingBox();
+  expect(before).not.toBeNull();
+  expect(after?.x).toBeCloseTo(before?.x ?? -1, 0);
+  expect(after?.y).toBeCloseTo(before?.y ?? -1, 0);
+});
+
+test("a column menu opened while the table's columns load fills in under its button", async ({ page }) => {
+  await openFromShipments(page);
+  await pick(page, "join 1 schema", "public");
+  const release = await holdRequests(page, apiCall("/tables/data", { schema: "public", table: "orders" }));
+  await pick(page, "join 1 table", "orders");
+  const button = page.getByRole("button", { name: "join 1: column of orders", exact: true });
+  await button.click();
+  const menu = page.locator("#dd-pop");
+  await expect(menu).toBeVisible();
+  await expect(menu.locator(".dd-row")).toHaveCount(0);
+  release();
+  await expect(menu.locator('.dd-row[data-value="id"]')).toBeVisible();
+  // The button is redrawn when the columns arrive, and the menu follows it.
+  const at = await button.boundingBox();
+  const under = await menu.boundingBox();
+  expect(at).not.toBeNull();
+  expect(under?.x).toBeCloseTo(at?.x ?? -1, 0);
+  expect(under?.y ?? -1).toBeGreaterThanOrEqual((at?.y ?? 0) + (at?.height ?? 0) - 1);
+  expect(under?.y ?? 1e9).toBeLessThan((at?.y ?? 0) + (at?.height ?? 0) + 12);
+});
 
 test("the form joins a table from another schema and suggests the foreign key pair into it", async ({ page }) => {
   await openFromShipments(page);

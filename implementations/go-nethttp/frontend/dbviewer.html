@@ -1042,6 +1042,8 @@ thead tr.bands + tr th { top: var(--band-h); }
 .dd-row:hover:not(.blocked), .dd-row:focus-visible { background: var(--hover); outline: none; }
 .dd-row[aria-selected="true"] { background: var(--hover); }
 .dd-note { font-family: var(--font-sans, system-ui, sans-serif); font-size: .6875rem; color: var(--text-muted); align-self: center; }
+.dd-tag { margin-left: .25rem; padding: 0 .3rem; border: 1px solid var(--border); border-radius: 4px;
+         font-family: var(--font-sans, system-ui, sans-serif); font-size: .625rem; color: var(--text-muted); }
 .dd-row.blocked { color: var(--text-muted); opacity: .75; cursor: not-allowed; }
 .j-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: .75rem; }
 .j-card { border: 1px solid var(--border); border-radius: 8px; padding: .5rem .65rem; }
@@ -3111,6 +3113,27 @@ function scopeQuery(scope2) {
 function tableParams(ref, extra = {}) {
   return scopeParams(ref, new URLSearchParams({ table: ref.table, ...extra }));
 }
+function relatedTables(earlier) {
+  const found = /* @__PURE__ */ new Map();
+  const add = (ref, text) => {
+    const key3 = refKey(ref);
+    const hit = found.get(key3);
+    if (hit) hit.more++;
+    else found.set(key3, { first: text, more: 0 });
+  };
+  for (const e of earlier) {
+    for (const c of e.columns) {
+      const r = c.references;
+      if (r) add(near(e.table, r.schema, r.table), `${e.table.table}.${c.name} \u2192 ${r.table}.${r.column}`);
+    }
+    for (const entry of e.referrers ?? []) {
+      const pair = entry.columns[0];
+      if (pair)
+        add(near(e.table, entry.schema, entry.table), `${entry.table}.${pair.from} \u2192 ${e.table.table}.${pair.to}`);
+    }
+  }
+  return new Map([...found].map(([key3, { first, more }]) => [key3, more ? `${first} (+${more} more)` : first]));
+}
 
 // src/core/storage.ts
 function mountStorageKey(name) {
@@ -3743,8 +3766,8 @@ function tsvField(value) {
   if (value === null) return "";
   return /[\t\r\n]/.test(value) || value.startsWith('"') ? `"${value.replaceAll('"', '""')}"` : value;
 }
-function toTsv(header, rows2) {
-  return [header, ...rows2].map((fields) => fields.map(tsvField).join("	")).join("\n");
+function toTsv(header, rows3) {
+  return [header, ...rows3].map((fields) => fields.map(tsvField).join("	")).join("\n");
 }
 
 // src/features/join-view.ts
@@ -3889,9 +3912,9 @@ function canCopyRows() {
 function syncRowsItem() {
   const total = drawn?.columns.length ?? 0;
   const shown5 = visibleColumns().length;
-  const rows2 = drawn?.rows.length ?? 0;
+  const rows3 = drawn?.rows.length ?? 0;
   const columns = shown5 === total ? `${total} ${total === 1 ? "column" : "columns"}` : `${shown5} of ${total} columns`;
-  $("copy-pop-rows-note").textContent = `${rows2} ${rows2 === 1 ? "row" : "rows"} \xB7 ${columns}`;
+  $("copy-pop-rows-note").textContent = `${rows3} ${rows3 === 1 ? "row" : "rows"} \xB7 ${columns}`;
   $("copy-pop-rows").disabled = !canCopyRows();
 }
 function syncCopyButtons(locked) {
@@ -4958,10 +4981,29 @@ function lastDropdownLabel() {
 function closeMenu3() {
   if (pop2().matches(":popover-open")) pop2().hidePopover();
 }
+var optionsOf = (opts) => typeof opts.options === "function" ? opts.options() : opts.options;
+var rows = [];
+var built = /* @__PURE__ */ new WeakMap();
+function reattachOpenMenu(root3) {
+  if (!current || !pop2().matches(":popover-open")) return;
+  const next = root3.querySelector(`button[aria-label="${CSS.escape(current.ariaLabel)}"]`);
+  const opts = next && built.get(next);
+  if (!next || !opts) {
+    closeMenu3();
+    return;
+  }
+  if (anchor) anchor.style.anchorName = "";
+  anchor = next;
+  current = opts;
+  next.style.anchorName = "--dd-anchor";
+  rows = optionsOf(opts);
+  renderRows(search().value);
+}
 var search = () => $("dd-pop-search");
-function renderRows(opts, query) {
+function renderRows(query) {
   const list = $("dd-pop-list");
-  const shown5 = query.trim() ? fuzzyFilter(query, opts.options, (o) => o.label) : opts.options;
+  const opts = current;
+  const shown5 = query.trim() ? fuzzyFilter(query, rows, (o) => o.label) : rows;
   list.replaceChildren(
     ...shown5.map((o) => {
       const row3 = el("button");
@@ -4972,6 +5014,11 @@ function renderRows(opts, query) {
       row3.dataset.value = o.value;
       const name = el("span");
       name.textContent = o.label;
+      if (o.tag) {
+        const tag = el("span", "dd-tag", o.tag.text);
+        tag.title = o.tag.title;
+        name.append(" ", tag);
+      }
       row3.appendChild(name);
       if (o.note) {
         const note2 = el("span", "dd-note", o.note);
@@ -5006,7 +5053,8 @@ function open(button2, opts) {
   box2.hidden = !opts.searchable;
   box2.value = "";
   box2.setAttribute("aria-label", `search: ${opts.ariaLabel}`);
-  renderRows(opts, "");
+  rows = optionsOf(opts);
+  renderRows("");
   pop2().showPopover();
   const start = list.querySelector('[aria-selected="true"]') ?? pickable()[0];
   start?.scrollIntoView({ block: "nearest" });
@@ -5019,15 +5067,16 @@ function createDropdown(opts) {
   button2.className = `dd${opts.mono ? " mono" : ""}${opts.invalid ? " bad" : ""}`;
   button2.setAttribute("aria-label", opts.ariaLabel);
   button2.setAttribute("aria-haspopup", "listbox");
-  const picked = opts.options.find((o) => o.value === opts.value);
+  const picked = typeof opts.options === "function" ? void 0 : opts.options.find((o) => o.value === opts.value);
   const text = opts.display ?? picked?.label ?? opts.placeholder;
   button2.textContent = `${text} \u25BE`;
   if (!picked && opts.display === void 0) button2.classList.add("empty");
   button2.onclick = () => open(button2, opts);
+  built.set(button2, opts);
   return button2;
 }
 search().addEventListener("input", () => {
-  if (current) renderRows(current, search().value);
+  if (current) renderRows(search().value);
 });
 search().addEventListener("keydown", (e) => {
   if (e.key !== "Enter") return;
@@ -5041,16 +5090,16 @@ pop2().addEventListener("keydown", (e) => {
     return;
   }
   if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-  const rows2 = pickable();
-  if (rows2.length === 0) return;
+  const rows3 = pickable();
+  if (rows3.length === 0) return;
   e.preventDefault();
-  const at = rows2.indexOf(document.activeElement);
+  const at = rows3.indexOf(document.activeElement);
   if (e.key === "ArrowUp" && at === 0 && !box2.hidden) {
     box2.focus();
     return;
   }
-  const next = e.key === "ArrowDown" ? (at + 1) % rows2.length : (at <= 0 ? rows2.length : at) - 1;
-  rows2[next].focus();
+  const next = e.key === "ArrowDown" ? (at + 1) % rows3.length : (at <= 0 ? rows3.length : at) - 1;
+  rows3[next].focus();
 });
 pop2().addEventListener("toggle", (e) => {
   if (e.newState === "closed" && anchor) {
@@ -5449,11 +5498,11 @@ function row(text, detail) {
   }
   return div;
 }
-function section(label2, rows2, emptyText) {
+function section(label2, rows3, emptyText) {
   const wrap4 = el("div", "structure-section");
   const heading = el("span", "section-label", label2);
   const list = el("div");
-  list.replaceChildren(...rows2.length ? rows2 : [msg(emptyText)]);
+  list.replaceChildren(...rows3.length ? rows3 : [msg(emptyText)]);
   wrap4.append(heading, list);
   return wrap4;
 }
@@ -5656,6 +5705,276 @@ async function joinWire(def) {
   return JSON.stringify(toWire(def, (position) => names.get(position) ?? []));
 }
 
+// src/features/grid-anchor.ts
+var anchored = /* @__PURE__ */ new Map();
+function anchorPopover(pop3, name, el2, find) {
+  const prev = anchored.get(pop3);
+  if (prev) prev.el.style.anchorName = "";
+  el2.style.anchorName = name;
+  anchored.set(pop3, { name, el: el2, find });
+}
+function anchorOf(pop3) {
+  const a = anchored.get(pop3);
+  if (!a) return null;
+  return a.el.isConnected ? a.el : a.find();
+}
+function followGridAnchors() {
+  for (const [pop3, a] of anchored) {
+    if (!pop3.matches(":popover-open") || a.el.isConnected) continue;
+    const next = a.find();
+    if (next === null) {
+      pop3.hidePopover();
+      continue;
+    }
+    next.style.anchorName = a.name;
+    a.el = next;
+  }
+}
+function sameRowCell(row3, cell) {
+  const column = cell.closest("td")?.dataset.col;
+  return () => {
+    const data = getLastPayload();
+    if (column === void 0 || !data) return null;
+    const index = data.rows.findIndex((r) => data.columns.every((c) => r[c.name] === row3[c.name]));
+    if (index < 0) return null;
+    const td = document.getElementById("tbody")?.children[index]?.querySelector(`td[data-col="${CSS.escape(column)}"]`);
+    return td?.querySelector(".cell-text") ?? null;
+  };
+}
+
+// src/features/scope-select.ts
+async function loadSources() {
+  let names;
+  let defaultSource;
+  let engines;
+  try {
+    let sources;
+    ({ sources, default: defaultSource } = await api("/sources"));
+    names = sources.map((s) => s.name);
+    engines = Object.fromEntries(sources.map((s) => [s.name, s.engine]));
+    nameStartupDefault("source", defaultSource);
+  } catch (e) {
+    console.warn("ashurbanipal: /sources failed; assuming single-source", e);
+    settleSource(null, false, {});
+    return;
+  }
+  const wanted = state.scope.source;
+  const fallback = names.includes(defaultSource) ? defaultSource : names[0] ?? null;
+  const source = wanted !== null && names.includes(wanted) ? wanted : fallback;
+  settleSource(source, names.length > 1, engines);
+  if (!state.manySources) return;
+  populateSelect($("source-select"), names, source);
+  $("source-select-wrap").hidden = false;
+}
+$("source-select").onchange = () => {
+  supersedeLoads();
+  switchSource($("source-select").value);
+  loadSchemas().then((current2) => current2 ? loadTables() : void 0).catch(reportError);
+};
+var loadSchemasToken = 0;
+async function loadSchemas() {
+  syncGridLock();
+  const token = ++loadSchemasToken;
+  const { source } = state.scope;
+  let schemas;
+  let defaultSchema;
+  try {
+    const listing = await api(`/schemas${sourceQuery()}`);
+    schemas = listing.schemas.map((s) => s.name);
+    defaultSchema = listing.default ?? null;
+    nameStartupDefault("schema", defaultSchema, { source });
+  } catch (e) {
+    if (token !== loadSchemasToken) return false;
+    console.warn("ashurbanipal: /schemas failed; assuming single-schema", e);
+    settleSchema(null, [], false);
+    syncGridLock();
+    $("schema-select-wrap").hidden = true;
+    markTiming("scope-settled");
+    return true;
+  }
+  if (token !== loadSchemasToken) return false;
+  const wanted = state.scope.schema;
+  const schema = wanted !== null && schemas.includes(wanted) ? wanted : defaultSchema ?? schemas[0] ?? null;
+  settleSchema(schema, schemas, defaultSchema === null);
+  syncGridLock();
+  if (schema !== null) populateSelect($("schema-select"), schemas, schema);
+  $("schema-select-wrap").hidden = !manySchemas();
+  markTiming("scope-settled");
+  return true;
+}
+$("schema-select").onchange = () => {
+  supersedeLoads();
+  switchSchema($("schema-select").value);
+  loadTables().catch(reportError);
+};
+
+// src/features/view-history.ts
+function navigateWithSeededFilter(target, clause) {
+  let ast;
+  try {
+    ast = parseFilterDsl(clause);
+  } catch (e) {
+    reportError(e);
+    return;
+  }
+  openTable(target, clause, ast, `${target.table} isn't independently browsable in schema ${target.schema}`);
+}
+function openTableUnfiltered(target) {
+  openTable(target, "", [], `${target.table} isn't a table of schema ${target.schema}`);
+}
+function openTable(target, clause, ast, missing) {
+  const { table, schema } = target;
+  const req = {
+    ...tableRequest(table),
+    sort: null,
+    order: "asc",
+    restoredSort: false,
+    filter: clause,
+    ast
+  };
+  if (schema === null || schema === state.scope.schema) {
+    loadData({ next: req });
+    return;
+  }
+  supersedeLoads();
+  enterTable(table);
+  state.sort = null;
+  state.offset = 0;
+  clearFilter();
+  setSchema(schema);
+  loadTables({ next: req }).then((outcome) => {
+    if (outcome === "fell-back") {
+      reportError(new Error(missing));
+    }
+  }).catch(reportError);
+}
+var written = null;
+function noteStartupSettled() {
+  written ??= viewQuery(location.hash)?.toString() ?? "";
+}
+function syncUrl(replaceHistory) {
+  const params = viewParams(state.view);
+  params.set("limit", String(state.limit));
+  params.set("offset", String(state.offset));
+  if (state.sort) {
+    params.set("sort", state.sort);
+    params.set("order", state.order);
+  }
+  if (state.filter) params.set("filter", state.filter);
+  const query = params.toString();
+  const url = viewUrl(location.pathname, location.search, query);
+  if (replaceHistory || query === viewQuery(location.hash)?.toString()) {
+    history.replaceState(null, "", url);
+  } else {
+    history.pushState(null, "", url);
+  }
+  written = query;
+}
+window.addEventListener("popstate", () => {
+  if (written === null) {
+    location.reload();
+    return;
+  }
+  const params = viewQuery(location.hash);
+  if (params === null || params.toString() === written) return;
+  written = params.toString();
+  supersedeLoads();
+  const previousSource = state.scope.source;
+  const previousSchema = state.scope.schema;
+  applyUrlExact(params);
+  $("source-select").value = state.scope.source ?? "";
+  $("schema-select").value = state.scope.schema ?? "";
+  persist();
+  if (state.scope.source === previousSource && scopeSettled()) {
+    const listed2 = chipsListScopeInView() && !startMissingFrom(state.view, listedTableNames());
+    if (state.scope.schema === previousSchema && listed2) {
+      loadData({ replaceHistory: true, reason: "history" });
+      return;
+    }
+    loadTables({ replaceHistory: true, reason: "history" }).catch(reportError);
+    return;
+  }
+  loadSchemas().then((current2) => current2 ? loadTables({ replaceHistory: true, reason: "history" }) : void 0).catch(reportError);
+});
+
+// src/features/referenced-by.ts
+var cache3 = createPromiseCache();
+function clearReferencedByCache() {
+  cache3.clear();
+}
+function fetchReferencedBy(ref) {
+  return cache3.get(
+    refKey(ref),
+    () => api(`/tables/referenced-by?${tableParams(ref)}`).then(
+      (d) => d.referenced_by
+    )
+  );
+}
+function peekReferencedBy(ref) {
+  return cache3.peek(refKey(ref));
+}
+var renderTokens = /* @__PURE__ */ new Map();
+function msg2(text) {
+  const p = el("p", "refby-empty", text);
+  return p;
+}
+function drillInClause(entry, row3) {
+  return filterClauses(entry.columns.map((c) => ({ column: c.from, value: row3[c.to] })));
+}
+function renderList(container, target, entries, row3, dismiss) {
+  if (entries.length === 0) {
+    container.replaceChildren(msg2("nothing references this table"));
+    return;
+  }
+  container.replaceChildren(
+    ...entries.map((entry) => {
+      const label2 = fkTarget(entry);
+      const btn2 = el("button");
+      btn2.type = "button";
+      btn2.className = "refby-entry";
+      btn2.textContent = `\u2192 ${label2} (${entry.columns.map((c) => c.from).join(", ")})`;
+      const nullPair = entry.columns.find((c) => row3[c.to] == null);
+      if (nullPair) {
+        btn2.disabled = true;
+        btn2.title = nullPair.to in row3 ? `${nullPair.to} is null in this row \u2014 no filter is expressible` : "this table has no primary key \u2014 no filter is expressible";
+      } else {
+        const clause = drillInClause(entry, row3);
+        btn2.title = `go to ${label2} where ${clause}`;
+        btn2.onclick = () => {
+          dismiss();
+          navigateWithSeededFilter(near(target, entry.schema, entry.table), clause);
+        };
+      }
+      return btn2;
+    })
+  );
+}
+function renderReferencedBy(container, row3, dismiss) {
+  const token = (renderTokens.get(container) ?? 0) + 1;
+  renderTokens.set(container, token);
+  const table = tableInView();
+  if (table === null) return;
+  const hit = peekReferencedBy(table);
+  if (hit) {
+    renderList(container, table, hit, row3, dismiss);
+    return;
+  }
+  container.replaceChildren(msg2("loading\u2026"));
+  fetchReferencedBy(table).then((entries) => {
+    if (renderTokens.get(container) !== token) return;
+    renderList(container, table, entries, row3, dismiss);
+  }).catch((e) => {
+    if (renderTokens.get(container) !== token) return;
+    container.replaceChildren(msg2(e.message));
+  });
+}
+function openReferencedByPopover(e, row3) {
+  const cell = e.currentTarget;
+  anchorPopover($("refby-pop"), "--refby-anchor", cell, sameRowCell(row3, cell));
+  $("refby-pop").showPopover();
+  renderReferencedBy($("refby-pop-list"), row3, () => $("refby-pop").hidePopover());
+}
+
 // src/features/join-form.ts
 function textButton(text, className, label2, run) {
   const b = el("button", className, text);
@@ -5678,14 +5997,15 @@ function mountJoinForm(root3, onChange) {
     const rightCol = columnOf(pos, pair.rightColumn);
     return leftCol && rightCol ? joinMismatch(leftCol, rightCol) : null;
   };
+  const earlierAt = (pos) => Array.from({ length: pos }, (_, p) => ({ table: refAt(p), columns: columnsAt(p) }));
   function foreignKey(pos) {
-    const earlier = Array.from({ length: pos }, (_, p) => ({ table: refAt(p), columns: columnsAt(p) }));
-    const fk = findForeignKey(earlier, refAt(pos), columnsAt(pos));
+    const fk = findForeignKey(earlierAt(pos), refAt(pos), columnsAt(pos));
     return fk && { leftJoin: fk.at, leftColumn: fk.leftColumn, rightColumn: fk.rightColumn };
   }
+  const relatedAt = (pos) => relatedTables(earlierAt(pos).map((e) => ({ ...e, referrers: peekReferencedBy(e.table) })));
+  const namedRefs = () => distinctRefs([draft, ...draft.joins].filter((t) => t.table !== "").map(refFor));
   async function load() {
-    const named = [draft, ...draft.joins].filter((t) => t.table !== "");
-    const missing = distinctRefs(named.map(refFor)).filter((r) => !cachedColumns(r));
+    const missing = namedRefs().filter((r) => !cachedColumns(r));
     if (missing.length === 0) return;
     const token = ++loadToken2;
     const results = await Promise.allSettled(missing.map(tableColumns));
@@ -5697,6 +6017,14 @@ function mountJoinForm(root3, onChange) {
     });
     render9();
     onChange();
+  }
+  function loadReferrers() {
+    for (const ref of namedRefs().filter((r) => !peekReferencedBy(r)))
+      fetchReferencedBy(ref).then(
+        () => reattachOpenMenu(root3),
+        () => {
+        }
+      );
   }
   const changed = (fromMenu = false) => {
     const active = document.activeElement;
@@ -5711,27 +6039,36 @@ function mountJoinForm(root3, onChange) {
     if (join && join.table !== "") join.on = [foreignKey(at + 1) ?? emptyPair()];
     changed(true);
   };
-  const tableOptions = (schema) => {
+  const listTables = (schema) => {
+    if (schema === void 0 || schema === state.scope.schema || !state.schemas.includes(schema)) return;
+    if (cachedTablesIn(schema) || tablesInFailure(schema)) return;
+    const refresh2 = () => reattachOpenMenu(root3);
+    tablesIn(schemaRefFor(schema)).then(refresh2, refresh2);
+  };
+  const tableOptions = (schema, pos) => {
     const tables = cachedTablesIn(schema);
-    if (tables) return tables.map((t) => ({ value: t.name, label: t.name, note: t.count }));
+    if (tables) {
+      const related = relatedAt(pos);
+      return tables.map((t) => {
+        const title = related.get(refKey(refFor({ schema, table: t.name })));
+        return { value: t.name, label: t.name, note: t.count, tag: title ? { text: "FK", title } : void 0 };
+      });
+    }
     if (schema === void 0) return [];
     if (!state.schemas.includes(schema))
       return [{ value: "", label: `${schema} is not a listed schema`, blocked: true }];
     const failure = tablesInFailure(schema);
     if (failure) return [{ value: "", label: "could not list tables", note: failure, blocked: true }];
-    tablesIn(schemaRefFor(schema)).then(
-      () => changed(),
-      () => changed()
-    );
     return [{ value: "", label: "loading\u2026", blocked: true }];
   };
   const tablePicker = (name, t, pos) => {
     const scope2 = state.scope.schema;
     const listed2 = t.schema === void 0 || state.schemas.includes(t.schema) ? state.schemas : [...state.schemas, t.schema];
     const schema = t.schema ?? scope2;
+    listTables(t.schema);
     const table = createDropdown({
       ariaLabel: `${name} table`,
-      options: tableOptions(t.schema),
+      options: () => tableOptions(t.schema, pos),
       value: t.table,
       display: t.table || void 0,
       placeholder: "choose a table",
@@ -6001,7 +6338,9 @@ function mountJoinForm(root3, onChange) {
     const cards = columnCards();
     if (cards) parts.push(cards);
     root3.replaceChildren(...parts);
+    reattachOpenMenu(root3);
     load();
+    loadReferrers();
   }
   return {
     setDraft(next) {
@@ -6495,7 +6834,7 @@ function mountJoinSql(onChange) {
     const token = suggest2.token();
     if (field.selectionStart !== field.value.length) return;
     const ctx = joinCompletionAt(field.value);
-    let rows2 = [];
+    let rows3 = [];
     if (ctx.expect === "table") {
       const schema = ctx.qualifier ?? void 0;
       const listed2 = cachedTablesIn(schema);
@@ -6517,19 +6856,19 @@ function mountJoinSql(onChange) {
           if (anyRead(results) && token === suggest2.token()) void update2();
         });
       }
-      rows2 = [...tableRows(ctx, candidates, schema), ...schema === void 0 ? schemaRows(ctx) : []];
+      rows3 = [...tableRows(ctx, candidates, schema), ...schema === void 0 ? schemaRows(ctx) : []];
     } else if (ctx.expect === "qualifier") {
       const starts = startsWith(ctx);
-      rows2 = ctx.declared.filter((d) => starts(d.name)).map((d) => ({ label: d.name, insert: `${quoteJoinName(d.name)}.`, note: d.name === d.table ? "" : d.table }));
+      rows3 = ctx.declared.filter((d) => starts(d.name)).map((d) => ({ label: d.name, insert: `${quoteJoinName(d.name)}.`, note: d.name === d.table ? "" : d.table }));
     } else if (ctx.expect === "column") {
-      rows2 = await columnRows(ctx).catch(() => []);
+      rows3 = await columnRows(ctx).catch(() => []);
     } else if (ctx.expect === "keyword") {
-      rows2 = ctx.keywords.filter((k) => k.startsWith(ctx.partial.toUpperCase())).map((k) => ({ label: k, insert: `${k} ` }));
+      rows3 = ctx.keywords.filter((k) => k.startsWith(ctx.partial.toUpperCase())).map((k) => ({ label: k, insert: `${k} ` }));
     }
-    if (token !== suggest2.token() || document.activeElement !== field || rows2.length === 0) return;
-    const only = rows2.length === 1 && !rows2[0].blocked && rows2[0].insert.trim().toLowerCase() === ctx.partial.toLowerCase();
+    if (token !== suggest2.token() || document.activeElement !== field || rows3.length === 0) return;
+    const only = rows3.length === 1 && !rows3[0].blocked && rows3[0].insert.trim().toLowerCase() === ctx.partial.toLowerCase();
     if (only) return;
-    suggest2.show(rows2, ctx.head);
+    suggest2.show(rows3, ctx.head);
   }
   function prefetch2() {
     const declared = joinCompletionAt(field.value).declared;
@@ -6574,161 +6913,6 @@ function mountJoinSql(onChange) {
     parse
   };
 }
-
-// src/features/scope-select.ts
-async function loadSources() {
-  let names;
-  let defaultSource;
-  let engines;
-  try {
-    let sources;
-    ({ sources, default: defaultSource } = await api("/sources"));
-    names = sources.map((s) => s.name);
-    engines = Object.fromEntries(sources.map((s) => [s.name, s.engine]));
-    nameStartupDefault("source", defaultSource);
-  } catch (e) {
-    console.warn("ashurbanipal: /sources failed; assuming single-source", e);
-    settleSource(null, false, {});
-    return;
-  }
-  const wanted = state.scope.source;
-  const fallback = names.includes(defaultSource) ? defaultSource : names[0] ?? null;
-  const source = wanted !== null && names.includes(wanted) ? wanted : fallback;
-  settleSource(source, names.length > 1, engines);
-  if (!state.manySources) return;
-  populateSelect($("source-select"), names, source);
-  $("source-select-wrap").hidden = false;
-}
-$("source-select").onchange = () => {
-  supersedeLoads();
-  switchSource($("source-select").value);
-  loadSchemas().then((current2) => current2 ? loadTables() : void 0).catch(reportError);
-};
-var loadSchemasToken = 0;
-async function loadSchemas() {
-  syncGridLock();
-  const token = ++loadSchemasToken;
-  const { source } = state.scope;
-  let schemas;
-  let defaultSchema;
-  try {
-    const listing = await api(`/schemas${sourceQuery()}`);
-    schemas = listing.schemas.map((s) => s.name);
-    defaultSchema = listing.default ?? null;
-    nameStartupDefault("schema", defaultSchema, { source });
-  } catch (e) {
-    if (token !== loadSchemasToken) return false;
-    console.warn("ashurbanipal: /schemas failed; assuming single-schema", e);
-    settleSchema(null, [], false);
-    syncGridLock();
-    $("schema-select-wrap").hidden = true;
-    markTiming("scope-settled");
-    return true;
-  }
-  if (token !== loadSchemasToken) return false;
-  const wanted = state.scope.schema;
-  const schema = wanted !== null && schemas.includes(wanted) ? wanted : defaultSchema ?? schemas[0] ?? null;
-  settleSchema(schema, schemas, defaultSchema === null);
-  syncGridLock();
-  if (schema !== null) populateSelect($("schema-select"), schemas, schema);
-  $("schema-select-wrap").hidden = !manySchemas();
-  markTiming("scope-settled");
-  return true;
-}
-$("schema-select").onchange = () => {
-  supersedeLoads();
-  switchSchema($("schema-select").value);
-  loadTables().catch(reportError);
-};
-
-// src/features/view-history.ts
-function navigateWithSeededFilter(target, clause) {
-  let ast;
-  try {
-    ast = parseFilterDsl(clause);
-  } catch (e) {
-    reportError(e);
-    return;
-  }
-  openTable(target, clause, ast, `${target.table} isn't independently browsable in schema ${target.schema}`);
-}
-function openTableUnfiltered(target) {
-  openTable(target, "", [], `${target.table} isn't a table of schema ${target.schema}`);
-}
-function openTable(target, clause, ast, missing) {
-  const { table, schema } = target;
-  const req = {
-    ...tableRequest(table),
-    sort: null,
-    order: "asc",
-    restoredSort: false,
-    filter: clause,
-    ast
-  };
-  if (schema === null || schema === state.scope.schema) {
-    loadData({ next: req });
-    return;
-  }
-  supersedeLoads();
-  enterTable(table);
-  state.sort = null;
-  state.offset = 0;
-  clearFilter();
-  setSchema(schema);
-  loadTables({ next: req }).then((outcome) => {
-    if (outcome === "fell-back") {
-      reportError(new Error(missing));
-    }
-  }).catch(reportError);
-}
-var written = null;
-function noteStartupSettled() {
-  written ??= viewQuery(location.hash)?.toString() ?? "";
-}
-function syncUrl(replaceHistory) {
-  const params = viewParams(state.view);
-  params.set("limit", String(state.limit));
-  params.set("offset", String(state.offset));
-  if (state.sort) {
-    params.set("sort", state.sort);
-    params.set("order", state.order);
-  }
-  if (state.filter) params.set("filter", state.filter);
-  const query = params.toString();
-  const url = viewUrl(location.pathname, location.search, query);
-  if (replaceHistory || query === viewQuery(location.hash)?.toString()) {
-    history.replaceState(null, "", url);
-  } else {
-    history.pushState(null, "", url);
-  }
-  written = query;
-}
-window.addEventListener("popstate", () => {
-  if (written === null) {
-    location.reload();
-    return;
-  }
-  const params = viewQuery(location.hash);
-  if (params === null || params.toString() === written) return;
-  written = params.toString();
-  supersedeLoads();
-  const previousSource = state.scope.source;
-  const previousSchema = state.scope.schema;
-  applyUrlExact(params);
-  $("source-select").value = state.scope.source ?? "";
-  $("schema-select").value = state.scope.schema ?? "";
-  persist();
-  if (state.scope.source === previousSource && scopeSettled()) {
-    const listed2 = chipsListScopeInView() && !startMissingFrom(state.view, listedTableNames());
-    if (state.scope.schema === previousSchema && listed2) {
-      loadData({ replaceHistory: true, reason: "history" });
-      return;
-    }
-    loadTables({ replaceHistory: true, reason: "history" }).catch(reportError);
-    return;
-  }
-  loadSchemas().then((current2) => current2 ? loadTables({ replaceHistory: true, reason: "history" }) : void 0).catch(reportError);
-});
 
 // src/features/join-dialog.ts
 var dialog = $("join-dialog");
@@ -7094,43 +7278,6 @@ window.addEventListener("pointermove", (e) => setMode2(composeModeOf(e)), { pass
 window.addEventListener("blur", () => setMode2(null));
 document.addEventListener("visibilitychange", () => setMode2(null));
 
-// src/features/grid-anchor.ts
-var anchored = /* @__PURE__ */ new Map();
-function anchorPopover(pop3, name, el2, find) {
-  const prev = anchored.get(pop3);
-  if (prev) prev.el.style.anchorName = "";
-  el2.style.anchorName = name;
-  anchored.set(pop3, { name, el: el2, find });
-}
-function anchorOf(pop3) {
-  const a = anchored.get(pop3);
-  if (!a) return null;
-  return a.el.isConnected ? a.el : a.find();
-}
-function followGridAnchors() {
-  for (const [pop3, a] of anchored) {
-    if (!pop3.matches(":popover-open") || a.el.isConnected) continue;
-    const next = a.find();
-    if (next === null) {
-      pop3.hidePopover();
-      continue;
-    }
-    next.style.anchorName = a.name;
-    a.el = next;
-  }
-}
-function sameRowCell(row3, cell) {
-  const column = cell.closest("td")?.dataset.col;
-  return () => {
-    const data = getLastPayload();
-    if (column === void 0 || !data) return null;
-    const index = data.rows.findIndex((r) => data.columns.every((c) => r[c.name] === row3[c.name]));
-    if (index < 0) return null;
-    const td = document.getElementById("tbody")?.children[index]?.querySelector(`td[data-col="${CSS.escape(column)}"]`);
-    return td?.querySelector(".cell-text") ?? null;
-  };
-}
-
 // src/features/json-path.ts
 function numberFilterable(text) {
   return String(Number(text)) === text;
@@ -7249,81 +7396,6 @@ function holdSize(pop3) {
 function releaseSize(pop3) {
   pop3.style.minHeight = "";
   pop3.style.minWidth = "";
-}
-
-// src/features/referenced-by.ts
-var cache3 = createPromiseCache();
-function clearReferencedByCache() {
-  cache3.clear();
-}
-function fetchReferencedBy(ref) {
-  return cache3.get(
-    refKey(ref),
-    () => api(`/tables/referenced-by?${tableParams(ref)}`).then(
-      (d) => d.referenced_by
-    )
-  );
-}
-var renderTokens = /* @__PURE__ */ new Map();
-function msg2(text) {
-  const p = el("p", "refby-empty", text);
-  return p;
-}
-function drillInClause(entry, row3) {
-  return filterClauses(entry.columns.map((c) => ({ column: c.from, value: row3[c.to] })));
-}
-function renderList(container, target, entries, row3, dismiss) {
-  if (entries.length === 0) {
-    container.replaceChildren(msg2("nothing references this table"));
-    return;
-  }
-  container.replaceChildren(
-    ...entries.map((entry) => {
-      const label2 = fkTarget(entry);
-      const btn2 = el("button");
-      btn2.type = "button";
-      btn2.className = "refby-entry";
-      btn2.textContent = `\u2192 ${label2} (${entry.columns.map((c) => c.from).join(", ")})`;
-      const nullPair = entry.columns.find((c) => row3[c.to] == null);
-      if (nullPair) {
-        btn2.disabled = true;
-        btn2.title = nullPair.to in row3 ? `${nullPair.to} is null in this row \u2014 no filter is expressible` : "this table has no primary key \u2014 no filter is expressible";
-      } else {
-        const clause = drillInClause(entry, row3);
-        btn2.title = `go to ${label2} where ${clause}`;
-        btn2.onclick = () => {
-          dismiss();
-          navigateWithSeededFilter(near(target, entry.schema, entry.table), clause);
-        };
-      }
-      return btn2;
-    })
-  );
-}
-function renderReferencedBy(container, row3, dismiss) {
-  const token = (renderTokens.get(container) ?? 0) + 1;
-  renderTokens.set(container, token);
-  const table = tableInView();
-  if (table === null) return;
-  const hit = cache3.peek(refKey(table));
-  if (hit) {
-    renderList(container, table, hit, row3, dismiss);
-    return;
-  }
-  container.replaceChildren(msg2("loading\u2026"));
-  fetchReferencedBy(table).then((entries) => {
-    if (renderTokens.get(container) !== token) return;
-    renderList(container, table, entries, row3, dismiss);
-  }).catch((e) => {
-    if (renderTokens.get(container) !== token) return;
-    container.replaceChildren(msg2(e.message));
-  });
-}
-function openReferencedByPopover(e, row3) {
-  const cell = e.currentTarget;
-  anchorPopover($("refby-pop"), "--refby-anchor", cell, sameRowCell(row3, cell));
-  $("refby-pop").showPopover();
-  renderReferencedBy($("refby-pop-list"), row3, () => $("refby-pop").hidePopover());
 }
 
 // src/features/table-meta.ts
@@ -7612,7 +7684,7 @@ function commonValuesFor(table, column) {
   const key3 = refKey(table, column);
   let values = commonValueCache.get(key3);
   if (!values) {
-    values = fetchCommonValues(table, column).then((rows2) => rows2.map((v) => v.value)).catch((e) => {
+    values = fetchCommonValues(table, column).then((rows3) => rows3.map((v) => v.value)).catch((e) => {
       console.warn("ashurbanipal: common values for suggestions failed", e);
       return [];
     });
@@ -7630,12 +7702,12 @@ function showFilterSuggestions(ctx, all, heading, after = []) {
     );
   }
   const done = matches.length === 1 && matches[0].label.toLowerCase() === partial && ctx.expect !== "column" && ctx.expect !== "pathKey";
-  const rows2 = done ? after : [...matches, ...after];
-  if (rows2.length === 0) {
+  const rows3 = done ? after : [...matches, ...after];
+  if (rows3.length === 0) {
     suggest.close();
     return;
   }
-  suggest.show(rows2, ctx.head, heading);
+  suggest.show(rows3, ctx.head, heading);
 }
 function comparableColumns(ctx, left) {
   if (ctx.expect !== "operand" || ctx.partial === "" || ctx.partial.startsWith("'")) return [];
@@ -7656,15 +7728,15 @@ function suggestPathKeys(ctx) {
   const under = ctx.path.at(-1);
   const isArray = keys2.length > 0 && keys2.every((k) => typeof k.step === "number");
   const heading = under === void 0 ? `keys in ${loaded.rows} loaded rows` : isArray ? `${String(under)} is an array` : `keys under ${String(under)}`;
-  const rows2 = [];
+  const rows3 = [];
   for (const k of keys2) {
     const step = pathStepText(k.step);
     if (step === null) continue;
     const deeper = k.kind === "object" || k.kind === "array";
     const note2 = typeof k.step === "number" ? `${k.count} rows` : `${k.kind} \xB7 ${k.count}`;
-    rows2.push({ label: String(k.step), insert: deeper ? `${step}->` : step, note: note2, continues: deeper });
+    rows3.push({ label: String(k.step), insert: deeper ? `${step}->` : step, note: note2, continues: deeper });
   }
-  showFilterSuggestions(ctx, rows2, heading);
+  showFilterSuggestions(ctx, rows3, heading);
 }
 function updateFilterSuggestions() {
   if (prefilling) return;
@@ -7700,12 +7772,12 @@ function updateFilterSuggestions() {
     if (ctx.path.length > 0) {
       const loaded = loadedDocs(ctx.column);
       if (!loaded) return;
-      const rows2 = valuesAt(loaded.docs, ctx.path).filter((v) => !v.number || numberFilterable(v.text)).map((v) => ({
+      const rows3 = valuesAt(loaded.docs, ctx.path).filter((v) => !v.number || numberFilterable(v.text)).map((v) => ({
         label: v.text,
         insert: quoteFilterValue(v.text),
         note: String(v.count)
       }));
-      showFilterSuggestions(ctx, rows2, `values in ${loaded.rows} loaded rows`);
+      showFilterSuggestions(ctx, rows3, `values in ${loaded.rows} loaded rows`);
       return;
     }
     const col = columnNamed(ctx.column);
@@ -7718,8 +7790,8 @@ function updateFilterSuggestions() {
     const token = suggest.token();
     commonValuesFor(source.table, source.column).then((values) => {
       if (token !== suggest.token() || document.activeElement !== input3) return;
-      const rows2 = values.map((value) => ({ label: value, insert: quoteFilterValue(value, col.class) }));
-      showFilterSuggestions(ctx, rows2, void 0, columns);
+      const rows3 = values.map((value) => ({ label: value, insert: quoteFilterValue(value, col.class) }));
+      showFilterSuggestions(ctx, rows3, void 0, columns);
     });
   }
 }
@@ -7746,12 +7818,12 @@ function focusFirstValue() {
 }
 $("cv-pop").addEventListener("keydown", (e) => {
   if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-  const rows2 = cvValues();
-  if (rows2.length === 0) return;
+  const rows3 = cvValues();
+  if (rows3.length === 0) return;
   e.preventDefault();
-  const at = rows2.indexOf(document.activeElement);
-  const next = e.key === "ArrowDown" ? (at + 1) % rows2.length : (at <= 0 ? rows2.length : at) - 1;
-  rows2[next].focus();
+  const at = rows3.indexOf(document.activeElement);
+  const next = e.key === "ArrowDown" ? (at + 1) % rows3.length : (at <= 0 ? rows3.length : at) - 1;
+  rows3[next].focus();
 });
 function showCv(list, foot) {
   holdSize($("cv-pop"));
@@ -7776,14 +7848,14 @@ function sharesNote(cv) {
   return of === null ? null : el("p", "cv-note", `Shares of all rows in ${tableLabelOf(cv.table)}, ${of}`);
 }
 function renderCommonValues(values, cv) {
-  const rows2 = values.map((v) => {
+  const rows3 = values.map((v) => {
     const btn2 = valueButton(v.value, cv);
     btn2.title = v.value;
     btn2.append(el("span", "cv-freq", shareLabel(v.freq, values.length === 1)));
     return btn2;
   });
   const note2 = values.length > 0 ? sharesNote(cv) : null;
-  showCv(rows2, note2 ? [note2, countButton(cv)] : [countButton(cv)]);
+  showCv(rows3, note2 ? [note2, countButton(cv)] : [countButton(cv)]);
 }
 function countButton(cv) {
   const btn2 = el("button", "cv-count", "count values");
@@ -7809,7 +7881,7 @@ var countsShown = null;
 function renderValueCounts(counts2, cv, stale) {
   countsShown = { counts: counts2, cv };
   const only = counts2.group_count === 1;
-  const rows2 = counts2.values.map((v) => {
+  const rows3 = counts2.values.map((v) => {
     const btn2 = valueButton(v.value, cv);
     btn2.classList.add("cv-counted");
     btn2.classList.toggle("stale", stale);
@@ -7826,7 +7898,7 @@ function renderValueCounts(counts2, cv, stale) {
     if (counts2.values.length > 0) note2.title = "counted before the last refresh; rows may have changed since";
     note2.append(againButton("count again", cv));
   }
-  showCv(rows2, [note2]);
+  showCv(rows3, [note2]);
 }
 onValueCountsStale(() => {
   if (countsShown === null || !$("cv-pop").matches(":popover-open")) return;
@@ -7937,7 +8009,7 @@ function buildSiblingMatrix({ instance: instance2, siblings }) {
   if (instance2 && !names.includes(instance2.name)) names.unshift(instance2.name);
   const first = firstEntries(labelled);
   const ownCol = instance2 ? labels.indexOf(instance2.label) : -1;
-  const rows2 = names.map((name) => {
+  const rows3 = names.map((name) => {
     const isInstance = instance2?.name === name;
     const cells = labels.map((label2) => {
       if (isInstance && instance2?.label === label2) return { kind: "here" };
@@ -7947,7 +8019,7 @@ function buildSiblingMatrix({ instance: instance2, siblings }) {
     const nameLink = !isInstance && ownCol >= 0 && cells[ownCol].kind === "link" ? ownCol : null;
     return { name, isInstance, cells, nameLink };
   });
-  return { labels, ownLabel: instance2?.label ?? null, rows: rows2 };
+  return { labels, ownLabel: instance2?.label ?? null, rows: rows3 };
 }
 function listedSiblings(siblings) {
   const first = firstEntries(siblings);
@@ -8560,7 +8632,7 @@ function sqlLiteral(col, raw) {
   if (columnTypeClass(col) === "number" && /^-?\d+(\.\d+)?$/.test(raw)) return raw;
   return `'${raw.replace(/'/g, "''")}'`;
 }
-function openRecordView(columns, rows2, index, def) {
+function openRecordView(columns, rows3, index, def) {
   const table = tableInView();
   $("record-referenced-by-wrap").hidden = table === null;
   const copyInsertBtn = $("record-copy-insert");
@@ -8578,12 +8650,12 @@ function openRecordView(columns, rows2, index, def) {
     }
   };
   const show = (i) => {
-    const row3 = rows2[i];
+    const row3 = rows3[i];
     $("record-dl").replaceChildren(...buildRecordEntries(columns, row3, ctx));
-    $("record-pos").textContent = `${i + 1} of ${rows2.length}`;
+    $("record-pos").textContent = `${i + 1} of ${rows3.length}`;
     const focused2 = document.activeElement;
     prev.disabled = i === 0;
-    next.disabled = i === rows2.length - 1;
+    next.disabled = i === rows3.length - 1;
     if (focused2 === next && next.disabled) prev.focus();
     if (focused2 === prev && prev.disabled) next.focus();
     prev.onclick = () => show(i - 1);
@@ -9115,10 +9187,10 @@ function renderColumnMenu() {
   }
   syncColumnChrome();
 }
-function buildRowActionCell(columns, rows2, index) {
+function buildRowActionCell(columns, rows3, index) {
   const td = rowActionTemplate.content.cloneNode(true).firstElementChild;
   const def = viewInGrid?.kind === "join" ? viewInGrid.def : void 0;
-  qs(td, ".record-btn").onclick = () => openRecordView(columns, rows2, index, def);
+  qs(td, ".record-btn").onclick = () => openRecordView(columns, rows3, index, def);
   return td;
 }
 function renderRows2(data, { newRowKeys, changedCells, pkNames } = { pkNames: [] }) {
@@ -9442,15 +9514,15 @@ var row2 = (keyCell, target, does) => {
   click.append("click ", ...target);
   return [keyCell, click, el("span", void 0, does)];
 };
-var rows = el("span", "mod-hints-rows");
-rows.append(
+var rows2 = el("span", "mod-hints-rows");
+rows2.append(
   ...row2(keys(modKeyLabel), [el("span", "mod-hints-swatch"), " cell"], "open its value in a window"),
   ...row2(keys(shiftKeyLabel), [sign("&")], "add the value with AND"),
   ...row2(keys(modKeyLabel), [sign("|")], "add the value with OR"),
   ...row2(keys(modKeyLabel, shiftKeyLabel), [sign("\u2260")], "add the value with AND !=")
 );
 note.append(
-  rows,
+  rows2,
   el("span", "mod-hints-foot", "While the keys are held, = shows the sign. Values in a \u25BE list work the same way.")
 );
 var hovered = false;
