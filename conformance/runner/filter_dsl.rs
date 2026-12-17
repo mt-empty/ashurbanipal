@@ -790,7 +790,48 @@ async fn a_like_pattern_ending_in_an_escape_is_not_a_server_error() {
                 assert_problem_code(resp, 400, "invalid_filter", &ast.to_string()).await
             }
             TrailingLikeEscape::Literal => assert_status(&resp, 200, &ast.to_string()),
+            TrailingLikeEscape::MatchesNothing => {
+                assert_status(&resp, 200, &ast.to_string());
+                let body: serde_json::Value = resp.json().await.unwrap();
+                assert_exact(
+                    body["rows"].as_array().map(Vec::len),
+                    Some(0),
+                    &ast.to_string(),
+                );
+            }
         }
+    }
+}
+
+/// `\` makes the next `%` or `_` in a `LIKE`/`ILIKE` pattern literal, on
+/// every engine: `event_type` values such as `page_view` hold a `_`, and
+/// none holds a `%`.
+#[tokio::test]
+async fn a_backslash_escapes_like_wildcards() {
+    let srv = TestServer::spawn().await;
+    let rows = all_rows(&srv, "events", &serde_json::Value::Null).await;
+    let mut with_underscore: Vec<String> = rows
+        .iter()
+        .filter(|r| r["event_type"].as_str().is_some_and(|t| t.contains('_')))
+        .map(|r| r["id"].as_str().unwrap().to_string())
+        .collect();
+    with_underscore.sort();
+    assert!(
+        !with_underscore.is_empty() && with_underscore.len() < rows.len(),
+        "the seed has event types with and without `_`"
+    );
+    for op in ["LIKE", "ILIKE"] {
+        let filter = serde_json::json!([{"column": "event_type", "op": op, "value": "%\\_%"}]);
+        let mut got = ids(&srv, "events", &filter).await;
+        got.sort();
+        assert_exact(&got, &with_underscore, &filter.to_string());
+
+        let filter = serde_json::json!([{"column": "event_type", "op": op, "value": "%\\%%"}]);
+        assert_exact(
+            ids(&srv, "events", &filter).await,
+            Vec::<String>::new(),
+            &filter.to_string(),
+        );
     }
 }
 

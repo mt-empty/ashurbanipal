@@ -584,6 +584,8 @@ internal class JoinDialect(
     val castParam: (String, String) -> String,
     /** `native`, `like` or `lowered-like`. */
     val ilike: String,
+    /** Appended to every `LIKE`, so `\` escapes `%`, `_` and itself (`spec/protocol.md` §5.4.2): SQLite has no default escape character. */
+    val likeEscape: String = "",
     /** The text at a validated path inside a JSON column expression, and the values it binds, in order. */
     val jsonPath: (String, List<Any>) -> Pair<String, List<String>>,
     /**
@@ -693,9 +695,10 @@ private fun termSql(t: FilterTerm, d: JoinDialect, values: MutableList<String>):
         "BETWEEN" -> "$lhs BETWEEN ${ph(items[0])} AND ${ph(items[1])}"
         "ILIKE" -> when (d.ilike) {
             "native" -> "$lhs ILIKE ${ph(items[0])}"
-            "like" -> "$lhs LIKE ${ph(items[0])}"
-            else -> "LOWER($lhs) LIKE LOWER(${ph(items[0])})"
+            "like" -> "$lhs LIKE ${ph(items[0])}${d.likeEscape}"
+            else -> "LOWER($lhs) LIKE LOWER(${ph(items[0])})${d.likeEscape}"
         }
+        "LIKE" -> "$lhs LIKE ${ph(items[0])}${d.likeEscape}"
         else -> "$lhs ${opSqlKeyword(cond.op)} ${ph(items[0])}"
     }
     values.addAll(if (typed == null) items else items.map(typed::bound))

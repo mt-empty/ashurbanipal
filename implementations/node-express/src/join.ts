@@ -663,6 +663,8 @@ export interface JoinDialect {
   /** `$n` placeholders (Postgres) instead of `?`. */
   numbered: boolean;
   ilike: IlikeStyle;
+  /** Appended to every `LIKE`, so `\` escapes `%`, `_` and itself (spec/protocol.md §5.4.2): SQLite has no default escape character. */
+  likeEscape: string;
   /** Whether a condition without a typed comparison or a JSON path compares the column as stored rather than its text. */
   comparesBare(col: ColMeta, op: string): boolean;
   /** The text at a validated path inside a JSON column; `bind` records each value and returns its placeholder. */
@@ -798,8 +800,10 @@ function termSql({ cond, expr, col, rhs }: FilterTerm, d: JoinDialect, bind: (v:
     const v = items[0] as string;
     if (cond.op === "ILIKE") {
       if (d.ilike === "native") inner = `${lhs} ILIKE ${placeholder(v)}`;
-      else if (d.ilike === "like") inner = `${lhs} LIKE ${placeholder(v)}`;
-      else inner = `LOWER(${lhs}) LIKE LOWER(${placeholder(v)})`;
+      else if (d.ilike === "like") inner = `${lhs} LIKE ${placeholder(v)}${d.likeEscape}`;
+      else inner = `LOWER(${lhs}) LIKE LOWER(${placeholder(v)})${d.likeEscape}`;
+    } else if (cond.op === "LIKE") {
+      inner = `${lhs} LIKE ${placeholder(v)}${d.likeEscape}`;
     } else {
       inner = `${lhs} ${opSql(cond.op)} ${placeholder(v)}`;
     }

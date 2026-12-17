@@ -148,6 +148,7 @@ export const JOIN_DIALECT: JoinDialect = {
   page: "key-first",
   numbered: false,
   ilike: "lowered-like",
+  likeEscape: "",
   comparesBare: mysqlComparesBare,
   // MySQL doesn't treat `group is null` as grouped when group is an
   // expression, as for a vector (error 1055), so the groups are

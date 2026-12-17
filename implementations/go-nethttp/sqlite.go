@@ -52,12 +52,13 @@ func init() {
 }
 
 var sqliteJoinDialect = joinDialect{
-	quote:     quoteIdent,
-	render:    func(c string, _ cellRender) string { return "CAST(" + c + " AS TEXT)" },
-	castParam: func(p, target string) string { return "CAST(" + p + " AS " + target + ")" },
-	numbered:  false,
-	ilike:     ilikeLike,
-	jsonPath:  sqliteJSONPath,
+	quote:      quoteIdent,
+	render:     func(c string, _ cellRender) string { return "CAST(" + c + " AS TEXT)" },
+	castParam:  func(p, target string) string { return "CAST(" + p + " AS " + target + ")" },
+	numbered:   false,
+	ilike:      ilikeLike,
+	likeEscape: ` ESCAPE '\'`,
+	jsonPath:   sqliteJSONPath,
 	valueCounts: func(group, _, _, value, fromWhere string) string {
 		return fmt.Sprintf(`%[2]s as v, n, group_count, total from (select %[1]s as k, count(*) as n, `+
 			`count(*) over () as group_count, sum(count(*)) over () as total `+

@@ -86,6 +86,7 @@ const DIALECT: Dialect = Dialect {
     cast_param,
     numbered: true,
     ilike: IlikeStyle::Native,
+    like_escape: "",
     compares_bare,
     json_path,
     value_counts,

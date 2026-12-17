@@ -118,8 +118,10 @@ pub enum ExpressionIndexes {
 pub enum TrailingLikeEscape {
     /// Postgres: SQLSTATE `22025`, reported as 400 `invalid_filter`.
     InvalidFilter,
-    /// MySQL/MariaDB and SQLite: the `\` is a literal character.
+    /// MySQL/MariaDB: the `\` is a literal character.
     Literal,
+    /// SQLite: the pattern matches nothing.
+    MatchesNothing,
 }
 
 /// Whether a value compared typed must fit its column's form
@@ -248,7 +250,8 @@ impl Backend {
     pub fn trailing_like_escape(self) -> TrailingLikeEscape {
         match self {
             Backend::Postgres => TrailingLikeEscape::InvalidFilter,
-            Backend::Mysql | Backend::Sqlite => TrailingLikeEscape::Literal,
+            Backend::Mysql => TrailingLikeEscape::Literal,
+            Backend::Sqlite => TrailingLikeEscape::MatchesNothing,
         }
     }
 
