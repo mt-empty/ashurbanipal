@@ -200,6 +200,7 @@ fn typed_compare(data_type: &str, column_type: &str) -> Option<TypedCompare> {
         cast: cast.map(std::borrow::Cow::Borrowed),
         int_cast: None,
         bool_words: column_type.to_ascii_lowercase().starts_with("tinyint(1)"),
+        inf_words: false,
     })
 }
 

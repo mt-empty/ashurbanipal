@@ -196,9 +196,13 @@ def typed_compare(cls: ColumnClass) -> TypedCompare | None:
     §5.4.2). A stored value need not match its declared type, so values are
     not checked; bound bare, the column's affinity compares a value that
     reads as a number numerically and anything else as text."""
-    if cls in (NUMBER, BOOLEAN):
+    if cls == NUMBER:
+        return TypedCompare(None, bool_words=True, inf_words=True)
+    if cls == BOOLEAN:
         return TypedCompare(None, bool_words=True)
-    return TypedCompare(None) if cls in (FLOAT, TEMPORAL, TIME) else None
+    if cls == FLOAT:
+        return TypedCompare(None, inf_words=True)
+    return TypedCompare(None) if cls in (TEMPORAL, TIME) else None
 
 
 def column_class(declared: str, strict: bool = False) -> ColumnClass:

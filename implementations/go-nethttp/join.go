@@ -359,12 +359,24 @@ type typedCompare struct {
 	intCast string
 	// boolWords: the column also takes true and false, bound as 1 and 0.
 	boolWords bool
+	// infWords: the column renders an infinity as Inf or -Inf, which SQLite
+	// does not read as a number, so those are bound as 1e999 and -1e999.
+	infWords bool
 }
 
-// bound is the value as bound: true and false become 1 and 0 where boolWords.
+// bound is the value as bound: true and false become 1 and 0 where
+// boolWords, and Inf and -Inf become 1e999 and -1e999 where infWords.
 func (t *typedCompare) bound(v string) string {
 	if n, ok := boolWord(v); ok && t.boolWords {
 		return n
+	}
+	if t.infWords {
+		switch v {
+		case "Inf":
+			return "1e999"
+		case "-Inf":
+			return "-1e999"
+		}
 	}
 	return v
 }

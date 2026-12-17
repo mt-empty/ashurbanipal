@@ -742,3 +742,41 @@ func TestSQLiteAnyColumnOfAStrictTableIsUntypedAndFiltersByItsText(t *testing.T)
 		t.Errorf("loose.v class = %q, want number", got)
 	}
 }
+
+func TestSQLiteInfinityFiltersBackToItsRow(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "inf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if _, err := db.Exec(`
+		create table t (id integer primary key, n numeric, r real);
+		insert into t values (1, 1e999, -1e999), (2, 5, 2.5);`); err != nil {
+		t.Fatal(err)
+	}
+	source := NewSQLiteSource(db, 5)
+	ctx := context.Background()
+	sortID := "id"
+	for filter, want := range map[string]string{
+		`[{"column":"n","op":"=","value":"Inf"}]`:                "1",
+		`[{"column":"r","op":"=","value":"-Inf"}]`:               "1",
+		`[{"column":"n","op":"<","value":"Inf"}]`:                "2",
+		`[{"column":"r","op":"BETWEEN","value":["-Inf","Inf"]}]`: "1,2",
+	} {
+		conds, err := ParseFilter(filter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := source.QueryTable(ctx, nil, "t", QueryOpts{Limit: 10, Sort: &sortID, Filter: conds})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, r := range data.Rows {
+			ids = append(ids, *r["id"])
+		}
+		if got := strings.Join(ids, ","); got != want {
+			t.Errorf("%s: ids %q, want %q", filter, got, want)
+		}
+	}
+}

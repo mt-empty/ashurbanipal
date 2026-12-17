@@ -353,6 +353,7 @@ fn typed_compare(data_type: &str) -> Option<TypedCompare> {
         cast: Some(Cow::Borrowed(cast)),
         int_cast,
         bool_words: false,
+        inf_words: false,
     })
 }
 
@@ -376,6 +377,7 @@ fn column_compare(
             ))),
             int_cast: None,
             bool_words: false,
+            inf_words: false,
         })
     })
 }
