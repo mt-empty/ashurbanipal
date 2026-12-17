@@ -1,6 +1,6 @@
 import { loadData } from "../bootstrap/reload.js";
 import { ApiError, api } from "../core/api.js";
-import { $, el, reportError } from "../core/dom.js";
+import { $, el, replaceFieldText, reportError } from "../core/dom.js";
 import {
   columnTable,
   getAppliedFilterAst,
@@ -42,7 +42,7 @@ export function submitFilter(text: string): void {
   if (text) {
     try {
       ({ ast, text } = parseFilterText(text, joinAliases(), filterColumnsInView()));
-      if (text !== $<HTMLInputElement>("filter").value.trim()) $<HTMLInputElement>("filter").value = text;
+      if (text !== $<HTMLInputElement>("filter").value.trim()) writeFilterBox(text);
     } catch (e) {
       reportError(e);
       return;
@@ -60,8 +60,20 @@ export function submitFilter(text: string): void {
   loadData();
 }
 
+// Set while a prefill or accepted suggestion writes the box: its focus and input event are not the user typing.
+let prefilling = false;
+
+function writeFilterBox(text: string): void {
+  prefilling = true;
+  try {
+    replaceFieldText($<HTMLInputElement>("filter"), text);
+  } finally {
+    prefilling = false;
+  }
+}
+
 export function applyFilter(clause: string): void {
-  $<HTMLInputElement>("filter").value = clause;
+  writeFilterBox(clause);
   submitFilter(clause);
 }
 
@@ -195,9 +207,9 @@ const suggest = createSuggestList({
   heading: $("filter-suggest-heading"),
   // A key that continues (an object's `->`) goes straight on to the keys under it.
   accept: (suggestion, head) => {
-    filterInput.value = `${head}${suggestion.insert}${suggestion.continues ? "" : " "}`;
-    filterInput.setSelectionRange(filterInput.value.length, filterInput.value.length);
     suggest.close();
+    writeFilterBox(`${head}${suggestion.insert}${suggestion.continues ? "" : " "}`);
+    filterInput.setSelectionRange(filterInput.value.length, filterInput.value.length);
     filterInput.focus();
     updateFilterSuggestions();
   },
@@ -354,6 +366,7 @@ function suggestPathKeys(ctx: Completion): void {
 }
 
 function updateFilterSuggestions(): void {
+  if (prefilling) return;
   const input = filterInput;
   if (input.selectionStart !== input.value.length) {
     suggest.close();
