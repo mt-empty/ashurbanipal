@@ -32,5 +32,8 @@ func mysqlDSN(raw string) string {
 	cfg.Net = "tcp"
 	cfg.Addr = u.Host
 	cfg.DBName = strings.TrimPrefix(u.Path, "/")
+	// One round trip per query instead of a server-side prepare and execute.
+	// Escaping on the client is safe with the driver's utf8mb4 default.
+	cfg.InterpolateParams = true
 	return cfg.FormatDSN()
 }
