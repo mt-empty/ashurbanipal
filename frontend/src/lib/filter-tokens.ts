@@ -9,7 +9,8 @@ export type TokenKind = "column" | "arrow" | "key" | "op" | "value" | "keyword" 
 // What the grammar allows next: a column (after start/AND/OR/NOT/a group's "("), a path key
 // (after ->), an operator (after a column or key), the tail of IS [NOT] NULL, the operator after a NOT, an
 // IN list's "(", item or "," / ")", a BETWEEN's low bound or its AND, a value,
-// AND/OR or a group's ")", or nothing ("error": the text already left the grammar).
+// a value or a column (after a symbol operator), AND/OR or a group's ")", or
+// nothing ("error": the text already left the grammar).
 export type Expect =
   | "column"
   | "pathKey"
@@ -22,12 +23,13 @@ export type Expect =
   | "lowBound"
   | "boundAnd"
   | "value"
+  | "operand"
   | "joiner"
   | "error";
 
 // The states in which the next token is a value.
 export function expectsValue(expect: Expect): boolean {
-  return expect === "value" || expect === "listItem" || expect === "lowBound";
+  return expect === "value" || expect === "operand" || expect === "listItem" || expect === "lowBound";
 }
 
 export interface Token {
@@ -56,6 +58,8 @@ const SYMBOLS = [">=", "<=", "<>", "!=", ">", "<", "="];
 const IDENT =
   /(?:[A-Za-z_][A-Za-z0-9_]*|"(?:[^"]|"")*")\.(?:"(?:[^"]|"")*"?|[A-Za-z0-9_]*)|[A-Za-z_][A-Za-z0-9_]*|"(?:[^"]|"")*"?/y;
 const WORD_CHAR = /[\p{L}\p{N}_]/u;
+// Bare words the right side of a comparison reads as values or keywords, never as a column.
+const NOT_AN_OPERAND_COLUMN = /^(?:true|false|null|and|or|not)$/i;
 // A path step: a bare key, digits (an index), or a 'quoted' key, closed or not.
 const STEP = /[A-Za-z_][A-Za-z0-9_]*|[0-9]+|'(?:[^']|'')*'?/y;
 
@@ -95,6 +99,14 @@ export function tokenizeFilterDsl(text: string): Tokenized {
     i = end;
   };
   const isSpace = (c: string): boolean => /\s/.test(c);
+  // A column on the right of a comparison; the condition's own column stays as it was.
+  const matchOperandColumn = (at: number): boolean => {
+    IDENT.lastIndex = at;
+    const m = IDENT.exec(text);
+    if (!m || NOT_AN_OPERAND_COLUMN.test(m[0])) return false;
+    push("column", at, at + m[0].length, "joiner");
+    return true;
+  };
   const isListStop = (c: string): boolean => c === "," || c === "(" || c === ")";
   // A path allows no whitespace: an arrow or key counts only right after the column or step.
   const touching = (): boolean => {
@@ -172,7 +184,8 @@ export function tokenizeFilterDsl(text: string): Tokenized {
       const symbol = expect === "operator" ? SYMBOLS.find((sym) => text.startsWith(sym, i)) : undefined;
       const op = word ?? symbol;
       if (op) {
-        push("op", s, i + op.length, "value");
+        // A path compares with values only, so only a plain column takes a column on its right.
+        push("op", s, i + op.length, word || path.length > 0 ? "value" : "operand");
         continue;
       }
     } else if (expect === "isTail") {
@@ -192,6 +205,8 @@ export function tokenizeFilterDsl(text: string): Tokenized {
       continue;
     } else if (expect === "boundAnd" && keywordAt(text, i, "AND")) {
       push("keyword", s, i + 3, "value");
+      continue;
+    } else if (expect === "operand" && matchOperandColumn(i)) {
       continue;
     } else if (expectsValue(expect) && !isListStop(text[i])) {
       const inList = expect === "listItem";

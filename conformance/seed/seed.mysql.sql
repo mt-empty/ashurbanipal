@@ -13,6 +13,7 @@ drop database if exists `other_schema`;
 drop database if exists `warehouse`;
 drop view if exists active_users;
 drop table if exists `_conformance_meta`;
+drop table if exists `long_values`;
 drop table if exists `mysql_types`;
 drop table if exists `json_docs`;
 drop table if exists `typed_samples`;
@@ -269,6 +270,14 @@ create table `mysql_types` (
     `id` int primary key,
     `point_v` point,
     `geometry_v` geometry
+);
+
+-- A value larger than MySQL's sort buffer, which a sort on the whole
+-- value can't hold (error 1038).
+create table `long_values` (
+    `id` int primary key,
+    `longtext_v` longtext,
+    `longblob_v` longblob
 );
 
 -- Conformance sentinel: the runner reads it to check the seed's version and
@@ -53176,6 +53185,10 @@ set @ddl = if(@seed_vec_from is null, 'do 0', concat('update `mysql_types` set `
 prepare stmt from @ddl;
 execute stmt;
 deallocate prepare stmt;
+insert into `long_values` values
+    (1, repeat('x', 300000), repeat('y', 300000)),
+    (2, 'a', 'b'),
+    (3, null, null);
 
 insert into `warehouse`.`carriers` (`id`, `name`, `contact_email`, `is_active`) values
     (1, 'Northwind Freight', 'keira@example.com', true),
@@ -53649,9 +53662,9 @@ insert into `warehouse`.`users` (`id`, `username`, `shift`) values
 
 -- Refreshes the row estimates; feature_flags is left out: the
 -- never-analyzed fixture.
-analyze table `users`, `orders`, `order_extra`, `products`, `events`, `sessions`, `reviews`, `support_tickets`, `payments`, `audit_log`, `saved_reports`, `inventory_locations`, `inventory_counts`, `page_hits`, `typed_samples`, `json_docs`, `mysql_types`, `warehouse`.`carriers`, `warehouse`.`shipments`, `warehouse`.`shipment_events`, `warehouse`.`users`;
+analyze table `users`, `orders`, `order_extra`, `products`, `events`, `sessions`, `reviews`, `support_tickets`, `payments`, `audit_log`, `saved_reports`, `inventory_locations`, `inventory_counts`, `page_hits`, `typed_samples`, `json_docs`, `mysql_types`, `long_values`, `warehouse`.`carriers`, `warehouse`.`shipments`, `warehouse`.`shipment_events`, `warehouse`.`users`;
 
 -- /api/tables lists views with their kind (spec §5.2); a view keeps no row estimate.
 create view active_users as select id, email, full_name from users where is_active;
 
-insert into `_conformance_meta` (seed_version, dialect, checksum, generated_at) values ('14', 'mysql', '5302dafb80e0f056', TIMESTAMP('2026-07-19 00:00:00') - INTERVAL 0 MINUTE);
+insert into `_conformance_meta` (seed_version, dialect, checksum, generated_at) values ('17', 'mysql', '8b3fb03df434beb4', TIMESTAMP('2026-07-19 00:00:00') - INTERVAL 0 MINUTE);

@@ -1,4 +1,12 @@
-import type { ColumnClass, FilterCondition, FilterGroup, FilterItem, FilterOp, PathStep } from "../core/types.js";
+import type {
+  ColumnClass,
+  ColumnOperand,
+  FilterCondition,
+  FilterGroup,
+  FilterItem,
+  FilterOp,
+  PathStep,
+} from "../core/types.js";
 
 // ==== Filter DSL parser (box text → wire AST) ====
 // The single canonical implementation of spec/filter-dsl.md — no backend
@@ -51,7 +59,12 @@ class FilterDslError extends Error {
 }
 
 type ColumnRef = { column: string; join?: number; path?: PathStep[] };
-type SimpleCondition = ColumnRef & { op: FilterOp; value?: string | string[]; not?: boolean };
+type SimpleCondition = ColumnRef & {
+  op: FilterOp;
+  value?: string | string[];
+  valueColumn?: ColumnOperand;
+  not?: boolean;
+};
 
 // Why a key cannot go in a path (spec/protocol.md §5.4.2 refuses it), or null when it can.
 function badPathKey(key: string): string | null {
@@ -204,7 +217,12 @@ function parseConditions(
     return { name, quoted: false, start };
   };
   // An unquoted name matches a column ignoring case, as SQL engines read it; a quoted one matches exactly.
-  const resolveColumn = (part: { name: string; quoted: boolean; start: number }, join: number): string => {
+  // `operand` marks the right side of a comparison, where an unknown name was most likely meant as text.
+  const resolveColumn = (
+    part: { name: string; quoted: boolean; start: number },
+    join: number,
+    operand = false,
+  ): string => {
     const known = columns?.names[join];
     if (!known || known.includes(part.name)) return part.name;
     if (!part.quoted) {
@@ -226,7 +244,8 @@ function parseConditions(
     }
     if (!columns?.complete) return part.name;
     const near = closestName(part.name, known);
-    throw err(`unknown column ${part.name}${near ? `; did you mean ${columnText(near)}?` : ""}`, part.start);
+    const hint = operand ? `${near ? " Text" : "; text"} takes single quotes: ${quoted(part.name)}` : "";
+    throw err(`unknown column ${part.name}${near ? `; did you mean ${columnText(near)}?` : ""}${hint}`, part.start);
   };
   const parseColumnName = (): ColumnRef => {
     const start = pos;
@@ -337,6 +356,40 @@ function parseConditions(
     }
     throw err(`put text in single quotes: '${value}'`, start);
   };
+  // A bare word on the right of a comparison is a column, as in SQL, unless it is a
+  // value word (true, false) or one with its own message (NULL, AND, OR, NOT).
+  const startsOperandColumn = (): boolean => {
+    const c = peek();
+    if (c === '"') return true;
+    if (c === null || !/^[a-zA-Z_]$/.test(c)) return false;
+    const word = /^[A-Za-z_][A-Za-z0-9_]*/.exec(input.slice(pos))?.[0] ?? "";
+    return !BARE_VALUE_RE.test(word) && !RESERVED_WORD_RE.test(word) && !/^NULL$/i.test(word);
+  };
+  // The right side of a symbol operator: a column, or a value. A name followed by
+  // anything but whitespace, `)` or the end (`b-c`) is read as a value, for its message.
+  const parseOperand = (op: FilterOp): Pick<SimpleCondition, "value" | "valueColumn"> => {
+    const start = pos;
+    if (startsOperandColumn()) {
+      const first = parseNamePart();
+      let part = first;
+      let join = 0;
+      if (peek() === ".") {
+        if (!aliases) throw err("qualified column names are only allowed in a join view; a JSON key takes ->", start);
+        pos += 1;
+        part = parseNamePart();
+        join = aliases.indexOf(first.name);
+        if (join < 0) throw err(`unknown table alias ${first.name}`, start);
+      }
+      if (arrowAt(input, pos) > 0) throw err("a column comparison takes no JSON path", pos);
+      const next = peek();
+      if (next === null || isWs(next) || next === ")") {
+        const column = resolveColumn(part, join, true);
+        return { valueColumn: { column, ...(aliases ? { join } : {}) } };
+      }
+      pos = start;
+    }
+    return { value: parseValue(comparisonNull(op)) };
+  };
   const comparisonNull = (op: FilterOp): string =>
     op === "=" ? "use IS NULL" : op === "!=" ? "use IS NOT NULL" : "NULL never matches; use IS NULL or IS NOT NULL";
   const parseListItem = (): string => parseValue("NULL cannot be in a list; use IS NULL");
@@ -416,7 +469,11 @@ function parseConditions(
     skipWsOptional();
     const op = parseOperator();
     skipWsOptional();
-    return { ...ref, op, value: parseValue(comparisonNull(op)) };
+    if (op === "LIKE" || op === "ILIKE") return { ...ref, op, value: parseValue(comparisonNull(op)) };
+    const operandStart = pos;
+    const operand = parseOperand(op);
+    if (operand.valueColumn && ref.path) throw err("a column comparison takes no JSON path", operandStart);
+    return { ...ref, op, ...operand };
   };
 
   // The items of the innermost open group (the filter itself at the bottom),
@@ -458,6 +515,7 @@ function parseConditions(
       ...(simple.path ? { path: simple.path } : {}),
       op: simple.op,
       ...(simple.value !== undefined ? { value: simple.value } : {}),
+      ...(simple.valueColumn ? { value_column: simple.valueColumn } : {}),
     };
     items.push(condition);
     leaves += 1;
@@ -611,9 +669,12 @@ export function pathClickClauses(column: string, path: readonly PathStep[], raw:
   return lhs === null ? null : { eq: eqClause(lhs, raw), ne: neClause(lhs, raw) };
 }
 
-// A column name as the box writes it: bare when it reads back as that name, else in double quotes.
+// A column name as the box writes it: bare when it reads back as that name on either side of an
+// operator, else in double quotes. On the right, true/false/NULL are values and AND/OR keywords.
 export function columnText(name: string): string {
-  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !/^NOT$/i.test(name) ? name : `"${name.replace(/"/g, '""')}"`;
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !/^(?:NOT|AND|OR|NULL|TRUE|FALSE)$/i.test(name)
+    ? name
+    : `"${name.replace(/"/g, '""')}"`;
 }
 
 // AND of `column = value` over raw column names: the composite-key drill-in from referenced-by.

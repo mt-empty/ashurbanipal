@@ -89,8 +89,26 @@ test("quoteFilterValue writes a number or boolean bare only in a column of that 
 // spec/filter-dsl.md fixes only accept or reject; these pin what the box says (story 79 §3, §4).
 test("parse errors name the fix", () => {
   const messages: [string, string, FilterColumns?][] = [
-    ["status = completed", "put text in single quotes: 'completed' at position 9"],
-    ['email = "a@b.com"', "text takes single quotes: 'a@b.com' at position 8"],
+    [
+      "status = completed",
+      "unknown column completed; text takes single quotes: 'completed' at position 9",
+      { names: [["status"]], complete: true },
+    ],
+    [
+      'email = "a@b.com"',
+      "unknown column a@b.com; text takes single quotes: 'a@b.com' at position 8",
+      { names: [["email"]], complete: true },
+    ],
+    [
+      "status = statsu",
+      "unknown column statsu; did you mean status? Text takes single quotes: 'statsu' at position 9",
+      { names: [["status"]], complete: true },
+    ],
+    ["status = it's", "put text in single quotes: 'it' at position 9"],
+    ["a = b-c", "put text in single quotes: 'b-c' at position 4"],
+    ["a LIKE b", "put text in single quotes: 'b' at position 7"],
+    ["doc->k = b", "a column comparison takes no JSON path at position 9"],
+    ["a = doc->k", "a column comparison takes no JSON path at position 7"],
     ["name = null", "use IS NULL at position 7"],
     ["name != NULL", "use IS NOT NULL at position 8"],
     ["age > null", "NULL never matches; use IS NULL or IS NOT NULL at position 6"],
@@ -124,7 +142,7 @@ test("parse errors name the fix", () => {
 });
 
 test("parseFilterText rewrites a case-matched column to its own spelling", () => {
-  const columns = { names: [["age", "Email"]], complete: true };
+  const columns = { names: [["age", "Email", "login_count"]], complete: true };
   assert.deepEqual(parseFilterText("AGE > 1 AND email = 'x' AND age < 9", undefined, columns), {
     ast: [
       { column: "age", op: ">", value: "1" },
@@ -134,6 +152,12 @@ test("parseFilterText rewrites a case-matched column to its own spelling", () =>
     text: "age > 1 AND Email = 'x' AND age < 9",
   });
   assert.equal(parseFilterText("u.AGE = 1", ["o", "u"], { names: [[], ["age"]], complete: false }).text, "u.age = 1");
+  // The right side of a column comparison is rewritten too.
+  assert.equal(parseFilterText("AGE < LOGIN_COUNT", undefined, columns).text, "age < login_count");
+  assert.equal(
+    parseFilterText("o.age > u.EMAIL", ["o", "u"], { names: [["age"], ["Email"]], complete: true }).text,
+    "o.age > u.Email",
+  );
 });
 
 // Click-to-filter, FK navigation and the referenced-by drill-in write columns with columnText.
@@ -146,6 +170,10 @@ test("columnText writes any column name so the parser reads back that column", (
     "NOT",
     "Not",
     "and",
+    "OR",
+    "true",
+    "False",
+    "null",
     "1x",
     "é",
     "unit-price",
@@ -156,6 +184,9 @@ test("columnText writes any column name so the parser reads back that column", (
   for (const name of names) {
     const clause = `${columnText(name)} = 1`;
     assert.deepEqual(parseFilterDsl(clause), [{ column: name, op: "=", value: "1" }], clause);
+    // Autocomplete writes a column on the right with the same helper.
+    const compared = `a = ${columnText(name)}`;
+    assert.deepEqual(parseFilterDsl(compared), [{ column: "a", op: "=", value_column: { column: name } }], compared);
   }
   assert.equal(columnText("status"), "status");
   assert.equal(columnText("not"), '"not"');

@@ -180,6 +180,8 @@ pub struct Table {
     pub comment: Option<&'static str>,
     /// False for the never-analyzed fixture.
     pub analyze: bool,
+    /// A SQLite `STRICT` table.
+    pub strict: bool,
 }
 
 pub fn table(name: &'static str, cols: Vec<Col>) -> Table {
@@ -194,12 +196,17 @@ pub fn table(name: &'static str, cols: Vec<Col>) -> Table {
         indexes: Vec::new(),
         comment: None,
         analyze: true,
+        strict: false,
     }
 }
 
 impl Table {
     pub fn note(mut self, note: &'static str) -> Table {
         self.note = note;
+        self
+    }
+    pub fn strict(mut self) -> Table {
+        self.strict = true;
         self
     }
     fn comment(mut self, text: &'static str) -> Table {

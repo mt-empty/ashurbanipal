@@ -24,6 +24,9 @@ flate2 = "1"
 tracing = { version = "0.1.40", features = ["log"] }
 # Already in the tree via sqlx; bounds the MySQL version probe.
 tokio = { version = "1.54.1", default-features = false, features = ["time"], optional = true }
+# Never imported: a floor on the SQLite that sqlx bundles, 3.54.0 or later
+# (RUSTSEC-2026-0459).
+libsqlite3-sys = { version = ">=0.39", default-features = false, optional = true }
 
 [dev-dependencies]
 # Current-thread only: every `#[tokio::test]` here is single-threaded and the
@@ -40,7 +43,7 @@ postgres = ["sqlx/postgres"]
 # Off by default: keeps sqlx's sqlite feature out of the default build for
 # hosts that only need Postgres. See docs/adapter-decisions.md for the
 # per-clause decisions SqliteSource makes vs. the Postgres reference.
-sqlite = ["sqlx/sqlite"]
+sqlite = ["sqlx/sqlite", "dep:libsqlite3-sys"]
 # Off by default, same rationale as `sqlite`. See docs/adapter-decisions.md
 # for the per-clause decisions MySqlSource makes vs. the Postgres reference.
 mysql = ["sqlx/mysql", "dep:tokio"]

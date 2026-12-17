@@ -532,7 +532,8 @@
             {"name": "flags", "data_type": "set", "column_type": "set('gift','rush','fragile')", "collation": "utf8mb4_0900_ai_ci"},
             {"name": "legacy_kind", "data_type": "enum", "column_type": "enum('a','b')", "collation": "latin1_swedish_ci"},
             {"name": "ref", "data_type": "uuid", "column_type": "uuid"},
-            {"name": "precise", "data_type": "double", "column_type": "double(30,10)"}
+            {"name": "precise", "data_type": "double", "column_type": "double(30,10)"},
+            {"name": "kind", "data_type": "enum", "column_type": "enum('a','b')", "collation": "utf8mb4_0900_ai_ci"}
           ],
           "unique_keys": [{"name": "PRIMARY", "primary": true, "columns": ["id"]}]
         }

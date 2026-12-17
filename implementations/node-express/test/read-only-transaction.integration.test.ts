@@ -40,6 +40,8 @@ describeWithEnv("DATABASE_URL")("read-only transaction — postgres (live db)", 
       `alter table ${SCHEMA}.watched enable row level security`,
       `create policy log_every_read on ${SCHEMA}.watched for select to ${ROLE} using (${SCHEMA}.log_read())`,
       `grant select on ${SCHEMA}.watched to ${ROLE}`,
+      `create view ${SCHEMA}.settings as select current_setting('statement_timeout') as statement_timeout,
+         current_setting('datestyle') as datestyle`,
     ]) {
       await adminPool.query(stmt);
     }
@@ -60,6 +62,14 @@ describeWithEnv("DATABASE_URL")("read-only transaction — postgres (live db)", 
     await expect(source.queryTable(SCHEMA, "watched", opts, TIMEOUT_MS)).rejects.toMatchObject({ code: "25006" });
     const { rows } = await adminPool.query<{ n: string }>(`select count(*) as n from ${SCHEMA}.audit`);
     expect(rows[0].n).toBe("0");
+  });
+
+  it("keeps the timeout and datestyle inside the operation's transaction", async () => {
+    const source = new PostgresSource(adminPool);
+    const page = await source.queryTable(SCHEMA, "settings", opts, 7000);
+    expect(page.rows[0]).toMatchObject({ statement_timeout: "7s", datestyle: expect.stringMatching(/^ISO/) });
+    const { rows } = await adminPool.query<{ t: string }>("select current_setting('statement_timeout') as t");
+    expect(rows[0].t).not.toBe("7s");
   });
 });
 

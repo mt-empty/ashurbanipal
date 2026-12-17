@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { partialIndexPredicate, SqliteSource, sqliteColumnClass } from "../../src/db/sqlite.js";
 import type { QueryOpts } from "../../src/db/types.js";
 import { isQueryTimeout, NotAllowedError } from "../../src/errors.js";
+import { parseFilter } from "../../src/filter.js";
 import { BadJoinError, type JoinSpec, parseJoin } from "../../src/join.js";
 
 // No external infrastructure is needed (":memory:").
@@ -81,6 +82,48 @@ describe("SqliteSource", () => {
         expect(typeof value === "string" || value === null).toBe(true);
       }
     }
+  });
+
+  it("treats an ANY column of a STRICT table as untyped, so its text filters back to its row", async () => {
+    db = await seededDb();
+    await exec(
+      db,
+      `create table s (id integer primary key, v any) strict;
+       insert into s values (1, 1), (2, '2'), (3, 1.5);
+       create table loose (id integer primary key, v any);`,
+    );
+    const source = new SqliteSource(db);
+    const data = await source.queryTable(undefined, "s", baseOpts, 5000);
+    expect(data.columns[1]?.class).toBe("untyped");
+    for (const [id, text] of [
+      ["1", "1"],
+      ["2", "2"],
+      ["3", "1.5"],
+    ]) {
+      const filter = parseFilter(JSON.stringify([{ column: "v", op: "=", value: text }]));
+      const found = await source.queryTable(undefined, "s", { ...baseOpts, filter }, 5000);
+      expect(found.rows.map((r) => r.id)).toEqual([id]);
+    }
+    const loose = await source.queryTable(undefined, "loose", baseOpts, 5000);
+    expect(loose.columns[1]?.class).toBe("number");
+  });
+
+  it("filters an infinity back to its row", async () => {
+    db = await seededDb();
+    await exec(
+      db,
+      "create table t (id integer primary key, n numeric, r real); insert into t values (1, 1e999, -1e999), (2, 5, 2.5);",
+    );
+    const source = new SqliteSource(db);
+    const ids = async (condition: object) => {
+      const filter = parseFilter(JSON.stringify([condition]));
+      const data = await source.queryTable(undefined, "t", { ...baseOpts, sort: "id", filter }, 5000);
+      return data.rows.map((r) => r.id);
+    };
+    expect(await ids({ column: "n", op: "=", value: "Inf" })).toEqual(["1"]);
+    expect(await ids({ column: "r", op: "=", value: "-Inf" })).toEqual(["1"]);
+    expect(await ids({ column: "n", op: "<", value: "Inf" })).toEqual(["2"]);
+    expect(await ids({ column: "r", op: "BETWEEN", value: ["-Inf", "Inf"] })).toEqual(["1", "2"]);
   });
 
   it("reports a foreign key column's key and references", async () => {
@@ -495,5 +538,8 @@ describe("sqliteColumnClass", () => {
     expect(sqliteColumnClass("REAL")).toEqual({ kind: "float" });
     expect(sqliteColumnClass("DOUBLE PRECISION")).toEqual({ kind: "float" });
     expect(sqliteColumnClass("JSON")).toEqual({ kind: "json" });
+    expect(sqliteColumnClass("ANY")).toEqual({ kind: "number" });
+    expect(sqliteColumnClass("any", true)).toEqual({ kind: "untyped" });
+    expect(sqliteColumnClass("INTEGER", true)).toEqual({ kind: "number" });
   });
 });

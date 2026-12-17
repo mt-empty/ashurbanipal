@@ -5,12 +5,15 @@ from __future__ import annotations
 import contextlib
 from collections.abc import Iterator
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 import psycopg
 from psycopg.abc import Buffer
-from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.rows import class_row
 from psycopg.types.string import TextLoader
+
+if TYPE_CHECKING:
+    from psycopg_pool import ConnectionPool
 
 from ..filter import PathStep, ValueForm
 from ..join import (
@@ -147,7 +150,7 @@ def _quote_ident(ident: str) -> str:
     return quote_ident(ident).replace("%", "%%")
 
 
-def _value_counts(group: str, text_tie: str | None, value: str, from_where: str) -> str:
+def _value_counts(group: str, text_tie: str | None, _sort_tie: str | None, value: str, from_where: str) -> str:
     # collate "C" makes a text tie byte order, whatever the column's collation.
     tie = group if text_tie is None else f'{text_tie} collate "C"'
     return (
@@ -648,29 +651,24 @@ class _PgTable:
 class PgSource(DbSource):
     engine: Engine = "postgres"
 
-    def __init__(self, dsn: str):
-        # Typed filters read values in ISO form, and a cell's text must be
-        # one; appended so a DSN's own `options` (a search_path) still apply.
-        params = conninfo_to_dict(dsn)
-        params["options"] = f"{params.get('options', '')} -c datestyle=ISO".strip()
-        self._dsn = make_conninfo("", **params)
-
-    def _connect(self) -> psycopg.Connection:
-        conn = psycopg.connect(self._dsn)
-        # Each operation's implicit BEGIN is then BEGIN READ ONLY (`spec/protocol.md` §6).
-        conn.read_only = True
-        return conn
+    def __init__(self, pool: ConnectionPool[Any]):
+        self._pool = pool
 
     @contextlib.contextmanager
     def _cursor(self, timeout_secs: float, *, lenient_text: bool = False) -> Iterator[psycopg.Cursor]:
-        """One transaction whose statements are bounded by `timeout_secs` (`spec/protocol.md` §6)."""
-        with self._connect() as conn:
+        """One read-only transaction whose statements are bounded by `timeout_secs`
+        (`spec/protocol.md` §6). Its settings are transaction-local and its text
+        loader cursor-local, so a pooled connection goes back unchanged."""
+        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             if lenient_text:
-                # psycopg snapshots adapters when the cursor is created.
-                conn.adapters.register_loader("text", _LenientTextLoader)
-            with conn.cursor() as cur:
-                cur.execute(f"SET LOCAL statement_timeout = '{int(timeout_secs)}s'")
-                yield cur
+                cur.adapters.register_loader("text", _LenientTextLoader)
+            # Typed filters read values in ISO form, and a cell's text must be one.
+            cur.execute(
+                "select set_config('transaction_read_only', 'on', true), "
+                "set_config('statement_timeout', %s, true), set_config('datestyle', 'ISO', true)",
+                [f"{int(timeout_secs)}s"],
+            )
+            yield cur
 
     def _list_schemas(self, cur: psycopg.Cursor) -> list[str]:
         cur.execute(
@@ -678,7 +676,7 @@ class PgSource(DbSource):
             "where nspname not in ('pg_catalog', 'information_schema') "
             "and nspname not like 'pg_toast%%' "
             "and nspname not like 'pg_temp\\_%%' escape '\\' "
-            "and has_schema_privilege(nspname, 'USAGE') "
+            "and has_schema_privilege(oid, 'USAGE') "
             "order by nspname"
         )
         return [row[0] for row in cur.fetchall()]

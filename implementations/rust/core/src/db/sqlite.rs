@@ -248,14 +248,16 @@ fn typed_compare(class: &ColumnClass) -> Option<TypedCompare> {
         cast: None,
         int_cast: None,
         bool_words: matches!(class, ColumnClass::Number | ColumnClass::Boolean),
+        inf_words: matches!(class, ColumnClass::Number | ColumnClass::Float),
     })
 }
 
 /// `spec/protocol.md` §5.11.2: recognised names first, then SQLite's own
-/// affinity rules (`docs/adapter-decisions.md` §5.11).
-fn column_class(declared: &str) -> ColumnClass {
+/// affinity rules (`docs/adapter-decisions.md` §5.11). An `ANY` column of a
+/// `STRICT` table has no affinity, so it is untyped.
+fn column_class(declared: &str, strict: bool) -> ColumnClass {
     let upper = declared.trim().to_ascii_uppercase();
-    if upper.is_empty() {
+    if upper.is_empty() || (strict && upper == "ANY") {
         return ColumnClass::Untyped;
     }
     let base = upper.split('(').next().unwrap_or("").trim();
@@ -307,7 +309,13 @@ fn json_path(
     )
 }
 
-fn value_counts(group: &str, _text_tie: Option<&str>, value: &str, from_where: &str) -> String {
+fn value_counts(
+    group: &str,
+    _text_tie: Option<&str>,
+    _sort_tie: Option<&str>,
+    value: &str,
+    from_where: &str,
+) -> String {
     format!(
         "{value} as v, n, group_count, total from (select {group} as k, count(*) as n, \
          count(*) over () as group_count, sum(count(*)) over () as total \
@@ -323,11 +331,23 @@ const DIALECT: Dialect = Dialect {
     cast_param,
     numbered: false,
     ilike: IlikeStyle::Like,
+    like_escape: " ESCAPE '\\'",
     compares_bare: |_, _| false,
     json_path,
     value_counts,
     page: PageShape::Plain,
 };
+
+/// Whether `table` is `STRICT`.
+async fn is_strict(conn: &mut sqlx::SqliteConnection, table: &Ident) -> Result<bool, DbError> {
+    let strict = sqlx::query_scalar::<_, i64>(
+        "select strict from pragma_table_list where schema = 'main' and name = ?",
+    )
+    .bind(table.as_str())
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(strict.is_some_and(|strict| strict != 0))
+}
 
 async fn table_meta(
     conn: &mut sqlx::SqliteConnection,
@@ -342,13 +362,15 @@ async fn table_meta(
     .map_err(|e| map_unresolved_view(e, table.as_str()))?;
     let (pk_columns, fk_columns) = key_metadata_on(conn, table).await?;
     let unique_keys = unique_keys_on(conn, table, &pk_columns).await?;
+    let strict = is_strict(conn, table).await?;
     let columns: Vec<ColMeta> = columns
         .into_iter()
         .map(|(_, name, declared)| {
             let (key, references) = column_key(&name, pk_columns.contains(&name), &fk_columns);
-            let class = column_class(&declared);
+            let class = column_class(&declared, strict);
             ColMeta {
                 render: Render::Cast,
+                sorts_by_prefix: false,
                 compare: typed_compare(&class),
                 class,
                 collation: None,
@@ -1321,6 +1343,105 @@ mod tests {
         assert_eq!(wire[3]["type"], "unknown");
     }
 
+    #[tokio::test]
+    async fn an_infinity_filters_back_to_its_row() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(
+            "create table t (id integer primary key, n numeric, r real); \
+             insert into t values (1, 1e999, -1e999), (2, 5, 2.5);"
+                .to_string(),
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let source = SqliteSource::new(pool);
+        let ids = |column: &'static str,
+                   op: crate::filter::FilterOp,
+                   value: crate::filter::FilterValue| {
+            let source = &source;
+            async move {
+                let opts = QueryOpts {
+                    limit: 10,
+                    offset: 0,
+                    sort: Some("id".into()),
+                    descending: false,
+                    timeout_secs: 5,
+                    filter: Some(vec![crate::filter::FilterItem::Condition(
+                        crate::filter::Condition {
+                            logic: None,
+                            not: false,
+                            column: column.into(),
+                            op,
+                            value: Some(value),
+                            join: None,
+                            path: None,
+                            value_column: None,
+                        },
+                    )]),
+                };
+                let data = source.query_table(None, "t", opts).await.unwrap();
+                data.rows
+                    .iter()
+                    .map(|r| r["id"].as_str().unwrap().to_string())
+                    .collect::<Vec<_>>()
+            }
+        };
+        use crate::filter::FilterOp::{Between, Eq, Lt};
+        assert_eq!(ids("n", Eq, "Inf".into()).await, ["1"]);
+        assert_eq!(ids("r", Eq, "-Inf".into()).await, ["1"]);
+        assert_eq!(ids("n", Lt, "Inf".into()).await, ["2"]);
+        let range = crate::filter::FilterValue::List(vec!["-Inf".into(), "Inf".into()]);
+        assert_eq!(ids("r", Between, range).await, ["1", "2"]);
+    }
+
+    #[tokio::test]
+    async fn an_any_column_of_a_strict_table_is_untyped_and_filters_by_its_text() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(
+            "create table s (id integer primary key, v any) strict; \
+             insert into s values (1, 1), (2, '2'), (3, 1.5); \
+             create table loose (id integer primary key, v any);"
+                .to_string(),
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let source = SqliteSource::new(pool);
+        let opts = |filter: Option<&str>| QueryOpts {
+            limit: 10,
+            offset: 0,
+            sort: None,
+            descending: false,
+            timeout_secs: 5,
+            filter: filter.map(|v| {
+                vec![crate::filter::FilterItem::Condition(
+                    crate::filter::Condition {
+                        logic: None,
+                        not: false,
+                        column: "v".into(),
+                        op: crate::filter::FilterOp::Eq,
+                        value: Some(v.into()),
+                        join: None,
+                        path: None,
+                        value_column: None,
+                    },
+                )]
+            }),
+        };
+        let data = source.query_table(None, "s", opts(None)).await.unwrap();
+        assert_eq!(data.columns[1].class, ColumnClass::Untyped);
+        for (id, text) in [("1", "1"), ("2", "2"), ("3", "1.5")] {
+            let found = source
+                .query_table(None, "s", opts(Some(text)))
+                .await
+                .unwrap();
+            let ids: Vec<_> = found.rows.iter().map(|r| r["id"].clone()).collect();
+            assert_eq!(ids, [serde_json::json!(id)], "v = {text:?}");
+        }
+        let loose = source.query_table(None, "loose", opts(None)).await.unwrap();
+        assert_eq!(loose.columns[1].class, ColumnClass::Number);
+    }
+
     // Same shorthand-FK bug, forward direction: `key_metadata_on` (which
     // supplies `query_table`'s per-column `references`) shares
     // `referenced_by`'s pre-fix bug — `pragma_foreign_key_list.to` is NULL
@@ -1596,6 +1717,7 @@ mod tests {
                 value: Some("a@%".into()),
                 join: Some(1),
                 path: None,
+                value_column: None,
             },
         )]);
         opts.sort = Some("email".into());
@@ -1655,14 +1777,17 @@ mod tests {
             ("TIME", Time),
             ("JSON", Json),
             ("", Untyped),
+            ("ANY", Number),
         ] {
-            assert_eq!(column_class(declared), expected, "{declared:?}");
+            assert_eq!(column_class(declared, false), expected, "{declared:?}");
         }
+        assert_eq!(column_class("any", true), Untyped);
+        assert_eq!(column_class("INTEGER", true), Number);
     }
 
     fn fixture_column(c: &serde_json::Value) -> ColMeta {
         let declared = c["declared"].as_str().unwrap();
-        let class = column_class(declared);
+        let class = column_class(declared, false);
         ColMeta {
             name: Ident::for_test(c["name"].as_str().unwrap()),
             type_name: if declared.is_empty() {
@@ -1673,6 +1798,7 @@ mod tests {
             compare: typed_compare(&class),
             class,
             render: Render::Cast,
+            sorts_by_prefix: false,
             collation: None,
             labels: None,
             key: None,

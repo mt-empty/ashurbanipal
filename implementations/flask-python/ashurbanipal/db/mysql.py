@@ -5,11 +5,14 @@ from __future__ import annotations
 import contextlib
 import re
 from collections.abc import Iterator
-from typing import Any, assert_never
+from typing import TYPE_CHECKING, Any, assert_never
 from urllib.parse import urlsplit
 
 import pymysql
 from pymysql.cursors import Cursor
+
+if TYPE_CHECKING:
+    from sqlalchemy.pool import Pool
 
 from ..filter import PATTERN_OPS, PathStep
 from ..join import (
@@ -83,7 +86,7 @@ from . import (
 
 # The relations GET /api/tables lists, and so the allow-list every route checks
 # (spec/protocol.md §5.2): base tables and views.
-_LISTED_TABLE_TYPE_SQL = "table_type in ('BASE TABLE', 'VIEW')"
+_LISTED_TABLE_TYPE_SQL = "table_type in ('BASE TABLE', 'SYSTEM VERSIONED', 'VIEW')"
 
 _MYSQL = "mysql"
 _MARIADB = "mariadb"
@@ -186,6 +189,21 @@ _GEOMETRY_TYPES = frozenset(
 )
 
 
+def sorts_by_prefix(data_type: str) -> bool:
+    """A text or blob, which MySQL sorts by its whole value. json is left out:
+    a prefix would sort it as text."""
+    return data_type.lower() in {
+        "tinytext",
+        "text",
+        "mediumtext",
+        "longtext",
+        "tinyblob",
+        "blob",
+        "mediumblob",
+        "longblob",
+    }
+
+
 def column_render(data_type: str, mariadb: bool) -> CellRender:
     """The rendering for the types a plain `CAST(… AS CHAR)` can't read:
     MariaDB refuses them (error 4079) and MySQL returns NULL
@@ -215,6 +233,20 @@ def _compares_bare(col: ColMeta, op: str) -> bool:
             return utf8mb4 and col.type_name.startswith("set(")
 
 
+# MySQL doesn't treat `group is null` as grouped when group is an expression,
+# as for a vector (error 1055), so the groups are ordered and cut one level
+# out, by g0.k, or by g0.o where ties sort on a prefix of the group.
+def _value_counts(group: str, _text_tie: str | None, sort_tie: str | None, value: str, from_where: str) -> str:
+    tie_select, tie_carry, tie = ("", "", "k") if sort_tie is None else (f", {sort_tie} as o", ", g0.o", "o")
+    return (
+        f"{value} as v, n, group_count, total from (select g0.k{tie_carry}, g0.n, g0.group_count, g0.total "
+        f"from (select {group} as k{tie_select}, count(*) as n, count(*) over () as group_count, "
+        f"cast(sum(count(*)) over () as signed) as total {from_where} group by {group}) g0 "
+        f"order by g0.n desc, g0.k is null, g0.{tie} limit {VALUE_COUNTS_LIMIT}) g "
+        f"order by n desc, g.k is null, g.{tie}"
+    )
+
+
 _JOIN_DIALECT = Dialect(
     quote=_quote_ident,
     render=_render,
@@ -224,12 +256,7 @@ _JOIN_DIALECT = Dialect(
     compares_bare=_compares_bare,
     page="key-first",
     json_path=_json_path,
-    value_counts=lambda group, _text_tie, value, from_where: (
-        f"{value} as v, n, group_count, total from (select {group} as k, count(*) as n, "
-        f"count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total "
-        f"{from_where} group by {group} order by count(*) desc, {group} is null, {group} "
-        f"limit {VALUE_COUNTS_LIMIT}) g order by n desc, g.k is null, g.k"
-    ),
+    value_counts=_value_counts,
 )
 
 
@@ -316,29 +343,28 @@ def column_class(data_type: str, column_type: str) -> ColumnClass:
 class MySqlSource(DbSource):
     engine: Engine = "mysql"
 
-    def __init__(self, **connect_kwargs: Any) -> None:
-        self._connect_kwargs = connect_kwargs
+    def __init__(self, pool: Pool) -> None:
+        """Takes the host's SQLAlchemy pool of PyMySQL connections."""
+        self._pool = pool
         self._variant: str | None = None
-
-    def _connect(self) -> pymysql.connections.Connection:
-        conn = pymysql.connect(**self._connect_kwargs)
-        try:
-            # The operation's one transaction, ended by its commit (`spec/protocol.md` §6).
-            conn.query("START TRANSACTION READ ONLY")
-        except BaseException:
-            conn.close()
-            raise
-        return conn
 
     @contextlib.contextmanager
     def _operation(self) -> Iterator[pymysql.connections.Connection]:
-        """One connection and read-only transaction per operation, committed on success."""
-        conn = self._connect()
+        """One pooled connection and read-only transaction per operation, committed on success."""
+        pooled = self._pool.connect()
         try:
-            yield conn
-            conn.commit()
+            conn: pymysql.connections.Connection = pooled.dbapi_connection  # type: ignore[assignment]
+            # The operation's one transaction, ended by its commit (`spec/protocol.md` §6).
+            conn.query("START TRANSACTION READ ONLY")
+            try:
+                yield conn
+                conn.commit()
+            except BaseException:
+                with contextlib.suppress(pymysql.Error):
+                    conn.rollback()
+                raise
         finally:
-            conn.close()
+            pooled.close()
 
     def _variant_of(self, conn: pymysql.connections.Connection) -> str:
         """Cache whether SELECT VERSION() contains MariaDB (`spec/protocol.md` §6)."""
@@ -534,13 +560,13 @@ class MySqlSource(DbSource):
                 # aliases only; every value is a bound parameter.
                 body, filter_values = build_select(plan, _JOIN_DIALECT)
                 sql = _timed_select(variant, timeout, body)
-                conn.use_unicode = False
+                use_unicode, conn.use_unicode = conn.use_unicode, False
                 try:
                     with _select_errors(table, bool(filter_values)):
                         cur.execute(sql, (*filter_values, opts.limit, opts.offset))
                         mysql_rows = cur.fetchall()
                 finally:
-                    conn.use_unicode = True
+                    conn.use_unicode = use_unicode
                 rows = [
                     {col.name: _decode_cell(value, conn.encoding) for col, value in zip(columns, row, strict=True)}
                     for row in mysql_rows
@@ -596,6 +622,7 @@ class MySqlSource(DbSource):
                 compare=None if name in json_columns else typed_compare(data_type, column_type),
                 labels=enum_labels(data_type, column_type, collation or None),
                 render=column_render(data_type, variant == _MARIADB),
+                sorts_by_prefix=sorts_by_prefix(data_type),
                 collation=collation or None,
                 key=column_key(name, pk_columns, fk_columns),
                 references=fk_columns.get(name),
@@ -718,13 +745,13 @@ class MySqlSource(DbSource):
         conn: pymysql.connections.Connection, cur: Any, sql: str, values: list[str], table: str
     ) -> ValueCounts:
         """Runs a value-counts statement, reading each value as query_join reads a cell."""
-        conn.use_unicode = False
+        use_unicode, conn.use_unicode = conn.use_unicode, False
         try:
             with _select_errors(table, bool(values)):
                 cur.execute(sql, values)
                 rows = cur.fetchall()
         finally:
-            conn.use_unicode = True
+            conn.use_unicode = use_unicode
         return ValueCounts.from_rows(rows, lambda v: _decode_cell(v, conn.encoding))
 
     @wrap_driver_errors(pymysql.Error)
@@ -740,13 +767,13 @@ class MySqlSource(DbSource):
                 # The statement is built from catalog names and generated
                 # aliases only; every value is a bound parameter.
                 body, values = build_select(plan, _JOIN_DIALECT)
-                conn.use_unicode = False
+                use_unicode, conn.use_unicode = conn.use_unicode, False
                 try:
                     with _select_errors(spec.table, bool(values)):
                         cur.execute(_timed_select(variant, timeout, body), (*values, opts.limit + 1, opts.offset))
                         mysql_rows = cur.fetchall()
                 finally:
-                    conn.use_unicode = True
+                    conn.use_unicode = use_unicode
                 rows, has_more = plan.rows_from(mysql_rows, opts.limit, lambda v: _decode_cell(v, conn.encoding))
             return JoinData(columns=plan.column_infos(resolved_schema), rows=rows, has_more=has_more)
 
@@ -824,7 +851,7 @@ class MySqlSource(DbSource):
                     raise NotAllowed(f"table {table!r}", kind=NotAllowedKind.TABLE)
 
                 # MariaDB's statistics view has no expression column; MySQL
-                # 8.0.13+ reports a functional key part there with a NULL
+                # reports a functional key part there with a NULL
                 # column_name.
                 key_part = "s.column_name" if variant == _MARIADB else "coalesce(s.column_name, s.expression)"
                 cur.execute(
@@ -847,6 +874,8 @@ class MySqlSource(DbSource):
                 ]
                 out.indexes = merge_runs(indexes, same_name, concat_columns)
 
+                # MariaDB adds a system-versioned table's hidden row_end to its
+                # primary and unique keys; only listed columns are reported.
                 cur.execute(
                     _timed_select(
                         variant,
@@ -860,6 +889,9 @@ class MySqlSource(DbSource):
                         " and kcu.table_name = tc.table_name "
                         "where tc.table_schema = %s and tc.table_name = %s "
                         "  and tc.constraint_type in ('PRIMARY KEY', 'UNIQUE') "
+                        "  and exists (select 1 from information_schema.columns c "
+                        "    where c.table_schema = kcu.table_schema and c.table_name = kcu.table_name "
+                        "      and c.column_name = kcu.column_name) "
                         "order by tc.constraint_type desc, tc.constraint_name, kcu.ordinal_position",
                     ),
                     (resolved_schema, table),
@@ -906,34 +938,22 @@ class MySqlSource(DbSource):
                 ]
                 out.constraints.foreign_keys = merge_runs(fks, same_name, concat_columns)
 
-                # MySQL before 8.0.16 has no check_constraints view: report [].
+                # MariaDB names unnamed table-level checks per table, so
+                # its view carries table_name for the join; MySQL's has none.
+                cc_table = "and cc.table_name = tc.table_name " if variant == _MARIADB else ""
                 cur.execute(
                     _timed_select(
                         variant,
                         CATALOG_TIMEOUT_SECS,
-                        "count(*) from information_schema.tables "
-                        "where table_schema = 'information_schema' and table_name = 'CHECK_CONSTRAINTS'",
-                    )
+                        "tc.constraint_name, cc.check_clause "
+                        "from information_schema.table_constraints tc "
+                        "join information_schema.check_constraints cc "
+                        "  on cc.constraint_schema = tc.constraint_schema "
+                        " and cc.constraint_name = tc.constraint_name " + cc_table + "where tc.table_schema = %s "
+                        "  and tc.table_name = %s and tc.constraint_type = 'CHECK' "
+                        "order by tc.constraint_name",
+                    ),
+                    (resolved_schema, table),
                 )
-                if one_row(cur)[0] > 0:
-                    # MariaDB names unnamed table-level checks per table, so
-                    # its view carries table_name for the join; MySQL's has none.
-                    cc_table = "and cc.table_name = tc.table_name " if variant == _MARIADB else ""
-                    cur.execute(
-                        _timed_select(
-                            variant,
-                            CATALOG_TIMEOUT_SECS,
-                            "tc.constraint_name, cc.check_clause "
-                            "from information_schema.table_constraints tc "
-                            "join information_schema.check_constraints cc "
-                            "  on cc.constraint_schema = tc.constraint_schema "
-                            " and cc.constraint_name = tc.constraint_name "
-                            + cc_table
-                            + "where tc.table_schema = %s "
-                            "  and tc.table_name = %s and tc.constraint_type = 'CHECK' "
-                            "order by tc.constraint_name",
-                        ),
-                        (resolved_schema, table),
-                    )
-                    out.constraints.check = [ConstraintCheck(name=n, expression=c) for n, c in cur.fetchall()]
+                out.constraints.check = [ConstraintCheck(name=n, expression=c) for n, c in cur.fetchall()]
         return out

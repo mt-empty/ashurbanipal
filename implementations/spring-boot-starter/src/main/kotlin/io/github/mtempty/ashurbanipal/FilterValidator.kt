@@ -1,5 +1,6 @@
 package io.github.mtempty.ashurbanipal
 
+import com.fasterxml.jackson.annotation.JsonProperty
 import tools.jackson.databind.DeserializationFeature
 import tools.jackson.databind.JsonNode
 import tools.jackson.databind.ObjectMapper
@@ -23,6 +24,12 @@ internal val OPS_WITHOUT_VALUE = setOf("IS NULL", "IS NOT NULL")
 
 /** LIKE/ILIKE always compare the text cast, whatever the column's class. */
 internal val PATTERN_OPS = setOf("LIKE", "ILIKE")
+
+/** The ops that may compare with a `value_column`. */
+internal val COMPARISON_OPS = setOf("=", "!=", ">", "<", ">=", "<=")
+
+/** A column compared with in place of a value (`spec/protocol.md` §5.4.2); [join] only on the join route. */
+internal data class ColumnOperand(val column: String, val join: Int?)
 
 /** A structural or parse problem with the filter AST → 400 `invalid_filter` (`spec/protocol.md` §2). */
 class FilterException(message: String) : RuntimeException(message)
@@ -55,7 +62,21 @@ data class Condition(
     val join: Int? = null,
     /** Steps into a JSON column, as decoded; [pathSteps] checks them and returns keys and [Int] indexes. */
     val path: List<Any?>? = null,
+    /** A column to compare with in place of [value], as decoded; [operand] checks it. */
+    @JsonProperty("value_column") val valueColumn: Any? = null,
 ) : FilterItem {
+    /** The checked [valueColumn], or null without one. */
+    internal fun operand(at: String): ColumnOperand? {
+        val raw = valueColumn ?: return null
+        fun fail(why: String): Nothing = throw FilterException("condition $at: $why")
+        if (raw !is Map<*, *>) fail("value_column must be an object")
+        raw.keys.firstOrNull { it != "column" && it != "join" }?.let { fail("value_column has unknown field $it") }
+        val column = raw["column"] as? String ?: fail("value_column is missing a string column")
+        val join = raw["join"]
+        if (join != null && (join !is Int || join < 0)) fail("value_column has an invalid join position")
+        return ColumnOperand(column, join as Int?)
+    }
+
     /** The values the condition binds, in order; call after [checkValueShape]. */
     fun items(): List<String> = when (value) {
         null -> emptyList()
@@ -152,14 +173,30 @@ internal fun checkItems(items: List<FilterItem>, allowJoin: Boolean) {
                     if (item.join != null && !allowJoin) throw FilterException("join is only valid on the join route")
                     if (item.join != null && item.join < 0) throw FilterException("condition $at has an invalid join position")
                     if (item.op !in VALID_OPS) throw FilterException("condition $at has invalid op ${item.op}")
-                    checkValueShape(item, at)
                     item.path?.let { pathSteps(it, at) }
+                    val operand = item.operand(at)
+                    if (operand == null) {
+                        checkValueShape(item, at)
+                    } else {
+                        if (operand.join != null && !allowJoin) throw FilterException("join is only valid on the join route")
+                        checkValueColumn(item, at)
+                    }
                 }
             }
         }
     }
     walk(items, "", 0)
     if (count > MAX_CONDITIONS) throw FilterException("too many conditions: $count (max $MAX_CONDITIONS)")
+}
+
+/** A condition with a `value_column` takes a comparison op, and no `value` or `path` (`spec/protocol.md` §5.4.2). */
+internal fun checkValueColumn(condition: Condition, i: String) {
+    fun fail(why: String): Nothing = throw FilterException("condition $i: $why")
+    if (condition.op !in COMPARISON_OPS) {
+        fail("op ${condition.op} takes no value_column; only =, !=, >, <, >= and <= compare two columns")
+    }
+    if (condition.value != null) fail("give value or value_column, not both")
+    if (condition.path != null) fail("a path can't be compared with a value_column")
 }
 
 /** Checks a condition's value against its op (`spec/protocol.md` §5.4.2). */

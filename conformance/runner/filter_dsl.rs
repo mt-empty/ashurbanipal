@@ -790,7 +790,48 @@ async fn a_like_pattern_ending_in_an_escape_is_not_a_server_error() {
                 assert_problem_code(resp, 400, "invalid_filter", &ast.to_string()).await
             }
             TrailingLikeEscape::Literal => assert_status(&resp, 200, &ast.to_string()),
+            TrailingLikeEscape::MatchesNothing => {
+                assert_status(&resp, 200, &ast.to_string());
+                let body: serde_json::Value = resp.json().await.unwrap();
+                assert_exact(
+                    body["rows"].as_array().map(Vec::len),
+                    Some(0),
+                    &ast.to_string(),
+                );
+            }
         }
+    }
+}
+
+/// `\` makes the next `%` or `_` in a `LIKE`/`ILIKE` pattern literal, on
+/// every engine: `event_type` values such as `page_view` hold a `_`, and
+/// none holds a `%`.
+#[tokio::test]
+async fn a_backslash_escapes_like_wildcards() {
+    let srv = TestServer::spawn().await;
+    let rows = all_rows(&srv, "events", &serde_json::Value::Null).await;
+    let mut with_underscore: Vec<String> = rows
+        .iter()
+        .filter(|r| r["event_type"].as_str().is_some_and(|t| t.contains('_')))
+        .map(|r| r["id"].as_str().unwrap().to_string())
+        .collect();
+    with_underscore.sort();
+    assert!(
+        !with_underscore.is_empty() && with_underscore.len() < rows.len(),
+        "the seed has event types with and without `_`"
+    );
+    for op in ["LIKE", "ILIKE"] {
+        let filter = serde_json::json!([{"column": "event_type", "op": op, "value": "%\\_%"}]);
+        let mut got = ids(&srv, "events", &filter).await;
+        got.sort();
+        assert_exact(&got, &with_underscore, &filter.to_string());
+
+        let filter = serde_json::json!([{"column": "event_type", "op": op, "value": "%\\%%"}]);
+        assert_exact(
+            ids(&srv, "events", &filter).await,
+            Vec::<String>::new(),
+            &filter.to_string(),
+        );
     }
 }
 
@@ -899,4 +940,98 @@ async fn a_typed_cells_own_text_filters_back_to_its_row() {
         failures.len(),
         failures.join("\n")
     );
+}
+
+// ==================== value_column ====================
+
+fn whole(row: &serde_json::Value, column: &str) -> Option<i64> {
+    row[column].as_str().and_then(|v| v.parse().ok())
+}
+
+/// A `value_column` compares two columns of each row in their own types
+/// (spec/protocol.md §5.4.2), and a NULL on either side never matches, so
+/// `NOT` leaves those rows out too.
+#[tokio::test]
+async fn a_column_compares_with_another_column_of_its_row() {
+    let srv = TestServer::spawn().await;
+    let all = all_rows(&srv, "users", &serde_json::Value::Null).await;
+    let pairs: Vec<(i64, i64)> = all
+        .iter()
+        .filter_map(|r| Some((whole(r, "login_count")?, whole(r, "age")?)))
+        .collect();
+    let above = pairs.iter().filter(|(l, a)| l > a).count();
+    assert!(
+        above > 0 && above < pairs.len(),
+        "the seed has users on both sides of login_count > age"
+    );
+
+    let ast = serde_json::json!([{"column": "login_count", "op": ">", "value_column": {"column": "age"}}]);
+    let rows = all_rows(&srv, "users", &ast).await;
+    assert_exact(rows.len(), above, "users with login_count > age");
+    assert!(
+        rows.iter()
+            .all(|r| whole(r, "login_count").unwrap() > whole(r, "age").unwrap()),
+        "every row has login_count > age"
+    );
+
+    let ast = serde_json::json!([{"not": true, "column": "login_count", "op": ">", "value_column": {"column": "age"}}]);
+    let rows = all_rows(&srv, "users", &ast).await;
+    assert_exact(
+        rows.len(),
+        pairs.len() - above,
+        "NOT (login_count > age) keeps no row with a NULL",
+    );
+}
+
+/// Two temporal columns compare in their type: `<` and `>=` split exactly
+/// the rows where both are set.
+#[tokio::test]
+async fn temporal_columns_compare_and_a_null_matches_neither_side() {
+    let srv = TestServer::spawn().await;
+    let all = all_rows(&srv, "support_tickets", &serde_json::Value::Null).await;
+    let both = all
+        .iter()
+        .filter(|r| !r["resolved_at"].is_null() && !r["created_at"].is_null())
+        .count();
+    assert!(
+        both > 0 && both < all.len(),
+        "the seed has resolved and open tickets"
+    );
+    let mut split = 0;
+    for op in ["<", ">="] {
+        let ast = serde_json::json!([{"column": "resolved_at", "op": op, "value_column": {"column": "created_at"}}]);
+        split += all_rows(&srv, "support_tickets", &ast).await.len();
+    }
+    assert_exact(
+        split,
+        both,
+        "resolved_at < created_at plus >= covers each set pair once",
+    );
+}
+
+/// A pair of columns that cannot be compared is `invalid_filter`; an
+/// unknown right-hand column is `unknown_column`, as a left-hand one is.
+#[tokio::test]
+async fn incomparable_and_unknown_value_columns_are_rejected() {
+    let srv = TestServer::spawn().await;
+    for (ast, code, what) in [
+        (
+            serde_json::json!([{"column": "age", "op": ">", "value_column": {"column": "email"}}]),
+            "invalid_filter",
+            "age > email",
+        ),
+        (
+            serde_json::json!([{"column": "email", "op": "=", "value_column": {"column": "pg_sleep"}}]),
+            "unknown_column",
+            "email = pg_sleep",
+        ),
+        (
+            serde_json::json!([{"column": "age", "op": "IN", "value_column": {"column": "login_count"}}]),
+            "invalid_filter",
+            "age IN login_count",
+        ),
+    ] {
+        let resp = fetch(&srv, "users", &ast.to_string()).await;
+        assert_problem_code(resp, 400, code, what).await;
+    }
 }

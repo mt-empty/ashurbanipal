@@ -11,8 +11,9 @@ import time
 import pymysql
 import pytest
 from _env import require_env
+from sqlalchemy.pool import QueuePool
 
-from ashurbanipal.db import BadJoin, KeyKind, NotAllowed, QueryOpts, QueryTimeout, wrap_driver_errors
+from ashurbanipal.db import BadJoin, KeyKind, NotAllowed, QueryOpts, QueryTimeout, TableKind, wrap_driver_errors
 from ashurbanipal.db.mysql import _MARIADB, MySqlSource, connect_kwargs_from_url
 from ashurbanipal.filter import Comparison
 from ashurbanipal.join import JoinOpts, JoinSpec, parse_join
@@ -95,21 +96,22 @@ class _Seeded:
 @pytest.fixture
 def seeded(variant_url):
     db = _SeededDb(variant_url)
-    yield _Seeded(MySqlSource(**db.kwargs), db.kwargs)
+    pool = QueuePool(lambda: pymysql.connect(**db.kwargs), pool_size=2)
+    yield _Seeded(MySqlSource(pool), db.kwargs)
+    pool.dispose()
     db.drop(variant_url)
 
 
 def test_operation_connection_is_in_a_read_only_transaction(seeded) -> None:
     # A SELECT on a MySQL base table cannot write, so this tries an INSERT on
     # the connection every operation runs on (`spec/protocol.md` §6).
-    conn = seeded.source._connect()
-    try:
-        with conn.cursor() as cur, pytest.raises(pymysql.err.MySQLError) as exc_info:
-            cur.execute("insert into users (email, age) values ('x@x.com', 1)")
-        assert exc_info.value.args[0] == 1792  # ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION
-    finally:
-        conn.rollback()
-        conn.close()
+    with (
+        seeded.source._operation() as conn,
+        conn.cursor() as cur,
+        pytest.raises(pymysql.err.MySQLError) as exc_info,
+    ):
+        cur.execute("insert into users (email, age) values ('x@x.com', 1)")
+    assert exc_info.value.args[0] == 1792  # ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION
     conn = pymysql.connect(**seeded.kwargs)
     try:
         with conn.cursor() as cur:
@@ -117,6 +119,20 @@ def test_operation_connection_is_in_a_read_only_transaction(seeded) -> None:
             assert cur.fetchone() == (3,)
     finally:
         conn.close()
+
+
+def test_a_pooled_connection_goes_back_unchanged(seeded) -> None:
+    seeded.query_table(None, "users", QueryOpts(limit=10, offset=0, timeout_secs=5))
+    pooled = seeded.source._pool.connect()
+    try:
+        conn = pooled.dbapi_connection
+        assert conn.use_unicode
+        # Writable again, so the operation's read-only transaction ended.
+        with conn.cursor() as cur:
+            cur.execute("insert into users (email, age) values ('x@x.com', 1)")
+        conn.rollback()
+    finally:
+        pooled.close()
 
 
 def test_list_tables_and_query_table_round_trip(seeded) -> None:
@@ -182,6 +198,33 @@ def test_structure_lists_indexes_and_foreign_keys(seeded) -> None:
 
     with pytest.raises(NotAllowed):
         seeded.structure(None, "no_such_table")
+
+
+def test_system_versioned_table_is_listed_without_its_hidden_key_column(seeded, variant_url) -> None:
+    if variant_url != _URLS["mariadb"]:
+        pytest.skip("MySQL has no system-versioned tables")
+    conn = pymysql.connect(**seeded.kwargs)
+    with conn.cursor() as cur:
+        cur.execute(
+            "create table versioned (id int primary key, name varchar(20) not null, "
+            "unique key u_name (name)) with system versioning"
+        )
+        cur.execute("insert into versioned values (1, 'a'), (2, 'b')")
+        cur.execute("update versioned set name = 'c' where id = 2")
+    conn.commit()
+    conn.close()
+
+    listed = {t.name: t.kind for t in seeded.list_tables(None)}
+    assert listed["versioned"] == TableKind.TABLE
+
+    data = seeded.query_table(None, "versioned", QueryOpts(limit=10, offset=0, timeout_secs=5, sort="name"))
+    assert [c.name for c in data.columns] == ["id", "name"]
+    assert data.columns[0].key == KeyKind.PK
+    assert [r["name"] for r in data.rows] == ["a", "c"]
+
+    s = seeded.structure(None, "versioned")
+    assert s.constraints.primary_key.columns == ["id"]
+    assert [u.columns for u in s.constraints.unique] == [["name"]]
 
 
 def test_table_counts_reports_a_real_estimate(seeded) -> None:
@@ -398,9 +441,9 @@ def test_a_vector_sorts_and_groups_by_its_text() -> None:
     assert page("v").endswith(" order by CAST(VECTOR_TO_STRING(t0.`v`) AS CHAR) asc limit %s offset %s")
     assert page("p").endswith(" order by t0.`p` asc limit %s offset %s")
     body, _ = build_table_value_counts(meta, "`t`", "v", [], _JOIN_DIALECT)
-    assert body.startswith("g.k as v,") and "group by CAST(VECTOR_TO_STRING(`v`) AS CHAR) order by" in body
+    assert body.startswith("g.k as v,") and "group by CAST(VECTOR_TO_STRING(`v`) AS CHAR)) g0 order by" in body
     body, _ = build_table_value_counts(meta, "`t`", "p", [], _JOIN_DIALECT)
-    assert "group by `p` order by" in body
+    assert "group by `p`) g0 order by" in body
 
 
 def test_percent_signs_in_names_reach_sql_as_literal_text(seeded) -> None:

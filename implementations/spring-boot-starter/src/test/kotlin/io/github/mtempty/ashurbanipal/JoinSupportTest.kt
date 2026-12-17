@@ -227,9 +227,22 @@ class JoinSupportTest {
         assertTrue(page("v").endsWith(" order by CAST(VECTOR_TO_STRING(t0.`v`) AS CHAR) asc limit ? offset ?"), page("v"))
         assertTrue(page("p").endsWith(" order by t0.`p` asc limit ? offset ?"), page("p"))
         val (vector, _) = buildTableValueCounts(meta, "`t`", "v", null, MYSQL_DIALECT)
-        assertTrue(vector.startsWith("g.k as v,") && vector.contains("group by CAST(VECTOR_TO_STRING(`v`) AS CHAR) order by"), vector)
+        assertTrue(vector.startsWith("g.k as v,") && vector.contains("group by CAST(VECTOR_TO_STRING(`v`) AS CHAR)) g0 order by"), vector)
         val (point, _) = buildTableValueCounts(meta, "`t`", "p", null, MYSQL_DIALECT)
-        assertTrue(point.contains("group by `p` order by"), point)
+        assertTrue(point.contains("group by `p`) g0 order by"), point)
+    }
+
+    @Test
+    fun `a MySQL text or blob sorts on a prefix but groups whole`() {
+        assertTrue(mysqlSortsByPrefix("LONGTEXT") && mysqlSortsByPrefix("blob"))
+        assertFalse(mysqlSortsByPrefix("varchar") || mysqlSortsByPrefix("json"))
+        val meta = TableMeta("t", listOf(ColMeta("body", "longtext", ColumnClass.TEXT, sortsByPrefix = true)))
+        val page = buildJoinSelect(planTable(meta, QueryOpts(50, 0, "body", true, null)), MYSQL_DIALECT).first
+        assertTrue(page.endsWith(" order by LEFT(t0.`body`, 3072) desc limit ? offset ?"), page)
+        val (counts, _) = buildTableValueCounts(meta, "`t`", "body", null, MYSQL_DIALECT)
+        assertTrue(counts.contains("(select `body` as k, LEFT(`body`, 3072) as o, count(*)"), counts)
+        assertTrue(counts.contains("group by `body`) g0 order by g0.n desc, g0.k is null, g0.o"), counts)
+        assertTrue(counts.endsWith("order by n desc, g.k is null, g.o"), counts)
     }
 
     @Test
@@ -272,6 +285,9 @@ class JoinSupportTest {
         assertEquals(ColumnClass.FLOAT, sqliteColumnClass("REAL"))
         assertEquals(ColumnClass.FLOAT, sqliteColumnClass("DOUBLE PRECISION"))
         assertEquals(ColumnClass.JSON, sqliteColumnClass("JSON"))
+        assertEquals(ColumnClass.NUMBER, sqliteColumnClass("ANY"))
+        assertEquals(ColumnClass.UNTYPED, sqliteColumnClass("any", strict = true))
+        assertEquals(ColumnClass.NUMBER, sqliteColumnClass("INTEGER", strict = true))
     }
 
     @Test

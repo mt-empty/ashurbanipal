@@ -3,11 +3,13 @@ peer to the Rust/Spring/Go/Node implementations (see `PORTING.md`).
 
 Usage, mirroring every other port's `router(config, sources)`:
 
+    from psycopg_pool import ConnectionPool
+
     from ashurbanipal import router, Config
     from ashurbanipal.db.postgres import PgSource
 
     config = Config(enabled=True)
-    source = PgSource(dsn=os.environ["DATABASE_URL"])
+    source = PgSource(ConnectionPool(os.environ["DATABASE_URL"], open=True))
     app.register_blueprint(router(config, [("primary", source)]))
 
 Backend modules (`ashurbanipal.db.postgres`/`.sqlite`/`.mysql`) are not

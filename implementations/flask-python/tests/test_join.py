@@ -258,6 +258,9 @@ def test_column_classes() -> None:
     assert sqlite_column_class("REAL") == FLOAT
     assert sqlite_column_class("DOUBLE PRECISION") == FLOAT
     assert sqlite_column_class("JSON") == JSON
+    assert sqlite_column_class("ANY") == NUMBER
+    assert sqlite_column_class("any", strict=True) == UNTYPED
+    assert sqlite_column_class("INTEGER", strict=True) == NUMBER
 
 
 class _Timeout(Exception):

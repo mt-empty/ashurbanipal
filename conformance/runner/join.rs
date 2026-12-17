@@ -443,6 +443,68 @@ async fn joined_columns_compare_by_their_class() {
     }
 }
 
+/// Every row of `join` matching `filter` ("" for none), paging past the page cap.
+async fn all_join_rows(srv: &TestServer, join: &Value, filter: &str) -> (Value, Vec<Value>) {
+    let mut all = Vec::new();
+    loop {
+        let body = ok_body(
+            srv,
+            join,
+            &[
+                ("filter", filter.to_string()),
+                ("limit", "100".into()),
+                ("offset", all.len().to_string()),
+            ],
+        )
+        .await;
+        all.extend(rows(&body).iter().cloned());
+        if !body["has_more"].as_bool().unwrap() {
+            return (body, all);
+        }
+    }
+}
+
+/// P5.11-FILTER-COLUMNS: a `value_column` with its own `join` compares
+/// columns of two tables row by row; its position must be in the join.
+#[tokio::test]
+async fn a_filter_compares_columns_of_two_tables() {
+    let srv = TestServer::spawn().await;
+    let mut join = orders_users("inner");
+    join["columns"] = json!([
+        {"join": 0, "column": "id"},
+        {"join": 0, "column": "discount_pct"},
+        {"join": 1, "column": "age"}
+    ]);
+    let (body, all) = all_join_rows(&srv, &join, "").await;
+    let (pct, age) = (label(&body, 0, "discount_pct"), label(&body, 1, "age"));
+    let num = |r: &Value, l: &str| r[l].as_str().and_then(|v| v.parse::<f64>().ok());
+    let below = |r: &Value| matches!((num(r, &pct), num(r, &age)), (Some(p), Some(a)) if p < a);
+    let expected = all.iter().filter(|r| below(r)).count();
+    assert!(
+        expected > 0 && expected < all.len(),
+        "the seed has orders on both sides of discount_pct < age"
+    );
+
+    let filter = json!([{"join": 0, "column": "discount_pct", "op": "<", "value_column": {"column": "age", "join": 1}}]);
+    let (_, got) = all_join_rows(&srv, &join, &filter.to_string()).await;
+    assert_exact(
+        got.len(),
+        expected,
+        "orders whose discount_pct < the user's age",
+    );
+    assert!(got.iter().all(below), "{got:#?}");
+
+    let out_of_range = json!([{"column": "discount_pct", "op": "<", "value_column": {"column": "age", "join": 2}}]);
+    let resp = get_join(&srv, &join, &[("filter", out_of_range.to_string())]).await;
+    assert_problem_code(
+        resp,
+        400,
+        "invalid_filter",
+        "value_column join 2 of 2 tables",
+    )
+    .await;
+}
+
 /// P5.11-SORT: `sort` + `sort_join` order by the column at that position;
 /// `desc` reverses it.
 #[tokio::test]

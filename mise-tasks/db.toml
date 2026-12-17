@@ -1,0 +1,5 @@
+# db:* — database round-trip and request-time benchmark across ports (tools/db-perf/).
+
+["db:perf"]
+description = "count database round trips per API call and time each call for every port, on Postgres and MySQL, against the committed baseline (tools/db-perf/README.md); not in check or CI"
+run = "python3 -I tools/db-perf/bench.py"

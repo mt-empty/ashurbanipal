@@ -662,11 +662,18 @@ func TestSQLiteColumnClassFollowsDeclaredNamesThenAffinity(t *testing.T) {
 		{"REAL", classFloat}, {"DOUBLE PRECISION", classFloat}, {"JSON", classJSON},
 		{"UUID", classUUID}, {"BOOLEAN", classBoolean}, {"DATETIME", classTemporal},
 		{"TIMESTAMP(6)", classTemporal}, {"TIME", classTime}, {"", classUntyped},
+		{"ANY", classNumber},
 	}
 	for _, c := range cases {
-		if got := sqliteColumnClass(c.declared); got != c.want {
+		if got := sqliteColumnClass(c.declared, false); got != c.want {
 			t.Errorf("%q: got %v want %v", c.declared, got, c.want)
 		}
+	}
+	if got := sqliteColumnClass("any", true); got != classUntyped {
+		t.Errorf("ANY in a STRICT table: got %v", got)
+	}
+	if got := sqliteColumnClass("INTEGER", true); got != classNumber {
+		t.Errorf("INTEGER in a STRICT table: got %v", got)
 	}
 }
 
@@ -690,5 +697,86 @@ func TestSQLiteQueryTableReportsEachColumnsColumnClass(t *testing.T) {
 	want := []string{"number", "text", "json", "untyped"}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("classes = %q, want %q", got, want)
+	}
+}
+
+func TestSQLiteAnyColumnOfAStrictTableIsUntypedAndFiltersByItsText(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "strict.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if _, err := db.Exec(`
+		create table s (id integer primary key, v any) strict;
+		insert into s values (1, 1), (2, '2'), (3, 1.5);
+		create table loose (id integer primary key, v any);`); err != nil {
+		t.Fatal(err)
+	}
+	source := NewSQLiteSource(db, 5)
+	ctx := context.Background()
+	data, err := source.QueryTable(ctx, nil, "s", QueryOpts{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := data.Columns[1].Class; got != "untyped" {
+		t.Errorf("s.v class = %q, want untyped", got)
+	}
+	for id, text := range map[string]string{"1": "1", "2": "2", "3": "1.5"} {
+		filter, err := ParseFilter(`[{"column":"v","op":"=","value":"` + text + `"}]`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found, err := source.QueryTable(ctx, nil, "s", QueryOpts{Limit: 10, Filter: filter})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(found.Rows) != 1 || found.Rows[0]["id"] == nil || *found.Rows[0]["id"] != id {
+			t.Errorf("v = %q: rows %v, want id %s", text, found.Rows, id)
+		}
+	}
+	loose, err := source.QueryTable(ctx, nil, "loose", QueryOpts{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := loose.Columns[1].Class; got != "number" {
+		t.Errorf("loose.v class = %q, want number", got)
+	}
+}
+
+func TestSQLiteInfinityFiltersBackToItsRow(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "inf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if _, err := db.Exec(`
+		create table t (id integer primary key, n numeric, r real);
+		insert into t values (1, 1e999, -1e999), (2, 5, 2.5);`); err != nil {
+		t.Fatal(err)
+	}
+	source := NewSQLiteSource(db, 5)
+	ctx := context.Background()
+	sortID := "id"
+	for filter, want := range map[string]string{
+		`[{"column":"n","op":"=","value":"Inf"}]`:                "1",
+		`[{"column":"r","op":"=","value":"-Inf"}]`:               "1",
+		`[{"column":"n","op":"<","value":"Inf"}]`:                "2",
+		`[{"column":"r","op":"BETWEEN","value":["-Inf","Inf"]}]`: "1,2",
+	} {
+		conds, err := ParseFilter(filter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := source.QueryTable(ctx, nil, "t", QueryOpts{Limit: 10, Sort: &sortID, Filter: conds})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, r := range data.Rows {
+			ids = append(ids, *r["id"])
+		}
+		if got := strings.Join(ids, ","); got != want {
+			t.Errorf("%s: ids %q, want %q", filter, got, want)
+		}
 	}
 }

@@ -71,6 +71,40 @@ class SqliteSourceTest {
     }
 
     @Test
+    fun `an infinity filters back to its row`() {
+        dataSourceFor(
+            "create table t (id integer primary key, n numeric, r real)",
+            "insert into t values (1, 1e999, -1e999), (2, 5, 2.5)",
+        ).use { ds ->
+            val source = SqliteSource(ds, 5)
+            fun ids(condition: Condition) =
+                source.queryTable(null, "t", QueryOpts(10, 0, "id", false, listOf(condition))).rows.map { it["id"] }
+            assertEquals(listOf("1"), ids(Condition(column = "n", op = "=", value = "Inf")))
+            assertEquals(listOf("1"), ids(Condition(column = "r", op = "=", value = "-Inf")))
+            assertEquals(listOf("2"), ids(Condition(column = "n", op = "<", value = "Inf")))
+            assertEquals(listOf("1", "2"), ids(Condition(column = "r", op = "BETWEEN", value = listOf("-Inf", "Inf"))))
+        }
+    }
+
+    @Test
+    fun `an ANY column of a STRICT table is untyped and filters by its text`() {
+        dataSourceFor(
+            "create table s (id integer primary key, v any) strict",
+            "insert into s values (1, 1), (2, '2'), (3, 1.5)",
+            "create table loose (id integer primary key, v any)",
+        ).use { ds ->
+            val source = SqliteSource(ds, 5)
+            val all = QueryOpts(10, 0, null, false, null)
+            assertEquals("untyped", source.queryTable(null, "s", all).columns[1].columnClass)
+            for ((id, text) in listOf("1" to "1", "2" to "2", "3" to "1.5")) {
+                val found = source.queryTable(null, "s", all.copy(filter = listOf(Condition(column = "v", op = "=", value = text))))
+                assertEquals(listOf(id), found.rows.map { it["id"] }, "v = $text")
+            }
+            assertEquals("number", source.queryTable(null, "loose", all).columns[1].columnClass)
+        }
+    }
+
+    @Test
     fun `list tables and query table round trip`() {
         val ds = seededDataSource()
         try {

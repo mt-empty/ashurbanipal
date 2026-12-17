@@ -225,8 +225,9 @@ export const JOIN_DIALECT: JoinDialect = {
   page: "plain",
   numbered: false,
   ilike: "like",
+  likeEscape: " ESCAPE '\\'",
   comparesBare: () => false,
-  valueCounts: (group, _textTie, value, fromWhere) =>
+  valueCounts: (group, _textTie, _sortTie, value, fromWhere) =>
     `${value} as v, n, group_count, total from (select ${group} as k, count(*) as n, ` +
     `count(*) over () as group_count, sum(count(*)) over () as total ` +
     `${fromWhere} group by ${group} order by count(*) desc, ${group} is null, ${group} limit ${VALUE_COUNTS_LIMIT}) g ` +
@@ -252,14 +253,19 @@ export const JOIN_DIALECT: JoinDialect = {
  * a number numerically and anything else as text.
  */
 export function sqliteTypedCompare(cls: ColumnClass): TypedCompare | undefined {
-  if (cls.kind === "number" || cls.kind === "boolean") return { boolWords: true };
-  return ["float", "temporal", "time"].includes(cls.kind) ? {} : undefined;
+  if (cls.kind === "number") return { boolWords: true, infWords: true };
+  if (cls.kind === "boolean") return { boolWords: true };
+  if (cls.kind === "float") return { infWords: true };
+  return ["temporal", "time"].includes(cls.kind) ? {} : undefined;
 }
 
-/** Recognised names first, then SQLite's own affinity rules (`docs/adapter-decisions.md` §5.11). */
-export function sqliteColumnClass(declared: string): ColumnClass {
+/**
+ * Recognised names first, then SQLite's own affinity rules (`docs/adapter-decisions.md` §5.11).
+ * An `ANY` column of a `STRICT` table has no affinity, so it is untyped.
+ */
+export function sqliteColumnClass(declared: string, strict = false): ColumnClass {
   const upper = declared.trim().toUpperCase();
-  if (upper === "") return { kind: "untyped" };
+  if (upper === "" || (strict && upper === "ANY")) return { kind: "untyped" };
   const base = (upper.split("(")[0] as string).trim();
   if (base === "UUID") return { kind: "uuid" };
   if (base === "BOOLEAN" || base === "BOOL") return { kind: "boolean" };
@@ -273,7 +279,18 @@ export function sqliteColumnClass(declared: string): ColumnClass {
   return { kind: "number" };
 }
 
+/** Whether `table` is `STRICT`. */
+async function isStrict(db: Database, table: string): Promise<boolean> {
+  const rows = await dbAll<{ strict: number }>(
+    db,
+    "select strict from pragma_table_list where schema = 'main' and name = ?",
+    [table],
+  );
+  return rows[0]?.strict === 1;
+}
+
 async function tableMeta(db: Database, table: string): Promise<TableMeta> {
+  const strict = await isStrict(db, table);
   const declared = await dbAll<{ cid: number; name: string; type: string }>(
     db,
     "select cid, name, type from pragma_table_info(?) order by cid",
@@ -287,7 +304,7 @@ async function tableMeta(db: Database, table: string): Promise<TableMeta> {
       name: ct.name,
       // A declared type can be empty (""); a stable label beats emitting "".
       type: ct.type || "unknown",
-      class: sqliteColumnClass(ct.type ?? ""),
+      class: sqliteColumnClass(ct.type ?? "", strict),
     };
     const compare = sqliteTypedCompare(col.class);
     if (compare) col.compare = compare;

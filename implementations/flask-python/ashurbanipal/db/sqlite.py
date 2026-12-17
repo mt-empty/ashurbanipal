@@ -58,7 +58,6 @@ from . import (
     CountOpts,
     DbSource,
     Engine,
-    FilterParseError,
     IndexInfo,
     NotAllowed,
     NotAllowedKind,
@@ -165,8 +164,9 @@ _JOIN_DIALECT = Dialect(
     cast_param=lambda ph, target: f"CAST({ph} AS {target})",
     placeholder="?",
     ilike="like",
+    like_escape=" ESCAPE '\\'",
     json_path=_json_path,
-    value_counts=lambda group, _text_tie, value, from_where: (
+    value_counts=lambda group, _text_tie, _sort_tie, value, from_where: (
         f"{value} as v, n, group_count, total from (select {group} as k, count(*) as n, "
         f"count(*) over () as group_count, sum(count(*)) over () as total "
         f"{from_where} group by {group} order by count(*) desc, {group} is null, {group} "
@@ -175,37 +175,27 @@ _JOIN_DIALECT = Dialect(
 )
 
 
-def _execute_filtered(cur: sqlite3.Cursor, sql: str, params: tuple[object, ...]) -> None:
-    """`cur.execute` for a filtered query. A system SQLite before 3.32 allows
-    only 999 bound values, so a long `IN` list is a filter error there."""
-    if len(params) > cur.connection.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER):
-        raise FilterParseError(f"filter binds {len(params)} values, more than this SQLite allows")
-    try:
-        cur.execute(sql, params)
-    except sqlite3.OperationalError as e:
-        # The system SQLite may be built without JSON functions; only a path
-        # filter adds json_valid, so this is that filter's error, not a 500.
-        if "no such function: json_" in str(e) and "json_valid(" in sql:
-            raise FilterParseError("this source's SQLite has no JSON functions, so a path filter can't run") from e
-        raise
-
-
 def typed_compare(cls: ColumnClass) -> TypedCompare | None:
     """The typed filter comparison for a column class (`spec/protocol.md`
     §5.4.2). A stored value need not match its declared type, so values are
     not checked; bound bare, the column's affinity compares a value that
     reads as a number numerically and anything else as text."""
-    if cls in (NUMBER, BOOLEAN):
+    if cls == NUMBER:
+        return TypedCompare(None, bool_words=True, inf_words=True)
+    if cls == BOOLEAN:
         return TypedCompare(None, bool_words=True)
-    return TypedCompare(None) if cls in (FLOAT, TEMPORAL, TIME) else None
+    if cls == FLOAT:
+        return TypedCompare(None, inf_words=True)
+    return TypedCompare(None) if cls in (TEMPORAL, TIME) else None
 
 
-def column_class(declared: str) -> ColumnClass:
+def column_class(declared: str, strict: bool = False) -> ColumnClass:
     """Recognised names first, then SQLite's own affinity rules
-    (`docs/adapter-decisions.md` §5.11).
+    (`docs/adapter-decisions.md` §5.11). An `ANY` column of a `STRICT` table
+    has no affinity, so it is untyped.
     """
     upper = declared.strip().upper()
-    if not upper:
+    if not upper or (strict and upper == "ANY"):
         return UNTYPED
     base = upper.split("(")[0].strip()
     if base == "UUID":
@@ -248,6 +238,10 @@ class SqliteSource(DbSource):
     engine: Engine = "sqlite"
 
     def __init__(self, path: str):
+        if sqlite3.sqlite_version_info < (3, 38):
+            raise RuntimeError(
+                f"ashurbanipal needs SQLite 3.38 or later; this Python links SQLite {sqlite3.sqlite_version}"
+            )
         self._path = path
 
     def _connect(self) -> sqlite3.Connection:
@@ -283,7 +277,13 @@ class SqliteSource(DbSource):
             cur.execute("select cid, name from pragma_table_info(?) order by cid", (table,))
         return [row[1] for row in cur.fetchall()]
 
+    def _is_strict(self, cur: sqlite3.Cursor, table: str) -> bool:
+        cur.execute("select strict from pragma_table_list where schema = 'main' and name = ?", (table,))
+        row = cur.fetchone()
+        return row is not None and row[0] == 1
+
     def _table_meta(self, cur: sqlite3.Cursor, table: str) -> TableMeta:
+        strict = self._is_strict(cur, table)
         with _view_must_resolve(table):
             cur.execute("select cid, name, type from pragma_table_info(?) order by cid", (table,))
             declared_columns = cur.fetchall()
@@ -293,7 +293,7 @@ class SqliteSource(DbSource):
                 name=col,
                 # A declared type can be empty (""); a stable label beats emitting "".
                 type_name=declared or "unknown",
-                column_class=(cls := column_class(declared or "")),
+                column_class=(cls := column_class(declared or "", strict)),
                 compare=typed_compare(cls),
                 key=column_key(col, pk_columns, fk_columns),
                 references=fk_columns.get(col),
@@ -396,7 +396,7 @@ class SqliteSource(DbSource):
             sql = f"select {body}"
 
             with _bound(conn, opts.timeout_secs):
-                _execute_filtered(cur, sql, (*filter_values, opts.limit, opts.offset))
+                cur.execute(sql, (*filter_values, opts.limit, opts.offset))
                 sqlite_rows = cur.fetchall()
 
             rows = [
@@ -440,7 +440,7 @@ class SqliteSource(DbSource):
             meta = self._table_meta(cur, table)
             where_clause, values = table_where_clause(opts.filter or [], meta, _JOIN_DIALECT)
             # Identifiers are catalog-validated as in query_table; every value is a bound parameter.
-            _execute_filtered(cur, f"select count(*) from {quote_ident(table)}{where_clause}", tuple(values))
+            cur.execute(f"select count(*) from {quote_ident(table)}{where_clause}", tuple(values))
             return int(one_row(cur)[0])
 
     @wrap_driver_errors(sqlite3.Error)
@@ -451,7 +451,7 @@ class SqliteSource(DbSource):
             plan = self._plan_join(cur, spec, join_opts)
             # Built from catalog names and generated aliases only.
             body, values = build_count(plan, _JOIN_DIALECT)
-            _execute_filtered(cur, f"select {body}", tuple(values))
+            cur.execute(f"select {body}", tuple(values))
             return int(one_row(cur)[0])
 
     @wrap_driver_errors(sqlite3.Error)
@@ -465,7 +465,7 @@ class SqliteSource(DbSource):
             body, values = build_table_value_counts(
                 meta, quote_ident(table), opts.column, opts.filter or [], _JOIN_DIALECT
             )
-            _execute_filtered(cur, f"select {body}", tuple(values))
+            cur.execute(f"select {body}", tuple(values))
             return ValueCounts.from_rows(cur.fetchall(), lambda v: v)
 
     @wrap_driver_errors(sqlite3.Error)
@@ -478,7 +478,7 @@ class SqliteSource(DbSource):
             plan = self._plan_join(cur, spec, join_opts)
             # Built from catalog names and generated aliases only.
             body, values = build_value_counts(plan, _JOIN_DIALECT, column_join, opts.column)
-            _execute_filtered(cur, f"select {body}", tuple(values))
+            cur.execute(f"select {body}", tuple(values))
             return ValueCounts.from_rows(cur.fetchall(), lambda v: v)
 
     @wrap_driver_errors(sqlite3.Error)
@@ -492,7 +492,7 @@ class SqliteSource(DbSource):
             # The statement is built from catalog names and generated
             # aliases only; every value is a bound parameter.
             body, values = build_select(plan, _JOIN_DIALECT)
-            _execute_filtered(cur, f"select {body}", (*values, opts.limit + 1, opts.offset))
+            cur.execute(f"select {body}", (*values, opts.limit + 1, opts.offset))
             rows, has_more = plan.rows_from(cur.fetchall(), opts.limit, lambda v: None if v is None else str(v))
         return JoinData(columns=plan.column_infos(ONLY_SCHEMA), rows=rows, has_more=has_more)
 

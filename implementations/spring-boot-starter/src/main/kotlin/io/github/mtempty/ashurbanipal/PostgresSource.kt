@@ -18,7 +18,7 @@ internal val PG_DIALECT = JoinDialect(
     // NULL (text "(,)") is NULL; every other untyped op compares the text.
     comparesBare = { _, op -> op in OPS_WITHOUT_VALUE },
     // collate "C" makes a text tie byte order, whatever the column's collation.
-    valueCounts = { group, textTie, value, fromWhere ->
+    valueCounts = { group, textTie, _, value, fromWhere ->
         val tie = if (textTie == null) group else "$textTie collate \"C\""
         "$value as v, n, group_count, total from (select $group as k, $tie as t, " +
             "count(*) as n, count(*) over () as group_count, (sum(count(*)) over ())::int8 as total " +
@@ -489,7 +489,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
                 "where nspname not in ('pg_catalog', 'information_schema') " +
                 "  and nspname not like 'pg_toast%' " +
                 "  and nspname not like 'pg_temp\\_%' escape '\\' " +
-                "  and has_schema_privilege(nspname, 'USAGE') " +
+                "  and has_schema_privilege(oid, 'USAGE') " +
                 "order by nspname",
             String::class.java,
         ).filterNotNull()

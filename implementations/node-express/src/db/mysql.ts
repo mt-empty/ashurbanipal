@@ -109,6 +109,11 @@ const GEOMETRY_TYPES = new Set([
 ]);
 
 /** The types a plain `CAST(… AS CHAR)` can't read: MariaDB refuses them (error 4079) and MySQL returns NULL (spec/protocol.md §5.4.3). */
+/** A text or blob, which MySQL sorts by its whole value; `json` is left out, as a prefix would sort it as text. */
+export function mysqlSortsByPrefix(dataType: string): boolean {
+  return /^(tiny|medium|long)?(text|blob)$/i.test(dataType);
+}
+
 export function mysqlColumnRender(dataType: string, mariadb: boolean): CellRender | undefined {
   const dt = dataType.toLowerCase();
   if (GEOMETRY_TYPES.has(dt)) return "wkt";
@@ -143,12 +148,24 @@ export const JOIN_DIALECT: JoinDialect = {
   page: "key-first",
   numbered: false,
   ilike: "lowered-like",
+  likeEscape: "",
   comparesBare: mysqlComparesBare,
-  valueCounts: (group, _textTie, value, fromWhere) =>
-    `${value} as v, n, group_count, total from (select ${group} as k, count(*) as n, ` +
-    `count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total ` +
-    `${fromWhere} group by ${group} order by count(*) desc, ${group} is null, ${group} limit ${VALUE_COUNTS_LIMIT}) g ` +
-    `order by n desc, g.k is null, g.k`,
+  // MySQL doesn't treat `group is null` as grouped when group is an
+  // expression, as for a vector (error 1055), so the groups are
+  // ordered and cut one level out, by g0.k, or by g0.o where ties sort on a
+  // prefix of the group.
+  valueCounts: (group, _textTie, sortTie, value, fromWhere) => {
+    const tie = sortTie === undefined ? "k" : "o";
+    const tieSelect = sortTie === undefined ? "" : `, ${sortTie} as o`;
+    const tieCarry = sortTie === undefined ? "" : ", g0.o";
+    return (
+      `${value} as v, n, group_count, total from (select g0.k${tieCarry}, g0.n, g0.group_count, g0.total ` +
+      `from (select ${group} as k${tieSelect}, count(*) as n, count(*) over () as group_count, ` +
+      `cast(sum(count(*)) over () as signed) as total ${fromWhere} group by ${group}) g0 ` +
+      `order by g0.n desc, g0.k is null, g0.${tie} limit ${VALUE_COUNTS_LIMIT}) g ` +
+      `order by n desc, g.k is null, g.${tie}`
+    );
+  },
   // Only JSON_EXTRACT takes a bound path; the CASE maps a JSON null to SQL
   // NULL, with CONVERT for MariaDB's collation check. Left uncast so the
   // utf8mb4_bin text compares case-sensitively.
@@ -200,7 +217,7 @@ export function mysqlTypedCompare(dataType: string, columnType: string): TypedCo
  * The relations GET /api/tables lists, and so the allow-list every route
  * checks (spec/protocol.md §5.2): base tables and views.
  */
-const LISTED_TABLE_TYPE_SQL = "table_type in ('BASE TABLE', 'VIEW')";
+const LISTED_TABLE_TYPE_SQL = "table_type in ('BASE TABLE', 'SYSTEM VERSIONED', 'VIEW')";
 
 // Matches the column check MariaDB adds to every JSON column exactly, so a
 // user's own json_valid check on another column doesn't count.
@@ -565,6 +582,7 @@ export class MySqlSource implements DbSource {
       if (labels) col.labels = labels;
       const render = mysqlColumnRender(r.data_type as string, variant === "mariadb");
       if (render) col.render = render;
+      if (mysqlSortsByPrefix(r.data_type as string)) col.sortsByPrefix = true;
       if (r.collation_name) col.collation = r.collation_name as string;
       applyKeys(col, pkColumns, fkColumns);
       const comment = r.column_comment as string;
@@ -836,7 +854,7 @@ export class MySqlSource implements DbSource {
       requireExact(await this.allowedTablesInTx(conn, variant, realSchema, timeoutMs), table, "table");
       const out = emptyStructure();
 
-      // MariaDB's statistics view has no expression column; MySQL 8.0.13+
+      // MariaDB's statistics view has no expression column; MySQL
       // reports a functional key part there with a NULL column_name.
       const keyPart = variant === "mariadb" ? "s.column_name" : "coalesce(s.column_name, s.expression)";
       const indexRows = await queryRows(
@@ -860,6 +878,8 @@ export class MySqlSource implements DbSource {
       }));
       out.indexes = mergeRuns(indexes, sameName, concatColumns);
 
+      // MariaDB adds a system-versioned table's hidden row_end to its primary
+      // and unique keys; only listed columns are reported.
       const keyRows = await queryRows(
         conn,
         timedSelect(
@@ -875,6 +895,9 @@ export class MySqlSource implements DbSource {
             " and kcu.table_name = tc.table_name " +
             "where tc.table_schema = ? and tc.table_name = ? " +
             "  and tc.constraint_type in ('PRIMARY KEY', 'UNIQUE') " +
+            "  and exists (select 1 from information_schema.columns c " +
+            "    where c.table_schema = kcu.table_schema and c.table_name = kcu.table_name " +
+            "      and c.column_name = kcu.column_name) " +
             "order by tc.constraint_type desc, tc.constraint_name, kcu.ordinal_position",
         ),
         [realSchema, table],
@@ -924,42 +947,29 @@ export class MySqlSource implements DbSource {
       }));
       out.constraints.foreign_keys = mergeRuns(foreignKeys, sameName, concatColumns);
 
-      // MySQL before 8.0.16 has no check_constraints view: report [].
-      const hasChecks = await queryRows(
+      // MariaDB names unnamed table-level checks per table, so its view
+      // carries table_name for the join; MySQL's has none.
+      const ccTable = variant === "mariadb" ? "and cc.table_name = tc.table_name " : "";
+      const checkRows = await queryRows(
         conn,
         timedSelect(
           variant,
           timeoutMs,
-          "count(*) as n from information_schema.tables " +
-            "where table_schema = 'information_schema' and table_name = 'CHECK_CONSTRAINTS'",
+          "tc.constraint_name as constraint_name, cc.check_clause as check_clause " +
+            "from information_schema.table_constraints tc " +
+            "join information_schema.check_constraints cc " +
+            "  on cc.constraint_schema = tc.constraint_schema " +
+            ` and cc.constraint_name = tc.constraint_name ${ccTable}` +
+            "where tc.table_schema = ? and tc.table_name = ? " +
+            "  and tc.constraint_type = 'CHECK' " +
+            "order by tc.constraint_name",
         ),
-        [],
+        [realSchema, table],
       );
-      if (Number(hasChecks[0]?.n) > 0) {
-        // MariaDB names unnamed table-level checks per table, so its view
-        // carries table_name for the join; MySQL's has none.
-        const ccTable = variant === "mariadb" ? "and cc.table_name = tc.table_name " : "";
-        const checkRows = await queryRows(
-          conn,
-          timedSelect(
-            variant,
-            timeoutMs,
-            "tc.constraint_name as constraint_name, cc.check_clause as check_clause " +
-              "from information_schema.table_constraints tc " +
-              "join information_schema.check_constraints cc " +
-              "  on cc.constraint_schema = tc.constraint_schema " +
-              ` and cc.constraint_name = tc.constraint_name ${ccTable}` +
-              "where tc.table_schema = ? and tc.table_name = ? " +
-              "  and tc.constraint_type = 'CHECK' " +
-              "order by tc.constraint_name",
-          ),
-          [realSchema, table],
-        );
-        out.constraints.check = checkRows.map((r) => ({
-          name: r.constraint_name as string,
-          ...(r.check_clause == null ? {} : { expression: r.check_clause as string }),
-        }));
-      }
+      out.constraints.check = checkRows.map((r) => ({
+        name: r.constraint_name as string,
+        ...(r.check_clause == null ? {} : { expression: r.check_clause as string }),
+      }));
       return out;
     });
   }

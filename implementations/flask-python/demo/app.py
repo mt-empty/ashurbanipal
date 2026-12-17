@@ -45,21 +45,27 @@ def _postgres_dsn() -> str:
 
 def _build_source(backend: str):
     if backend == "postgres":
+        from psycopg_pool import ConnectionPool
+
         from ashurbanipal.db.postgres import PgSource
 
-        return PgSource(_postgres_dsn())
+        return PgSource(ConnectionPool(_postgres_dsn(), min_size=1, max_size=5, open=True))
     if backend == "sqlite":
         from ashurbanipal.db.sqlite import SqliteSource
 
         path = os.environ.get("ASHURBANIPAL_SQLITE_PATH", "./ashurbanipal-demo.db")
         return SqliteSource(path)
     if backend == "mysql":
+        import pymysql
+        from sqlalchemy.pool import QueuePool
+
         from ashurbanipal.db.mysql import MySqlSource, connect_kwargs_from_url
 
         url = os.environ.get("MYSQL_TEST_URL") or os.environ.get("MARIADB_TEST_URL")
         if not url:
             raise RuntimeError("MYSQL_TEST_URL or MARIADB_TEST_URL must be set for ASHURBANIPAL_BACKEND=mysql")
-        return MySqlSource(**connect_kwargs_from_url(url))
+        kwargs = connect_kwargs_from_url(url)
+        return MySqlSource(QueuePool(lambda: pymysql.connect(**kwargs), pool_size=5, max_overflow=0))
     raise RuntimeError(f"unknown ASHURBANIPAL_BACKEND {backend!r} (expected postgres|sqlite|mysql)")
 
 
@@ -70,15 +76,15 @@ def _conformance_second_source(backend: str):
     """
     if backend != "postgres" or not os.environ.get("CONFORMANCE_SECOND_SOURCE"):
         return None
+    from psycopg_pool import ConnectionPool
+
     from ashurbanipal.db.postgres import PgSource
 
     dsn = _postgres_dsn()
-    # libpq's "options" DSN param sends `-c search_path=...` at connection
-    # start, so this needs no change to PgSource itself (it opens no pool,
-    # just a fresh connection per operation).
+    # libpq's "options" DSN param sends `-c search_path=...` at connection start.
     sep = "&" if "?" in dsn else "?"
     pinned_dsn = f"{dsn}{sep}options=-c%20search_path%3Dother_schema"
-    return ("other_schema", PgSource(pinned_dsn))
+    return ("other_schema", PgSource(ConnectionPool(pinned_dsn, min_size=1, max_size=5, open=True)))
 
 
 def main() -> None:

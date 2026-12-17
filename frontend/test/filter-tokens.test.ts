@@ -35,7 +35,41 @@ for (const c of cases) {
 }
 
 test("a full condition is column, operator, value", () => {
-  assert.deepEqual(kinds("status = completed"), ["column:status", "op:=", "value:completed"]);
+  assert.deepEqual(kinds("status = 'completed'"), ["column:status", "op:=", "value:'completed'"]);
+});
+
+test("a name on the right of a comparison is a column; values, LIKE patterns and paths stay values", () => {
+  assert.deepEqual(kinds('resolved_at < created_at AND a = "b c" AND o.x != u.y'), [
+    "column:resolved_at",
+    "op:<",
+    "column:created_at",
+    "keyword:AND",
+    "column:a",
+    "op:=",
+    'column:"b c"',
+    "keyword:AND",
+    "column:o.x",
+    "op:!=",
+    "column:u.y",
+  ]);
+  assert.deepEqual(kinds("a = true AND b = 1 AND c LIKE x AND d = NULL"), [
+    "column:a",
+    "op:=",
+    "value:true",
+    "keyword:AND",
+    "column:b",
+    "op:=",
+    "value:1",
+    "keyword:AND",
+    "column:c",
+    "op:LIKE",
+    "value:x",
+    "keyword:AND",
+    "column:d",
+    "op:=",
+    "value:NULL",
+  ]);
+  assert.deepEqual(kinds("doc->k = x"), ["column:doc", "arrow:->", "key:k", "op:=", "value:x"]);
 });
 
 test("joiners, NOT, LIKE and IS NOT NULL are keywords or operators", () => {
@@ -93,8 +127,22 @@ test("completion: after a column and a space, an operator is next", () => {
 });
 
 test("completion: after an operator, a value of that column is next", () => {
-  assert.deepEqual(at("status = "), { expect: "value", partial: "", head: "status = ", column: "status" });
-  assert.deepEqual(at("status = comp"), { expect: "value", partial: "comp", head: "status = ", column: "status" });
+  assert.deepEqual(at("status = "), { expect: "operand", partial: "", head: "status = ", column: "status" });
+  assert.deepEqual(at("status = 'comp"), {
+    expect: "operand",
+    partial: "'comp",
+    head: "status = ",
+    column: "status",
+  });
+  // A half-typed column on the right still completes for the left column.
+  assert.deepEqual(at("resolved_at < cr"), {
+    expect: "operand",
+    partial: "cr",
+    head: "resolved_at < ",
+    column: "resolved_at",
+  });
+  assert.deepEqual(at('a = "b').partial, '"b');
+  assert.equal(at("status LIKE ").expect, "value");
   assert.deepEqual(at("a = 1 AND b >= 5").column, "b");
 });
 

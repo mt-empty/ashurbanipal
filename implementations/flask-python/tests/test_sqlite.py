@@ -5,6 +5,8 @@ The source opens one connection per operation, so `:memory:` would not persist s
 
 from __future__ import annotations
 
+import dataclasses
+import json
 import os
 import re
 import sqlite3
@@ -15,7 +17,6 @@ from pathlib import Path
 import pytest
 
 from ashurbanipal.db import (
-    FilterParseError,
     KeyKind,
     NotAllowed,
     NotAllowedKind,
@@ -25,7 +26,8 @@ from ashurbanipal.db import (
     TableInfo,
     wrap_driver_errors,
 )
-from ashurbanipal.db.sqlite import SqliteSource, _bound, _execute_filtered, partial_index_predicate
+from ashurbanipal.db.sqlite import SqliteSource, _bound, partial_index_predicate
+from ashurbanipal.filter import parse as parse_filter
 from ashurbanipal.routes import _column_to_dict, _table_to_dict
 
 
@@ -203,6 +205,56 @@ def test_structure_reports_indexes_partial_predicate_unique_and_fk_actions() -> 
             source.structure(None, "no_such_table")
         with pytest.raises(NotAllowed):
             source.structure("other", "users")
+    finally:
+        Path(path).unlink()
+
+
+def test_an_infinity_filters_back_to_its_row() -> None:
+    path = _tmp_sqlite_path(
+        """
+        create table t (id integer primary key, n numeric, r real);
+        insert into t values (1, 1e999, -1e999), (2, 5, 2.5);
+        """
+    )
+    try:
+        source = SqliteSource(path)
+
+        def ids(condition: dict[str, object]) -> list[str | None]:
+            opts = QueryOpts(
+                limit=10, offset=0, timeout_secs=5, sort="id", filter=parse_filter(json.dumps([condition]))
+            )
+            return [r["id"] for r in source.query_table(None, "t", opts).rows]
+
+        assert ids({"column": "n", "op": "=", "value": "Inf"}) == ["1"]
+        assert ids({"column": "r", "op": "=", "value": "-Inf"}) == ["1"]
+        assert ids({"column": "n", "op": "<", "value": "Inf"}) == ["2"]
+        assert ids({"column": "r", "op": "BETWEEN", "value": ["-Inf", "Inf"]}) == ["1", "2"]
+    finally:
+        Path(path).unlink()
+
+
+def test_an_any_column_of_a_strict_table_is_untyped_and_filters_by_its_text() -> None:
+    path = _tmp_sqlite_path(
+        """
+        create table s (id integer primary key, v any) strict;
+        insert into s values (1, 1), (2, '2'), (3, 1.5);
+        create table loose (id integer primary key, v any);
+        """
+    )
+    try:
+        source = SqliteSource(path)
+        opts = QueryOpts(limit=10, offset=0, timeout_secs=5)
+        assert source.query_table(None, "s", opts).columns[1].column_class == "untyped"
+        for row_id, text in (("1", "1"), ("2", "2"), ("3", "1.5")):
+            found = source.query_table(
+                None,
+                "s",
+                dataclasses.replace(
+                    opts, filter=parse_filter(json.dumps([{"column": "v", "op": "=", "value": text}]))
+                ),
+            )
+            assert [r["id"] for r in found.rows] == [row_id], text
+        assert source.query_table(None, "loose", opts).columns[1].column_class == "number"
     finally:
         Path(path).unlink()
 
@@ -423,20 +475,8 @@ def test_slow_query_is_aborted_by_the_progress_handler_not_left_to_run(seeded_pa
     conn.close()
 
 
-def test_too_many_bound_values_is_a_filter_error() -> None:
-    # A system SQLite before 3.32 caps bound values at 999.
-    conn = sqlite3.connect(":memory:")
-    conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
-    params = tuple(str(i) for i in range(1000))
-    with pytest.raises(FilterParseError, match="1000 values"):
-        _execute_filtered(conn.cursor(), f"select 1 where 1 in ({', '.join('?' * 1000)})", params)
-
-
-def test_a_sqlite_without_json_functions_makes_a_path_filter_a_filter_error() -> None:
-    # Stands in for a system SQLite built without JSON1: the function is missing.
-    conn = sqlite3.connect(":memory:")
-    sql = "select 1 where json_nope('{}') and json_valid('{}')"
-    with pytest.raises(FilterParseError, match="no JSON functions"):
-        _execute_filtered(conn.cursor(), sql, ())
-    with pytest.raises(sqlite3.OperationalError):
-        _execute_filtered(conn.cursor(), "select json_nope('{}')", ())
+def test_a_sqlite_below_the_floor_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sqlite3, "sqlite_version_info", (3, 37, 2))
+    monkeypatch.setattr(sqlite3, "sqlite_version", "3.37.2")
+    with pytest.raises(RuntimeError, match=r"needs SQLite 3\.38 or later; this Python links SQLite 3\.37\.2"):
+        SqliteSource(":memory:")

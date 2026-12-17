@@ -32,6 +32,8 @@ from .db import (
 from .db import FilterParseError as _FilterParseError
 from .filter import (
     PATTERN_OPS,
+    ColumnComparison,
+    ColumnOperand,
     Comparison,
     Condition,
     FilterItem,
@@ -229,8 +231,20 @@ OTHER = ColumnClass("other")
 _NOT_JOINABLE = frozenset({FLOAT, JSON, ARRAY, OTHER})
 
 
+def _compares_with(a: ColumnClass, b: ColumnClass) -> bool:
+    """Whether a filter may compare columns of these classes (spec/protocol.md
+    §5.4.2): ordering two floats of one row is exact, unlike joining on float
+    equality."""
+    if {a, b} & {JSON, ARRAY, OTHER}:
+        return False
+    return a == b or {a, b} == {NUMBER, FLOAT}
+
+
 def enum_class(identity: str) -> ColumnClass:
     return ColumnClass("enum", identity)
+
+
+_INF_BOUND = {"Inf": "1e999", "-Inf": "-1e999"}
 
 
 @dataclass(frozen=True)
@@ -249,10 +263,15 @@ class TypedCompare:
     keeps its index (Postgres compares int = numeric by converting the column)."""
     bool_words: bool = False
     """The column also takes `true` and `false`, bound as `1` and `0`."""
+    inf_words: bool = False
+    """The column renders an infinity as `Inf` or `-Inf`, which SQLite does not
+    read as a number, so those are bound as `1e999` and `-1e999`."""
 
     def bound(self, value: str) -> str:
-        """The value as bound: `true` and `false` become `1` and `0` where `bool_words`."""
-        return (self.bool_words and bool_word(value)) or value
+        """The value as bound: `true` and `false` become `1` and `0` where
+        `bool_words`, and `Inf` and `-Inf` become `1e999` and `-1e999` where
+        `inf_words`."""
+        return (self.bool_words and bool_word(value)) or (self.inf_words and _INF_BOUND.get(value)) or value
 
     def cast_for(self, value: str) -> str | None:
         """The cast target for one bound value."""
@@ -340,6 +359,9 @@ class ColMeta:
     references: ColumnRef | None = None
     comment: str | None = None
     render: CellRender = CellRender.CAST
+    # MySQL compares a whole text or blob when sorting, and fails (error 1038)
+    # once one value outgrows the sort buffer, so it sorts on a prefix.
+    sorts_by_prefix: bool = False
 
     def column_info(self) -> ColumnInfo:
         """The §5.4.1 shape of this column."""
@@ -431,6 +453,17 @@ def _order_expr(d: Dialect, expr: str, render: CellRender) -> str:
     return d.render(expr, render) if render.orders_by_text else expr
 
 
+# How much of a sorts_by_prefix column a sort compares. InnoDB's longest index
+# prefix is 3072 bytes, so a unique prefix key stays unique.
+SORT_PREFIX_CHARS = 3072
+
+
+def _sort_expr(d: Dialect, expr: str, col: ColMeta) -> str:
+    """_order_expr, cut to its first SORT_PREFIX_CHARS characters where the column sorts_by_prefix."""
+    e = _order_expr(d, expr, col.render)
+    return f"LEFT({e}, {SORT_PREFIX_CHARS})" if col.sorts_by_prefix else e
+
+
 def resort_clause(prefix: str, n: int, sorted_: bool, descending: bool) -> str:
     """` order by {prefix}k0, …` over `n` derived sort-term columns, the first
     being the sort when `sorted_`; the order `order_by_clause` gave the terms."""
@@ -488,6 +521,8 @@ class _ResolvedCondition:
     cond: Condition
     pos: int
     col: int
+    # A value_column's (position, column index).
+    rhs: tuple[int, int] | None = None
 
 
 @dataclass
@@ -552,11 +587,40 @@ def _check_pair(position: int, lt: TableMeta, lc: ColMeta, rt: TableMeta, rc: Co
         raise _unjoinable(position, rt, rc)
     if lc.column_class != rc.column_class:
         raise BadJoin(f"join {position} on: {_describe(lt, lc)} cannot be joined to {_describe(rt, rc)}")
-    if lc.column_class == TEXT and lc.collation and rc.collation and lc.collation != rc.collation:
+    if clash := _collation_clash(lc, rc):
         raise BadJoin(
             f"join {position} on: {_describe(lt, lc)} and {_describe(rt, rc)} "
-            f"use different text collations ({lc.collation} and {rc.collation})"
+            f"use different text collations ({clash})"
         )
+
+
+def _collation_clash(lc: ColMeta, rc: ColMeta) -> str | None:
+    """Two columns that both report a collation, and differ: the engine refuses
+    to compare them (§5.11.2); on MySQL that includes two ENUMs of one label
+    list (error 1267)."""
+    if lc.collation and rc.collation and lc.collation != rc.collation:
+        return f"{lc.collation} and {rc.collation}"
+    return None
+
+
+def _resolve_operand(
+    at: str, tables: Sequence[TableMeta], pos: int, col: int, v: ColumnOperand
+) -> tuple[int, int]:
+    """A condition's value_column, found at its position and checked against
+    the condition's own column (spec/protocol.md §5.4.2)."""
+    rpos = v.join if v.join is not None else 0
+    if rpos < 0 or rpos >= len(tables):
+        raise _FilterParseError(f"condition {at}: value_column join position {rpos} is not in the join")
+    rcol = tables[rpos].index(v.column)
+    lt, rt = tables[pos], tables[rpos]
+    lc, rc = lt.columns[col], rt.columns[rcol]
+    if not _compares_with(lc.column_class, rc.column_class):
+        raise _FilterParseError(f"condition {at}: {_describe(lt, lc)} cannot be compared with {_describe(rt, rc)}")
+    if clash := _collation_clash(lc, rc):
+        raise _FilterParseError(
+            f"condition {at}: {_describe(lt, lc)} and {_describe(rt, rc)} use different text collations ({clash})"
+        )
+    return rpos, rcol
 
 
 def assign_labels(names: list[str], joins: list[int]) -> list[str]:
@@ -622,7 +686,10 @@ def plan_join(spec: JoinSpec, tables: list[TableMeta], opts: JoinOpts) -> JoinPl
         col = tables[pos].index(cond.column)
         _check_path_column(at, tables[pos].columns[col], cond)
         _check_typed_values(tables[pos].columns[col], cond)
-        return _ResolvedCondition(cond=cond, pos=pos, col=col)
+        rhs = None
+        if isinstance(cond, ColumnComparison):
+            rhs = _resolve_operand(at, tables, pos, col, cond.value_column)
+        return _ResolvedCondition(cond=cond, pos=pos, col=col, rhs=rhs)
 
     resolved_filter = map_items(opts.filter or [], resolve)
 
@@ -681,13 +748,17 @@ class Dialect:
     # The value-counts statement without its leading select (spec/protocol.md
     # §5.13), given the group expression, the text of a column without a
     # TypedCompare (whose type may have equality but no ordering), the
-    # rendering of the subquery's group column g.k, and the "from … [where …]"
-    # it groups. Columns: the rendering, its count, the group count and the
-    # row total.
-    value_counts: Callable[[str, str | None, str, str], str]
+    # expression ties sort by where it is not the group (None unless
+    # sorts_by_prefix), the rendering of the subquery's group column g.k, and
+    # the "from … [where …]" it groups. Columns: the rendering, its count, the
+    # group count and the row total.
+    value_counts: Callable[[str, str | None, str | None, str, str], str]
     # Whether a condition without a typed comparison or a JSON path compares
     # the column as stored rather than its text.
     compares_bare: Callable[[ColMeta, str], bool] = lambda _col, _op: False
+    # Appended to every LIKE, so \ escapes %, _ and itself (spec/protocol.md
+    # §5.4.2): SQLite has no default escape character.
+    like_escape: str = ""
     # How a page is cut: "plain" renders, sorts and cuts in one select;
     # "render-after-limit" (Postgres, which renders the select list below a
     # sort, on every row) cuts the page from raw columns first and renders
@@ -764,7 +835,8 @@ def _check_typed_values(col: ColMeta, cond: Condition) -> None:
             raise _FilterParseError(f"value {v!r} for column {col.name!r} must be {describe_form(compare.form)}")
 
 
-type _Term = tuple[Condition, str, ColMeta]
+# A condition, its column as SQL, that column's metadata, and a value_column as SQL.
+type _Term = tuple[Condition, str, ColMeta, str | None]
 
 
 def _filter_sql(terms: Sequence[_Term | Group[_Term]], d: Dialect) -> tuple[str, list[str]]:
@@ -789,7 +861,10 @@ def _filter_sql(terms: Sequence[_Term | Group[_Term]], d: Dialect) -> tuple[str,
 
 def _term_sql(term: _Term, d: Dialect, values: list[str]) -> str:
     """One condition's SQL, before any NOT; its values are appended to `values`."""
-    cond, expr, col = term
+    cond, expr, col, rhs = term
+    if isinstance(cond, ColumnComparison):
+        assert rhs is not None
+        return f"{expr} {OP_SQL[cond.op]} {rhs}"
     typed = col.compare
     if (
         cond.path is not None
@@ -816,9 +891,11 @@ def _term_sql(term: _Term, d: Dialect, values: list[str]) -> str:
             if d.ilike == "native":
                 inner = f"{lhs} ILIKE {ph}"
             elif d.ilike == "like":
-                inner = f"{lhs} LIKE {ph}"
+                inner = f"{lhs} LIKE {ph}{d.like_escape}"
             else:
-                inner = f"LOWER({lhs}) LIKE LOWER({ph})"
+                inner = f"LOWER({lhs}) LIKE LOWER({ph}){d.like_escape}"
+        elif cond.op == "LIKE":
+            inner = f"{lhs} LIKE {ph}{d.like_escape}"
         else:
             inner = f"{lhs} {OP_SQL[cond.op]} {ph}"
     elif cond.op == "IN":
@@ -836,10 +913,15 @@ def table_where_clause(conditions: list[FilterItem], table: TableMeta, d: Dialec
     _check_structure(conditions)
 
     def term(cond: Condition, at: str) -> _Term:
-        col = table.columns[table.index(cond.column)]
+        index = table.index(cond.column)
+        col = table.columns[index]
         _check_path_column(at, col, cond)
         _check_typed_values(col, cond)
-        return (cond, d.quote(col.name), col)
+        rhs = None
+        if isinstance(cond, ColumnComparison):
+            _, rcol = _resolve_operand(at, [table], 0, index, cond.value_column)
+            rhs = d.quote(table.columns[rcol].name)
+        return (cond, d.quote(col.name), col, rhs)
 
     clause, values = _filter_sql(map_items(conditions, term), d)
     return (f" where {clause}" if clause else ""), values
@@ -888,7 +970,7 @@ def _term_list(plan: JoinPlan, d: Dialect, terms: list[tuple[int, int]]) -> list
 
 
 def _plan_order_expr(plan: JoinPlan, d: Dialect, key: tuple[int, int]) -> str:
-    return _order_expr(d, _join_alias(plan, d, *key), plan.tables[key[0]].columns[key[1]].render)
+    return _sort_expr(d, _join_alias(plan, d, *key), plan.tables[key[0]].columns[key[1]])
 
 
 def _key_first_select(
@@ -942,7 +1024,8 @@ def _value_counts_sql(d: Dialect, col: ColMeta, expr: str, from_where: str) -> s
     column itself, and only the returned groups rendered (`spec/protocol.md` §5.13.1)."""
     text_tie = d.render(expr, col.render) if col.compare is None else None
     value = "g.k" if col.render.orders_by_text else d.render("g.k", col.render)
-    return d.value_counts(_order_expr(d, expr, col.render), text_tie, value, from_where)
+    sort_tie = _sort_expr(d, expr, col) if col.sorts_by_prefix else None
+    return d.value_counts(_order_expr(d, expr, col.render), text_tie, sort_tie, value, from_where)
 
 
 def build_value_counts(plan: JoinPlan, d: Dialect, pos: int, column: str) -> tuple[str, list[str]]:
@@ -987,7 +1070,12 @@ def _join_from_where(plan: JoinPlan, d: Dialect) -> tuple[str, list[str]]:
         return [
             Group(items=tuple(terms(rc.items)), logic=rc.logic, not_=rc.not_)
             if isinstance(rc, Group)
-            else (rc.cond, alias(rc.pos, rc.col), plan.tables[rc.pos].columns[rc.col])
+            else (
+                rc.cond,
+                alias(rc.pos, rc.col),
+                plan.tables[rc.pos].columns[rc.col],
+                alias(*rc.rhs) if rc.rhs is not None else None,
+            )
             for rc in items
         ]
 

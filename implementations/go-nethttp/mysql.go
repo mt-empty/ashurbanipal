@@ -90,13 +90,32 @@ var mysqlJoinDialect = joinDialect{
 	comparesBare: mysqlComparesBare,
 	page:         pageKeyFirst,
 	jsonPath:     mysqlJSONPath,
-	valueCounts: func(group, _, value, fromWhere string) string {
-		return fmt.Sprintf(`%[2]s as v, n, group_count, total from (select %[1]s as k, count(*) as n, `+
-			`count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total `+
-			`%[3]s group by %[1]s order by count(*) desc, %[1]s is null, %[1]s limit %[4]d) g `+
-			`order by n desc, g.k is null, g.k`,
-			group, value, fromWhere, valueCountsLimit)
+	// MySQL doesn't treat `group is null` as grouped when group is an
+	// expression, as for a vector (error 1055), so the groups are
+	// ordered and cut one level out, by g0.k.
+	// Ties sort by g0.o, a prefix of the group, where the column sortsByPrefix.
+	valueCounts: func(group, _, sortTie, value, fromWhere string) string {
+		tieSelect, tieCarry, tie := "", "", "k"
+		if sortTie != "" {
+			tieSelect, tieCarry, tie = ", "+sortTie+" as o", ", g0.o", "o"
+		}
+		return fmt.Sprintf(`%[2]s as v, n, group_count, total from (select g0.k%[6]s, g0.n, g0.group_count, g0.total `+
+			`from (select %[1]s as k%[5]s, count(*) as n, count(*) over () as group_count, `+
+			`cast(sum(count(*)) over () as signed) as total %[3]s group by %[1]s) g0 `+
+			`order by g0.n desc, g0.k is null, g0.%[7]s limit %[4]d) g `+
+			`order by n desc, g.k is null, g.%[7]s`,
+			group, value, fromWhere, valueCountsLimit, tieSelect, tieCarry, tie)
 	},
+}
+
+// mysqlSortsByPrefix reports a text or blob, which MySQL sorts by its whole
+// value. json is left out: a prefix would sort it as text.
+func mysqlSortsByPrefix(dataType string) bool {
+	switch strings.ToLower(dataType) {
+	case "tinytext", "text", "mediumtext", "longtext", "tinyblob", "blob", "mediumblob", "longblob":
+		return true
+	}
+	return false
 }
 
 // mysqlRender: ST_AsWKT and VEC_ToText return utf8mb3; the outer cast reads
@@ -313,7 +332,7 @@ func (c *MySQLSource) resolveSchemaAmong(ctx context.Context, tx queryer, varian
 
 // mysqlListedTableTypeSQL is the relations GET /api/tables lists, and so the
 // allow-list every route checks (spec/protocol.md §5.2): base tables and views.
-const mysqlListedTableTypeSQL = `table_type in ('BASE TABLE', 'VIEW')`
+const mysqlListedTableTypeSQL = `table_type in ('BASE TABLE', 'SYSTEM VERSIONED', 'VIEW')`
 
 func (c *MySQLSource) allowedTablesInTx(ctx context.Context, tx queryer, variant mysqlVariant, schema string) ([]string, error) {
 	return c.selectStrings(ctx, tx, variant,
@@ -451,6 +470,7 @@ func (c *MySQLSource) tableMeta(ctx context.Context, tx queryer, variant mysqlVa
 		col := colMeta{
 			name: name, typeName: columnType, class: mysqlColumnClass(dataType, columnType),
 			render: mysqlColumnRender(dataType, variant), compare: mysqlTypedCompare(dataType, columnType), comment: comment,
+			sortsByPrefix: mysqlSortsByPrefix(dataType),
 		}
 		if jsonColumns[name] {
 			col.typeName, col.class, col.compare = "json", classJSON, nil
@@ -1133,7 +1153,7 @@ func (c *MySQLSource) Structure(ctx context.Context, schema *string, table strin
 	defer cancel()
 	out := newStructure()
 
-	// MariaDB's statistics view has no expression column; MySQL 8.0.13+
+	// MariaDB's statistics view has no expression column; MySQL
 	// reports a functional key part there with a NULL column_name.
 	keyPart := "coalesce(s.column_name, s.expression)"
 	if variant == variantMariaDB {
@@ -1167,6 +1187,8 @@ func (c *MySQLSource) Structure(ctx context.Context, schema *string, table strin
 	}
 	out.Indexes = mergeRuns(out.Indexes, sameIndex, mergeIndex)
 
+	// MariaDB adds a system-versioned table's hidden row_end to its primary
+	// and unique keys; only listed columns are reported.
 	rows, err = tx.QueryContext(qctx, timedSelect(variant, c.timeoutSec,
 		`tc.constraint_type, tc.constraint_name, kcu.column_name
 		 from information_schema.table_constraints tc
@@ -1177,6 +1199,9 @@ func (c *MySQLSource) Structure(ctx context.Context, schema *string, table strin
 		  and kcu.table_name = tc.table_name
 		 where tc.table_schema = ? and tc.table_name = ?
 		   and tc.constraint_type in ('PRIMARY KEY', 'UNIQUE')
+		   and exists (select 1 from information_schema.columns c
+		     where c.table_schema = kcu.table_schema and c.table_name = kcu.table_name
+		       and c.column_name = kcu.column_name)
 		 order by tc.constraint_type desc, tc.constraint_name, kcu.ordinal_position`),
 		realSchema, table)
 	if err != nil {
@@ -1244,22 +1269,14 @@ func (c *MySQLSource) Structure(ctx context.Context, schema *string, table strin
 	}
 	out.Constraints.ForeignKeys = mergeRuns(out.Constraints.ForeignKeys, sameFK, mergeFK)
 
-	// MySQL before 8.0.16 has no check_constraints view: report [].
-	var hasChecks int64
-	if err := tx.QueryRowContext(qctx, timedSelect(variant, c.timeoutSec,
-		`count(*) from information_schema.tables
-		 where table_schema = 'information_schema' and table_name = 'CHECK_CONSTRAINTS'`)).Scan(&hasChecks); err != nil {
-		return Structure{}, err
+	// MariaDB names unnamed table-level checks per table, so its view
+	// carries table_name for the join; MySQL's has none.
+	ccTable := ""
+	if variant == variantMariaDB {
+		ccTable = "and cc.table_name = tc.table_name "
 	}
-	if hasChecks > 0 {
-		// MariaDB names unnamed table-level checks per table, so its view
-		// carries table_name for the join; MySQL's has none.
-		ccTable := ""
-		if variant == variantMariaDB {
-			ccTable = "and cc.table_name = tc.table_name "
-		}
-		rows, err = tx.QueryContext(qctx, timedSelect(variant, c.timeoutSec,
-			`tc.constraint_name, cc.check_clause
+	rows, err = tx.QueryContext(qctx, timedSelect(variant, c.timeoutSec,
+		`tc.constraint_name, cc.check_clause
 			 from information_schema.table_constraints tc
 			 join information_schema.check_constraints cc
 			   on cc.constraint_schema = tc.constraint_schema
@@ -1267,23 +1284,22 @@ func (c *MySQLSource) Structure(ctx context.Context, schema *string, table strin
 			 where tc.table_schema = ? and tc.table_name = ?
 			   and tc.constraint_type = 'CHECK'
 			 order by tc.constraint_name`), realSchema, table)
-		if err != nil {
-			return Structure{}, err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var name string
-			var clause sql.NullString
-			if err := rows.Scan(&name, &clause); err != nil {
-				return Structure{}, err
-			}
-			out.Constraints.Check = append(out.Constraints.Check, ConstraintCheck{Name: name, Expression: clause.String})
-		}
-		if err := rows.Err(); err != nil {
-			return Structure{}, err
-		}
-		rows.Close()
+	if err != nil {
+		return Structure{}, err
 	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		var clause sql.NullString
+		if err := rows.Scan(&name, &clause); err != nil {
+			return Structure{}, err
+		}
+		out.Constraints.Check = append(out.Constraints.Check, ConstraintCheck{Name: name, Expression: clause.String})
+	}
+	if err := rows.Err(); err != nil {
+		return Structure{}, err
+	}
+	rows.Close()
 	if err := tx.Commit(); err != nil {
 		return Structure{}, err
 	}

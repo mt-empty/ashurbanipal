@@ -14,6 +14,7 @@ from __future__ import annotations
 import pymysql
 import pytest
 from _env import require_env
+from sqlalchemy.pool import QueuePool
 
 from ashurbanipal.db import NotAllowed, NotAllowedKind, QueryOpts, TableInfo, TableKind
 from ashurbanipal.db.mysql import MySqlSource, connect_kwargs_from_url
@@ -64,7 +65,9 @@ def limited_source(request):
 
     source_kwargs = {**connect_kwargs_from_url(url), "user": USER, "password": PASSWORD, "database": SCHEMA}
     try:
-        yield MySqlSource(**source_kwargs)
+        pool = QueuePool(lambda: pymysql.connect(**source_kwargs), pool_size=1)
+        yield MySqlSource(pool)
+        pool.dispose()
     finally:
         with admin.cursor() as cur:
             cur.execute(f"drop database if exists {SCHEMA}")

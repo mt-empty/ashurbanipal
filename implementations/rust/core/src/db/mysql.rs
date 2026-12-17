@@ -99,17 +99,50 @@ fn json_path(
 /// (`spec/protocol.md` §5.2): base tables and views.
 macro_rules! listed_table_type_sql {
     () => {
-        "table_type in ('BASE TABLE', 'VIEW')"
+        "table_type in ('BASE TABLE', 'SYSTEM VERSIONED', 'VIEW')"
     };
 }
 
-fn value_counts(group: &str, _text_tie: Option<&str>, value: &str, from_where: &str) -> String {
+// MySQL doesn't treat `{group} is null` as grouped when `{group}` is an
+// expression, as for a vector (error 1055), so the groups are
+// ordered and cut one level out, by `g0.k`, or by `g0.o` where ties sort
+// on a prefix of the group.
+fn value_counts(
+    group: &str,
+    _text_tie: Option<&str>,
+    sort_tie: Option<&str>,
+    value: &str,
+    from_where: &str,
+) -> String {
+    let (tie_select, tie) = match sort_tie {
+        Some(t) => (format!(", {t} as o"), "o"),
+        None => (String::new(), "k"),
+    };
+    let tie_carry = if sort_tie.is_some() { ", g0.o" } else { "" };
     format!(
-        "{value} as v, n, group_count, total from (select {group} as k, count(*) as n, \
+        "{value} as v, n, group_count, total from (select g0.k{tie_carry}, g0.n, \
+         g0.group_count, g0.total from (select {group} as k{tie_select}, count(*) as n, \
          count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total \
-         {from_where} group by {group} order by count(*) desc, {group} is null, {group} limit {}) g \
-         order by n desc, g.k is null, g.k",
+         {from_where} group by {group}) g0 order by g0.n desc, g0.k is null, g0.{tie} \
+         limit {}) g order by n desc, g.k is null, g.{tie}",
         crate::join::VALUE_COUNTS_LIMIT
+    )
+}
+
+/// A text or blob, which MySQL sorts by its whole value
+/// ([`ColMeta::sorts_by_prefix`]). `json` is left out: a prefix would sort
+/// it as text.
+fn sorts_by_prefix(data_type: &str) -> bool {
+    matches!(
+        data_type.to_ascii_lowercase().as_str(),
+        "tinytext"
+            | "text"
+            | "mediumtext"
+            | "longtext"
+            | "tinyblob"
+            | "blob"
+            | "mediumblob"
+            | "longblob"
     )
 }
 
@@ -135,6 +168,7 @@ const DIALECT: Dialect = Dialect {
     cast_param,
     numbered: false,
     ilike: IlikeStyle::LoweredLike,
+    like_escape: "",
     compares_bare,
     json_path,
     value_counts,
@@ -166,6 +200,7 @@ fn typed_compare(data_type: &str, column_type: &str) -> Option<TypedCompare> {
         cast: cast.map(std::borrow::Cow::Borrowed),
         int_cast: None,
         bool_words: column_type.to_ascii_lowercase().starts_with("tinyint(1)"),
+        inf_words: false,
     })
 }
 
@@ -445,6 +480,7 @@ impl MySqlSource {
                 let (key, references) = column_key(&name, pk_columns.contains(&name), &fk_columns);
                 ColMeta {
                     render: column_render(&data_type, variant),
+                    sorts_by_prefix: sorts_by_prefix(&data_type),
                     class,
                     compare,
                     collation,
@@ -1099,7 +1135,7 @@ impl DbSource for MySqlSource {
             ));
         }
 
-        // MariaDB's `statistics` has no `expression` column; MySQL 8.0.13+
+        // MariaDB's `statistics` has no `expression` column; MySQL
         // reports a functional key part there with a NULL `column_name`.
         let key_part = match variant {
             Variant::MySql => "coalesce(s.column_name, s.expression)",
@@ -1135,6 +1171,8 @@ impl DbSource for MySqlSource {
             |a, b| a.columns.extend(b.columns),
         );
 
+        // MariaDB adds a system-versioned table's hidden `row_end` to its
+        // primary and unique keys; only listed columns are reported.
         let key_rows =
             sqlx::query_as::<_, (String, String, String)>(sqlx::AssertSqlSafe(timed_select(
                 variant,
@@ -1148,6 +1186,9 @@ impl DbSource for MySqlSource {
                   and kcu.table_name = tc.table_name \
                  where tc.table_schema = ? and tc.table_name = ? \
                    and tc.constraint_type in ('PRIMARY KEY', 'UNIQUE') \
+                   and exists (select 1 from information_schema.columns c \
+                     where c.table_schema = kcu.table_schema and c.table_name = kcu.table_name \
+                       and c.column_name = kcu.column_name) \
                  order by tc.constraint_type desc, tc.constraint_name, kcu.ordinal_position",
             )))
             .bind(schema.as_str())
@@ -1218,16 +1259,6 @@ impl DbSource for MySqlSource {
             |a, b| a.columns.extend(b.columns),
         );
 
-        // MySQL before 8.0.16 has no `check_constraints` view: report `[]`.
-        let has_checks = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(timed_select(
-            variant,
-            CATALOG_TIMEOUT_SECS,
-            "count(*) from information_schema.tables \
-             where table_schema = 'information_schema' and table_name = 'CHECK_CONSTRAINTS'",
-        )))
-        .fetch_one(&mut *tx)
-        .await?
-            > 0;
         // MariaDB names unnamed table-level checks per table, so two tables
         // can both have `CONSTRAINT_1`; its view carries `table_name` for
         // that. MySQL's view has none and keeps check names schema-unique.
@@ -1235,19 +1266,19 @@ impl DbSource for MySqlSource {
             Variant::MariaDb => "and cc.table_name = tc.table_name ",
             Variant::MySql => "",
         };
-        let check = if has_checks {
+        let check =
             sqlx::query_as::<_, (String, Option<String>)>(sqlx::AssertSqlSafe(timed_select(
                 variant,
                 CATALOG_TIMEOUT_SECS,
                 &format!(
                     "tc.constraint_name, cc.check_clause \
-                     from information_schema.table_constraints tc \
-                     join information_schema.check_constraints cc \
-                       on cc.constraint_schema = tc.constraint_schema \
-                      and cc.constraint_name = tc.constraint_name {cc_table}\
-                     where tc.table_schema = ? and tc.table_name = ? \
-                       and tc.constraint_type = 'CHECK' \
-                     order by tc.constraint_name"
+                 from information_schema.table_constraints tc \
+                 join information_schema.check_constraints cc \
+                   on cc.constraint_schema = tc.constraint_schema \
+                  and cc.constraint_name = tc.constraint_name {cc_table}\
+                 where tc.table_schema = ? and tc.table_name = ? \
+                   and tc.constraint_type = 'CHECK' \
+                 order by tc.constraint_name"
                 ),
             )))
             .bind(schema.as_str())
@@ -1256,10 +1287,7 @@ impl DbSource for MySqlSource {
             .await?
             .into_iter()
             .map(|(name, expression)| ConstraintCheck { name, expression })
-            .collect()
-        } else {
-            Vec::new()
-        };
+            .collect();
         tx.commit().await?;
 
         Ok(Structure {
@@ -1590,6 +1618,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn system_versioned_table_is_listed_without_its_hidden_key_column() {
+        // MySQL has no system-versioned tables.
+        let url = std::env::var("MARIADB_TEST_URL").expect("MARIADB_TEST_URL must be set");
+        let db = seeded_db_at(url).await;
+        for sql in [
+            "create table versioned (id int primary key, name varchar(20) not null, \
+             unique key u_name (name)) with system versioning",
+            "insert into versioned values (1, 'a'), (2, 'b')",
+            "update versioned set name = 'c' where id = 2",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(&db.pool)
+                .await
+                .unwrap();
+        }
+        let source = MySqlSource::new(db.pool.clone());
+
+        let tables = source.list_tables(None).await.unwrap();
+        let versioned = tables.iter().find(|t| t.name == "versioned").unwrap();
+        assert_eq!(versioned.kind, TableKind::Table);
+
+        let data = source
+            .query_table(
+                None,
+                "versioned",
+                QueryOpts {
+                    limit: 10,
+                    offset: 0,
+                    sort: Some("name".into()),
+                    descending: false,
+                    timeout_secs: 5,
+                    filter: None,
+                },
+            )
+            .await
+            .unwrap();
+        let names: Vec<&str> = data.columns.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["id", "name"]);
+        assert_eq!(data.columns[0].key, Some(KeyKind::Pk));
+        let cells: Vec<_> = data.rows.iter().map(|r| r["name"].clone()).collect();
+        assert_eq!(cells, ["a", "c"], "current rows only");
+
+        let s = source.structure(None, "versioned").await.unwrap();
+        assert_eq!(s.constraints.primary_key.unwrap().columns, ["id"]);
+        assert_eq!(s.constraints.unique.len(), 1);
+        assert_eq!(s.constraints.unique[0].columns, ["name"]);
+    }
+
+    #[tokio::test]
     async fn referenced_by_lists_incoming_fks() {
         let db = seeded_db().await;
         let source = MySqlSource::new(db.pool.clone());
@@ -1795,6 +1872,7 @@ mod tests {
                 value: Some("B@X.%".into()),
                 join: Some(0),
                 path: None,
+                value_column: None,
             },
         )]);
         let one = source.query_join(None, &left, opts).await.unwrap();
@@ -1862,6 +1940,7 @@ mod tests {
                 value: Some(value),
                 join: None,
                 path: None,
+                value_column: None,
             })
         };
         // The binary column is case-sensitive and the _ci column folds case;
@@ -1991,6 +2070,7 @@ mod tests {
             key: None,
             references: None,
             comment: None,
+            sorts_by_prefix: false,
         };
         let meta = TableMeta {
             schema: None,
@@ -2019,13 +2099,58 @@ mod tests {
         let (sql, _) = join::build_table_value_counts(&meta, "`t`", "v", &[], &DIALECT).unwrap();
         assert!(
             sql.starts_with("g.k as v,")
-                && sql.contains("group by CAST(VECTOR_TO_STRING(`v`) AS CHAR) order by"),
+                && sql.contains("group by CAST(VECTOR_TO_STRING(`v`) AS CHAR)) g0 order by"),
             "{sql}"
         );
         let (sql, _) = join::build_table_value_counts(&meta, "`t`", "p", &[], &DIALECT).unwrap();
         assert!(
             sql.starts_with("CAST(CASE WHEN ST_SRID(g.k) = 0")
-                && sql.contains("group by `p` order by"),
+                && sql.contains("group by `p`) g0 order by"),
+            "{sql}"
+        );
+    }
+
+    #[test]
+    fn a_text_or_blob_sorts_on_a_prefix_but_groups_whole() {
+        assert!(sorts_by_prefix("LONGTEXT") && sorts_by_prefix("blob"));
+        assert!(!sorts_by_prefix("varchar") && !sorts_by_prefix("json"));
+        let meta = TableMeta {
+            schema: None,
+            name: Ident::for_test("t"),
+            columns: vec![ColMeta {
+                name: Ident::for_test("body"),
+                type_name: "longtext".into(),
+                class: ColumnClass::Text,
+                render: Render::Cast,
+                compare: None,
+                collation: None,
+                labels: None,
+                key: None,
+                references: None,
+                comment: None,
+                sorts_by_prefix: true,
+            }],
+            order_keys: Vec::new(),
+        };
+        let opts = QueryOpts {
+            limit: 50,
+            offset: 0,
+            sort: Some("body".into()),
+            descending: true,
+            timeout_secs: 5,
+            filter: None,
+        };
+        let (sql, _) =
+            join::build_select(&join::plan_table(meta.clone(), &opts).unwrap(), &DIALECT);
+        assert!(
+            sql.ends_with(" order by LEFT(t0.`body`, 3072) desc limit ? offset ?"),
+            "{sql}"
+        );
+        let (sql, _) = join::build_table_value_counts(&meta, "`t`", "body", &[], &DIALECT).unwrap();
+        assert!(
+            sql.contains("(select `body` as k, LEFT(`body`, 3072) as o, count(*)")
+                && sql.contains("group by `body`) g0 order by g0.n desc, g0.k is null, g0.o")
+                && sql.ends_with("order by n desc, g.k is null, g.o"),
             "{sql}"
         );
     }
@@ -2053,6 +2178,7 @@ mod tests {
             type_name: s("column_type").to_string(),
             class: column_class(s("data_type"), s("column_type")),
             render: column_render(s("data_type"), Variant::MySql),
+            sorts_by_prefix: sorts_by_prefix(s("data_type")),
             compare: typed_compare(s("data_type"), s("column_type")),
             labels: enum_labels(
                 s("data_type"),

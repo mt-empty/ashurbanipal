@@ -7,6 +7,7 @@ import {
   mysqlColumnRender,
   mysqlEnumLabels,
   mysqlRender,
+  mysqlSortsByPrefix,
   timedSelect,
   type Variant,
 } from "../../src/db/mysql.js";
@@ -191,6 +192,33 @@ function runSuiteFor(label: string, envVar: "MYSQL_TEST_URL" | "MARIADB_TEST_URL
 
       await expect(source.structure(undefined, "no_such_table", 5000)).rejects.toBeInstanceOf(NotAllowedError);
     });
+
+    // MySQL has no system-versioned tables.
+    it.runIf(expectedVariant === "mariadb")(
+      "lists a system-versioned table without its hidden key column",
+      async () => {
+        const db = await fresh();
+        await db.pool.query(
+          "create table versioned (id int primary key, name varchar(20) not null, " +
+            "unique key u_name (name)) with system versioning",
+        );
+        await db.pool.query("insert into versioned values (1, 'a'), (2, 'b')");
+        await db.pool.query("update versioned set name = 'c' where id = 2");
+        const source = new MySqlSource(db.pool);
+
+        const tables = await source.listTables(undefined, 5000);
+        expect(tables.find((t) => t.name === "versioned")?.kind).toBe("table");
+
+        const data = await source.queryTable(undefined, "versioned", { ...baseOpts, sort: "name" }, 5000);
+        expect(data.columns.map((c) => c.name)).toEqual(["id", "name"]);
+        expect(data.columns[0].key).toBe("pk");
+        expect(data.rows.map((r) => r.name)).toEqual(["a", "c"]);
+
+        const s = await source.structure(undefined, "versioned", 5000);
+        expect(s.constraints.primary_key?.columns).toEqual(["id"]);
+        expect(s.constraints.unique.map((u) => u.columns)).toEqual([["name"]]);
+      },
+    );
 
     it("referenced_by lists incoming FKs, single-database (no schema field)", async () => {
       const db = await fresh();
@@ -394,8 +422,32 @@ describe("a MySQL vector column", () => {
     expect(page("v")).toMatch(/ order by CAST\(VECTOR_TO_STRING\(t0\.`v`\) AS CHAR\) asc limit \? offset \?$/);
     expect(page("p")).toMatch(/ order by t0\.`p` asc limit \? offset \?$/);
     expect(buildTableValueCounts(meta, "`t`", "v", [], JOIN_DIALECT).body).toContain(
-      "group by CAST(VECTOR_TO_STRING(`v`) AS CHAR) order by",
+      "group by CAST(VECTOR_TO_STRING(`v`) AS CHAR)) g0 order by",
     );
-    expect(buildTableValueCounts(meta, "`t`", "p", [], JOIN_DIALECT).body).toContain("group by `p` order by");
+    expect(buildTableValueCounts(meta, "`t`", "p", [], JOIN_DIALECT).body).toContain("group by `p`) g0 order by");
+  });
+});
+
+describe("a MySQL text or blob column", () => {
+  it("is the only kind that sorts by a prefix", () => {
+    expect(mysqlSortsByPrefix("LONGTEXT") && mysqlSortsByPrefix("blob")).toBe(true);
+    expect(mysqlSortsByPrefix("varchar") || mysqlSortsByPrefix("json")).toBe(false);
+  });
+
+  it("sorts on a prefix but groups whole", () => {
+    const meta: TableMeta = {
+      name: "t",
+      columns: [{ name: "body", type: "longtext", class: { kind: "text" }, sortsByPrefix: true }],
+      orderKeys: [],
+    };
+    const page = buildJoinSelect(
+      planTable(meta, { limit: 50, offset: 0, sort: "body", descending: true, filter: [] }),
+      JOIN_DIALECT,
+    ).body;
+    expect(page).toMatch(/ order by LEFT\(t0\.`body`, 3072\) desc limit \? offset \?$/);
+    const counts = buildTableValueCounts(meta, "`t`", "body", [], JOIN_DIALECT).body;
+    expect(counts).toContain("(select `body` as k, LEFT(`body`, 3072) as o, count(*)");
+    expect(counts).toContain("group by `body`) g0 order by g0.n desc, g0.k is null, g0.o");
+    expect(counts.endsWith("order by n desc, g.k is null, g.o")).toBe(true);
   });
 });

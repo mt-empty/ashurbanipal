@@ -42,7 +42,8 @@ condition   = [ "NOT" , ws ] , simple_condition
             | [ "NOT" , ows ] , group ;
 group       = "(" , ows , filter , ows , ")" ;      (* at most 3 deep *)
 simple_condition
-            = column , ows , operator , ows , value
+            = column , ows , symbol_op , ows , operand
+            | column , ows , ( "LIKE" | "ILIKE" ) , ows , value
             | column , ws , "NOT" , ws , ( "LIKE" | "ILIKE" ) , ows , value
             | column , ws , [ "NOT" , ws ] , "IN" , ows , list
             | column , ws , [ "NOT" , ws ] , "BETWEEN" , ws , value , ws , "AND" , ws , value
@@ -55,7 +56,9 @@ digits      = digit , { digit } ;                  (* an array index, 0 to 21474
 qualifier   = name | quoted_name ;
 quoted_name = '"' , { any-char-except-quote | '""' } , '"' ;   (* at least one char *)
 name        = ( letter | "_" ) , { letter | digit | "_" } ;
-operator    = "=" | "!=" | "<>" | ">=" | "<=" | ">" | "<" | "LIKE" | "ILIKE" ;
+symbol_op   = "=" | "!=" | "<>" | ">=" | "<=" | ">" | "<" ;
+operand     = value | column_ref ;                 (* column_ref only after a column with no path *)
+column_ref  = [ qualifier , "." ] , colname ;      (* never a path *)
 value       = quoted | bare ;
 quoted      = "'" , { any-char-except-quote | "''" } , "'" ;
 bare        = number | "true" | "false" ;           (* case-insensitive *)
@@ -106,7 +109,7 @@ Notes:
 - **Longest-match on arrows**: `->>` is tried before `->`, and an arrow
   counts only right after a column or a step, so `metadata->n>5` is the
   path `[n]`, `>` and `5`, and `metadata->>n>5` is the same.
-- **Whitespace** around symbolic operators is optional (`status=completed`
+- **Whitespace** around symbolic operators is optional (`status='completed'`
   is valid); word operators (`LIKE`, `ILIKE`, `IN`, `BETWEEN`, `IS NULL`,
   `AND`, `OR`, `NOT`) require surrounding whitespace. Whitespace between
   `IN` and `(`, and around list commas, is optional.
@@ -146,12 +149,24 @@ Notes:
   is a string either way. The rule is by shape, since the parser knows no
   column types, and it holds for comparisons, `IN` items, `BETWEEN`
   bounds and `LIKE` patterns.
-- **What a bare token may not be.** A bare token runs to whitespace, a
-  `'`, a `,` or a parenthesis. Any token that is not a number, `true` or
-  `false` is a parse error: a word (`status = completed`; a bare word in
-  SQL names a column), a double-quoted string (`email = "x"`), and a bare
-  `NULL` (`name = null`, which SQL never matches; `IS NULL` is the test).
-  `AND`/`OR`/`NOT` are always keywords wherever a bare token could occur.
+- **A column on the right.** After a symbolic operator, a bare or
+  `"quoted"` name is a column of the same row, as in SQL:
+  `resolved_at < created_at`, `a = "unit price"`, and in a join view
+  `p.amount_cents != o.total_cents`. It follows the column rules above
+  (case, quoting, a qualifier only in a join view) but takes no path, and
+  a column with a path takes no column on its right. A name the complete
+  column list lacks is a parse error that also says text takes single
+  quotes, since `status = completed` most likely meant the text. `true`,
+  `false` and `NULL` stay what they are, so a column with one of those
+  names is written quoted. `LIKE`, `ILIKE`, `IN` and `BETWEEN` take values
+  only. A name followed by anything but whitespace, a `)` or the end
+  (`a = b-c`) is read as a bare value, so the error asks for quotes.
+- **What a bare value may not be.** A bare token runs to whitespace, a
+  `'`, a `,` or a parenthesis. Where only a value may stand (a list item, a
+  `BETWEEN` bound, a pattern), any token that is not a number, `true` or
+  `false` is a parse error, and so is a bare `NULL` anywhere (`name = null`,
+  which SQL never matches; `IS NULL` is the test). `AND`/`OR`/`NOT` are
+  always keywords wherever a bare token could occur.
 - **Longest-match** on symbolic operators: `>=`/`<=`/`<>` are tried
   before `>`/`<`, so `a >=1` is `>=` + bare value `1`. With an explicit
   space, `a > =1` is `>` followed by the bare token `=1`, which is not a
@@ -160,7 +175,7 @@ Notes:
 ## 3. Semantics
 
 - Parser output is the wire AST (`spec/protocol.md` §5.4.2): an array of
-  `{logic?, not?, column, op, value?}` condition objects and
+  `{logic?, not?, column, op, value?, value_column?}` condition objects and
   `{logic?, not?, group}` group objects — the parser never produces SQL
   text, and checks a column against the schema only
   through the column names it is given (§2, column case). `logic` is
@@ -168,9 +183,10 @@ Notes:
   every subsequent one; `not` reflects the prefix `NOT`, `NOT IN`,
   `NOT BETWEEN`, `NOT LIKE` or `NOT ILIKE`; `path`, present only when the column
   has one, is an array of strings (keys) and integers (indexes);
-  `value` is absent exactly for `IS NULL`/`IS NOT NULL`,
-  and is an array of strings for `IN` (the list items) and `BETWEEN`
-  (`[lo, hi]`). A group's `group` holds the items between its
+  `value` is absent exactly for `IS NULL`/`IS NOT NULL` and for a column
+  on the right, and is an array of strings for `IN` (the list items) and
+  `BETWEEN` (`[lo, hi]`). A column on the right is `value_column:
+  {column}`, with its `join` in a join view, in place of `value`. A group's `group` holds the items between its
   parentheses, by the same rules: the first has no `logic`. Every pair of
   parentheses in the text is one group in the AST, one item ones
   included, and a `NOT` before a `(` is the group's `not`.
@@ -307,6 +323,17 @@ fixtures, not this table.)
 | V74 | `NOT (NOT a = 1)` | `not` on the group and on its condition |
 | V75 | `( o.status = 'x' OR u.id IS NULL )` with aliases `[o, u]` | a group's conditions may name different tables: `join 0` and `join 1` |
 | V76 | `(A = 1)` with columns `[a]` | case matching inside a group: `(a, =, "1")` |
+| V77 | `resolved_at < created_at` | a column on the right: `{column: resolved_at, op: <, value_column: {column: created_at}}` |
+| V78 | `a = "b c"` | a quoted name on the right is a column: `value_column: {column: "b c"}` |
+| V79 | `a <> b` | `op: !=` with `value_column: {column: b}` |
+| V80 | `NOT age<login_count` | no spaces needed around the operator; `not: true` |
+| V81 | `AGE > LOGIN_COUNT` with columns `[age, login_count]` | case matching on both sides: `(age, >, value_column login_count)` |
+| V82 | `status = completed` | without the column list a bare word on the right is sent as a column; the server decides |
+| V83 | `email = "a@b.com"` | the same for a quoted name |
+| V84 | `p.amount_cents != o.total_cents` with aliases `[o, p]` | columns of two tables: `join 1` on the left, `value_column: {column: total_cents, join: 0}` |
+| V85 | `o.total_cents > discount_cents` with aliases `[o, u]` | an unqualified column on the right is the start table's: `join 0` |
+| V86 | `a = TRUE AND b = -1.5` | `true`, `false` and numbers stay values |
+| V87 | `(a = b)` | a column comparison inside a group |
 
 ### Rejected (parse errors)
 
@@ -367,8 +394,8 @@ fixtures, not this table.)
 | R55 | `"a".b = 1` | a qualified column outside a join view, quoted or not |
 | R56 | `NOT NOT != 0` | a bare `NOT` is never a column, so this is `NOT NOT`, not a negated column `NOT` |
 | R57 | `o.not = 1` with aliases `[o, u]` | a bare `not` after a qualifier |
-| R58 | `status = completed` | a bare word is not a value; text takes single quotes |
-| R59 | `email = "a@b.com"` | a double-quoted value; text takes single quotes |
+| R58 | `status = completed` with columns `[status]` | not a column of the table; text takes single quotes |
+| R59 | `email = "a@b.com"` with columns `[email]` | the same for a quoted name |
 | R60 | `name = null` | a bare `NULL` never matches; use `IS NULL` |
 | R61 | `name != NULL` | same; use `IS NOT NULL` |
 | R62 | `name LIKE %smith%` | a pattern is text and takes quotes |
@@ -394,6 +421,13 @@ fixtures, not this table.)
 | R83 | `a IN (1, 2` | an unclosed list is not a group |
 | R84 | `a IN (1, 2)AND b = 1` | an `IN` list's `)` is not a group's: `AND` needs whitespace |
 | R85 | `a IN (1)OR (b = 1)` | the same before `OR` |
+| R86 | `a LIKE b` | a pattern is a value, never a column |
+| R87 | `a BETWEEN b AND c` | `BETWEEN` bounds are values |
+| R88 | `doc->k = b` | a column with a path takes no column on its right |
+| R89 | `a = doc->k` | a column on the right takes no path |
+| R90 | `a = b.c` with no aliases | a qualified column outside a join view |
+| R91 | `a = x.b` with aliases `[o, u]` | an unknown table alias on the right |
+| R92 | `a = b-c` | not a name: a bare value, which takes quotes |
 
 ### Adversarial (must parse *or* reject safely — never reach SQL text)
 

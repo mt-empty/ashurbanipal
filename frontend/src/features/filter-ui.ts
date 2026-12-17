@@ -1,6 +1,6 @@
 import { loadData } from "../bootstrap/reload.js";
 import { ApiError, api } from "../core/api.js";
-import { $, el, reportError } from "../core/dom.js";
+import { $, el, replaceFieldText, reportError } from "../core/dom.js";
 import {
   columnTable,
   getAppliedFilterAst,
@@ -25,7 +25,7 @@ import {
 } from "../lib/filter-dsl.js";
 import { type Completion, completionAt, expectsValue, nameOf, optionsFor, stepOf } from "../lib/filter-tokens.js";
 import { shareLabel } from "../lib/format.js";
-import { truncateType } from "../lib/join-types.js";
+import { compareMismatch, truncateType } from "../lib/join-types.js";
 import { type Doc, keysAt, valuesAt } from "../lib/json-doc.js";
 import { refKey, tableParams } from "../lib/table-ref.js";
 import { composedText, composeModeOf } from "./compose-keys.js";
@@ -42,7 +42,7 @@ export function submitFilter(text: string): void {
   if (text) {
     try {
       ({ ast, text } = parseFilterText(text, joinAliases(), filterColumnsInView()));
-      if (text !== $<HTMLInputElement>("filter").value.trim()) $<HTMLInputElement>("filter").value = text;
+      if (text !== $<HTMLInputElement>("filter").value.trim()) writeFilterBox(text);
     } catch (e) {
       reportError(e);
       return;
@@ -60,8 +60,20 @@ export function submitFilter(text: string): void {
   loadData();
 }
 
+// Set while a prefill or accepted suggestion writes the box: its focus and input event are not the user typing.
+let prefilling = false;
+
+function writeFilterBox(text: string): void {
+  prefilling = true;
+  try {
+    replaceFieldText($<HTMLInputElement>("filter"), text);
+  } finally {
+    prefilling = false;
+  }
+}
+
 export function applyFilter(clause: string): void {
-  $<HTMLInputElement>("filter").value = clause;
+  writeFilterBox(clause);
   submitFilter(clause);
 }
 
@@ -195,9 +207,9 @@ const suggest = createSuggestList({
   heading: $("filter-suggest-heading"),
   // A key that continues (an object's `->`) goes straight on to the keys under it.
   accept: (suggestion, head) => {
-    filterInput.value = `${head}${suggestion.insert}${suggestion.continues ? "" : " "}`;
-    filterInput.setSelectionRange(filterInput.value.length, filterInput.value.length);
     suggest.close();
+    writeFilterBox(`${head}${suggestion.insert}${suggestion.continues ? "" : " "}`);
+    filterInput.setSelectionRange(filterInput.value.length, filterInput.value.length);
     filterInput.focus();
     updateFilterSuggestions();
   },
@@ -275,7 +287,8 @@ function commonValuesFor(table: TableRef, column: string): Promise<string[]> {
   return values;
 }
 
-function showFilterSuggestions(ctx: Completion, all: Suggestion[], heading?: string): void {
+// `after` rows are already matched and go last, whatever the typed text leaves of `all`.
+function showFilterSuggestions(ctx: Completion, all: Suggestion[], heading?: string, after: Suggestion[] = []): void {
   // A quoted key, column or value is matched on what is inside the quotes.
   const typed =
     ctx.expect === "pathKey"
@@ -299,11 +312,24 @@ function showFilterSuggestions(ctx: Completion, all: Suggestion[], heading?: str
     matches[0].label.toLowerCase() === partial &&
     ctx.expect !== "column" &&
     ctx.expect !== "pathKey";
-  if (matches.length === 0 || done) {
+  const rows = done ? after : [...matches, ...after];
+  if (rows.length === 0) {
     suggest.close();
     return;
   }
-  suggest.show(matches, ctx.head, heading);
+  suggest.show(rows, ctx.head, heading);
+}
+
+// The shown columns a comparison's right side could name, once letters are typed: those the
+// server would compare with `left` (spec/protocol.md §5.4.2), matched on the label or the bare name.
+function comparableColumns(ctx: Completion, left: Column): Suggestion[] {
+  if (ctx.expect !== "operand" || ctx.partial === "" || ctx.partial.startsWith("'")) return [];
+  const typed = nameOf(ctx.partial).toLowerCase();
+  const leftKey = columnKey(left);
+  return (getLastPayload()?.columns ?? [])
+    .filter((c) => columnKey(c) !== leftKey && compareMismatch(c, left) === null)
+    .filter((c) => [columnKey(c), c.column ?? c.name].some((n) => n.toLowerCase().startsWith(typed)))
+    .map((c) => ({ label: columnKey(c), insert: filterColumn(c), note: truncateType(c.type), tag: "column" }));
 }
 
 // A JSON column's parsed cells on the page, which are all a path suggestion has:
@@ -340,6 +366,7 @@ function suggestPathKeys(ctx: Completion): void {
 }
 
 function updateFilterSuggestions(): void {
+  if (prefilling) return;
   const input = filterInput;
   if (input.selectionStart !== input.value.length) {
     suggest.close();
@@ -347,7 +374,6 @@ function updateFilterSuggestions(): void {
   }
   const ctx = completionAt(input.value);
   suggest.close();
-  const token = suggest.token();
   const plain = (labels: readonly string[]): Suggestion[] => labels.map((label) => ({ label, insert: label }));
   if (ctx.expect === "column") {
     const columns = getLastPayload()?.columns ?? [];
@@ -384,14 +410,20 @@ function updateFilterSuggestions(): void {
       return;
     }
     const col = columnNamed(ctx.column);
-    const source = col && commonValueSource(col);
-    if (source) {
-      commonValuesFor(source.table, source.column).then((values) => {
-        if (token !== suggest.token() || document.activeElement !== input) return;
-        const rows = values.map((value) => ({ label: value, insert: quoteFilterValue(value, col.class) }));
-        showFilterSuggestions(ctx, rows);
-      });
+    const columns = col ? comparableColumns(ctx, col) : [];
+    // A typed " starts a column name, never a value. The list opens once, values and columns
+    // together, so a row picked by key is not moved by the values arriving.
+    const source = !ctx.partial.startsWith('"') && col && commonValueSource(col);
+    if (!source) {
+      showFilterSuggestions(ctx, [], undefined, columns);
+      return;
     }
+    const token = suggest.token();
+    commonValuesFor(source.table, source.column).then((values) => {
+      if (token !== suggest.token() || document.activeElement !== input) return;
+      const rows = values.map((value) => ({ label: value, insert: quoteFilterValue(value, col.class) }));
+      showFilterSuggestions(ctx, rows, undefined, columns);
+    });
   }
 }
 

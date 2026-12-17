@@ -57,7 +57,13 @@ fn json_path(
 }
 
 // `collate "C"` makes a text tie byte order, whatever the column's collation.
-fn value_counts(group: &str, text_tie: Option<&str>, value: &str, from_where: &str) -> String {
+fn value_counts(
+    group: &str,
+    text_tie: Option<&str>,
+    _sort_tie: Option<&str>,
+    value: &str,
+    from_where: &str,
+) -> String {
     let tie = text_tie.map_or_else(|| group.to_string(), |t| format!("{t} collate \"C\""));
     format!(
         "{value} as v, n, group_count, total from (select {group} as k, {tie} as t, \
@@ -80,6 +86,7 @@ const DIALECT: Dialect = Dialect {
     cast_param,
     numbered: true,
     ilike: IlikeStyle::Native,
+    like_escape: "",
     compares_bare,
     json_path,
     value_counts,
@@ -346,6 +353,7 @@ fn typed_compare(data_type: &str) -> Option<TypedCompare> {
         cast: Some(Cow::Borrowed(cast)),
         int_cast,
         bool_words: false,
+        inf_words: false,
     })
 }
 
@@ -369,6 +377,7 @@ fn column_compare(
             ))),
             int_cast: None,
             bool_words: false,
+            inf_words: false,
         })
     })
 }
@@ -407,16 +416,16 @@ impl PgPoolSource {
         &self,
         timeout_secs: u32,
     ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, DbError> {
-        let mut tx = self.pool.begin_with("begin read only").await?;
-        // AssertSqlSafe: interpolates only a u32.
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "set local statement_timeout = '{timeout_secs}s'"
-        )))
-        .execute(&mut *tx)
-        .await?;
-        // Typed filters read values in ISO form, and a cell's text must be one.
-        sqlx::query("set local datestyle = 'ISO'")
-            .execute(&mut *tx)
+        // One simple-protocol round trip; any failing statement fails the
+        // begin. Typed filters read values in ISO form, and a cell's text
+        // must be one. AssertSqlSafe: interpolates only a u32.
+        let tx = self
+            .pool
+            .begin_with(sqlx::AssertSqlSafe(format!(
+                "begin read only; \
+                 set local statement_timeout = '{timeout_secs}s'; \
+                 set local datestyle = 'ISO'"
+            )))
             .await?;
         Ok(tx)
     }
@@ -430,7 +439,7 @@ impl PgPoolSource {
              where nspname not in ('pg_catalog', 'information_schema') \
                and nspname not like 'pg_toast%' \
                and nspname not like 'pg_temp\\_%' escape '\\' \
-               and has_schema_privilege(nspname, 'USAGE') \
+               and has_schema_privilege(oid, 'USAGE') \
              order by nspname",
         )
         .fetch_all(&mut **tx)
@@ -554,6 +563,7 @@ impl PgPoolSource {
                 let ty = &c.ty;
                 ColMeta {
                     render: Render::Cast,
+                    sorts_by_prefix: false,
                     class: column_class(
                         ty.data_type(),
                         &ty.base.schema,
@@ -1763,6 +1773,7 @@ mod tests {
                 c["is_enum"].as_bool().unwrap(),
             ),
             render: Render::Cast,
+            sorts_by_prefix: false,
             compare: column_compare(
                 s("data_type"),
                 s("udt_schema").to_string(),

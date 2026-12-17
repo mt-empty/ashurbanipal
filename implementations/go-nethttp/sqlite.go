@@ -52,13 +52,14 @@ func init() {
 }
 
 var sqliteJoinDialect = joinDialect{
-	quote:     quoteIdent,
-	render:    func(c string, _ cellRender) string { return "CAST(" + c + " AS TEXT)" },
-	castParam: func(p, target string) string { return "CAST(" + p + " AS " + target + ")" },
-	numbered:  false,
-	ilike:     ilikeLike,
-	jsonPath:  sqliteJSONPath,
-	valueCounts: func(group, _, value, fromWhere string) string {
+	quote:      quoteIdent,
+	render:     func(c string, _ cellRender) string { return "CAST(" + c + " AS TEXT)" },
+	castParam:  func(p, target string) string { return "CAST(" + p + " AS " + target + ")" },
+	numbered:   false,
+	ilike:      ilikeLike,
+	likeEscape: ` ESCAPE '\'`,
+	jsonPath:   sqliteJSONPath,
+	valueCounts: func(group, _, _, value, fromWhere string) string {
 		return fmt.Sprintf(`%[2]s as v, n, group_count, total from (select %[1]s as k, count(*) as n, `+
 			`count(*) over () as group_count, sum(count(*)) over () as total `+
 			`%[3]s group by %[1]s order by count(*) desc, %[1]s is null, %[1]s limit %[4]d) g `+
@@ -85,9 +86,13 @@ func sqliteJSONPath(expr string, path []PathStep, bind func(string) string) stri
 // value that reads as a number numerically and anything else as text.
 func sqliteTypedCompare(class columnClass) *typedCompare {
 	switch class {
-	case classNumber, classBoolean:
+	case classNumber:
+		return &typedCompare{form: formNone, boolWords: true, infWords: true}
+	case classBoolean:
 		return &typedCompare{form: formNone, boolWords: true}
-	case classFloat, classTemporal, classTime:
+	case classFloat:
+		return &typedCompare{form: formNone, infWords: true}
+	case classTemporal, classTime:
 		return &typedCompare{form: formNone}
 	}
 	return nil
@@ -96,10 +101,10 @@ func sqliteTypedCompare(class columnClass) *typedCompare {
 // sqliteColumnClass maps a declared type to a spec/protocol.md §5.11.2 class:
 // recognised names first, then SQLite's affinity rules
 // (docs/adapter-decisions.md §5.11).
-func sqliteColumnClass(declared string) columnClass {
+func sqliteColumnClass(declared string, strict bool) columnClass {
 	upper := strings.ToUpper(strings.TrimSpace(declared))
 	switch base := strings.TrimSpace(strings.SplitN(upper, "(", 2)[0]); {
-	case upper == "":
+	case upper == "", strict && upper == "ANY":
 		return classUntyped
 	case base == "UUID":
 		return classUUID
@@ -123,7 +128,24 @@ func sqliteColumnClass(declared string) columnClass {
 	return classNumber
 }
 
+// sqliteIsStrict reports whether table is STRICT.
+func (c *SQLiteSource) sqliteIsStrict(ctx context.Context, q queryer, table string) (bool, error) {
+	metaCtx, cancel := c.bounded(ctx)
+	defer cancel()
+	var strict int64
+	err := q.QueryRowContext(metaCtx,
+		"select strict from pragma_table_list where schema = 'main' and name = ?", table).Scan(&strict)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return strict != 0, err
+}
+
 func (c *SQLiteSource) tableMeta(ctx context.Context, q queryer, table string) (tableMeta, error) {
+	strict, err := c.sqliteIsStrict(ctx, q, table)
+	if err != nil {
+		return tableMeta{}, err
+	}
 	metaCtx, cancel := c.bounded(ctx)
 	rows, err := q.QueryContext(metaCtx,
 		"select cid, name, type from pragma_table_info(?) order by cid", table)
@@ -144,7 +166,7 @@ func (c *SQLiteSource) tableMeta(ctx context.Context, q queryer, table string) (
 		if typeName == "" {
 			typeName = "unknown"
 		}
-		class := sqliteColumnClass(declared)
+		class := sqliteColumnClass(declared, strict)
 		meta.columns = append(meta.columns, colMeta{
 			name: name, typeName: typeName, class: class, compare: sqliteTypedCompare(class),
 		})

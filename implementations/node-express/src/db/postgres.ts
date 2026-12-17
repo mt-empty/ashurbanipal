@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from "pg";
-import { assertSafeTimeoutMs, mapSelectDenied, NotAllowedError, UngroupableError } from "../errors.js";
+import { mapSelectDenied, NotAllowedError, UngroupableError } from "../errors.js";
 import type { FilterItem } from "../filter.js";
 import {
   buildJoinCount,
@@ -70,11 +70,12 @@ export const JOIN_DIALECT: JoinDialect = {
   page: "render-after-limit",
   numbered: true,
   ilike: "native",
+  likeEscape: "",
   // IS [NOT] NULL tests the column itself, so a row type whose fields are all
   // NULL (text "(,)") is NULL; every other untyped op compares the text.
   comparesBare: (_col, op) => op === "IS NULL" || op === "IS NOT NULL",
   // collate "C" makes a text tie byte order, whatever the column's collation.
-  valueCounts: (group, textTie, value, fromWhere) => {
+  valueCounts: (group, textTie, _sortTie, value, fromWhere) => {
     const tie = textTie === undefined ? group : `${textTie} collate "C"`;
     return (
       `${value} as v, n, group_count, total from (select ${group} as k, ${tie} as t, ` +
@@ -620,20 +621,21 @@ const APPROX_ROWS_SQL = `case when c.relhassubclass then (
        from tree join pg_class d on d.oid = tree.oid and d.relkind <> 'p')
    else c.reltuples end::bigint`;
 
-/** Postgres `DbSource`; `SET LOCAL` scopes query timeouts (`spec/protocol.md` §6). */
+/** Postgres `DbSource`; transaction-local settings scope query timeouts (`spec/protocol.md` §6). */
 export class PostgresSource implements DbSource {
   readonly engine = "postgres";
   constructor(private readonly pool: Pool) {}
 
-  // `SET LOCAL` prevents timeout settings leaking through the connection pool.
+  // Transaction-local settings keep the timeout from leaking through the connection pool.
   private async withTimeout<T>(timeoutMs: number, fn: (client: PoolClient) => Promise<T>): Promise<T> {
-    assertSafeTimeoutMs(timeoutMs);
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN READ ONLY");
-      await client.query(`SET LOCAL statement_timeout = ${timeoutMs}`);
-      // Typed filters read values in ISO form, and a cell's text must be one.
-      await client.query("SET LOCAL datestyle = 'ISO'");
+      // One statement, since the PGlite demo pool prepares every query. Typed
+      // filters read values in ISO form, and a cell's text must be one.
+      await client.query("select set_config('statement_timeout', $1, true), set_config('datestyle', 'ISO', true)", [
+        String(timeoutMs),
+      ]);
       const result = await fn(client);
       await client.query("COMMIT");
       return result;
@@ -651,7 +653,7 @@ export class PostgresSource implements DbSource {
        where nspname not in ('pg_catalog', 'information_schema')
          and nspname not like 'pg_toast%'
          and nspname not like 'pg_temp\\_%' escape '\\'
-         and has_schema_privilege(nspname, 'USAGE')
+         and has_schema_privilege(oid, 'USAGE')
        order by nspname`,
     );
     return rows.map((r) => r.nspname);

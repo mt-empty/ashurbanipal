@@ -46,7 +46,8 @@ internal val SQLITE_DIALECT = JoinDialect(
     render = { c, _ -> "CAST($c AS TEXT)" },
     castParam = { ph, target -> "CAST($ph AS $target)" },
     ilike = "like",
-    valueCounts = { group, _, value, fromWhere ->
+    likeEscape = " ESCAPE '\\'",
+    valueCounts = { group, _, _, value, fromWhere ->
         "$value as v, n, group_count, total from (select $group as k, count(*) as n, " +
             "count(*) over () as group_count, sum(count(*)) over () as total " +
             "$fromWhere group by $group order by count(*) desc, $group is null, $group limit $VALUE_COUNTS_LIMIT) g " +
@@ -70,15 +71,18 @@ internal val SQLITE_DIALECT = JoinDialect(
  * a number numerically and anything else as text.
  */
 internal fun sqliteTypedCompare(columnClass: ColumnClass): TypedCompare? = when (columnClass) {
-    ColumnClass.NUMBER, ColumnClass.BOOLEAN -> TypedCompare(form = null, boolWords = true)
-    ColumnClass.FLOAT, ColumnClass.TEMPORAL, ColumnClass.TIME -> TypedCompare(form = null)
+    ColumnClass.NUMBER -> TypedCompare(form = null, boolWords = true, infWords = true)
+    ColumnClass.BOOLEAN -> TypedCompare(form = null, boolWords = true)
+    ColumnClass.FLOAT -> TypedCompare(form = null, infWords = true)
+    ColumnClass.TEMPORAL, ColumnClass.TIME -> TypedCompare(form = null)
     else -> null
 }
 
 /** Recognised names first, then SQLite's own affinity rules (`docs/adapter-decisions.md` §5.11). */
-internal fun sqliteColumnClass(declared: String): ColumnClass {
+internal fun sqliteColumnClass(declared: String, strict: Boolean = false): ColumnClass {
     val upper = declared.trim().uppercase()
-    if (upper.isEmpty()) return ColumnClass.UNTYPED
+    // An ANY column of a STRICT table has no affinity, so it is untyped.
+    if (upper.isEmpty() || (strict && upper == "ANY")) return ColumnClass.UNTYPED
     val base = upper.substringBefore('(').trim()
     return when {
         base == "UUID" -> ColumnClass.UUID
@@ -142,7 +146,14 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
     private fun requireTableOn(conn: Connection, table: String): String =
         requireExact(allowedTablesOn(conn), table, NotAllowedKind.TABLE)
 
+    /** Whether [table] is `STRICT`. */
+    private fun isStrict(conn: Connection, table: String): Boolean =
+        query(conn, "select strict from pragma_table_list where schema = 'main' and name = ?", listOf(table)) { rs ->
+            rs.getInt(1)
+        }.firstOrNull() == 1
+
     private fun tableMeta(conn: Connection, table: String): TableMeta {
+        val strict = isStrict(conn, table)
         val declaredColumns = viewMustResolve(table) {
             query(conn, "select cid, name, type from pragma_table_info(?) order by cid", listOf(table)) { rs ->
                 rs.getString(2) to (rs.getString(3) ?: "")
@@ -150,7 +161,7 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
         }
         val (pk, fkColumns) = keyMetadataOn(conn, table)
         val columns = declaredColumns.map { (col, declared) ->
-            val columnClass = sqliteColumnClass(declared)
+            val columnClass = sqliteColumnClass(declared, strict)
             ColMeta(
                 name = col,
                 // A declared type can be empty (""); a stable label beats emitting "".

@@ -7,8 +7,8 @@ import dataclasses
 from _catalog_fixture import TABLES
 
 from ashurbanipal.db import QueryOpts
-from ashurbanipal.db.mysql import _JOIN_DIALECT
-from ashurbanipal.join import TableMeta, build_select, plan_table
+from ashurbanipal.db.mysql import _JOIN_DIALECT, sorts_by_prefix
+from ashurbanipal.join import TEXT, ColMeta, TableMeta, build_select, build_table_value_counts, plan_table
 
 FULL = TABLES["mysql"]["ashurbanipal.orders"]
 ORDERS = dataclasses.replace(FULL, columns=FULL.columns[:4])
@@ -42,3 +42,14 @@ def test_a_key_column_named_like_a_sort_term_gets_its_own_alias() -> None:
         ORDERS, columns=[dataclasses.replace(ORDERS.columns[0], name="k0"), *ORDERS.columns[1:]]
     )
     assert "select t0.`k0` as r0_0, t0.`k0` as k0 from" in _page(k0)
+
+
+def test_a_text_or_blob_sorts_on_a_prefix_but_groups_whole() -> None:
+    assert sorts_by_prefix("LONGTEXT") and sorts_by_prefix("blob")
+    assert not sorts_by_prefix("varchar") and not sorts_by_prefix("json")
+    meta = TableMeta(name="t", columns=[ColMeta("body", "longtext", TEXT, sorts_by_prefix=True)])
+    assert _page(meta, "body", True).endswith(" order by LEFT(t0.`body`, 3072) desc limit %s offset %s")
+    body, _ = build_table_value_counts(meta, "`t`", "body", [], _JOIN_DIALECT)
+    assert "(select `body` as k, LEFT(`body`, 3072) as o, count(*)" in body
+    assert "group by `body`) g0 order by g0.n desc, g0.k is null, g0.o" in body
+    assert body.endswith("order by n desc, g.k is null, g.o")

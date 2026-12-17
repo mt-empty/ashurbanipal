@@ -56,7 +56,7 @@ pub fn typed_samples_table(d: &Dialect) -> Table {
             "Edge values of every type a filter compares in its own type: each\n\
              cell's text must filter back to its row (spec/protocol.md §5.4.2). REAL\n\
              values keep to 15 significant digits: SQLite before 3.52 renders no more\n\
-             (docs/adapter-decisions.md §5.4.2)."
+             (docs/adapter-decisions.md §5.4.2). 1e999 is an infinity, rendered Inf."
         }
         Engine::Postgres | Engine::Mysql => TYPED_SAMPLES_NOTE,
     };
@@ -91,7 +91,8 @@ set session sql_mode = @seed_sql_mode;\n\n",
     \x20   (3, 0, 1.50, -0.0, '2016-02-29', '2016-02-29T12:30:00', '24:00:00'),\n\
     \x20   (4, 1, '12', 1e-100, '2016-01-31', '2016-01-31 00:00:00.5', '12:30'),\n\
     \x20   (5, -1, 0.1, 0.1, '1970-01-01', '1970-01-01 00:00:00', '09:05:00'),\n\
-    \x20   (6, null, null, null, null, null, null);\n\n",
+    \x20   (6, 2, 1e999, -1e999, '2000-01-01', '2000-01-01 12:00:00', '00:00:01'),\n\
+    \x20   (7, null, null, null, null, null, null);\n\n",
     }
 }
 
@@ -111,8 +112,29 @@ pub fn engine_tables(d: &Dialect) -> Vec<Table> {
             "Types `CAST(… AS CHAR)` can't read: MariaDB refuses them, MySQL returns\n\
              NULL. MariaDB 11.7+ and MySQL 9 also get a `vector_v` column, added at\n\
              load time so the seed still loads on older servers.",
+        ),
+        table(
+            "long_values",
+            vec![
+                col("id", Ty::Int).pk(),
+                col("longtext_v", Ty::Raw("longtext")),
+                col("longblob_v", Ty::Raw("longblob")),
+            ],
+        )
+        .note(
+            "A value larger than MySQL's sort buffer, which a sort on the whole\n\
+             value can't hold (error 1038).",
         )],
-        Engine::Postgres | Engine::Sqlite => Vec::new(),
+        Engine::Sqlite => vec![table(
+            "strict_types",
+            vec![col("id", Ty::Int).pk(), col("any_v", Ty::Raw("ANY"))],
+        )
+        .strict()
+        .note(
+            "An `ANY` column of a `STRICT` table keeps each value's storage class,\n\
+             with no affinity to convert a compared value.",
+        )],
+        Engine::Postgres => Vec::new(),
     }
 }
 
@@ -136,8 +158,18 @@ deallocate prepare stmt;\n\
 set @ddl = if(@seed_vec_from is null, 'do 0', concat('update `mysql_types` set `vector_v` = ', @seed_vec_from, '(''[1,2,3]'') where `id` = 1'));\n\
 prepare stmt from @ddl;\n\
 execute stmt;\n\
-deallocate prepare stmt;\n\n",
-        Engine::Postgres | Engine::Sqlite => "",
+deallocate prepare stmt;\n\
+insert into `long_values` values\n\
+    \x20   (1, repeat('x', 300000), repeat('y', 300000)),\n\
+    \x20   (2, 'a', 'b'),\n\
+    \x20   (3, null, null);\n\n",
+        Engine::Sqlite => "insert into strict_types values\n\
+    \x20   (1, 1),\n\
+    \x20   (2, '2'),\n\
+    \x20   (3, 1.5),\n\
+    \x20   (4, 'abc'),\n\
+    \x20   (5, null);\n\n",
+        Engine::Postgres => "",
     }
 }
 

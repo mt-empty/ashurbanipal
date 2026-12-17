@@ -1,6 +1,6 @@
 # Compare a column with another column
 
-> **Status:** OPEN · **Priority:** P2 · **Area:** spec, ports, conformance, frontend, docs, e2e
+> **Status:** DONE · **Area:** spec, ports, conformance, frontend, docs, e2e · **Ref:** PRs #429 and #432
 
 Let a filter compare two columns of the same row, as SQL does:
 `resolved_at < created_at`.
@@ -52,7 +52,7 @@ number, `true` or `false`) or a column:
 
 ## 3. Wire
 
-Proposed: an optional `value_column` in place of `value`.
+An optional `value_column` in place of `value`.
 
 ```json
 {"column": "resolved_at", "op": "<", "value_column": {"column": "created_at"}}
@@ -70,9 +70,10 @@ Proposed: an optional `value_column` in place of `value`.
 
 - Both columns compare in their native types, as a join's `ON` pair does
   (§5.11.3): no cast, no bound value.
-- The pair must pass §5.11.2: the same class, the same `enum_type`, and the
-  same `collation` for two `text` columns. A failing pair → 400
-  `invalid_filter` whose `title` names both columns and types.
+- The pair must be of one §5.11.2 class, with the same `enum_type` for two
+  enums and the same `collation` for two columns that both report one;
+  float also pairs with float and with number. A failing pair → 400 `invalid_filter` whose
+  `title` names both columns and types.
 - `json`, `array` and `other` → 400.
 - A NULL on either side never matches, as in SQL.
 
@@ -80,8 +81,12 @@ Proposed: an optional `value_column` in place of `value`.
 
 - The parser emits `value_column` for a bare or double-quoted name on the
   right, and for an alias-qualified one in a join view.
-- After an operator, autocomplete offers columns of the same class next to
-  values.
+- After an operator, autocomplete shows values as it does today. A column
+  joins the list only once the typed letters match its name, after the
+  values, marked as a column, and only if it can be compared (§4). An
+  operator with nothing typed after it shows no columns, so the list stays
+  short for text columns, where comparing two columns is rare. Decided
+  2026-12-16.
 - Click-to-filter does not change.
 
 ## 6. Safety
@@ -89,12 +94,17 @@ Proposed: an optional `value_column` in place of `value`.
 The right-hand column reaches SQL only after the same exact catalog match
 as `column` (Rust: `Ident::from_catalog`). No new text reaches SQL.
 
-## Decide first
+## Steps
 
-- The field's name and shape, together with 71's group node, in one
-  protocol version bump (§7).
-- Whether `float` pairs are allowed. §5.11.2 refuses them for joins because
-  equality on floats is not exact; ordering two floats of one row is.
+1. Spec, fixtures, conformance and every port: `value_column` on the wire
+   (§3, §4, §6). Additive, like 71's group, so protocol v1 stands. Built
+   2026-12-16.
+2. Frontend: the parser, the highlight and autocomplete (§2, §5), the API
+   reference and e2e. Built 2026-12-16. A bare or double-quoted name on the
+   right is a column; `true`, `false` and `NULL` stay values, and
+   `columnText` quotes a column with one of those names. In a join view an
+   unknown right-hand name reaches the server, which answers
+   `unknown_column` without the quotes hint.
 
 ## What "done" means
 
@@ -108,5 +118,5 @@ as `column` (Rust: `Ident::from_catalog`). No new text reaches SQL.
   returns the rows the same SQL returns; a class mismatch (`age > email`)
   and an unknown right-hand column are 400s; a join view compares columns
   of two tables.
-- e2e: a typed column comparison filters the grid, and autocomplete offers
-  same-class columns after an operator.
+- e2e: a typed column comparison filters the grid, and autocomplete offers a
+  comparable column once its first letters are typed after an operator.

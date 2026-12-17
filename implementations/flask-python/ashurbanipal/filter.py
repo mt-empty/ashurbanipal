@@ -23,13 +23,16 @@ type PathStep = str | int
 type NullOp = Literal["IS NULL", "IS NOT NULL"]
 type ValueOp = Literal["=", "!=", ">", "<", ">=", "<=", "LIKE", "ILIKE"]
 type ListOp = Literal["IN", "BETWEEN"]
+# The ops that may compare with a value_column.
+type ComparisonOp = Literal["=", "!=", ">", "<", ">=", "<="]
 NULL_OPS: frozenset[str] = frozenset(get_args(NullOp.__value__))
 VALUE_OPS: frozenset[str] = frozenset(get_args(ValueOp.__value__))
 LIST_OPS: frozenset[str] = frozenset(get_args(ListOp.__value__))
+COMPARISON_OPS: frozenset[str] = frozenset(get_args(ComparisonOp.__value__))
 # LIKE/ILIKE always compare the text cast, whatever the column's class.
 PATTERN_OPS: frozenset[str] = frozenset({"LIKE", "ILIKE"})
 VALID_LOGIC = {"AND", "OR"}
-_CONDITION_FIELDS = {"logic", "not", "column", "op", "value", "path"}
+_CONDITION_FIELDS = {"logic", "not", "column", "op", "value", "path", "value_column"}
 _GROUP_FIELDS = {"logic", "not", "group"}
 
 
@@ -43,6 +46,10 @@ def _is_value_op(op: str) -> TypeGuard[ValueOp]:
 
 def _is_list_op(op: str) -> TypeGuard[ListOp]:
     return op in LIST_OPS
+
+
+def _is_comparison_op(op: str) -> TypeGuard[ComparisonOp]:
+    return op in COMPARISON_OPS
 
 
 def list_shape_error(op: str, value: object) -> str | None:
@@ -112,8 +119,30 @@ class ListComparison(_ConditionBase):
             raise ValueError(f"ListComparison takes IN or BETWEEN and a valid list, not {self.op!r}")
 
 
+@dataclass(frozen=True, kw_only=True)
+class ColumnOperand:
+    """A column compared with in place of a value (spec/protocol.md §5.4.2);
+    `join` only on the join route."""
+
+    column: str
+    join: int | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class ColumnComparison(_ConditionBase):
+    """A comparison op against another column of the same row: nothing to bind."""
+
+    op: ComparisonOp
+    value_column: ColumnOperand
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if not _is_comparison_op(self.op) or self.path is not None:
+            raise ValueError(f"ColumnComparison takes a comparison operator and no path, not {self.op!r}")
+
+
 # A backend narrows on the class before binding, so a value is never missing.
-Condition = NullCheck | Comparison | ListComparison
+Condition = NullCheck | Comparison | ListComparison | ColumnComparison
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -205,7 +234,7 @@ def path_steps(path: Sequence[Any]) -> tuple[PathStep, ...]:
 
 def condition_values(cond: Condition) -> tuple[str, ...]:
     """The values a condition binds, in order."""
-    if isinstance(cond, NullCheck):
+    if isinstance(cond, (NullCheck, ColumnComparison)):
         return ()
     if isinstance(cond, Comparison):
         return (cond.value,)
@@ -299,7 +328,21 @@ def _items(raw_conditions: list[Any], prefix: str, depth: int, *, allow_join: bo
         value = raw_cond.get("value")
         if not isinstance(op, str):
             raise FilterError(f"condition {i} has invalid op {op!r}")
-        if _is_null_op(op):
+        if raw_cond.get("value_column") is not None:
+            operand = _operand(raw_cond["value_column"], i, allow_join=allow_join)
+            if not _is_comparison_op(op):
+                raise FilterError(
+                    f"condition {i}: op {op!r} takes no value_column; "
+                    "only =, !=, >, <, >= and <= compare two columns"
+                )
+            if value is not None:
+                raise FilterError(f"condition {i}: give value or value_column, not both")
+            if path is not None:
+                raise FilterError(f"condition {i}: a path can't be compared with a value_column")
+            conditions.append(
+                ColumnComparison(column=column, op=op, logic=logic, not_=not_, join=join, value_column=operand)
+            )
+        elif _is_null_op(op):
             if value is not None:
                 raise FilterError(f"op {op!r} takes no value")
             conditions.append(NullCheck(column=column, op=op, logic=logic, not_=not_, join=join, path=path))
@@ -322,6 +365,22 @@ def _items(raw_conditions: list[Any], prefix: str, depth: int, *, allow_join: bo
             raise FilterError(f"condition {i} has invalid op {op!r}")
 
     return conditions
+
+
+def _operand(raw: object, i: str, *, allow_join: bool) -> ColumnOperand:
+    if not isinstance(raw, dict):
+        raise FilterError(f"condition {i}: value_column must be an object")
+    if "join" in raw and not allow_join:
+        raise FilterError("join is only valid on the join route")
+    if unknown := set(raw) - {"column", "join"}:
+        raise FilterError(f"condition {i}: value_column has unknown field(s): {sorted(unknown)}")
+    column = raw.get("column")
+    if not isinstance(column, str):
+        raise FilterError(f'condition {i}: value_column is missing a string "column"')
+    join = raw.get("join")
+    if join is not None and (not isinstance(join, int) or isinstance(join, bool) or join < 0):
+        raise FilterError(f'condition {i}: value_column has an invalid "join" position')
+    return ColumnOperand(column=column, join=join)
 
 
 # The form a value compared in its column's own type must have (spec/protocol.md §5.4.2).

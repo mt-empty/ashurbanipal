@@ -303,6 +303,17 @@ func (c columnClass) joinable() bool {
 	return true
 }
 
+// comparesWith reports whether a filter may compare a column of class c with
+// one of class o (spec/protocol.md §5.4.2): ordering two floats of one row is
+// exact, unlike joining on float equality.
+func (c columnClass) comparesWith(o columnClass) bool {
+	usable := func(x columnClass) bool { return x != classJSON && x != classArray && x != classOther }
+	if !usable(c) || !usable(o) {
+		return false
+	}
+	return c == o || (c == classNumber && o == classFloat) || (c == classFloat && o == classNumber)
+}
+
 func classEnum(enumType string) columnClass { return columnClass{kind: "enum", enumType: enumType} }
 
 // classOfForm is the class of a typed column, read from its value form so a
@@ -348,12 +359,24 @@ type typedCompare struct {
 	intCast string
 	// boolWords: the column also takes true and false, bound as 1 and 0.
 	boolWords bool
+	// infWords: the column renders an infinity as Inf or -Inf, which SQLite
+	// does not read as a number, so those are bound as 1e999 and -1e999.
+	infWords bool
 }
 
-// bound is the value as bound: true and false become 1 and 0 where boolWords.
+// bound is the value as bound: true and false become 1 and 0 where
+// boolWords, and Inf and -Inf become 1e999 and -1e999 where infWords.
 func (t *typedCompare) bound(v string) string {
 	if n, ok := boolWord(v); ok && t.boolWords {
 		return n
+	}
+	if t.infWords {
+		switch v {
+		case "Inf":
+			return "1e999"
+		case "-Inf":
+			return "-1e999"
+		}
 	}
 	return v
 }
@@ -443,6 +466,20 @@ func orderExpr(d joinDialect, expr string, r cellRender) string {
 	return expr
 }
 
+// sortPrefixChars is how much of a sortsByPrefix column a sort compares.
+// InnoDB's longest index prefix is 3072 bytes, so a unique prefix key stays unique.
+const sortPrefixChars = 3072
+
+// sortExpr is the expression a column sorts by: orderExpr, cut to its first
+// sortPrefixChars characters where the column sortsByPrefix.
+func sortExpr(d joinDialect, expr string, c colMeta) string {
+	expr = orderExpr(d, expr, c.render)
+	if c.sortsByPrefix {
+		return fmt.Sprintf("LEFT(%s, %d)", expr, sortPrefixChars)
+	}
+	return expr
+}
+
 // colMeta is one column as the live catalog reports it.
 type colMeta struct {
 	name     string
@@ -456,6 +493,9 @@ type colMeta struct {
 	key        KeyKind
 	references *ColumnRef
 	comment    string
+	// sortsByPrefix: MySQL compares a whole text or blob when sorting, and
+	// fails (error 1038) once one value outgrows the sort buffer.
+	sortsByPrefix bool
 }
 
 func (c colMeta) columnInfo() ColumnInfo {
@@ -684,9 +724,11 @@ type JoinOpts struct {
 // resolvedCondition is a condition with its table and column found, or a
 // group (cond.IsGroup) of them.
 type resolvedCondition struct {
-	cond  Condition
-	pos   int
-	col   int
+	cond Condition
+	pos  int
+	col  int
+	// rhs is a value_column's {position, column index}.
+	rhs   *[2]int
 	group []resolvedCondition
 }
 
@@ -727,11 +769,47 @@ func checkJoinPair(position int, lt tableMeta, lc colMeta, rt tableMeta, rc colM
 	if lc.class != rc.class {
 		return badJoin("join %d on: %s cannot be joined to %s", position, describeCol(lt, lc), describeCol(rt, rc))
 	}
-	if lc.class == classText && lc.collation != nil && rc.collation != nil && *lc.collation != *rc.collation {
+	if x, y, clash := collationClash(lc, rc); clash {
 		return badJoin("join %d on: %s and %s use different text collations (%s and %s)",
-			position, describeCol(lt, lc), describeCol(rt, rc), *lc.collation, *rc.collation)
+			position, describeCol(lt, lc), describeCol(rt, rc), x, y)
 	}
 	return nil
+}
+
+// collationClash reports two columns that both report a collation and differ:
+// the engine refuses to compare them (spec/protocol.md §5.11.2); on MySQL that
+// includes two ENUMs of one label list (error 1267).
+func collationClash(lc, rc colMeta) (string, string, bool) {
+	if lc.collation != nil && rc.collation != nil && *lc.collation != *rc.collation {
+		return *lc.collation, *rc.collation, true
+	}
+	return "", "", false
+}
+
+// resolveOperand finds a condition's value_column at its position and checks
+// that it compares with the condition's own column (spec/protocol.md §5.4.2).
+func resolveOperand(at string, tables []tableMeta, pos, col int, v *ColumnOperand) (*[2]int, error) {
+	rpos := 0
+	if v.Join != nil {
+		rpos = *v.Join
+	}
+	if rpos < 0 || rpos >= len(tables) {
+		return nil, filterErr("condition %s: value_column join position %d is not in the join", at, rpos)
+	}
+	rcol, err := tables[rpos].index(*v.Column)
+	if err != nil {
+		return nil, err
+	}
+	lt, rt := tables[pos], tables[rpos]
+	lc, rc := lt.columns[col], rt.columns[rcol]
+	left, right := describeCol(lt, lc), describeCol(rt, rc)
+	if !lc.class.comparesWith(rc.class) {
+		return nil, filterErr("condition %s: %s cannot be compared with %s", at, left, right)
+	}
+	if x, y, clash := collationClash(lc, rc); clash {
+		return nil, filterErr("condition %s: %s and %s use different text collations (%s and %s)", at, left, right, x, y)
+	}
+	return &[2]int{rpos, rcol}, nil
 }
 
 // assignJoinLabels: a column keeps its own name when that is unique among
@@ -851,7 +929,13 @@ func planJoin(spec JoinSpec, tables []tableMeta, opts JoinOpts) (*joinPlan, erro
 			if err := checkTypedValues(tables[pos].columns[col], c); err != nil {
 				return nil, err
 			}
-			out = append(out, resolvedCondition{cond: c, pos: pos, col: col})
+			var rhs *[2]int
+			if c.ValueColumn != nil {
+				if rhs, err = resolveOperand(at, tables, pos, col, c.ValueColumn); err != nil {
+					return nil, err
+				}
+			}
+			out = append(out, resolvedCondition{cond: c, pos: pos, col: col, rhs: rhs})
 		}
 		return out, nil
 	}
@@ -907,6 +991,9 @@ type joinDialect struct {
 	castParam func(placeholder, target string) string
 	numbered  bool // $n placeholders (Postgres) instead of ?
 	ilike     ilikeStyle
+	// likeEscape is appended to every LIKE, so \ escapes %, _ and itself
+	// (spec/protocol.md §5.4.2): SQLite has no default escape character.
+	likeEscape string
 	// comparesBare reports whether a condition without a typed comparison
 	// or a JSON path compares the column as stored rather than its text;
 	// nil means never.
@@ -917,10 +1004,11 @@ type joinDialect struct {
 	// valueCounts renders the value-counts statement without its leading
 	// select (spec/protocol.md §5.13), given the group expression, the text
 	// of a column without a typedCompare, whose type may have equality but no
-	// ordering ("" for a typed column), the rendering of the subquery's group
-	// column g.k, and the "from … [where …]" it groups. Columns: the
-	// rendering, its count, the group count and the row total.
-	valueCounts func(group, textTie, value, fromWhere string) string
+	// ordering ("" for a typed column), the expression ties sort by where it
+	// is not the group ("" unless sortsByPrefix), the rendering of the
+	// subquery's group column g.k, and the "from … [where …]" it groups.
+	// Columns: the rendering, its count, the group count and the row total.
+	valueCounts func(group, textTie, sortTie, value, fromWhere string) string
 	page        pageShape
 }
 
@@ -995,9 +1083,11 @@ func checkTypedValues(col colMeta, c Condition) error {
 // filterTerm is one condition with its column resolved; expr is the column
 // as SQL. A group (cond.IsGroup) holds its items in group instead.
 type filterTerm struct {
-	cond  Condition
-	expr  string
-	col   colMeta
+	cond Condition
+	expr string
+	col  colMeta
+	// rhs is a value_column as SQL, or "".
+	rhs   string
 	group []filterTerm
 }
 
@@ -1049,6 +1139,9 @@ func itemsSQL(terms []filterTerm, d joinDialect, bind func(string) string) strin
 // termSQL renders one condition, before any NOT.
 func termSQL(t filterTerm, d joinDialect, bind func(string) string) string {
 	c := t.cond
+	if t.rhs != "" {
+		return t.expr + " " + opSQL(c.Op) + " " + t.rhs
+	}
 	var items []string
 	if c.Value != nil {
 		items = c.Value.Items
@@ -1096,10 +1189,12 @@ func termSQL(t filterTerm, d joinDialect, bind func(string) string) string {
 		case ilikeNative:
 			inner = fmt.Sprintf("%s ILIKE %s", lhs, placeholder(items[0]))
 		case ilikeLike:
-			inner = fmt.Sprintf("%s LIKE %s", lhs, placeholder(items[0]))
+			inner = fmt.Sprintf("%s LIKE %s%s", lhs, placeholder(items[0]), d.likeEscape)
 		default:
-			inner = fmt.Sprintf("LOWER(%s) LIKE LOWER(%s)", lhs, placeholder(items[0]))
+			inner = fmt.Sprintf("LOWER(%s) LIKE LOWER(%s)%s", lhs, placeholder(items[0]), d.likeEscape)
 		}
+	case "LIKE":
+		inner = fmt.Sprintf("%s LIKE %s%s", lhs, placeholder(items[0]), d.likeEscape)
 	default:
 		inner = fmt.Sprintf("%s %s %s", lhs, opSQL(c.Op), placeholder(items[0]))
 	}
@@ -1147,7 +1242,15 @@ func tableWhereClause(conditions []Condition, table tableMeta, d joinDialect, fi
 			if err := checkTypedValues(col, c); err != nil {
 				return nil, err
 			}
-			terms = append(terms, filterTerm{cond: c, expr: d.quote(col.name), col: col})
+			rhs := ""
+			if c.ValueColumn != nil {
+				operand, err := resolveOperand(at, []tableMeta{table}, 0, idx, c.ValueColumn)
+				if err != nil {
+					return nil, err
+				}
+				rhs = d.quote(table.columns[operand[1]].name)
+			}
+			terms = append(terms, filterTerm{cond: c, expr: d.quote(col.name), col: col, rhs: rhs})
 		}
 		return terms, nil
 	}
@@ -1218,7 +1321,7 @@ func termList(p *joinPlan, d joinDialect, terms [][2]int) []string {
 }
 
 func planOrderExpr(p *joinPlan, d joinDialect, k [2]int) string {
-	return orderExpr(d, joinAlias(p, d, k[0], k[1]), p.tables[k[0]].columns[k[1]].render)
+	return sortExpr(d, joinAlias(p, d, k[0], k[1]), p.tables[k[0]].columns[k[1]])
 }
 
 // keyFirstSelect is the page cut from each selected table's unique key and
@@ -1294,7 +1397,11 @@ func valueCountsSQL(d joinDialect, col colMeta, expr, fromWhere string) string {
 	if !col.render.ordersByText() {
 		value = d.render("g.k", col.render)
 	}
-	return d.valueCounts(orderExpr(d, expr, col.render), textTie, value, fromWhere)
+	sortTie := ""
+	if col.sortsByPrefix {
+		sortTie = sortExpr(d, expr, col)
+	}
+	return d.valueCounts(orderExpr(d, expr, col.render), textTie, sortTie, value, fromWhere)
 }
 
 // buildJoinValueCounts renders the value-counts statement over a join's
@@ -1353,6 +1460,9 @@ func joinFromWhere(p *joinPlan, d joinDialect, firstParam int) (string, []string
 				continue
 			}
 			terms[i] = filterTerm{cond: rc.cond, expr: alias(rc.pos, rc.col), col: p.tables[rc.pos].columns[rc.col]}
+			if rc.rhs != nil {
+				terms[i].rhs = alias(rc.rhs[0], rc.rhs[1])
+			}
 		}
 		return terms
 	}

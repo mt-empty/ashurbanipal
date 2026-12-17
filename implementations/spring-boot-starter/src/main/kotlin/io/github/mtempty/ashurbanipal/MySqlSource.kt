@@ -81,6 +81,11 @@ private val GEOMETRY_TYPES = setOf(
     "multipolygon", "geometrycollection", "geomcollection",
 )
 
+/** A text or blob, which MySQL sorts by its whole value. `json` is left out: a prefix would sort it as text. */
+internal fun mysqlSortsByPrefix(dataType: String): Boolean = dataType.lowercase() in setOf(
+    "tinytext", "text", "mediumtext", "longtext", "tinyblob", "blob", "mediumblob", "longblob",
+)
+
 /** The types a plain `CAST(… AS CHAR)` can't read: MariaDB refuses them (error 4079) and MySQL returns NULL (`spec/protocol.md` §5.4.3). */
 internal fun mysqlColumnRender(dataType: String, variant: Variant): CellRender {
     val dt = dataType.lowercase()
@@ -114,11 +119,19 @@ internal val MYSQL_DIALECT = JoinDialect(
     ilike = "lowered-like",
     comparesBare = ::mysqlComparesBare,
     page = PageShape.KEY_FIRST,
-    valueCounts = { group, _, value, fromWhere ->
-        "$value as v, n, group_count, total from (select $group as k, count(*) as n, " +
-            "count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total " +
-            "$fromWhere group by $group order by count(*) desc, $group is null, $group limit $VALUE_COUNTS_LIMIT) g " +
-            "order by n desc, g.k is null, g.k"
+    // MySQL doesn't treat `group is null` as grouped when group is an
+    // expression, as for a vector (error 1055), so the groups are
+    // ordered and cut one level out, by g0.k, or by g0.o where ties sort on a
+    // prefix of the group.
+    valueCounts = { group, _, sortTie, value, fromWhere ->
+        val tieSelect = if (sortTie == null) "" else ", $sortTie as o"
+        val tieCarry = if (sortTie == null) "" else ", g0.o"
+        val tie = if (sortTie == null) "k" else "o"
+        "$value as v, n, group_count, total from (select g0.k$tieCarry, g0.n, g0.group_count, g0.total " +
+            "from (select $group as k$tieSelect, count(*) as n, count(*) over () as group_count, " +
+            "cast(sum(count(*)) over () as signed) as total $fromWhere group by $group) g0 " +
+            "order by g0.n desc, g0.k is null, g0.$tie limit $VALUE_COUNTS_LIMIT) g " +
+            "order by n desc, g.k is null, g.$tie"
     },
     // Only JSON_EXTRACT takes a bound path; the CASE maps a JSON null to SQL
     // NULL, with CONVERT for MariaDB's collation check. Left uncast so the
@@ -170,7 +183,7 @@ internal fun mysqlEnumLabels(dataType: String, columnType: String, collation: St
  * The relations `/api/tables` lists, and so the allow-list every route checks
  * (`spec/protocol.md` §5.2): base tables and views.
  */
-private const val LISTED_TABLE_TYPE_SQL = "table_type in ('BASE TABLE', 'VIEW')"
+private const val LISTED_TABLE_TYPE_SQL = "table_type in ('BASE TABLE', 'SYSTEM VERSIONED', 'VIEW')"
 
 /** Errors that mean the relation can't be read; see [MySqlSource.mapSelectError]. */
 private val NOT_READABLE_ERRNOS = setOf(1045, 1142, 1356, 1449)
@@ -429,6 +442,7 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
                 compare = if (isJson) null else mysqlTypedCompare(c.type, c.columnType),
                 labels = mysqlEnumLabels(c.type, c.columnType, c.collation?.takeIf { it.isNotEmpty() }),
                 render = mysqlColumnRender(c.type, variant),
+                sortsByPrefix = mysqlSortsByPrefix(c.type),
                 collation = c.collation?.takeIf { it.isNotEmpty() },
                 key = columnKey(c.name, pkColumns, fkColumns),
                 references = fkColumns[c.name],
@@ -654,7 +668,7 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
         val allowed = allowedTables(variant, realSchema).toSet()
         if (table !in allowed) throw NotAllowedException("not allowed: table $table", NotAllowedKind.TABLE)
 
-        // MariaDB's statistics view has no expression column; MySQL 8.0.13+
+        // MariaDB's statistics view has no expression column; MySQL
         // reports a functional key part there with a NULL column_name.
         val keyPart = if (variant == Variant.MARIADB) "s.column_name" else "coalesce(s.column_name, s.expression)"
         val indexRows = query(
@@ -675,6 +689,8 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
             { run -> run.first().copy(columns = run.flatMap { it.columns }) },
         )
 
+        // MariaDB adds a system-versioned table's hidden row_end to its primary
+        // and unique keys; only listed columns are reported.
         val keyRows = query(
             dataSource,
             timedSelect(
@@ -689,6 +705,9 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
                     " and kcu.table_name = tc.table_name " +
                     "where tc.table_schema = ? and tc.table_name = ? " +
                     "  and tc.constraint_type in ('PRIMARY KEY', 'UNIQUE') " +
+                    "  and exists (select 1 from information_schema.columns c " +
+                    "    where c.table_schema = kcu.table_schema and c.table_name = kcu.table_name " +
+                    "      and c.column_name = kcu.column_name) " +
                     "order by tc.constraint_type desc, tc.constraint_name, kcu.ordinal_position",
             ),
             listOf(realSchema, table),
@@ -740,40 +759,25 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
             { run -> run.first().copy(columns = run.flatMap { it.columns }) },
         )
 
-        // MySQL before 8.0.16 has no check_constraints view: report [].
-        val hasChecks = query(
+        // MariaDB names unnamed table-level checks per table, so its view
+        // carries table_name for the join; MySQL's has none.
+        val ccTable = if (variant == Variant.MARIADB) "and cc.table_name = tc.table_name " else ""
+        val check = query(
             dataSource,
             timedSelect(
                 variant,
                 queryTimeoutSecs,
-                "count(*) from information_schema.tables " +
-                    "where table_schema = 'information_schema' and table_name = 'CHECK_CONSTRAINTS'",
+                "tc.constraint_name, cc.check_clause " +
+                    "from information_schema.table_constraints tc " +
+                    "join information_schema.check_constraints cc " +
+                    "  on cc.constraint_schema = tc.constraint_schema " +
+                    " and cc.constraint_name = tc.constraint_name " + ccTable +
+                    "where tc.table_schema = ? and tc.table_name = ? " +
+                    "  and tc.constraint_type = 'CHECK' " +
+                    "order by tc.constraint_name",
             ),
-            emptyList(),
-        ) { rs -> rs.getLong(1) }.first() > 0
-        val check = if (hasChecks) {
-            // MariaDB names unnamed table-level checks per table, so its view
-            // carries table_name for the join; MySQL's has none.
-            val ccTable = if (variant == Variant.MARIADB) "and cc.table_name = tc.table_name " else ""
-            query(
-                dataSource,
-                timedSelect(
-                    variant,
-                    queryTimeoutSecs,
-                    "tc.constraint_name, cc.check_clause " +
-                        "from information_schema.table_constraints tc " +
-                        "join information_schema.check_constraints cc " +
-                        "  on cc.constraint_schema = tc.constraint_schema " +
-                        " and cc.constraint_name = tc.constraint_name " + ccTable +
-                        "where tc.table_schema = ? and tc.table_name = ? " +
-                        "  and tc.constraint_type = 'CHECK' " +
-                        "order by tc.constraint_name",
-                ),
-                listOf(realSchema, table),
-            ) { rs -> ConstraintCheck(rs.getString(1), rs.getString(2)) }
-        } else {
-            emptyList()
-        }
+            listOf(realSchema, table),
+        ) { rs -> ConstraintCheck(rs.getString(1), rs.getString(2)) }
         Structure(indexes, Constraints(primaryKey, unique, foreignKeys, check))
     }
 }
