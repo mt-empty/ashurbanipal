@@ -24,14 +24,16 @@ const text = fc.oneof(
 );
 
 // A query that is literally a piece of the text: a substring, or a scattered subsequence.
-const textAndQuery = text.chain((t) =>
-  fc.oneof(
+// Both cut on whole characters: half a surrogate pair is not something a user can type.
+const textAndQuery = text.chain((t) => {
+  const chars = [...t];
+  return fc.oneof(
     fc
-      .tuple(fc.nat({ max: t.length }), fc.nat({ max: t.length }))
-      .map(([a, b]) => [t, t.slice(Math.min(a, b), Math.max(a, b))] as const),
-    fc.subarray([...t]).map((chars) => [t, chars.join("")] as const),
-  ),
-);
+      .tuple(fc.nat({ max: chars.length }), fc.nat({ max: chars.length }))
+      .map(([a, b]) => [t, chars.slice(Math.min(a, b), Math.max(a, b)).join("")] as const),
+    fc.subarray(chars).map((picked) => [t, picked.join("")] as const),
+  );
+});
 
 test("property: a query made of the text's own characters, in order, always matches", () => {
   fc.assert(
