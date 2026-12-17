@@ -22,7 +22,7 @@ Each row links its rationale doc. Status lives in that doc's
 | [63](63-find-a-column-across-tables.md) | Find a column across all tables | P1 | spec, ports, conformance, frontend, docs, e2e |
 | [64](64-cursor-paging.md) | Cursor paging for tables with a tie-break key | P2 | spec, ports, conformance, frontend |
 | [70](70-report-unreadable-cells-and-tables.md) | Report unreadable cells and tables outside the data | P2 | spec, ports, conformance, frontend, docs |
-| [72](72-check-how-much-work-each-query-does.md) | Check how much work each query does | P1 | conformance, ports, spec, infra |
+| [72](72-check-how-much-work-each-query-does.md) | Check how much work each query does | P2 | conformance, ports, spec, infra |
 | [73](73-richer-demo-seeds-and-smoke-tests.md) | Richer demo seeds and more demo smoke tests | P3 | frontend, e2e |
 | [74](74-edge-cases-in-the-conformance-seeds.md) | Edge cases in the conformance seeds | P2 | conformance, e2e |
 | [75](75-e2e-on-more-ports-engines-and-real-data.md) | Run the e2e suite on more ports and engines, against real data | P2 | e2e, frontend, infra |
