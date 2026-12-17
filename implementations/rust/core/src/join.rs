@@ -282,13 +282,20 @@ pub struct TypedCompare {
     pub int_cast: Option<&'static str>,
     /// The column also takes `true` and `false`, bound as `1` and `0`.
     pub bool_words: bool,
+    /// The column renders an infinity as `Inf` or `-Inf`, which SQLite does
+    /// not read as a number, so those are bound as `1e999` and `-1e999`.
+    pub inf_words: bool,
 }
 
 impl TypedCompare {
-    /// The value as bound: `true` and `false` become `1` and `0` where [`Self::bool_words`].
+    /// The value as bound: `true` and `false` become `1` and `0` where
+    /// [`Self::bool_words`], and `Inf` and `-Inf` become `1e999` and
+    /// `-1e999` where [`Self::inf_words`].
     pub fn bound<'v>(&self, value: &'v str) -> &'v str {
-        match crate::filter::bool_word(value) {
-            Some(n) if self.bool_words => n,
+        match (crate::filter::bool_word(value), value) {
+            (Some(n), _) if self.bool_words => n,
+            (_, "Inf") if self.inf_words => "1e999",
+            (_, "-Inf") if self.inf_words => "-1e999",
             _ => value,
         }
     }
@@ -1677,6 +1684,7 @@ mod tests {
             columns: vec![ColMeta {
                 compare: Some(TypedCompare {
                     bool_words: false,
+                    inf_words: false,
                     form: Some(ValueForm::MysqlDate),
                     cast: None,
                     int_cast: None,

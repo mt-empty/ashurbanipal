@@ -227,6 +227,8 @@ private fun comparesWith(a: ColumnClass, b: ColumnClass): Boolean {
     return a == b || setOf(a, b) == setOf(ColumnClass.NUMBER, ColumnClass.FLOAT)
 }
 
+private val INF_BOUND = mapOf("Inf" to "1e999", "-Inf" to "-1e999")
+
 /**
  * How a filter compares a column in its own type (`spec/protocol.md` §5.4.2):
  * the form a value must have, and the engine's cast target for the bound
@@ -247,9 +249,13 @@ data class TypedCompare(
     val intCast: String? = null,
     /** The column also takes `true` and `false`, bound as `1` and `0`. */
     val boolWords: Boolean = false,
+    /** The column renders an infinity as `Inf` or `-Inf`, which SQLite does not read as a number, so those are bound as `1e999` and `-1e999`. */
+    val infWords: Boolean = false,
 ) {
-    /** The value as bound: `true` and `false` become `1` and `0` where [boolWords]. */
-    fun bound(value: String): String = boolWord(value)?.takeIf { boolWords } ?: value
+    /** The value as bound: `true` and `false` become `1` and `0` where [boolWords], and `Inf` and `-Inf` become `1e999` and `-1e999` where [infWords]. */
+    fun bound(value: String): String = boolWord(value)?.takeIf { boolWords }
+        ?: INF_BOUND[value]?.takeIf { infWords }
+        ?: value
 
     /** The cast target for one bound value. */
     fun castFor(value: String): String? =

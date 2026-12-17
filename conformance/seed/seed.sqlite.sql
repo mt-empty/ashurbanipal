@@ -205,7 +205,7 @@ create unique index page_hits_a_lower_path on page_hits (lower(path), day);
 -- Edge values of every type a filter compares in its own type: each
 -- cell's text must filter back to its row (spec/protocol.md §5.4.2). REAL
 -- values keep to 15 significant digits: SQLite before 3.52 renders no more
--- (docs/adapter-decisions.md §5.4.2).
+-- (docs/adapter-decisions.md §5.4.2). 1e999 is an infinity, rendered Inf.
 create table typed_samples (
     id INTEGER primary key not null,
     integer_v INTEGER,
@@ -53059,7 +53059,8 @@ insert into typed_samples values
     (3, 0, 1.50, -0.0, '2016-02-29', '2016-02-29T12:30:00', '24:00:00'),
     (4, 1, '12', 1e-100, '2016-01-31', '2016-01-31 00:00:00.5', '12:30'),
     (5, -1, 0.1, 0.1, '1970-01-01', '1970-01-01 00:00:00', '09:05:00'),
-    (6, null, null, null, null, null, null);
+    (6, 2, 1e999, -1e999, '2000-01-01', '2000-01-01 12:00:00', '00:00:01'),
+    (7, null, null, null, null, null, null);
 
 insert into json_docs (id, doc, doc_json) values
     (1, '{"status": "failed", "n": 10, "flag": true, "price": 1.50, "nested": {"k": "V"}, "arr": [{"user id": 42}], "a.b": "dot", "a b": "space", "*": "star", "ü": "umlaut"}', '{"status": "failed", "n": 10, "flag": true, "price": 1.50, "nested": {"k": "V"}, "arr": [{"user id": 42}], "a.b": "dot", "a b": "space", "*": "star", "ü": "umlaut"}'),
@@ -53099,4 +53100,4 @@ analyze strict_types;
 -- /api/tables lists views with their kind (spec §5.2); a view keeps no row estimate.
 create view active_users as select id, email, full_name from users where is_active;
 
-insert into _conformance_meta (seed_version, dialect, checksum, generated_at) values ('16', 'sqlite', 'c4f430f316c493d0', datetime('2026-07-19 00:00:00', '-0 minutes'));
+insert into _conformance_meta (seed_version, dialect, checksum, generated_at) values ('17', 'sqlite', 'a00a8272b753e771', datetime('2026-07-19 00:00:00', '-0 minutes'));

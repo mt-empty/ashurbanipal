@@ -244,6 +244,9 @@ def enum_class(identity: str) -> ColumnClass:
     return ColumnClass("enum", identity)
 
 
+_INF_BOUND = {"Inf": "1e999", "-Inf": "-1e999"}
+
+
 @dataclass(frozen=True)
 class TypedCompare:
     """How a filter compares a column in its own type (`spec/protocol.md`
@@ -260,10 +263,15 @@ class TypedCompare:
     keeps its index (Postgres compares int = numeric by converting the column)."""
     bool_words: bool = False
     """The column also takes `true` and `false`, bound as `1` and `0`."""
+    inf_words: bool = False
+    """The column renders an infinity as `Inf` or `-Inf`, which SQLite does not
+    read as a number, so those are bound as `1e999` and `-1e999`."""
 
     def bound(self, value: str) -> str:
-        """The value as bound: `true` and `false` become `1` and `0` where `bool_words`."""
-        return (self.bool_words and bool_word(value)) or value
+        """The value as bound: `true` and `false` become `1` and `0` where
+        `bool_words`, and `Inf` and `-Inf` become `1e999` and `-1e999` where
+        `inf_words`."""
+        return (self.bool_words and bool_word(value)) or (self.inf_words and _INF_BOUND.get(value)) or value
 
     def cast_for(self, value: str) -> str | None:
         """The cast target for one bound value."""

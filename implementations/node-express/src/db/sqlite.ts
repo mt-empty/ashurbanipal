@@ -253,12 +253,16 @@ export const JOIN_DIALECT: JoinDialect = {
  * a number numerically and anything else as text.
  */
 export function sqliteTypedCompare(cls: ColumnClass): TypedCompare | undefined {
-  if (cls.kind === "number" || cls.kind === "boolean") return { boolWords: true };
-  return ["float", "temporal", "time"].includes(cls.kind) ? {} : undefined;
+  if (cls.kind === "number") return { boolWords: true, infWords: true };
+  if (cls.kind === "boolean") return { boolWords: true };
+  if (cls.kind === "float") return { infWords: true };
+  return ["temporal", "time"].includes(cls.kind) ? {} : undefined;
 }
 
-/** Recognised names first, then SQLite's own affinity rules (`docs/adapter-decisions.md` §5.11). */
-/** An `ANY` column of a `STRICT` table has no affinity, so it is untyped. */
+/**
+ * Recognised names first, then SQLite's own affinity rules (`docs/adapter-decisions.md` §5.11).
+ * An `ANY` column of a `STRICT` table has no affinity, so it is untyped.
+ */
 export function sqliteColumnClass(declared: string, strict = false): ColumnClass {
   const upper = declared.trim().toUpperCase();
   if (upper === "" || (strict && upper === "ANY")) return { kind: "untyped" };

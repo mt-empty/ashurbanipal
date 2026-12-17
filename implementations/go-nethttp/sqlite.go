@@ -86,9 +86,13 @@ func sqliteJSONPath(expr string, path []PathStep, bind func(string) string) stri
 // value that reads as a number numerically and anything else as text.
 func sqliteTypedCompare(class columnClass) *typedCompare {
 	switch class {
-	case classNumber, classBoolean:
+	case classNumber:
+		return &typedCompare{form: formNone, boolWords: true, infWords: true}
+	case classBoolean:
 		return &typedCompare{form: formNone, boolWords: true}
-	case classFloat, classTemporal, classTime:
+	case classFloat:
+		return &typedCompare{form: formNone, infWords: true}
+	case classTemporal, classTime:
 		return &typedCompare{form: formNone}
 	}
 	return nil

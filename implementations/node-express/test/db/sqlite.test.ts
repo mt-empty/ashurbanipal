@@ -108,6 +108,24 @@ describe("SqliteSource", () => {
     expect(loose.columns[1]?.class).toBe("number");
   });
 
+  it("filters an infinity back to its row", async () => {
+    db = await seededDb();
+    await exec(
+      db,
+      "create table t (id integer primary key, n numeric, r real); insert into t values (1, 1e999, -1e999), (2, 5, 2.5);",
+    );
+    const source = new SqliteSource(db);
+    const ids = async (condition: object) => {
+      const filter = parseFilter(JSON.stringify([condition]));
+      const data = await source.queryTable(undefined, "t", { ...baseOpts, sort: "id", filter }, 5000);
+      return data.rows.map((r) => r.id);
+    };
+    expect(await ids({ column: "n", op: "=", value: "Inf" })).toEqual(["1"]);
+    expect(await ids({ column: "r", op: "=", value: "-Inf" })).toEqual(["1"]);
+    expect(await ids({ column: "n", op: "<", value: "Inf" })).toEqual(["2"]);
+    expect(await ids({ column: "r", op: "BETWEEN", value: ["-Inf", "Inf"] })).toEqual(["1", "2"]);
+  });
+
   it("reports a foreign key column's key and references", async () => {
     db = await seededDb();
     const source = new SqliteSource(db);

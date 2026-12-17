@@ -210,6 +210,30 @@ def test_structure_reports_indexes_partial_predicate_unique_and_fk_actions() -> 
         Path(path).unlink()
 
 
+def test_an_infinity_filters_back_to_its_row() -> None:
+    path = _tmp_sqlite_path(
+        """
+        create table t (id integer primary key, n numeric, r real);
+        insert into t values (1, 1e999, -1e999), (2, 5, 2.5);
+        """
+    )
+    try:
+        source = SqliteSource(path)
+
+        def ids(condition: dict[str, object]) -> list[str | None]:
+            opts = QueryOpts(
+                limit=10, offset=0, timeout_secs=5, sort="id", filter=parse_filter(json.dumps([condition]))
+            )
+            return [r["id"] for r in source.query_table(None, "t", opts).rows]
+
+        assert ids({"column": "n", "op": "=", "value": "Inf"}) == ["1"]
+        assert ids({"column": "r", "op": "=", "value": "-Inf"}) == ["1"]
+        assert ids({"column": "n", "op": "<", "value": "Inf"}) == ["2"]
+        assert ids({"column": "r", "op": "BETWEEN", "value": ["-Inf", "Inf"]}) == ["1", "2"]
+    finally:
+        Path(path).unlink()
+
+
 def test_an_any_column_of_a_strict_table_is_untyped_and_filters_by_its_text() -> None:
     path = _tmp_sqlite_path(
         """

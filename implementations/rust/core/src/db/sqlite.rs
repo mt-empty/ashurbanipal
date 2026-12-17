@@ -248,6 +248,7 @@ fn typed_compare(class: &ColumnClass) -> Option<TypedCompare> {
         cast: None,
         int_cast: None,
         bool_words: matches!(class, ColumnClass::Number | ColumnClass::Boolean),
+        inf_words: matches!(class, ColumnClass::Number | ColumnClass::Float),
     })
 }
 
@@ -1343,6 +1344,57 @@ mod tests {
         assert_eq!(wire[0]["class"], "number");
         assert_eq!(wire[2]["class"], "json");
         assert_eq!(wire[3]["type"], "unknown");
+    }
+
+    #[tokio::test]
+    async fn an_infinity_filters_back_to_its_row() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(
+            "create table t (id integer primary key, n numeric, r real); \
+             insert into t values (1, 1e999, -1e999), (2, 5, 2.5);"
+                .to_string(),
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let source = SqliteSource::new(pool);
+        let ids = |column: &'static str,
+                   op: crate::filter::FilterOp,
+                   value: crate::filter::FilterValue| {
+            let source = &source;
+            async move {
+                let opts = QueryOpts {
+                    limit: 10,
+                    offset: 0,
+                    sort: Some("id".into()),
+                    descending: false,
+                    timeout_secs: 5,
+                    filter: Some(vec![crate::filter::FilterItem::Condition(
+                        crate::filter::Condition {
+                            logic: None,
+                            not: false,
+                            column: column.into(),
+                            op,
+                            value: Some(value),
+                            join: None,
+                            path: None,
+                            value_column: None,
+                        },
+                    )]),
+                };
+                let data = source.query_table(None, "t", opts).await.unwrap();
+                data.rows
+                    .iter()
+                    .map(|r| r["id"].as_str().unwrap().to_string())
+                    .collect::<Vec<_>>()
+            }
+        };
+        use crate::filter::FilterOp::{Between, Eq, Lt};
+        assert_eq!(ids("n", Eq, "Inf".into()).await, ["1"]);
+        assert_eq!(ids("r", Eq, "-Inf".into()).await, ["1"]);
+        assert_eq!(ids("n", Lt, "Inf".into()).await, ["2"]);
+        let range = crate::filter::FilterValue::List(vec!["-Inf".into(), "Inf".into()]);
+        assert_eq!(ids("r", Between, range).await, ["1", "2"]);
     }
 
     #[tokio::test]

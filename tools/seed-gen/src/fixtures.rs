@@ -56,7 +56,7 @@ pub fn typed_samples_table(d: &Dialect) -> Table {
             "Edge values of every type a filter compares in its own type: each\n\
              cell's text must filter back to its row (spec/protocol.md §5.4.2). REAL\n\
              values keep to 15 significant digits: SQLite before 3.52 renders no more\n\
-             (docs/adapter-decisions.md §5.4.2)."
+             (docs/adapter-decisions.md §5.4.2). 1e999 is an infinity, rendered Inf."
         }
         Engine::Postgres | Engine::Mysql => TYPED_SAMPLES_NOTE,
     };
@@ -91,7 +91,8 @@ set session sql_mode = @seed_sql_mode;\n\n",
     \x20   (3, 0, 1.50, -0.0, '2016-02-29', '2016-02-29T12:30:00', '24:00:00'),\n\
     \x20   (4, 1, '12', 1e-100, '2016-01-31', '2016-01-31 00:00:00.5', '12:30'),\n\
     \x20   (5, -1, 0.1, 0.1, '1970-01-01', '1970-01-01 00:00:00', '09:05:00'),\n\
-    \x20   (6, null, null, null, null, null, null);\n\n",
+    \x20   (6, 2, 1e999, -1e999, '2000-01-01', '2000-01-01 12:00:00', '00:00:01'),\n\
+    \x20   (7, null, null, null, null, null, null);\n\n",
     }
 }
 
