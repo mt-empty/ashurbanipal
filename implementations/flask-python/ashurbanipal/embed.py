@@ -16,7 +16,7 @@ import gzip
 import hashlib
 from pathlib import Path
 
-PINNED_FRONTEND_SHA256 = "dc87b96257e81a94786c7c10be24af790d8f7685b6555f40217c9881b2a089e6"
+PINNED_FRONTEND_SHA256 = "858c22d981f644deb72d2730ff507a097ba32efb82062900fd9c9d611037e7fa"
 
 _FRONTEND_PATH = Path(__file__).resolve().parent / "frontend" / "dbviewer.html"
 

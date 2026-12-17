@@ -58,6 +58,18 @@ test("an unquoted column matches ignoring case, and the box shows its own spelli
   expect(urlParam(page, "filter")).toBe("status = 'completed'");
 });
 
+test("undo after a column's spelling is fixed brings back the typed spelling", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "orders");
+  const filter = page.locator("#filter");
+  await applyFilter(page, "STATUS = 'completed'");
+  await expect(filter).toHaveValue("status = 'completed'");
+  await expect(page.locator("#filter-suggest")).toBeHidden();
+  await filter.focus();
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(filter).toHaveValue("STATUS = 'completed'");
+});
+
 test("a bare word that is not a value asks for quotes and sends no request", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "orders");
