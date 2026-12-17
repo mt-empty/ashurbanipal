@@ -13,7 +13,7 @@ import pytest
 from _env import require_env
 from sqlalchemy.pool import QueuePool
 
-from ashurbanipal.db import BadJoin, KeyKind, NotAllowed, QueryOpts, QueryTimeout, wrap_driver_errors
+from ashurbanipal.db import BadJoin, KeyKind, NotAllowed, QueryOpts, QueryTimeout, TableKind, wrap_driver_errors
 from ashurbanipal.db.mysql import _MARIADB, MySqlSource, connect_kwargs_from_url
 from ashurbanipal.filter import Comparison
 from ashurbanipal.join import JoinOpts, JoinSpec, parse_join
@@ -198,6 +198,33 @@ def test_structure_lists_indexes_and_foreign_keys(seeded) -> None:
 
     with pytest.raises(NotAllowed):
         seeded.structure(None, "no_such_table")
+
+
+def test_system_versioned_table_is_listed_without_its_hidden_key_column(seeded, variant_url) -> None:
+    if variant_url != _URLS["mariadb"]:
+        pytest.skip("MySQL has no system-versioned tables")
+    conn = pymysql.connect(**seeded.kwargs)
+    with conn.cursor() as cur:
+        cur.execute(
+            "create table versioned (id int primary key, name varchar(20) not null, "
+            "unique key u_name (name)) with system versioning"
+        )
+        cur.execute("insert into versioned values (1, 'a'), (2, 'b')")
+        cur.execute("update versioned set name = 'c' where id = 2")
+    conn.commit()
+    conn.close()
+
+    listed = {t.name: t.kind for t in seeded.list_tables(None)}
+    assert listed["versioned"] == TableKind.TABLE
+
+    data = seeded.query_table(None, "versioned", QueryOpts(limit=10, offset=0, timeout_secs=5, sort="name"))
+    assert [c.name for c in data.columns] == ["id", "name"]
+    assert data.columns[0].key == KeyKind.PK
+    assert [r["name"] for r in data.rows] == ["a", "c"]
+
+    s = seeded.structure(None, "versioned")
+    assert s.constraints.primary_key.columns == ["id"]
+    assert [u.columns for u in s.constraints.unique] == [["name"]]
 
 
 def test_table_counts_reports_a_real_estimate(seeded) -> None:

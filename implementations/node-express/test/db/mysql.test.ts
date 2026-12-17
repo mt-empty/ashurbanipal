@@ -193,6 +193,33 @@ function runSuiteFor(label: string, envVar: "MYSQL_TEST_URL" | "MARIADB_TEST_URL
       await expect(source.structure(undefined, "no_such_table", 5000)).rejects.toBeInstanceOf(NotAllowedError);
     });
 
+    // MySQL has no system-versioned tables.
+    it.runIf(expectedVariant === "mariadb")(
+      "lists a system-versioned table without its hidden key column",
+      async () => {
+        const db = await fresh();
+        await db.pool.query(
+          "create table versioned (id int primary key, name varchar(20) not null, " +
+            "unique key u_name (name)) with system versioning",
+        );
+        await db.pool.query("insert into versioned values (1, 'a'), (2, 'b')");
+        await db.pool.query("update versioned set name = 'c' where id = 2");
+        const source = new MySqlSource(db.pool);
+
+        const tables = await source.listTables(undefined, 5000);
+        expect(tables.find((t) => t.name === "versioned")?.kind).toBe("table");
+
+        const data = await source.queryTable(undefined, "versioned", { ...baseOpts, sort: "name" }, 5000);
+        expect(data.columns.map((c) => c.name)).toEqual(["id", "name"]);
+        expect(data.columns[0].key).toBe("pk");
+        expect(data.rows.map((r) => r.name)).toEqual(["a", "c"]);
+
+        const s = await source.structure(undefined, "versioned", 5000);
+        expect(s.constraints.primary_key?.columns).toEqual(["id"]);
+        expect(s.constraints.unique.map((u) => u.columns)).toEqual([["name"]]);
+      },
+    );
+
     it("referenced_by lists incoming FKs, single-database (no schema field)", async () => {
       const db = await fresh();
       const source = new MySqlSource(db.pool);

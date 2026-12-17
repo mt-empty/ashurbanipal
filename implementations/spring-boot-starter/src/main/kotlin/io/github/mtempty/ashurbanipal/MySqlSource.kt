@@ -183,7 +183,7 @@ internal fun mysqlEnumLabels(dataType: String, columnType: String, collation: St
  * The relations `/api/tables` lists, and so the allow-list every route checks
  * (`spec/protocol.md` §5.2): base tables and views.
  */
-private const val LISTED_TABLE_TYPE_SQL = "table_type in ('BASE TABLE', 'VIEW')"
+private const val LISTED_TABLE_TYPE_SQL = "table_type in ('BASE TABLE', 'SYSTEM VERSIONED', 'VIEW')"
 
 /** Errors that mean the relation can't be read; see [MySqlSource.mapSelectError]. */
 private val NOT_READABLE_ERRNOS = setOf(1045, 1142, 1356, 1449)
@@ -689,6 +689,8 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
             { run -> run.first().copy(columns = run.flatMap { it.columns }) },
         )
 
+        // MariaDB adds a system-versioned table's hidden row_end to its primary
+        // and unique keys; only listed columns are reported.
         val keyRows = query(
             dataSource,
             timedSelect(
@@ -703,6 +705,9 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
                     " and kcu.table_name = tc.table_name " +
                     "where tc.table_schema = ? and tc.table_name = ? " +
                     "  and tc.constraint_type in ('PRIMARY KEY', 'UNIQUE') " +
+                    "  and exists (select 1 from information_schema.columns c " +
+                    "    where c.table_schema = kcu.table_schema and c.table_name = kcu.table_name " +
+                    "      and c.column_name = kcu.column_name) " +
                     "order by tc.constraint_type desc, tc.constraint_name, kcu.ordinal_position",
             ),
             listOf(realSchema, table),

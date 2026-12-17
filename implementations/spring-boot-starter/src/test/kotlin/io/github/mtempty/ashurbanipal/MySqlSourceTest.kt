@@ -296,6 +296,36 @@ class MySqlSourceTest {
     }
 
     @Test
+    fun `a system-versioned table is listed without its hidden key column`() {
+        // MySQL has no system-versioned tables.
+        org.junit.jupiter.api.Assumptions.assumeTrue(requireTestEnv("MARIADB_TEST_URL") != null, "MARIADB_TEST_URL is not set")
+        SeededDb("MARIADB_TEST_URL").use { db ->
+            db.dataSource.connection.use { conn ->
+                conn.createStatement().use { st ->
+                    st.execute(
+                        "create table versioned (id int primary key, name varchar(20) not null, " +
+                            "unique key u_name (name)) with system versioning",
+                    )
+                    st.execute("insert into versioned values (1, 'a'), (2, 'b')")
+                    st.execute("update versioned set name = 'c' where id = 2")
+                }
+            }
+            val source = MySqlSource(db.dataSource, 5)
+
+            assertEquals(TableKind.TABLE, source.listTables(null).single { it.name == "versioned" }.kind)
+
+            val data = source.queryTable(null, "versioned", QueryOpts(10, 0, "name", false, null))
+            assertEquals(listOf("id", "name"), data.columns.map { it.name })
+            assertEquals("pk", data.columns[0].key)
+            assertEquals(listOf("a", "c"), data.rows.map { it["name"] }, "current rows only")
+
+            val s = source.structure(null, "versioned")
+            assertEquals(listOf("id"), s.constraints.primaryKey?.columns)
+            assertEquals(listOf(listOf("name")), s.constraints.unique.map { it.columns })
+        }
+    }
+
+    @Test
     fun `table counts reports a real estimate`() = forEachReachableInstance { envVar ->
         SeededDb(envVar).use { db ->
             db.dataSource.connection.use { conn ->
