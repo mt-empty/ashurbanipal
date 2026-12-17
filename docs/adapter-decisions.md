@@ -673,6 +673,18 @@ read-only transaction, so a write fails even when a `SELECT` triggers it.
 | MySQL/MariaDB | `START TRANSACTION READ ONLY`; Go `TxOptions{ReadOnly: true}`; Spring `isReadOnly` plus its own `set transaction read only` as the transaction's first statement | A scopeless `SET TRANSACTION` covers only the *next* transaction and is refused once one has begun, so it must come before any other statement. A JDBC driver's `setReadOnly` sets only a session default, and MariaDB Connector/J before 3.5.10 sends nothing, so Spring sends its own statement. Spring's `enforceReadOnly` sends it with `executeUpdate`, which Connector/J refuses on a read-only connection. A `SELECT` on a base table cannot write here, so each port's test tries an `INSERT` in the operation's own transaction (Spring's through MariaDB Connector/J with `readOnlyPropagatesToServer=false`). A read-only transaction may still write temporary tables on MySQL; the viewer creates none. Rust, Go and Node run the `select version()` fork probe outside the transaction; it reads no table. Error 1792 (`ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION`). |
 | SQLite   | None | SQLite has no read-only transaction. `PRAGMA query_only` is per connection and outlives the operation, and the Rust, Go, Node and Spring ports run on a connection the host hands in, so setting it could block the host's own writes. Flask opens its own connection, so it could set it safely, but leaves it off to treat SQLite like the other ports. A `SELECT` on SQLite cannot write unless the host registers a function that does. A host that wants the guarantee opens the viewer's connection with `mode=ro` (`readme.md`, Security); Flask opens SQLite with URI filenames on, so its host passes `file:app.db?mode=ro` as the path. |
 
+## Round trips per operation
+
+Not a protocol property, but each one costs a network round trip when the
+database is on another host. `tools/db-perf/` counts them per port and call.
+
+| Source of round trips | Mechanism |
+|----------|-----------|
+| Transaction start (Postgres) | Rust sends `begin read only` and both `set local` statements in one `begin_with` call. Go, Node and Flask send `BEGIN` (Flask's is psycopg's), then one `select set_config(…, true)` for the timeout and datestyle: a single statement passes a driver that prepares every query, and PGlite rejects multi-statement text. Flask sets `transaction_read_only` in that same statement. |
+| Catalog lookups | A data page resolves the schema, checks the table and loads its columns, keys and indexes before the data query: six lookups on every port. |
+| **Accepted gap (Spring, MySQL/MariaDB):** session toggles | Spring's read-only `TransactionTemplate` calls `setReadOnly` and `setAutoCommit` and undoes both after. pgjdbc sends nothing for either; Connector/J sends a `SET` statement for each, so four more round trips per operation on MySQL. |
+| Host's pool and driver | sqlx checks a connection's health on checkout. Go's MySQL driver prepares each query with parameters on the server, unless the DSN has `interpolateParams=true`. SQLAlchemy's pool rolls back a returned connection unless `reset_on_return` is off. Go's `database/sql` keeps two idle connections unless the host raises `SetMaxIdleConns`. The library leaves each to the host. |
+
 ## §6 — query timeouts
 
 Protocol property: every database query, catalog and metadata queries

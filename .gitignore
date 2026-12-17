@@ -21,6 +21,7 @@ tools/e2e-tests/perf-results/
 tools/e2e-tests/playwright/.cache/
 tools/bombadil/node_modules/
 tools/bombadil/results/
+tools/db-perf/results/
 .pnpm-store/
 /conformance-report.json
 /.venv-schemathesis/
