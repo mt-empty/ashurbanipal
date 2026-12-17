@@ -1,6 +1,8 @@
-//! Column types only one engine has, which a plain cast to text can't read
-//! (`spec/protocol.md` §5.4.3), seeded in `mysql_types` on MySQL/MariaDB.
-//! The vector column exists only on servers that have the type.
+//! Column types only one engine has: MySQL/MariaDB geometry and vectors,
+//! which a plain cast to text can't read (`spec/protocol.md` §5.4.3), in
+//! `mysql_types`; long text and blob values in `long_values`; and SQLite's
+//! `STRICT` `ANY` column in `strict_types`. The vector column exists only on
+//! servers that have the type.
 
 use crate::assert::{assert_exact, assert_status};
 use crate::backend::Backend;
@@ -315,4 +317,47 @@ fn non_null_ids<'a>(body: &'a Value, id: &str, value: &str) -> Vec<&'a str> {
         .filter(|r| !r[value].is_null())
         .map(|r| r[id].as_str().unwrap())
         .collect()
+}
+
+/// P5.4.1-STRICT-ANY: an `ANY` column of a SQLite `STRICT` table is
+/// class `untyped`, and each cell's text filters back to its row.
+#[tokio::test]
+async fn sqlite_any_column_of_a_strict_table_is_untyped() {
+    let srv = TestServer::spawn().await;
+    if Backend::current() != Backend::Sqlite {
+        return;
+    }
+    let resp = srv
+        .client()
+        .get(srv.url("/api/tables/data"))
+        .query(&[("table", "strict_types"), ("sort", "id")])
+        .send()
+        .await
+        .unwrap();
+    assert_status(&resp, 200, "strict_types");
+    let body: Value = resp.json().await.unwrap();
+    let class = body["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "any_v")
+        .map(|c| c["class"].clone());
+    assert_exact(class, Some(json!("untyped")), "class of strict_types.any_v");
+    let cells = column(&body, "any_v");
+    assert_exact(
+        cells.clone(),
+        vec![Some("1"), Some("2"), Some("1.5"), Some("abc"), None],
+        "strict_types.any_v",
+    );
+    for value in cells.into_iter().flatten() {
+        let ast = json!([{"column": "any_v", "op": "=", "value": value}]);
+        let resp = fetch(&srv, "strict_types", &ast.to_string()).await;
+        assert_status(&resp, 200, &format!("any_v = {value:?}"));
+        let found: Value = resp.json().await.unwrap();
+        assert_exact(
+            column(&found, "any_v"),
+            vec![Some(value)],
+            &format!("rows where any_v = {value:?}"),
+        );
+    }
 }

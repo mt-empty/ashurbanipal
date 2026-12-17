@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 
 use crate::data;
-use crate::dialect::{Analyze, Comments, Dialect};
+use crate::dialect::{Analyze, Comments, Dialect, Engine};
 use crate::fixtures;
 use crate::model::{self, Col, Fk, Index, Table};
 use crate::value::{Rows, V};
@@ -255,6 +255,9 @@ fn create_table(out: &mut String, d: &Dialect, t: &Table) {
         lines.join(",\n    ")
     )
     .unwrap();
+    if t.strict && d.engine == Engine::Sqlite {
+        out.push_str(" strict");
+    }
     if let (Comments::Inline, Some(text)) = (d.comments, t.comment) {
         write!(out, " comment = {}", d.text(text)).unwrap();
     }

@@ -1139,7 +1139,7 @@ the statement; a mismatch or a column that cannot be joined → 400
 | `time`     | time-of-day types                                        |
 | `binary`   | byte-string types                                        |
 | `enum`     | an enumerated type; joinable only to a column of the same enumerated type, which §5.4.1 reports as an equal `enum_type` |
-| `untyped`  | a column with no declared type (SQLite); joinable only to another such column |
+| `untyped`  | a column with no declared type, or an `ANY` column of a `STRICT` table (SQLite); joinable only to another such column |
 | `float`    | floating-point types; **not joinable**, because they are not compared exactly |
 | `json`     | `json`/`jsonb` and a domain over them; **not joinable** |
 | `array`    | array types; **not joinable** |

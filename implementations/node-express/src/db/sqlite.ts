@@ -258,9 +258,10 @@ export function sqliteTypedCompare(cls: ColumnClass): TypedCompare | undefined {
 }
 
 /** Recognised names first, then SQLite's own affinity rules (`docs/adapter-decisions.md` §5.11). */
-export function sqliteColumnClass(declared: string): ColumnClass {
+/** An `ANY` column of a `STRICT` table has no affinity, so it is untyped. */
+export function sqliteColumnClass(declared: string, strict = false): ColumnClass {
   const upper = declared.trim().toUpperCase();
-  if (upper === "") return { kind: "untyped" };
+  if (upper === "" || (strict && upper === "ANY")) return { kind: "untyped" };
   const base = (upper.split("(")[0] as string).trim();
   if (base === "UUID") return { kind: "uuid" };
   if (base === "BOOLEAN" || base === "BOOL") return { kind: "boolean" };
@@ -274,7 +275,21 @@ export function sqliteColumnClass(declared: string): ColumnClass {
   return { kind: "number" };
 }
 
+/**
+ * Whether `table` is `STRICT`. pragma_table_list needs SQLite 3.37, and an
+ * older library can't open a `STRICT` table, so an error means no.
+ */
+async function isStrict(db: Database, table: string): Promise<boolean> {
+  const rows = await dbAll<{ strict: number }>(
+    db,
+    "select strict from pragma_table_list where schema = 'main' and name = ?",
+    [table],
+  ).catch(() => []);
+  return rows[0]?.strict === 1;
+}
+
 async function tableMeta(db: Database, table: string): Promise<TableMeta> {
+  const strict = await isStrict(db, table);
   const declared = await dbAll<{ cid: number; name: string; type: string }>(
     db,
     "select cid, name, type from pragma_table_info(?) order by cid",
@@ -288,7 +303,7 @@ async function tableMeta(db: Database, table: string): Promise<TableMeta> {
       name: ct.name,
       // A declared type can be empty (""); a stable label beats emitting "".
       type: ct.type || "unknown",
-      class: sqliteColumnClass(ct.type ?? ""),
+      class: sqliteColumnClass(ct.type ?? "", strict),
     };
     const compare = sqliteTypedCompare(col.class);
     if (compare) col.compare = compare;
