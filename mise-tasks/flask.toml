@@ -37,8 +37,7 @@ description = "pytest with each runtime dependency at its declared minimum"
 env = { UV_RESOLUTION = "lowest-direct" }
 run = [
   "uv run --isolated --extra postgres --extra mysql python -c \"from importlib.metadata import version; print(*(f'{p} {version(p)}' for p in ['flask', 'werkzeug', 'jinja2', 'psycopg', 'psycopg-pool', 'pymysql', 'sqlalchemy']), sep='\\n')\"",
-  # PyMySQL before 1.2 needs cryptography for MySQL's default sign-in without TLS.
-  "uv run --isolated --extra postgres --extra mysql --with 'pytest>=9.2' --with 'cryptography>=46' pytest -q",
+  "uv run --isolated --extra postgres --extra mysql --with 'pytest>=9.2' pytest -q",
 ]
 dir = "implementations/flask-python"
 

@@ -1153,7 +1153,7 @@ func (c *MySQLSource) Structure(ctx context.Context, schema *string, table strin
 	defer cancel()
 	out := newStructure()
 
-	// MariaDB's statistics view has no expression column; MySQL 8.0.13+
+	// MariaDB's statistics view has no expression column; MySQL
 	// reports a functional key part there with a NULL column_name.
 	keyPart := "coalesce(s.column_name, s.expression)"
 	if variant == variantMariaDB {
@@ -1264,22 +1264,14 @@ func (c *MySQLSource) Structure(ctx context.Context, schema *string, table strin
 	}
 	out.Constraints.ForeignKeys = mergeRuns(out.Constraints.ForeignKeys, sameFK, mergeFK)
 
-	// MySQL before 8.0.16 has no check_constraints view: report [].
-	var hasChecks int64
-	if err := tx.QueryRowContext(qctx, timedSelect(variant, c.timeoutSec,
-		`count(*) from information_schema.tables
-		 where table_schema = 'information_schema' and table_name = 'CHECK_CONSTRAINTS'`)).Scan(&hasChecks); err != nil {
-		return Structure{}, err
+	// MariaDB names unnamed table-level checks per table, so its view
+	// carries table_name for the join; MySQL's has none.
+	ccTable := ""
+	if variant == variantMariaDB {
+		ccTable = "and cc.table_name = tc.table_name "
 	}
-	if hasChecks > 0 {
-		// MariaDB names unnamed table-level checks per table, so its view
-		// carries table_name for the join; MySQL's has none.
-		ccTable := ""
-		if variant == variantMariaDB {
-			ccTable = "and cc.table_name = tc.table_name "
-		}
-		rows, err = tx.QueryContext(qctx, timedSelect(variant, c.timeoutSec,
-			`tc.constraint_name, cc.check_clause
+	rows, err = tx.QueryContext(qctx, timedSelect(variant, c.timeoutSec,
+		`tc.constraint_name, cc.check_clause
 			 from information_schema.table_constraints tc
 			 join information_schema.check_constraints cc
 			   on cc.constraint_schema = tc.constraint_schema
@@ -1287,23 +1279,22 @@ func (c *MySQLSource) Structure(ctx context.Context, schema *string, table strin
 			 where tc.table_schema = ? and tc.table_name = ?
 			   and tc.constraint_type = 'CHECK'
 			 order by tc.constraint_name`), realSchema, table)
-		if err != nil {
-			return Structure{}, err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var name string
-			var clause sql.NullString
-			if err := rows.Scan(&name, &clause); err != nil {
-				return Structure{}, err
-			}
-			out.Constraints.Check = append(out.Constraints.Check, ConstraintCheck{Name: name, Expression: clause.String})
-		}
-		if err := rows.Err(); err != nil {
-			return Structure{}, err
-		}
-		rows.Close()
+	if err != nil {
+		return Structure{}, err
 	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		var clause sql.NullString
+		if err := rows.Scan(&name, &clause); err != nil {
+			return Structure{}, err
+		}
+		out.Constraints.Check = append(out.Constraints.Check, ConstraintCheck{Name: name, Expression: clause.String})
+	}
+	if err := rows.Err(); err != nil {
+		return Structure{}, err
+	}
+	rows.Close()
 	if err := tx.Commit(); err != nil {
 		return Structure{}, err
 	}
