@@ -332,7 +332,7 @@ func (c *MySQLSource) resolveSchemaAmong(ctx context.Context, tx queryer, varian
 
 // mysqlListedTableTypeSQL is the relations GET /api/tables lists, and so the
 // allow-list every route checks (spec/protocol.md §5.2): base tables and views.
-const mysqlListedTableTypeSQL = `table_type in ('BASE TABLE', 'VIEW')`
+const mysqlListedTableTypeSQL = `table_type in ('BASE TABLE', 'SYSTEM VERSIONED', 'VIEW')`
 
 func (c *MySQLSource) allowedTablesInTx(ctx context.Context, tx queryer, variant mysqlVariant, schema string) ([]string, error) {
 	return c.selectStrings(ctx, tx, variant,
@@ -1187,6 +1187,8 @@ func (c *MySQLSource) Structure(ctx context.Context, schema *string, table strin
 	}
 	out.Indexes = mergeRuns(out.Indexes, sameIndex, mergeIndex)
 
+	// MariaDB adds a system-versioned table's hidden row_end to its primary
+	// and unique keys; only listed columns are reported.
 	rows, err = tx.QueryContext(qctx, timedSelect(variant, c.timeoutSec,
 		`tc.constraint_type, tc.constraint_name, kcu.column_name
 		 from information_schema.table_constraints tc
@@ -1197,6 +1199,9 @@ func (c *MySQLSource) Structure(ctx context.Context, schema *string, table strin
 		  and kcu.table_name = tc.table_name
 		 where tc.table_schema = ? and tc.table_name = ?
 		   and tc.constraint_type in ('PRIMARY KEY', 'UNIQUE')
+		   and exists (select 1 from information_schema.columns c
+		     where c.table_schema = kcu.table_schema and c.table_name = kcu.table_name
+		       and c.column_name = kcu.column_name)
 		 order by tc.constraint_type desc, tc.constraint_name, kcu.ordinal_position`),
 		realSchema, table)
 	if err != nil {

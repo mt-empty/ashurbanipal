@@ -99,7 +99,7 @@ fn json_path(
 /// (`spec/protocol.md` §5.2): base tables and views.
 macro_rules! listed_table_type_sql {
     () => {
-        "table_type in ('BASE TABLE', 'VIEW')"
+        "table_type in ('BASE TABLE', 'SYSTEM VERSIONED', 'VIEW')"
     };
 }
 
@@ -1171,6 +1171,8 @@ impl DbSource for MySqlSource {
             |a, b| a.columns.extend(b.columns),
         );
 
+        // MariaDB adds a system-versioned table's hidden `row_end` to its
+        // primary and unique keys; only listed columns are reported.
         let key_rows =
             sqlx::query_as::<_, (String, String, String)>(sqlx::AssertSqlSafe(timed_select(
                 variant,
@@ -1184,6 +1186,9 @@ impl DbSource for MySqlSource {
                   and kcu.table_name = tc.table_name \
                  where tc.table_schema = ? and tc.table_name = ? \
                    and tc.constraint_type in ('PRIMARY KEY', 'UNIQUE') \
+                   and exists (select 1 from information_schema.columns c \
+                     where c.table_schema = kcu.table_schema and c.table_name = kcu.table_name \
+                       and c.column_name = kcu.column_name) \
                  order by tc.constraint_type desc, tc.constraint_name, kcu.ordinal_position",
             )))
             .bind(schema.as_str())
@@ -1610,6 +1615,55 @@ mod tests {
             source.structure(None, "nope").await,
             Err(DbError::NotAllowed(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn system_versioned_table_is_listed_without_its_hidden_key_column() {
+        // MySQL has no system-versioned tables.
+        let url = std::env::var("MARIADB_TEST_URL").expect("MARIADB_TEST_URL must be set");
+        let db = seeded_db_at(url).await;
+        for sql in [
+            "create table versioned (id int primary key, name varchar(20) not null, \
+             unique key u_name (name)) with system versioning",
+            "insert into versioned values (1, 'a'), (2, 'b')",
+            "update versioned set name = 'c' where id = 2",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(&db.pool)
+                .await
+                .unwrap();
+        }
+        let source = MySqlSource::new(db.pool.clone());
+
+        let tables = source.list_tables(None).await.unwrap();
+        let versioned = tables.iter().find(|t| t.name == "versioned").unwrap();
+        assert_eq!(versioned.kind, TableKind::Table);
+
+        let data = source
+            .query_table(
+                None,
+                "versioned",
+                QueryOpts {
+                    limit: 10,
+                    offset: 0,
+                    sort: Some("name".into()),
+                    descending: false,
+                    timeout_secs: 5,
+                    filter: None,
+                },
+            )
+            .await
+            .unwrap();
+        let names: Vec<&str> = data.columns.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["id", "name"]);
+        assert_eq!(data.columns[0].key, Some(KeyKind::Pk));
+        let cells: Vec<_> = data.rows.iter().map(|r| r["name"].clone()).collect();
+        assert_eq!(cells, ["a", "c"], "current rows only");
+
+        let s = source.structure(None, "versioned").await.unwrap();
+        assert_eq!(s.constraints.primary_key.unwrap().columns, ["id"]);
+        assert_eq!(s.constraints.unique.len(), 1);
+        assert_eq!(s.constraints.unique[0].columns, ["name"]);
     }
 
     #[tokio::test]

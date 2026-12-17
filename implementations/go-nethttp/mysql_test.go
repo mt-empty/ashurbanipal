@@ -263,6 +263,64 @@ func TestMySQLReferencedByListsIncomingFKs(t *testing.T) {
 	}
 }
 
+// MySQL has no system-versioned tables, so this runs on MariaDB only.
+func TestMariaDBSystemVersionedTableIsListedWithoutItsHiddenKeyColumn(t *testing.T) {
+	db := seededMySQLDB(t, requireTestEnv(t, "MARIADB_TEST_URL"))
+	for _, stmt := range []string{
+		`create table versioned (id int primary key, name varchar(20) not null,
+		 unique key u_name (name)) with system versioning`,
+		`insert into versioned values (1, 'a'), (2, 'b')`,
+		`update versioned set name = 'c' where id = 2`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	source := NewMySQLSource(db, 5)
+	ctx := context.Background()
+
+	tables, err := source.ListTables(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListTables: %v", err)
+	}
+	listed := false
+	for _, tbl := range tables {
+		if tbl.Name == "versioned" {
+			listed = tbl.Kind == KindTable
+		}
+	}
+	if !listed {
+		t.Errorf("ListTables = %+v, want versioned as a table", tables)
+	}
+
+	sort := "name"
+	data, err := source.QueryTable(ctx, nil, "versioned", QueryOpts{Limit: 10, Sort: &sort})
+	if err != nil {
+		t.Fatalf("QueryTable(versioned): %v", err)
+	}
+	if len(data.Columns) != 2 || data.Columns[0].Name != "id" || data.Columns[1].Name != "name" || data.Columns[0].Key != KeyPK {
+		t.Errorf("columns = %+v, want id (pk) and name", data.Columns)
+	}
+	var names []string
+	for _, row := range data.Rows {
+		names = append(names, *row["name"])
+	}
+	if strings.Join(names, ",") != "a,c" {
+		t.Errorf("names = %v, want the current rows a,c", names)
+	}
+
+	s, err := source.Structure(ctx, nil, "versioned")
+	if err != nil {
+		t.Fatalf("Structure(versioned): %v", err)
+	}
+	if s.Constraints.PrimaryKey == nil || strings.Join(s.Constraints.PrimaryKey.Columns, ",") != "id" {
+		t.Errorf("primary_key = %+v, want [id]", s.Constraints.PrimaryKey)
+	}
+	if len(s.Constraints.Unique) != 1 || strings.Join(s.Constraints.Unique[0].Columns, ",") != "name" {
+		t.Errorf("unique = %+v, want u_name on [name]", s.Constraints.Unique)
+	}
+}
+
 func TestMySQLStructureListsIndexesAndForeignKeys(t *testing.T) {
 	db := seededMySQLDB(t, testURL(t))
 	source := NewMySQLSource(db, 5)

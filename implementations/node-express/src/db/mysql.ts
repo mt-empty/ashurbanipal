@@ -217,7 +217,7 @@ export function mysqlTypedCompare(dataType: string, columnType: string): TypedCo
  * The relations GET /api/tables lists, and so the allow-list every route
  * checks (spec/protocol.md §5.2): base tables and views.
  */
-const LISTED_TABLE_TYPE_SQL = "table_type in ('BASE TABLE', 'VIEW')";
+const LISTED_TABLE_TYPE_SQL = "table_type in ('BASE TABLE', 'SYSTEM VERSIONED', 'VIEW')";
 
 // Matches the column check MariaDB adds to every JSON column exactly, so a
 // user's own json_valid check on another column doesn't count.
@@ -878,6 +878,8 @@ export class MySqlSource implements DbSource {
       }));
       out.indexes = mergeRuns(indexes, sameName, concatColumns);
 
+      // MariaDB adds a system-versioned table's hidden row_end to its primary
+      // and unique keys; only listed columns are reported.
       const keyRows = await queryRows(
         conn,
         timedSelect(
@@ -893,6 +895,9 @@ export class MySqlSource implements DbSource {
             " and kcu.table_name = tc.table_name " +
             "where tc.table_schema = ? and tc.table_name = ? " +
             "  and tc.constraint_type in ('PRIMARY KEY', 'UNIQUE') " +
+            "  and exists (select 1 from information_schema.columns c " +
+            "    where c.table_schema = kcu.table_schema and c.table_name = kcu.table_name " +
+            "      and c.column_name = kcu.column_name) " +
             "order by tc.constraint_type desc, tc.constraint_name, kcu.ordinal_position",
         ),
         [realSchema, table],
