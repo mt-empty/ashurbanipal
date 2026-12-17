@@ -81,6 +81,11 @@ private val GEOMETRY_TYPES = setOf(
     "multipolygon", "geometrycollection", "geomcollection",
 )
 
+/** A text or blob, which MySQL sorts by its whole value. `json` is left out: a prefix would sort it as text. */
+internal fun mysqlSortsByPrefix(dataType: String): Boolean = dataType.lowercase() in setOf(
+    "tinytext", "text", "mediumtext", "longtext", "tinyblob", "blob", "mediumblob", "longblob",
+)
+
 /** The types a plain `CAST(… AS CHAR)` can't read: MariaDB refuses them (error 4079) and MySQL returns NULL (`spec/protocol.md` §5.4.3). */
 internal fun mysqlColumnRender(dataType: String, variant: Variant): CellRender {
     val dt = dataType.lowercase()
@@ -116,13 +121,17 @@ internal val MYSQL_DIALECT = JoinDialect(
     page = PageShape.KEY_FIRST,
     // MySQL doesn't treat `group is null` as grouped when group is an
     // expression, as for a vector (error 1055), so the groups are
-    // ordered and cut one level out, by g0.k.
-    valueCounts = { group, _, value, fromWhere ->
-        "$value as v, n, group_count, total from (select g0.k, g0.n, g0.group_count, g0.total " +
-            "from (select $group as k, count(*) as n, count(*) over () as group_count, " +
+    // ordered and cut one level out, by g0.k, or by g0.o where ties sort on a
+    // prefix of the group.
+    valueCounts = { group, _, sortTie, value, fromWhere ->
+        val tieSelect = if (sortTie == null) "" else ", $sortTie as o"
+        val tieCarry = if (sortTie == null) "" else ", g0.o"
+        val tie = if (sortTie == null) "k" else "o"
+        "$value as v, n, group_count, total from (select g0.k$tieCarry, g0.n, g0.group_count, g0.total " +
+            "from (select $group as k$tieSelect, count(*) as n, count(*) over () as group_count, " +
             "cast(sum(count(*)) over () as signed) as total $fromWhere group by $group) g0 " +
-            "order by g0.n desc, g0.k is null, g0.k limit $VALUE_COUNTS_LIMIT) g " +
-            "order by n desc, g.k is null, g.k"
+            "order by g0.n desc, g0.k is null, g0.$tie limit $VALUE_COUNTS_LIMIT) g " +
+            "order by n desc, g.k is null, g.$tie"
     },
     // Only JSON_EXTRACT takes a bound path; the CASE maps a JSON null to SQL
     // NULL, with CONVERT for MariaDB's collation check. Left uncast so the
@@ -433,6 +442,7 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
                 compare = if (isJson) null else mysqlTypedCompare(c.type, c.columnType),
                 labels = mysqlEnumLabels(c.type, c.columnType, c.collation?.takeIf { it.isNotEmpty() }),
                 render = mysqlColumnRender(c.type, variant),
+                sortsByPrefix = mysqlSortsByPrefix(c.type),
                 collation = c.collation?.takeIf { it.isNotEmpty() },
                 key = columnKey(c.name, pkColumns, fkColumns),
                 references = fkColumns[c.name],

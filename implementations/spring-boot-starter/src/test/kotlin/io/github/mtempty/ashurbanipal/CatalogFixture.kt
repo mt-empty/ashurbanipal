@@ -42,6 +42,7 @@ internal object CatalogFixture {
                 columnClass = mysqlColumnClass(c.text("data_type"), c.text("column_type")),
                 compare = mysqlTypedCompare(c.text("data_type"), c.text("column_type")),
                 render = mysqlColumnRender(c.text("data_type"), Variant.MYSQL),
+                sortsByPrefix = mysqlSortsByPrefix(c.text("data_type")),
                 collation = c["collation"]?.asText(),
                 labels = mysqlEnumLabels(c.text("data_type"), c.text("column_type"), c["collation"]?.asText()),
             )

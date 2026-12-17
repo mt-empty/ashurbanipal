@@ -74,7 +74,7 @@ var pgJoinDialect = joinDialect{
 	page:         pageRenderAfterLimit,
 	comparesBare: pgComparesBare,
 	// collate "C" makes a text tie byte order, whatever the column's collation.
-	valueCounts: func(group, textTie, value, fromWhere string) string {
+	valueCounts: func(group, textTie, _, value, fromWhere string) string {
 		tie := group
 		if textTie != "" {
 			tie = textTie + ` collate "C"`

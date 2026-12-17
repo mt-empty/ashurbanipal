@@ -46,7 +46,7 @@ internal val SQLITE_DIALECT = JoinDialect(
     render = { c, _ -> "CAST($c AS TEXT)" },
     castParam = { ph, target -> "CAST($ph AS $target)" },
     ilike = "like",
-    valueCounts = { group, _, value, fromWhere ->
+    valueCounts = { group, _, _, value, fromWhere ->
         "$value as v, n, group_count, total from (select $group as k, count(*) as n, " +
             "count(*) over () as group_count, sum(count(*)) over () as total " +
             "$fromWhere group by $group order by count(*) desc, $group is null, $group limit $VALUE_COUNTS_LIMIT) g " +

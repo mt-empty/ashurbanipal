@@ -57,7 +57,13 @@ fn json_path(
 }
 
 // `collate "C"` makes a text tie byte order, whatever the column's collation.
-fn value_counts(group: &str, text_tie: Option<&str>, value: &str, from_where: &str) -> String {
+fn value_counts(
+    group: &str,
+    text_tie: Option<&str>,
+    _sort_tie: Option<&str>,
+    value: &str,
+    from_where: &str,
+) -> String {
     let tie = text_tie.map_or_else(|| group.to_string(), |t| format!("{t} collate \"C\""));
     format!(
         "{value} as v, n, group_count, total from (select {group} as k, {tie} as t, \
@@ -554,6 +560,7 @@ impl PgPoolSource {
                 let ty = &c.ty;
                 ColMeta {
                     render: Render::Cast,
+                    sorts_by_prefix: false,
                     class: column_class(
                         ty.data_type(),
                         &ty.base.schema,
@@ -1763,6 +1770,7 @@ mod tests {
                 c["is_enum"].as_bool().unwrap(),
             ),
             render: Render::Cast,
+            sorts_by_prefix: false,
             compare: column_compare(
                 s("data_type"),
                 s("udt_schema").to_string(),

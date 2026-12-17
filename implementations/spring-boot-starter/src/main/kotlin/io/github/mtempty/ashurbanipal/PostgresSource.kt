@@ -18,7 +18,7 @@ internal val PG_DIALECT = JoinDialect(
     // NULL (text "(,)") is NULL; every other untyped op compares the text.
     comparesBare = { _, op -> op in OPS_WITHOUT_VALUE },
     // collate "C" makes a text tie byte order, whatever the column's collation.
-    valueCounts = { group, textTie, value, fromWhere ->
+    valueCounts = { group, textTie, _, value, fromWhere ->
         val tie = if (textTie == null) group else "$textTie collate \"C\""
         "$value as v, n, group_count, total from (select $group as k, $tie as t, " +
             "count(*) as n, count(*) over () as group_count, (sum(count(*)) over ())::int8 as total " +

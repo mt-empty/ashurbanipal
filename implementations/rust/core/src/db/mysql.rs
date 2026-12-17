@@ -105,15 +105,44 @@ macro_rules! listed_table_type_sql {
 
 // MySQL doesn't treat `{group} is null` as grouped when `{group}` is an
 // expression, as for a vector (error 1055), so the groups are
-// ordered and cut one level out, by `g0.k`.
-fn value_counts(group: &str, _text_tie: Option<&str>, value: &str, from_where: &str) -> String {
+// ordered and cut one level out, by `g0.k`, or by `g0.o` where ties sort
+// on a prefix of the group.
+fn value_counts(
+    group: &str,
+    _text_tie: Option<&str>,
+    sort_tie: Option<&str>,
+    value: &str,
+    from_where: &str,
+) -> String {
+    let (tie_select, tie) = match sort_tie {
+        Some(t) => (format!(", {t} as o"), "o"),
+        None => (String::new(), "k"),
+    };
+    let tie_carry = if sort_tie.is_some() { ", g0.o" } else { "" };
     format!(
-        "{value} as v, n, group_count, total from (select g0.k, g0.n, g0.group_count, g0.total \
-         from (select {group} as k, count(*) as n, count(*) over () as group_count, \
-         cast(sum(count(*)) over () as signed) as total {from_where} group by {group}) g0 \
-         order by g0.n desc, g0.k is null, g0.k limit {}) g \
-         order by n desc, g.k is null, g.k",
+        "{value} as v, n, group_count, total from (select g0.k{tie_carry}, g0.n, \
+         g0.group_count, g0.total from (select {group} as k{tie_select}, count(*) as n, \
+         count(*) over () as group_count, cast(sum(count(*)) over () as signed) as total \
+         {from_where} group by {group}) g0 order by g0.n desc, g0.k is null, g0.{tie} \
+         limit {}) g order by n desc, g.k is null, g.{tie}",
         crate::join::VALUE_COUNTS_LIMIT
+    )
+}
+
+/// A text or blob, which MySQL sorts by its whole value
+/// ([`ColMeta::sorts_by_prefix`]). `json` is left out: a prefix would sort
+/// it as text.
+fn sorts_by_prefix(data_type: &str) -> bool {
+    matches!(
+        data_type.to_ascii_lowercase().as_str(),
+        "tinytext"
+            | "text"
+            | "mediumtext"
+            | "longtext"
+            | "tinyblob"
+            | "blob"
+            | "mediumblob"
+            | "longblob"
     )
 }
 
@@ -449,6 +478,7 @@ impl MySqlSource {
                 let (key, references) = column_key(&name, pk_columns.contains(&name), &fk_columns);
                 ColMeta {
                     render: column_render(&data_type, variant),
+                    sorts_by_prefix: sorts_by_prefix(&data_type),
                     class,
                     compare,
                     collation,
@@ -1997,6 +2027,7 @@ mod tests {
             key: None,
             references: None,
             comment: None,
+            sorts_by_prefix: false,
         };
         let meta = TableMeta {
             schema: None,
@@ -2037,6 +2068,51 @@ mod tests {
     }
 
     #[test]
+    fn a_text_or_blob_sorts_on_a_prefix_but_groups_whole() {
+        assert!(sorts_by_prefix("LONGTEXT") && sorts_by_prefix("blob"));
+        assert!(!sorts_by_prefix("varchar") && !sorts_by_prefix("json"));
+        let meta = TableMeta {
+            schema: None,
+            name: Ident::for_test("t"),
+            columns: vec![ColMeta {
+                name: Ident::for_test("body"),
+                type_name: "longtext".into(),
+                class: ColumnClass::Text,
+                render: Render::Cast,
+                compare: None,
+                collation: None,
+                labels: None,
+                key: None,
+                references: None,
+                comment: None,
+                sorts_by_prefix: true,
+            }],
+            order_keys: Vec::new(),
+        };
+        let opts = QueryOpts {
+            limit: 50,
+            offset: 0,
+            sort: Some("body".into()),
+            descending: true,
+            timeout_secs: 5,
+            filter: None,
+        };
+        let (sql, _) =
+            join::build_select(&join::plan_table(meta.clone(), &opts).unwrap(), &DIALECT);
+        assert!(
+            sql.ends_with(" order by LEFT(t0.`body`, 3072) desc limit ? offset ?"),
+            "{sql}"
+        );
+        let (sql, _) = join::build_table_value_counts(&meta, "`t`", "body", &[], &DIALECT).unwrap();
+        assert!(
+            sql.contains("(select `body` as k, LEFT(`body`, 3072) as o, count(*)")
+                && sql.contains("group by `body`) g0 order by g0.n desc, g0.k is null, g0.o")
+                && sql.ends_with("order by n desc, g.k is null, g.o"),
+            "{sql}"
+        );
+    }
+
+    #[test]
     fn enum_labels_read_the_column_type() {
         let labels = |t: &str, collation| enum_labels("enum", t, collation).map(|l| l.labels);
         assert_eq!(
@@ -2059,6 +2135,7 @@ mod tests {
             type_name: s("column_type").to_string(),
             class: column_class(s("data_type"), s("column_type")),
             render: column_render(s("data_type"), Variant::MySql),
+            sorts_by_prefix: sorts_by_prefix(s("data_type")),
             compare: typed_compare(s("data_type"), s("column_type")),
             labels: enum_labels(
                 s("data_type"),

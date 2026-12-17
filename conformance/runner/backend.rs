@@ -270,7 +270,7 @@ impl Backend {
     /// Base tables only this engine's seed has: types other engines lack.
     pub fn engine_tables(self) -> &'static [&'static str] {
         match self {
-            Backend::Mysql => &["mysql_types"],
+            Backend::Mysql => &["mysql_types", "long_values"],
             Backend::Postgres | Backend::Sqlite => &[],
         }
     }

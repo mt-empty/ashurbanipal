@@ -232,3 +232,87 @@ async fn mysql_geometry_and_vector_read_as_text_through_a_join() {
         }
     }
 }
+
+/// P5.4-SORT-LONG-VALUE: a text and a blob larger than MySQL's sort buffer
+/// sort, value-count and sort through a join, without a 500.
+#[tokio::test]
+async fn mysql_long_text_and_blob_sort_and_count() {
+    let srv = TestServer::spawn().await;
+    if Backend::current() != Backend::Mysql {
+        return;
+    }
+    let join = json!({
+        "table": "long_values",
+        "joins": [{
+            "type": "inner", "table": "long_values",
+            "on": [{"left": {"join": 0, "column": "id"}, "right": "id"}]
+        }]
+    });
+    for name in ["longtext_v", "longblob_v"] {
+        for (order, want) in [("asc", ["2", "1"]), ("desc", ["1", "2"])] {
+            let resp = srv
+                .client()
+                .get(srv.url("/api/tables/data"))
+                .query(&[("table", "long_values"), ("sort", name), ("order", order)])
+                .send()
+                .await
+                .unwrap();
+            assert_status(&resp, 200, &format!("sort by {name} {order}"));
+            let body: Value = resp.json().await.unwrap();
+            assert_exact(
+                non_null_ids(&body, "id", name),
+                want.to_vec(),
+                &format!("ids sorted by {name} {order}"),
+            );
+
+            let body = crate::join::ok_body(
+                &srv,
+                &join,
+                &[
+                    ("sort", name.to_string()),
+                    ("sort_join", "1".to_string()),
+                    ("order", order.to_string()),
+                ],
+            )
+            .await;
+            let id = crate::join::label(&body, 0, "id");
+            let value = crate::join::label(&body, 1, name);
+            assert_exact(
+                non_null_ids(&body, &id, &value),
+                want.to_vec(),
+                &format!("ids joined and sorted by {name} {order}"),
+            );
+        }
+
+        let resp = srv
+            .client()
+            .get(srv.url("/api/tables/value-counts"))
+            .query(&[("table", "long_values"), ("column", name)])
+            .send()
+            .await
+            .unwrap();
+        assert_status(&resp, 200, &format!("value counts of {name}"));
+        let counts: Value = resp.json().await.unwrap();
+        let lengths: Vec<(Option<usize>, u64)> = counted(&counts)
+            .into_iter()
+            .map(|(v, n)| (v.map(|v| v.len()), n))
+            .collect();
+        assert_exact(
+            lengths,
+            vec![(None, 1), (Some(1), 1), (Some(300_000), 1)],
+            &format!("value counts of long_values.{name}, by value length"),
+        );
+    }
+}
+
+/// The ids of `body`'s rows whose `value` cell isn't null, in row order:
+/// where a null sorts is the engine's own rule.
+fn non_null_ids<'a>(body: &'a Value, id: &str, value: &str) -> Vec<&'a str> {
+    body["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| !r[value].is_null())
+        .map(|r| r[id].as_str().unwrap())
+        .collect()
+}

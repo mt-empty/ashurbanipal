@@ -111,6 +111,18 @@ pub fn engine_tables(d: &Dialect) -> Vec<Table> {
             "Types `CAST(… AS CHAR)` can't read: MariaDB refuses them, MySQL returns\n\
              NULL. MariaDB 11.7+ and MySQL 9 also get a `vector_v` column, added at\n\
              load time so the seed still loads on older servers.",
+        ),
+        table(
+            "long_values",
+            vec![
+                col("id", Ty::Int).pk(),
+                col("longtext_v", Ty::Raw("longtext")),
+                col("longblob_v", Ty::Raw("longblob")),
+            ],
+        )
+        .note(
+            "A value larger than MySQL's sort buffer, which a sort on the whole\n\
+             value can't hold (error 1038).",
         )],
         Engine::Postgres | Engine::Sqlite => Vec::new(),
     }
@@ -136,7 +148,11 @@ deallocate prepare stmt;\n\
 set @ddl = if(@seed_vec_from is null, 'do 0', concat('update `mysql_types` set `vector_v` = ', @seed_vec_from, '(''[1,2,3]'') where `id` = 1'));\n\
 prepare stmt from @ddl;\n\
 execute stmt;\n\
-deallocate prepare stmt;\n\n",
+deallocate prepare stmt;\n\
+insert into `long_values` values\n\
+    \x20   (1, repeat('x', 300000), repeat('y', 300000)),\n\
+    \x20   (2, 'a', 'b'),\n\
+    \x20   (3, null, null);\n\n",
         Engine::Postgres | Engine::Sqlite => "",
     }
 }

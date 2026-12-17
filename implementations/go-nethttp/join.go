@@ -454,6 +454,20 @@ func orderExpr(d joinDialect, expr string, r cellRender) string {
 	return expr
 }
 
+// sortPrefixChars is how much of a sortsByPrefix column a sort compares.
+// InnoDB's longest index prefix is 3072 bytes, so a unique prefix key stays unique.
+const sortPrefixChars = 3072
+
+// sortExpr is the expression a column sorts by: orderExpr, cut to its first
+// sortPrefixChars characters where the column sortsByPrefix.
+func sortExpr(d joinDialect, expr string, c colMeta) string {
+	expr = orderExpr(d, expr, c.render)
+	if c.sortsByPrefix {
+		return fmt.Sprintf("LEFT(%s, %d)", expr, sortPrefixChars)
+	}
+	return expr
+}
+
 // colMeta is one column as the live catalog reports it.
 type colMeta struct {
 	name     string
@@ -467,6 +481,9 @@ type colMeta struct {
 	key        KeyKind
 	references *ColumnRef
 	comment    string
+	// sortsByPrefix: MySQL compares a whole text or blob when sorting, and
+	// fails (error 1038) once one value outgrows the sort buffer.
+	sortsByPrefix bool
 }
 
 func (c colMeta) columnInfo() ColumnInfo {
@@ -972,10 +989,11 @@ type joinDialect struct {
 	// valueCounts renders the value-counts statement without its leading
 	// select (spec/protocol.md §5.13), given the group expression, the text
 	// of a column without a typedCompare, whose type may have equality but no
-	// ordering ("" for a typed column), the rendering of the subquery's group
-	// column g.k, and the "from … [where …]" it groups. Columns: the
-	// rendering, its count, the group count and the row total.
-	valueCounts func(group, textTie, value, fromWhere string) string
+	// ordering ("" for a typed column), the expression ties sort by where it
+	// is not the group ("" unless sortsByPrefix), the rendering of the
+	// subquery's group column g.k, and the "from … [where …]" it groups.
+	// Columns: the rendering, its count, the group count and the row total.
+	valueCounts func(group, textTie, sortTie, value, fromWhere string) string
 	page        pageShape
 }
 
@@ -1286,7 +1304,7 @@ func termList(p *joinPlan, d joinDialect, terms [][2]int) []string {
 }
 
 func planOrderExpr(p *joinPlan, d joinDialect, k [2]int) string {
-	return orderExpr(d, joinAlias(p, d, k[0], k[1]), p.tables[k[0]].columns[k[1]].render)
+	return sortExpr(d, joinAlias(p, d, k[0], k[1]), p.tables[k[0]].columns[k[1]])
 }
 
 // keyFirstSelect is the page cut from each selected table's unique key and
@@ -1362,7 +1380,11 @@ func valueCountsSQL(d joinDialect, col colMeta, expr, fromWhere string) string {
 	if !col.render.ordersByText() {
 		value = d.render("g.k", col.render)
 	}
-	return d.valueCounts(orderExpr(d, expr, col.render), textTie, value, fromWhere)
+	sortTie := ""
+	if col.sortsByPrefix {
+		sortTie = sortExpr(d, expr, col)
+	}
+	return d.valueCounts(orderExpr(d, expr, col.render), textTie, sortTie, value, fromWhere)
 }
 
 // buildJoinValueCounts renders the value-counts statement over a join's
