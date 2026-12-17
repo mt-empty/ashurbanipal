@@ -745,8 +745,10 @@ rust:no-siblings` lints and unit-tests that build.
 
 **Accepted gaps:** the `sqlite3` package is archived and unmaintained
 (`github.com/TryGhost/node-sqlite3`), so no new release will close either
-gap. Both last until the port moves to another driver; the §6 query
-timeouts table says why `node:sqlite` and `better-sqlite3` were not used.
+gap. Both last until the port moves to another driver
+(`docs/feature-backlog/82-replace-the-node-sqlite3-driver.md`); the §6
+query timeouts table says why `node:sqlite` and `better-sqlite3` were not
+used.
 
 - `sqlite3` 6.0.1 requires `tar` 7, and advisories published in December
   2026 are fixed only in `tar` 8.
