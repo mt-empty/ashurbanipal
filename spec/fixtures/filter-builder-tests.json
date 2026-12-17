@@ -135,7 +135,7 @@
       "expect": {
         "postgres": {"where": "(\"full_name\"::text LIKE $3)", "values": ["%Dach%"]},
         "mysql": {"where": "(`full_name` LIKE ?)", "values": ["%Dach%"]},
-        "sqlite": {"where": "(CAST(\"full_name\" AS TEXT) LIKE ?)", "values": ["%Dach%"]}
+        "sqlite": {"where": "(CAST(\"full_name\" AS TEXT) LIKE ? ESCAPE '\\')", "values": ["%Dach%"]}
       }
     },
     {
@@ -145,7 +145,7 @@
       "expect": {
         "postgres": {"where": "(\"full_name\"::text ILIKE $3)", "values": ["%dach%"]},
         "mysql": {"where": "(LOWER(`full_name`) LIKE LOWER(?))", "values": ["%dach%"]},
-        "sqlite": {"where": "(CAST(\"full_name\" AS TEXT) LIKE ?)", "values": ["%dach%"]}
+        "sqlite": {"where": "(CAST(\"full_name\" AS TEXT) LIKE ? ESCAPE '\\')", "values": ["%dach%"]}
       }
     },
     {
@@ -278,7 +278,7 @@
       "expect": {
         "postgres": {"where": "(\"total_cents\"::text LIKE $3)", "values": ["1%"]},
         "mysql": {"where": "(CAST(`total_cents` AS CHAR) LIKE ?)", "values": ["1%"]},
-        "sqlite": {"where": "(CAST(\"total_cents\" AS TEXT) LIKE ?)", "values": ["1%"]}
+        "sqlite": {"where": "(CAST(\"total_cents\" AS TEXT) LIKE ? ESCAPE '\\')", "values": ["1%"]}
       }
     },
     {
@@ -1786,7 +1786,7 @@
       "expect": {
         "postgres": {"where": "(\"detail\"::text LIKE $3)", "values": ["%x%"]},
         "mysql": {"where": "(CAST(`detail` AS CHAR) LIKE ?)", "values": ["%x%"]},
-        "sqlite": {"where": "(CAST(\"detail\" AS TEXT) LIKE ?)", "values": ["%x%"]}
+        "sqlite": {"where": "(CAST(\"detail\" AS TEXT) LIKE ? ESCAPE '\\')", "values": ["%x%"]}
       }
     },
     {
@@ -1846,7 +1846,7 @@
       "expect": {
         "postgres": {"where": "((\"doc\" ->> $3::text) LIKE $4)", "values": ["status", "fail%"]},
         "mysql": {"where": "(CASE WHEN JSON_TYPE(JSON_EXTRACT(`doc`, ?)) = CONVERT('NULL' USING utf8mb4) THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(`doc`, ?)) END LIKE ?)", "values": ["$.\"status\"", "$.\"status\"", "fail%"]},
-        "sqlite": {"where": "(CAST(CASE WHEN json_valid(\"doc\") THEN CASE json_type(\"doc\", ?) WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE json_extract(\"doc\", ?) END END AS TEXT) LIKE ?)", "values": ["$.\"status\"", "$.\"status\"", "fail%"]}
+        "sqlite": {"where": "(CAST(CASE WHEN json_valid(\"doc\") THEN CASE json_type(\"doc\", ?) WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE json_extract(\"doc\", ?) END END AS TEXT) LIKE ? ESCAPE '\\')", "values": ["$.\"status\"", "$.\"status\"", "fail%"]}
       }
     },
     {
@@ -1856,7 +1856,7 @@
       "expect": {
         "postgres": {"where": "((\"doc\" ->> $3::text) ILIKE $4)", "values": ["status", "failed"]},
         "mysql": {"where": "(LOWER(CASE WHEN JSON_TYPE(JSON_EXTRACT(`doc`, ?)) = CONVERT('NULL' USING utf8mb4) THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(`doc`, ?)) END) LIKE LOWER(?))", "values": ["$.\"status\"", "$.\"status\"", "failed"]},
-        "sqlite": {"where": "(CAST(CASE WHEN json_valid(\"doc\") THEN CASE json_type(\"doc\", ?) WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE json_extract(\"doc\", ?) END END AS TEXT) LIKE ?)", "values": ["$.\"status\"", "$.\"status\"", "failed"]}
+        "sqlite": {"where": "(CAST(CASE WHEN json_valid(\"doc\") THEN CASE json_type(\"doc\", ?) WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE json_extract(\"doc\", ?) END END AS TEXT) LIKE ? ESCAPE '\\')", "values": ["$.\"status\"", "$.\"status\"", "failed"]}
       }
     },
     {
@@ -2050,7 +2050,7 @@
       "expect": {
         "postgres": {"where": "(\"weight_kg\"::text LIKE $3)", "values": ["1.5%"]},
         "mysql": {"where": "(CAST(`weight_kg` AS CHAR(257)) LIKE ?)", "values": ["1.5%"]},
-        "sqlite": {"where": "(CAST(\"weight_kg\" AS TEXT) LIKE ?)", "values": ["1.5%"]}
+        "sqlite": {"where": "(CAST(\"weight_kg\" AS TEXT) LIKE ? ESCAPE '\\')", "values": ["1.5%"]}
       }
     },
     {

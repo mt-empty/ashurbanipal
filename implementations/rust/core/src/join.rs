@@ -1010,6 +1010,9 @@ pub struct Dialect {
     /// `$n` placeholders (Postgres) instead of `?`.
     pub numbered: bool,
     pub ilike: IlikeStyle,
+    /// Appended to every `LIKE`, so `\` escapes `%`, `_` and itself
+    /// (`spec/protocol.md` §5.4.2): SQLite has no default escape character.
+    pub like_escape: &'static str,
     /// Whether a condition without a typed comparison or a JSON path compares
     /// the column as stored rather than its text.
     pub compares_bare: fn(&ColMeta, FilterOp) -> bool,
@@ -1211,11 +1214,15 @@ fn term_sql(t: &FilterTerm, d: &Dialect, bind: &mut dyn FnMut(String) -> String)
         }
         FilterOp::Ilike => match d.ilike {
             IlikeStyle::Native => format!("{lhs} ILIKE {}", placeholder(&items[0])),
-            IlikeStyle::Like => format!("{lhs} LIKE {}", placeholder(&items[0])),
+            IlikeStyle::Like => {
+                format!("{lhs} LIKE {}{}", placeholder(&items[0]), d.like_escape)
+            }
             IlikeStyle::LoweredLike => {
-                format!("LOWER({lhs}) LIKE LOWER({})", placeholder(&items[0]))
+                let p = placeholder(&items[0]);
+                format!("LOWER({lhs}) LIKE LOWER({p}){}", d.like_escape)
             }
         },
+        FilterOp::Like => format!("{lhs} LIKE {}{}", placeholder(&items[0]), d.like_escape),
         op => format!("{lhs} {} {}", crate::db::op_sql(op), placeholder(&items[0])),
     }
 }
@@ -1658,6 +1665,7 @@ mod tests {
             cast_param: |p, t| format!("{p}::{t}"),
             numbered: true,
             ilike: IlikeStyle::Native,
+            like_escape: "",
             compares_bare: |_, _| false,
             json_path: |_, _, _| unreachable!(),
             value_counts: |_, _, _, _, _| unreachable!(),

@@ -70,6 +70,7 @@ export const JOIN_DIALECT: JoinDialect = {
   page: "render-after-limit",
   numbered: true,
   ilike: "native",
+  likeEscape: "",
   // IS [NOT] NULL tests the column itself, so a row type whose fields are all
   // NULL (text "(,)") is NULL; every other untyped op compares the text.
   comparesBare: (_col, op) => op === "IS NULL" || op === "IS NOT NULL",

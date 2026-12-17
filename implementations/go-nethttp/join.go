@@ -979,6 +979,9 @@ type joinDialect struct {
 	castParam func(placeholder, target string) string
 	numbered  bool // $n placeholders (Postgres) instead of ?
 	ilike     ilikeStyle
+	// likeEscape is appended to every LIKE, so \ escapes %, _ and itself
+	// (spec/protocol.md §5.4.2): SQLite has no default escape character.
+	likeEscape string
 	// comparesBare reports whether a condition without a typed comparison
 	// or a JSON path compares the column as stored rather than its text;
 	// nil means never.
@@ -1174,10 +1177,12 @@ func termSQL(t filterTerm, d joinDialect, bind func(string) string) string {
 		case ilikeNative:
 			inner = fmt.Sprintf("%s ILIKE %s", lhs, placeholder(items[0]))
 		case ilikeLike:
-			inner = fmt.Sprintf("%s LIKE %s", lhs, placeholder(items[0]))
+			inner = fmt.Sprintf("%s LIKE %s%s", lhs, placeholder(items[0]), d.likeEscape)
 		default:
-			inner = fmt.Sprintf("LOWER(%s) LIKE LOWER(%s)", lhs, placeholder(items[0]))
+			inner = fmt.Sprintf("LOWER(%s) LIKE LOWER(%s)%s", lhs, placeholder(items[0]), d.likeEscape)
 		}
+	case "LIKE":
+		inner = fmt.Sprintf("%s LIKE %s%s", lhs, placeholder(items[0]), d.likeEscape)
 	default:
 		inner = fmt.Sprintf("%s %s %s", lhs, opSQL(c.Op), placeholder(items[0]))
 	}

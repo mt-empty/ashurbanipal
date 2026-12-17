@@ -728,7 +728,7 @@
           "labels": ["id"]
         },
         "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" BETWEEN ? AND ?) OR (CAST(t0.\"total_cents\" AS TEXT) LIKE ?) order by t0.\"id\" asc limit ? offset ?",
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" BETWEEN ? AND ?) OR (CAST(t0.\"total_cents\" AS TEXT) LIKE ? ESCAPE '\\') order by t0.\"id\" asc limit ? offset ?",
           "values": ["1", "9.5", "1%"],
           "labels": ["id"]
         }
@@ -754,7 +754,7 @@
           "labels": ["id"]
         },
         "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t1.\"id\" = t0.\"user_id\" where (CAST(t1.\"full_name\" AS TEXT) LIKE ?) order by t0.\"id\" asc limit ? offset ?",
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t1.\"id\" = t0.\"user_id\" where (CAST(t1.\"full_name\" AS TEXT) LIKE ? ESCAPE '\\') order by t0.\"id\" asc limit ? offset ?",
           "values": ["%ada%"],
           "labels": ["id"]
         }

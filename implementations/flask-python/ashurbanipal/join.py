@@ -748,6 +748,9 @@ class Dialect:
     # Whether a condition without a typed comparison or a JSON path compares
     # the column as stored rather than its text.
     compares_bare: Callable[[ColMeta, str], bool] = lambda _col, _op: False
+    # Appended to every LIKE, so \ escapes %, _ and itself (spec/protocol.md
+    # §5.4.2): SQLite has no default escape character.
+    like_escape: str = ""
     # How a page is cut: "plain" renders, sorts and cuts in one select;
     # "render-after-limit" (Postgres, which renders the select list below a
     # sort, on every row) cuts the page from raw columns first and renders
@@ -880,9 +883,11 @@ def _term_sql(term: _Term, d: Dialect, values: list[str]) -> str:
             if d.ilike == "native":
                 inner = f"{lhs} ILIKE {ph}"
             elif d.ilike == "like":
-                inner = f"{lhs} LIKE {ph}"
+                inner = f"{lhs} LIKE {ph}{d.like_escape}"
             else:
-                inner = f"LOWER({lhs}) LIKE LOWER({ph})"
+                inner = f"LOWER({lhs}) LIKE LOWER({ph}){d.like_escape}"
+        elif cond.op == "LIKE":
+            inner = f"{lhs} LIKE {ph}{d.like_escape}"
         else:
             inner = f"{lhs} {OP_SQL[cond.op]} {ph}"
     elif cond.op == "IN":

@@ -225,6 +225,7 @@ export const JOIN_DIALECT: JoinDialect = {
   page: "plain",
   numbered: false,
   ilike: "like",
+  likeEscape: " ESCAPE '\\'",
   comparesBare: () => false,
   valueCounts: (group, _textTie, _sortTie, value, fromWhere) =>
     `${value} as v, n, group_count, total from (select ${group} as k, count(*) as n, ` +

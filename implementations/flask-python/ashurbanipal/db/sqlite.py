@@ -165,6 +165,7 @@ _JOIN_DIALECT = Dialect(
     cast_param=lambda ph, target: f"CAST({ph} AS {target})",
     placeholder="?",
     ilike="like",
+    like_escape=" ESCAPE '\\'",
     json_path=_json_path,
     value_counts=lambda group, _text_tie, _sort_tie, value, from_where: (
         f"{value} as v, n, group_count, total from (select {group} as k, count(*) as n, "

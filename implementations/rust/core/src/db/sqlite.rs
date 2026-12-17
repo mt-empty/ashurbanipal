@@ -329,6 +329,7 @@ const DIALECT: Dialect = Dialect {
     cast_param,
     numbered: false,
     ilike: IlikeStyle::Like,
+    like_escape: " ESCAPE '\\'",
     compares_bare: |_, _| false,
     json_path,
     value_counts,

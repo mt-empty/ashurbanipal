@@ -488,6 +488,11 @@ Evaluation rules:
   case-insensitive `LIKE`, may map to plain `LIKE` on an engine whose
   `LIKE` is already case-insensitive) as long as the *observable* behavior
   each operator promises still holds — see `docs/adapter-decisions.md`.
+- In a `LIKE`/`ILIKE` pattern, `%` matches any run of characters, `_`
+  matches one, and `\` makes the next `%`, `_` or `\` literal, on every
+  engine. A pattern ending in a lone `\` is a 400 `invalid_filter` where
+  the engine rejects it (Postgres) and otherwise matches by the engine's
+  own rule, never a 5xx.
 - Each `value` MUST be bound as a query parameter, never concatenated
   into SQL text.
 - A `value_column`'s `column` is validated against the real columns exactly

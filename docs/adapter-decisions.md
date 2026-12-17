@@ -136,6 +136,17 @@ collation-dependent on MySQL/MariaDB.
 | MySQL    | `LOWER(...) LIKE LOWER(?)` | Unlike SQLite, MySQL's plain `LIKE` case-sensitivity depends on the column's/comparison's *collation* — a `_ci`-collation column is already case-insensitive, a `_bin`/`_cs` one isn't, and this crate has no control over a host table's collation. A bare keyword swap to `LIKE` (SQLite's approach) can't reliably hold the case-insensitive guarantee `ILIKE` promises, so the MySQL dialect wraps both sides in `LOWER(...)` instead. Plain `LIKE` (non-`ILIKE`) is left alone, so its case-sensitivity still depends on the column's collation exactly as MySQL's native `LIKE` always has. |
 | SQLite   | Mapped to plain `LIKE` | SQLite's `LIKE` is already ASCII case-insensitive by default, so there's no separate keyword to map to — `ILIKE` and `LIKE` compile to the same SQL fragment. The *observable* behavior (case-insensitive match) still holds; only the SQL-fragment mechanism collapses. Note this only covers ASCII case-folding — Postgres's `ILIKE` is more permissive on non-ASCII text, a known gap if a table has non-ASCII data. |
 
+### The `LIKE` escape
+
+Protocol property: in a `LIKE`/`ILIKE` pattern, `\` makes the next `%`,
+`_` or `\` literal on every engine (`spec/protocol.md` §5.4.2).
+
+| Backend  | Mechanism | Notes |
+|----------|-----------|-------|
+| Postgres | None: `\` is the default escape | A pattern ending in a lone `\` raises SQLSTATE `22025`, reported as 400 `invalid_filter`. |
+| MySQL/MariaDB | None: `\` is the default escape | A trailing `\` is a literal character. **Accepted gap:** on MySQL, a host session in `NO_BACKSLASH_ESCAPES` mode has no `LIKE` escape, so `\` is literal; MariaDB keeps `\` as the escape in that mode (probed). |
+| SQLite   | `ESCAPE '\'` after every `LIKE`, since SQLite has no default escape | A pattern ending in a lone `\` matches nothing. |
+
 ### NUL bytes in a filter value
 
 | Backend  | Mechanism | Notes |
