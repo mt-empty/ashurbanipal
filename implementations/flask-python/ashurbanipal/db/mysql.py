@@ -851,7 +851,7 @@ class MySqlSource(DbSource):
                     raise NotAllowed(f"table {table!r}", kind=NotAllowedKind.TABLE)
 
                 # MariaDB's statistics view has no expression column; MySQL
-                # 8.0.13+ reports a functional key part there with a NULL
+                # reports a functional key part there with a NULL
                 # column_name.
                 key_part = "s.column_name" if variant == _MARIADB else "coalesce(s.column_name, s.expression)"
                 cur.execute(
@@ -933,34 +933,22 @@ class MySqlSource(DbSource):
                 ]
                 out.constraints.foreign_keys = merge_runs(fks, same_name, concat_columns)
 
-                # MySQL before 8.0.16 has no check_constraints view: report [].
+                # MariaDB names unnamed table-level checks per table, so
+                # its view carries table_name for the join; MySQL's has none.
+                cc_table = "and cc.table_name = tc.table_name " if variant == _MARIADB else ""
                 cur.execute(
                     _timed_select(
                         variant,
                         CATALOG_TIMEOUT_SECS,
-                        "count(*) from information_schema.tables "
-                        "where table_schema = 'information_schema' and table_name = 'CHECK_CONSTRAINTS'",
-                    )
+                        "tc.constraint_name, cc.check_clause "
+                        "from information_schema.table_constraints tc "
+                        "join information_schema.check_constraints cc "
+                        "  on cc.constraint_schema = tc.constraint_schema "
+                        " and cc.constraint_name = tc.constraint_name " + cc_table + "where tc.table_schema = %s "
+                        "  and tc.table_name = %s and tc.constraint_type = 'CHECK' "
+                        "order by tc.constraint_name",
+                    ),
+                    (resolved_schema, table),
                 )
-                if one_row(cur)[0] > 0:
-                    # MariaDB names unnamed table-level checks per table, so
-                    # its view carries table_name for the join; MySQL's has none.
-                    cc_table = "and cc.table_name = tc.table_name " if variant == _MARIADB else ""
-                    cur.execute(
-                        _timed_select(
-                            variant,
-                            CATALOG_TIMEOUT_SECS,
-                            "tc.constraint_name, cc.check_clause "
-                            "from information_schema.table_constraints tc "
-                            "join information_schema.check_constraints cc "
-                            "  on cc.constraint_schema = tc.constraint_schema "
-                            " and cc.constraint_name = tc.constraint_name "
-                            + cc_table
-                            + "where tc.table_schema = %s "
-                            "  and tc.table_name = %s and tc.constraint_type = 'CHECK' "
-                            "order by tc.constraint_name",
-                        ),
-                        (resolved_schema, table),
-                    )
-                    out.constraints.check = [ConstraintCheck(name=n, expression=c) for n, c in cur.fetchall()]
+                out.constraints.check = [ConstraintCheck(name=n, expression=c) for n, c in cur.fetchall()]
         return out

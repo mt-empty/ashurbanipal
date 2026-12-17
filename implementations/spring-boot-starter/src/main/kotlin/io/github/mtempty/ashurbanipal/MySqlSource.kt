@@ -668,7 +668,7 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
         val allowed = allowedTables(variant, realSchema).toSet()
         if (table !in allowed) throw NotAllowedException("not allowed: table $table", NotAllowedKind.TABLE)
 
-        // MariaDB's statistics view has no expression column; MySQL 8.0.13+
+        // MariaDB's statistics view has no expression column; MySQL
         // reports a functional key part there with a NULL column_name.
         val keyPart = if (variant == Variant.MARIADB) "s.column_name" else "coalesce(s.column_name, s.expression)"
         val indexRows = query(
@@ -754,40 +754,25 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
             { run -> run.first().copy(columns = run.flatMap { it.columns }) },
         )
 
-        // MySQL before 8.0.16 has no check_constraints view: report [].
-        val hasChecks = query(
+        // MariaDB names unnamed table-level checks per table, so its view
+        // carries table_name for the join; MySQL's has none.
+        val ccTable = if (variant == Variant.MARIADB) "and cc.table_name = tc.table_name " else ""
+        val check = query(
             dataSource,
             timedSelect(
                 variant,
                 queryTimeoutSecs,
-                "count(*) from information_schema.tables " +
-                    "where table_schema = 'information_schema' and table_name = 'CHECK_CONSTRAINTS'",
+                "tc.constraint_name, cc.check_clause " +
+                    "from information_schema.table_constraints tc " +
+                    "join information_schema.check_constraints cc " +
+                    "  on cc.constraint_schema = tc.constraint_schema " +
+                    " and cc.constraint_name = tc.constraint_name " + ccTable +
+                    "where tc.table_schema = ? and tc.table_name = ? " +
+                    "  and tc.constraint_type = 'CHECK' " +
+                    "order by tc.constraint_name",
             ),
-            emptyList(),
-        ) { rs -> rs.getLong(1) }.first() > 0
-        val check = if (hasChecks) {
-            // MariaDB names unnamed table-level checks per table, so its view
-            // carries table_name for the join; MySQL's has none.
-            val ccTable = if (variant == Variant.MARIADB) "and cc.table_name = tc.table_name " else ""
-            query(
-                dataSource,
-                timedSelect(
-                    variant,
-                    queryTimeoutSecs,
-                    "tc.constraint_name, cc.check_clause " +
-                        "from information_schema.table_constraints tc " +
-                        "join information_schema.check_constraints cc " +
-                        "  on cc.constraint_schema = tc.constraint_schema " +
-                        " and cc.constraint_name = tc.constraint_name " + ccTable +
-                        "where tc.table_schema = ? and tc.table_name = ? " +
-                        "  and tc.constraint_type = 'CHECK' " +
-                        "order by tc.constraint_name",
-                ),
-                listOf(realSchema, table),
-            ) { rs -> ConstraintCheck(rs.getString(1), rs.getString(2)) }
-        } else {
-            emptyList()
-        }
+            listOf(realSchema, table),
+        ) { rs -> ConstraintCheck(rs.getString(1), rs.getString(2)) }
         Structure(indexes, Constraints(primaryKey, unique, foreignKeys, check))
     }
 }

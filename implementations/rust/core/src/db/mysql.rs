@@ -1135,7 +1135,7 @@ impl DbSource for MySqlSource {
             ));
         }
 
-        // MariaDB's `statistics` has no `expression` column; MySQL 8.0.13+
+        // MariaDB's `statistics` has no `expression` column; MySQL
         // reports a functional key part there with a NULL `column_name`.
         let key_part = match variant {
             Variant::MySql => "coalesce(s.column_name, s.expression)",
@@ -1254,16 +1254,6 @@ impl DbSource for MySqlSource {
             |a, b| a.columns.extend(b.columns),
         );
 
-        // MySQL before 8.0.16 has no `check_constraints` view: report `[]`.
-        let has_checks = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(timed_select(
-            variant,
-            CATALOG_TIMEOUT_SECS,
-            "count(*) from information_schema.tables \
-             where table_schema = 'information_schema' and table_name = 'CHECK_CONSTRAINTS'",
-        )))
-        .fetch_one(&mut *tx)
-        .await?
-            > 0;
         // MariaDB names unnamed table-level checks per table, so two tables
         // can both have `CONSTRAINT_1`; its view carries `table_name` for
         // that. MySQL's view has none and keeps check names schema-unique.
@@ -1271,19 +1261,19 @@ impl DbSource for MySqlSource {
             Variant::MariaDb => "and cc.table_name = tc.table_name ",
             Variant::MySql => "",
         };
-        let check = if has_checks {
+        let check =
             sqlx::query_as::<_, (String, Option<String>)>(sqlx::AssertSqlSafe(timed_select(
                 variant,
                 CATALOG_TIMEOUT_SECS,
                 &format!(
                     "tc.constraint_name, cc.check_clause \
-                     from information_schema.table_constraints tc \
-                     join information_schema.check_constraints cc \
-                       on cc.constraint_schema = tc.constraint_schema \
-                      and cc.constraint_name = tc.constraint_name {cc_table}\
-                     where tc.table_schema = ? and tc.table_name = ? \
-                       and tc.constraint_type = 'CHECK' \
-                     order by tc.constraint_name"
+                 from information_schema.table_constraints tc \
+                 join information_schema.check_constraints cc \
+                   on cc.constraint_schema = tc.constraint_schema \
+                  and cc.constraint_name = tc.constraint_name {cc_table}\
+                 where tc.table_schema = ? and tc.table_name = ? \
+                   and tc.constraint_type = 'CHECK' \
+                 order by tc.constraint_name"
                 ),
             )))
             .bind(schema.as_str())
@@ -1292,10 +1282,7 @@ impl DbSource for MySqlSource {
             .await?
             .into_iter()
             .map(|(name, expression)| ConstraintCheck { name, expression })
-            .collect()
-        } else {
-            Vec::new()
-        };
+            .collect();
         tx.commit().await?;
 
         Ok(Structure {

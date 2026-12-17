@@ -854,7 +854,7 @@ export class MySqlSource implements DbSource {
       requireExact(await this.allowedTablesInTx(conn, variant, realSchema, timeoutMs), table, "table");
       const out = emptyStructure();
 
-      // MariaDB's statistics view has no expression column; MySQL 8.0.13+
+      // MariaDB's statistics view has no expression column; MySQL
       // reports a functional key part there with a NULL column_name.
       const keyPart = variant === "mariadb" ? "s.column_name" : "coalesce(s.column_name, s.expression)";
       const indexRows = await queryRows(
@@ -942,42 +942,29 @@ export class MySqlSource implements DbSource {
       }));
       out.constraints.foreign_keys = mergeRuns(foreignKeys, sameName, concatColumns);
 
-      // MySQL before 8.0.16 has no check_constraints view: report [].
-      const hasChecks = await queryRows(
+      // MariaDB names unnamed table-level checks per table, so its view
+      // carries table_name for the join; MySQL's has none.
+      const ccTable = variant === "mariadb" ? "and cc.table_name = tc.table_name " : "";
+      const checkRows = await queryRows(
         conn,
         timedSelect(
           variant,
           timeoutMs,
-          "count(*) as n from information_schema.tables " +
-            "where table_schema = 'information_schema' and table_name = 'CHECK_CONSTRAINTS'",
+          "tc.constraint_name as constraint_name, cc.check_clause as check_clause " +
+            "from information_schema.table_constraints tc " +
+            "join information_schema.check_constraints cc " +
+            "  on cc.constraint_schema = tc.constraint_schema " +
+            ` and cc.constraint_name = tc.constraint_name ${ccTable}` +
+            "where tc.table_schema = ? and tc.table_name = ? " +
+            "  and tc.constraint_type = 'CHECK' " +
+            "order by tc.constraint_name",
         ),
-        [],
+        [realSchema, table],
       );
-      if (Number(hasChecks[0]?.n) > 0) {
-        // MariaDB names unnamed table-level checks per table, so its view
-        // carries table_name for the join; MySQL's has none.
-        const ccTable = variant === "mariadb" ? "and cc.table_name = tc.table_name " : "";
-        const checkRows = await queryRows(
-          conn,
-          timedSelect(
-            variant,
-            timeoutMs,
-            "tc.constraint_name as constraint_name, cc.check_clause as check_clause " +
-              "from information_schema.table_constraints tc " +
-              "join information_schema.check_constraints cc " +
-              "  on cc.constraint_schema = tc.constraint_schema " +
-              ` and cc.constraint_name = tc.constraint_name ${ccTable}` +
-              "where tc.table_schema = ? and tc.table_name = ? " +
-              "  and tc.constraint_type = 'CHECK' " +
-              "order by tc.constraint_name",
-          ),
-          [realSchema, table],
-        );
-        out.constraints.check = checkRows.map((r) => ({
-          name: r.constraint_name as string,
-          ...(r.check_clause == null ? {} : { expression: r.check_clause as string }),
-        }));
-      }
+      out.constraints.check = checkRows.map((r) => ({
+        name: r.constraint_name as string,
+        ...(r.check_clause == null ? {} : { expression: r.check_clause as string }),
+      }));
       return out;
     });
   }
