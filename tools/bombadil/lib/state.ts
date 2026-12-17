@@ -13,8 +13,11 @@ export const busy = extract((s) => s.document.getElementById("data-table")?.getA
 // Data rows in the grid.
 export const rowCount = extract((s) => s.document.querySelectorAll("#tbody > tr").length);
 
-// The page size the view asked for: the URL's limit (core/url.ts), 50 when absent.
-export const pageSize = extract((s) => Number(new URL(s.window.location.href).searchParams.get("limit") ?? 50));
+// The view lives in the URL fragment (lib/view-fragment.ts). Extractors run inside the page and
+// can't share a helper, so each one parses the fragment itself.
+
+// The page size the view asked for: the fragment's limit, 50 when absent.
+export const pageSize = extract((s) => Number(new URLSearchParams(s.window.location.hash.slice(1)).get("limit") ?? 50));
 
 export const url = extract((s) => s.window.location.href);
 
@@ -23,13 +26,13 @@ export const url = extract((s) => s.window.location.href);
 // #current naming that table.
 export const settled = extract((s) => {
   const doc = s.document;
-  const table = new URL(s.window.location.href).searchParams.get("table");
+  const table = new URLSearchParams(s.window.location.hash.slice(1)).get("table");
   if (doc.getElementById("data-table")?.getAttribute("aria-busy") === "true") return false;
   return table === null || doc.getElementById("current")?.textContent === table;
 });
 
-// A join view (core/url.ts carries its text in `join`); its filters need qualified columns.
-export const inJoin = extract((s) => new URL(s.window.location.href).searchParams.has("join"));
+// A join view (the fragment carries its text in `join`); its filters need qualified columns.
+export const inJoin = extract((s) => new URLSearchParams(s.window.location.hash.slice(1)).has("join"));
 
 // The grid's column names, from the header cells features/grid.ts tags with data-col.
 export const columnNames = extract((s) =>
