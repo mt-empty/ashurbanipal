@@ -5,6 +5,47 @@ Notable changes to the `ashurbanipal` core crate (framework-agnostic config, `Db
 version is tracked separately in `spec/CHANGELOG.md`. Changes before 0.3.0 are
 not tracked here — see the git history.
 
+## [0.18.0] - 2026-12-18
+
+### Features
+
+- *(protocol)* [**breaking**] Let the host's server bound request length (#396)
+- *(protocol)* Let the host turn off page compression (#404)
+- *(frontend)* [**breaking**] Read filter values and column names as SQL does (#421)
+- *(frontend)* Mark a filter that is not applied (#422)
+- *(ports)* [**breaking**] Read booleans as true, false, 1 or 0 and refuse unknown enum labels (#423)
+- [**breaking**] Group filter conditions with parentheses (#424)
+- *(frontend)* Add to the filter with a held key (#426)
+- Compare a filter column with another column (#429)
+- *(frontend)* Type a column on the right of a filter comparison (#432)
+- *(ports)* List MariaDB system-versioned tables (#451)
+
+### Bug Fixes
+
+- *(ports)* Count MySQL vector values without error 1055 (#430)
+- *(ports)* List schemas without failing when one is dropped mid-query (#442)
+- *(ports)* Sort MySQL text and blob columns by their first 3072 characters (#444)
+- *(ports)* Honour the backslash escape in SQLite LIKE (#446)
+- *(ports)* Treat an ANY column in a SQLite STRICT table as untyped (#447)
+- *(ports)* Let a SQLite infinity filter back to its row (#448)
+
+### Security
+
+- *(rust)* Require serde_json 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650) (#396)
+- *(ports)* Require PyMySQL 1.2.4 and SQLite 3.54, drop a dead MySQL probe (#449)
+
+### Performance
+
+- [**breaking**] Compare filters in their own type and cut pages before rendering (#403)
+- *(ports)* Start Postgres transactions in fewer round trips (#434)
+
+### Refactor
+
+- *(rust)* Decide Postgres column types and tie-break keys in Rust (#405)
+- *(rust)* [**breaking**] Build the table page and join page with one builder (#406)
+- *(ports)* Read each table's Postgres constraints and indexes once (#412)
+- *(ports)* [**breaking**] Require SQLite 3.38 (#450)
+
 ## [0.17.0] - 2026-12-06
 
 ### Features

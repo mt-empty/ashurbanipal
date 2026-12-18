@@ -5,6 +5,52 @@ Notable changes to the Go/net-http port. Format follows
 version is tracked separately in `spec/CHANGELOG.md`. Changes before 0.3.0 are
 not tracked here — see the git history.
 
+## [0.18.0] - 2026-12-18
+
+### Features
+
+- *(frontend)* Show the instance label beside the service name in the header (#395)
+- *(protocol)* [**breaking**] Let the host's server bound request length (#396)
+- *(frontend)* Open a cell's value in a window with Ctrl/⌘-click (#402)
+- *(protocol)* Let the host turn off page compression (#404)
+- *(frontend)* [**breaking**] Read filter values and column names as SQL does (#421)
+- *(frontend)* Mark a filter that is not applied (#422)
+- *(ports)* [**breaking**] Read booleans as true, false, 1 or 0 and refuse unknown enum labels (#423)
+- [**breaking**] Group filter conditions with parentheses (#424)
+- *(frontend)* Keep the value list and JSON cell pop-ups steady (#425)
+- *(frontend)* Add to the filter with a held key (#426)
+- *(frontend)* Reach the value list by keyboard and keep the empty state in view (#427)
+- Compare a filter column with another column (#429)
+- *(frontend)* Type a column on the right of a filter comparison (#432)
+- *(frontend)* Mark FK-related tables in the join table picker (#441)
+- *(ports)* List MariaDB system-versioned tables (#451)
+
+### Bug Fixes
+
+- *(ports)* Count MySQL vector values without error 1055 (#430)
+- *(go)* Bound Postgres queries on the server too (#433)
+- *(frontend)* Keep undo working after a button fills the filter box (#440)
+- *(ports)* List schemas without failing when one is dropped mid-query (#442)
+- *(ports)* Sort MySQL text and blob columns by their first 3072 characters (#444)
+- *(ports)* Honour the backslash escape in SQLite LIKE (#446)
+- *(ports)* Treat an ANY column in a SQLite STRICT table as untyped (#447)
+- *(ports)* Let a SQLite infinity filter back to its row (#448)
+
+### Security
+
+- *(go)* Require go1.26.12 for GO-2026-7049, GO-2026-7051, GO-2026-7052 (#409)
+- *(ports)* Require PyMySQL 1.2.4 and SQLite 3.54, drop a dead MySQL probe (#449)
+
+### Performance
+
+- [**breaking**] Compare filters in their own type and cut pages before rendering (#403)
+
+### Refactor
+
+- *(ports)* Decide Postgres column facts in code and build both pages with one builder (#408)
+- *(ports)* Read each table's Postgres constraints and indexes once (#412)
+- *(ports)* [**breaking**] Require SQLite 3.38 (#450)
+
 ## [0.17.0] - 2026-12-06
 
 ### Features
