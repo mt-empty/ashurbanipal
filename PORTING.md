@@ -279,8 +279,8 @@ start your demo (a `start-command` input you provide), poll a health URL,
 then run the runner/schemathesis against it. `go-conformance.yml` and
 `spring-boot-conformance.yml` are the concrete callers to copy from —
 each just supplies its own toolchain, start-command, and health URL; the
-behavior template installs a Rust toolchain internally regardless of the
-port's own language, per the note above.
+behavior template builds and caches the Rust runner itself, whatever the
+port's own language.
 
 ## CSP and inline scripts
 

@@ -52,6 +52,7 @@ jobs:
     uses: ./.github/workflows/_conformance-behavior.yml
     with:
       toolchain: rust
+      rust-cache-key: actix-web
       start-command: "cargo run -p ashurbanipal-actix-web --manifest-path implementations/rust/actix-web/Cargo.toml --example demo"
       health-url: "http://localhost:4000/health"
       conformance-url: "http://localhost:4000/__ashurbanipal"
@@ -66,6 +67,7 @@ jobs:
     with:
       backend: postgres-readonly
       toolchain: rust
+      rust-cache-key: actix-web
       start-command: "cargo run -p ashurbanipal-actix-web --manifest-path implementations/rust/actix-web/Cargo.toml --example demo"
       start-env: "DATABASE_URL=$CONFORMANCE_PG_RO_URL"
       health-url: "http://localhost:4000/health"
@@ -81,6 +83,7 @@ jobs:
     uses: ./.github/workflows/_conformance-behavior.yml
     with:
       toolchain: rust
+      rust-cache-key: actix-web
       start-command: "cargo run -p ashurbanipal-actix-web --manifest-path implementations/rust/actix-web/Cargo.toml --example demo"
       start-env: "CONFORMANCE_SECOND_SOURCE=1 CONFORMANCE_LABELLED_SIBLINGS=1 CONFORMANCE_ALLOWED_HOSTS=1"
       expect-host-check: true
@@ -94,6 +97,7 @@ jobs:
     uses: ./.github/workflows/_conformance-schema.yml
     with:
       toolchain: rust
+      rust-cache-key: actix-web
       start-command: "cargo run -p ashurbanipal-actix-web --manifest-path implementations/rust/actix-web/Cargo.toml --example demo"
       health-url: "http://localhost:4000/health"
       conformance-url: "http://localhost:4000/__ashurbanipal"

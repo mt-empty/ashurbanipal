@@ -32,6 +32,11 @@ on:
         required: false
         type: string
         default: ""
+      rust-cache-key:
+        description: "Names the demo build this job caches (toolchain == 'rust'); each crate and feature set needs its own"
+        required: false
+        type: string
+        default: ""
       start-command:
         description: "Foreground command that starts the demo (backgrounded by this workflow)"
         required: true
@@ -128,13 +133,18 @@ jobs:
           python-version: ${{ inputs.python-version }}
           enable-cache: true
 
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+      - if: inputs.toolchain == 'rust'
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # The first job to finish saves the cache for every job with the same key.
+      - if: inputs.toolchain == 'rust'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: "implementations/rust -> target"
+          key: ${{ inputs.rust-cache-key }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install schemathesis
         run: uv sync --locked --project conformance/schemathesis

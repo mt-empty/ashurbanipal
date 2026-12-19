@@ -66,6 +66,7 @@ jobs:
     uses: ./.github/workflows/_conformance-behavior.yml
     with:
       toolchain: rust
+      rust-cache-key: axum
       start-command: "cargo run -p ashurbanipal-axum --manifest-path implementations/rust/axum/Cargo.toml --example demo"
       health-url: "http://localhost:4000/health"
       conformance-url: "http://localhost:4000/__ashurbanipal"
@@ -80,6 +81,7 @@ jobs:
     with:
       backend: postgres-readonly
       toolchain: rust
+      rust-cache-key: axum
       start-command: "cargo run -p ashurbanipal-axum --manifest-path implementations/rust/axum/Cargo.toml --example demo"
       start-env: "DATABASE_URL=$CONFORMANCE_PG_RO_URL"
       health-url: "http://localhost:4000/health"
@@ -98,6 +100,7 @@ jobs:
     uses: ./.github/workflows/_conformance-behavior.yml
     with:
       toolchain: rust
+      rust-cache-key: axum
       start-command: "cargo run -p ashurbanipal-axum --manifest-path implementations/rust/axum/Cargo.toml --example demo"
       start-env: "CONFORMANCE_SECOND_SOURCE=1 CONFORMANCE_LABELLED_SIBLINGS=1 CONFORMANCE_ALLOWED_HOSTS=1"
       expect-host-check: true
@@ -124,6 +127,7 @@ jobs:
       backend: ${{ matrix.engine.backend }}
       engine-image: ${{ matrix.engine.image }}
       toolchain: rust
+      rust-cache-key: axum-all-backends
       start-command: "cargo run -p ashurbanipal-axum --manifest-path implementations/rust/axum/Cargo.toml --features mysql,sqlite --example demo"
       start-env: ${{ matrix.engine.env }}
       health-url: "http://localhost:4000/health"
@@ -136,6 +140,7 @@ jobs:
     uses: ./.github/workflows/_conformance-schema.yml
     with:
       toolchain: rust
+      rust-cache-key: axum
       start-command: "cargo run -p ashurbanipal-axum --manifest-path implementations/rust/axum/Cargo.toml --example demo"
       health-url: "http://localhost:4000/health"
       conformance-url: "http://localhost:4000/__ashurbanipal"
@@ -200,6 +205,7 @@ jobs:
     with:
       backend: ${{ matrix.backend }}
       toolchain: rust
+      rust-cache-key: axum-all-backends
       start-command: "cargo run -p ashurbanipal-axum --manifest-path implementations/rust/axum/Cargo.toml --features mysql,sqlite --example demo"
       start-env: ${{ matrix.backend == 'sqlite' && 'DB_BACKEND=sqlite SQLITE_PATH=sqlite://$CONFORMANCE_SQLITE_PATH' || 'DB_BACKEND=mysql DATABASE_URL=$CONFORMANCE_MYSQL_URL' }}
       health-url: "http://localhost:4000/health"

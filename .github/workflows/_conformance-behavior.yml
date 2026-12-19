@@ -33,6 +33,11 @@ on:
         required: false
         type: string
         default: ""
+      rust-cache-key:
+        description: "Names the demo build this job caches (toolchain == 'rust'); each crate and feature set needs its own"
+        required: false
+        type: string
+        default: ""
       start-command:
         description: "Foreground command that starts the demo (backgrounded by this workflow)"
         required: true
@@ -198,16 +203,33 @@ jobs:
           python-version: ${{ inputs.python-version }}
           enable-cache: true
 
-      # The conformance runner itself (layer 3) is Rust regardless of which
-      # implementation is under test — report.sh always runs `cargo test`
-      # inside implementations/rust, per PORTING.md.
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+      # The runner is the same Rust binary for every port, so one build serves all of them.
+      # ImageOS is in the key because the binary links the runner image's glibc.
+      - id: runner-key
+        run: echo "image=${ImageOS}-${RUNNER_ARCH}" >> "$GITHUB_OUTPUT"
+
+      - id: runner-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .conformance-runner
+          key: conformance-runner-${{ steps.runner-key.outputs.image }}-${{ hashFiles('conformance/runner/**', 'conformance/seed/VERSION', 'spec/fixtures/**', 'implementations/rust/Cargo.lock', 'implementations/rust/**/Cargo.toml') }}
+
+      - if: inputs.toolchain == 'rust' || steps.runner-cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # The first job to finish saves the cache for every job with the same key.
+      - if: inputs.toolchain == 'rust' || steps.runner-cache.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: "implementations/rust -> target"
+          key: ${{ inputs.rust-cache-key || 'runner' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build the conformance runner
+        if: steps.runner-cache.outputs.cache-hit != 'true'
+        run: bash conformance/runner/build-runner.sh .conformance-runner
 
       - name: Download the built demo
         if: inputs.demo-artifact != ''
@@ -238,6 +260,7 @@ jobs:
       - name: Run the conformance kit against it (layer 3, behavior)
         env:
           ASHURBANIPAL_CONFORMANCE_URL: ${{ inputs.conformance-url }}
+          CONFORMANCE_RUNNER: ${{ github.workspace }}/.conformance-runner
           INPUTS_EXPECT_HOST_CHECK: ${{ inputs.expect-host-check }}
         run: |
           if [ "$INPUTS_EXPECT_HOST_CHECK" = true ]; then export CONFORMANCE_EXPECT_HOST_CHECK=1; fi
