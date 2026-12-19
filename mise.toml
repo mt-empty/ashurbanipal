@@ -7,6 +7,7 @@ java = "temurin-21"
 uv = "latest"
 "aqua:orhun/git-cliff" = "2"
 "aqua:zizmorcore/zizmor" = "1"
+"aqua:rustsec/rustsec/cargo-audit" = "0.23"
 "github:taiki-e/cargo-hack" = "0.6"
 "github:taiki-e/cargo-minimal-versions" = "0.1"
 

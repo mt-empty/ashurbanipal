@@ -29,10 +29,10 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
+          --health-cmd "pg_isready -h 127.0.0.1"
+          --health-interval 2s
           --health-timeout 5s
-          --health-retries 5
+          --health-retries 30
       # Each MySQL/MariaDB test creates its own database. Under CI a missing URL fails the test.
       mysql:
         image: mysql:8.4.13
@@ -43,7 +43,7 @@ jobs:
           - 3306:3306
         options: >-
           --health-cmd "mysqladmin ping -h 127.0.0.1 -pashurbanipal"
-          --health-interval 10s --health-timeout 5s --health-retries 10
+          --health-interval 2s --health-timeout 5s --health-retries 50
       mariadb:
         image: mariadb:11.8.8
         env:
@@ -53,7 +53,7 @@ jobs:
           - 3307:3306
         options: >-
           --health-cmd "healthcheck.sh --connect --innodb_initialized"
-          --health-interval 10s --health-timeout 5s --health-retries 10
+          --health-interval 2s --health-timeout 5s --health-retries 50
     env:
       MYSQL_TEST_URL: mysql://root:ashurbanipal@127.0.0.1:3306/ashurbanipal
       MARIADB_TEST_URL: mysql://root:ashurbanipal@127.0.0.1:3307/ashurbanipal
@@ -64,7 +64,6 @@ jobs:
 
       - name: Apply the conformance seed
         run: |
-          sudo apt-get update && sudo apt-get install -y postgresql-client
           psql -v ON_ERROR_STOP=1 "$DATABASE_URL" -f conformance/seed/seed.sql
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2

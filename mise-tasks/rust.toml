@@ -66,6 +66,11 @@ description = "cargo test --features sqlite --test multi_source_sqlite: axum's S
 run = "cargo test --features sqlite --test multi_source_sqlite"
 dir = "implementations/rust/axum"
 
+["rust:audit"]
+description = "cargo audit: the workspace's Cargo.lock against the RustSec advisory database (network); not in `rust` or `check`"
+run = "cargo-audit audit"
+dir = "implementations/rust"
+
 ["rust:min-versions"]
 description = "cargo minimal-versions check --direct: the workspace builds with every direct dependency at its declared minimum; not in `rust` or `check`"
 # Rewrites Cargo.lock and strips dev-dependencies while it runs, so it must not run beside other cargo tasks.

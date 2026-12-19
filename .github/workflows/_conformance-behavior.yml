@@ -102,7 +102,8 @@ jobs:
     services:
       db:
         # Tag-pinned like every other service image here; only same-repo callers set the input.
-        image: ${{ startsWith(inputs.backend, 'postgres') && inputs.engine-image || 'postgres:18.4-alpine' }} # zizmor: ignore[unpinned-images]
+        # An empty image skips the service, which the other backends don't use.
+        image: ${{ startsWith(inputs.backend, 'postgres') && (inputs.engine-image || 'postgres:18.4-alpine') || '' }} # zizmor: ignore[unpinned-images]
         env:
           POSTGRES_USER: ashurbanipal
           POSTGRES_PASSWORD: ashurbanipal
@@ -110,10 +111,10 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
+          --health-cmd "pg_isready -h 127.0.0.1"
+          --health-interval 2s
           --health-timeout 5s
-          --health-retries 5
+          --health-retries 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -122,7 +123,6 @@ jobs:
       - name: Apply the conformance seed
         if: inputs.backend == 'postgres' || inputs.backend == 'postgres-readonly'
         run: |
-          sudo apt-get update && sudo apt-get install -y postgresql-client
           psql -v ON_ERROR_STOP=1 "$DATABASE_URL" -f conformance/seed/seed.sql
 
       - name: Add the SELECT-only role
@@ -146,7 +146,6 @@ jobs:
             docker run -d --name conformance-db -p 3306:3306 \
               -e MARIADB_ROOT_PASSWORD=ashurbanipal -e MARIADB_DATABASE=ashurbanipal "${INPUTS_ENGINE_IMAGE:-mariadb:11.8.8}"
           fi
-          sudo apt-get update && sudo apt-get install -y default-mysql-client
           for _ in $(seq 1 60); do
             mysql --host=127.0.0.1 --user=root --password=ashurbanipal -e 'select 1' ashurbanipal >/dev/null 2>&1 && break
             sleep 2
@@ -163,7 +162,6 @@ jobs:
       - name: Apply the SQLite conformance seed
         if: inputs.backend == 'sqlite'
         run: |
-          sudo apt-get update && sudo apt-get install -y sqlite3
           sqlite3 "$RUNNER_TEMP/conformance.sqlite" < conformance/seed/seed.sqlite.sql
           {
             echo "CONFORMANCE_SQLITE_PATH=$RUNNER_TEMP/conformance.sqlite"

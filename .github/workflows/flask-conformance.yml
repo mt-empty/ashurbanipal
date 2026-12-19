@@ -10,6 +10,7 @@ on:
       - "conformance/**"
       - "frontend/dbviewer.html"
       - ".github/workflows/flask-conformance.yml"
+      - ".github/workflows/_flask-build-test.yml"
       - ".github/workflows/_conformance-behavior.yml"
       - ".github/workflows/_conformance-schema.yml"
   pull_request:
@@ -20,6 +21,7 @@ on:
       - "conformance/**"
       - "frontend/dbviewer.html"
       - ".github/workflows/flask-conformance.yml"
+      - ".github/workflows/_flask-build-test.yml"
       - ".github/workflows/_conformance-behavior.yml"
       - ".github/workflows/_conformance-schema.yml"
 
