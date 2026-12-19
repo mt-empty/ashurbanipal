@@ -21,6 +21,7 @@ import { showBootFallbackNote } from "../features/view-notice.js";
 import { opensWithStoredSort, prefetchStartup } from "./boot-prefetch.js";
 import { loadData } from "./controller.js";
 import { registerLoadData } from "./reload.js";
+import { focusTable, moveFocusToTable } from "./table-focus.js";
 import "../features/theme.js";
 import "../features/mod-hints.js";
 
@@ -47,9 +48,15 @@ onProtocolSkew((message) => {
   $("protocol-warning-text").textContent = message;
   $("protocol-warning").hidden = false;
   $<HTMLButtonElement>("protocol-warning-dismiss").onclick = () => {
+    moveFocusToTable($("protocol-warning"));
     $("protocol-warning").hidden = true;
   };
 });
+
+// Buttons, not `#id` links: the URL's fragment holds the view.
+$("skip-to-filter").onclick = () => $("filter").focus();
+$("skip-to-rows").onclick = () => focusTable();
+$("skip-to-pages").onclick = () => $($<HTMLButtonElement>("next").disabled ? "prev" : "next").focus();
 
 $("structure-btn").onclick = openStructure;
 

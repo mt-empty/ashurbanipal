@@ -25,8 +25,8 @@ import { openTableUnfiltered } from "./view-history.js";
 // the same dialog). Show result applies it and closes; the server's answer to a
 // bad join comes back through openJoinDialog's `error`.
 const dialog = $<HTMLDialogElement>("join-dialog");
-const formTab = $<HTMLButtonElement>("join-mode-form");
-const sqlTab = $<HTMLButtonElement>("join-mode-sql");
+const formMode = $<HTMLInputElement>("join-mode-form");
+const sqlMode = $<HTMLInputElement>("join-mode-sql");
 const runBtn = $<HTMLButtonElement>("join-run");
 let mode: "form" | "sql" = "form";
 
@@ -57,7 +57,7 @@ function refresh(): void {
   }
   const back = untouched();
   $("join-sql-error").textContent = back ? "" : bad;
-  formTab.disabled = bad !== "" && !back;
+  formMode.disabled = bad !== "" && !back;
   $("join-sql-tip").hidden = bad === "" || back;
 }
 
@@ -80,11 +80,11 @@ const sql = mountJoinSql(refresh);
 
 function setMode(next: "form" | "sql"): void {
   mode = next;
-  formTab.setAttribute("aria-selected", String(next === "form"));
-  sqlTab.setAttribute("aria-selected", String(next === "sql"));
+  formMode.checked = next === "form";
+  sqlMode.checked = next === "sql";
   $("join-form-pane").hidden = next !== "form";
   $("join-sql-pane").hidden = next !== "sql";
-  formTab.disabled = false;
+  formMode.disabled = false;
   $("join-sql-tip").hidden = true;
 }
 
@@ -116,7 +116,9 @@ export function openJoinDialog(
   refresh();
   $("join-error").textContent = opts.error ?? "";
   if (!dialog.open) dialog.showModal();
-  if (opts.focusName) $<HTMLInputElement>("join-name").focus();
+  // Past the Form / SQL switch, to the first thing to fill in.
+  if (opts.focusName) $("join-name").focus();
+  else $("join-form").querySelector("button")?.focus();
 }
 
 export function refreshSavedChips(): void {
@@ -137,7 +139,8 @@ export function switchToLeftJoin(): void {
   if (def) applyJoin({ ...def, joins: def.joins.map((j) => ({ ...j, type: "left" })) });
 }
 
-runBtn.onclick = () => {
+$<HTMLFormElement>("join-foot").onsubmit = (e) => {
+  e.preventDefault();
   const result = mode === "sql" ? sql.parse() : draftToDef(form.draft());
   if ("error" in result) {
     $("join-error").textContent = typeof result.error === "string" ? result.error : problem();
@@ -186,25 +189,28 @@ $("join-delete").onclick = () => {
   dialog.close();
   refreshSavedChips();
 };
-formTab.onclick = () => {
-  if (mode === "form" || formTab.disabled) return;
+formMode.onclick = () => {
+  if (mode === "form") return;
   if (handoff && untouched()) form.setDraft(handoff.draft);
   else {
     const parsed = sql.text().trim() ? sql.parse() : null;
-    if (parsed && "error" in parsed) return;
+    if (parsed && "error" in parsed) {
+      sqlMode.checked = true;
+      return;
+    }
     form.setDraft(parsed ? defToDraft(parsed.def) : startDraft());
   }
   setMode("form");
   refresh();
 };
-sqlTab.onclick = () => {
+sqlMode.onclick = (e) => {
   if (mode === "sql") return;
   handoff = { text: draftText(form.draft()), draft: form.draft() };
   sql.setText(handoff.text);
   setMode("sql");
   refresh();
-  $<HTMLTextAreaElement>("join-sql").focus();
+  // An arrow key that picks SQL leaves focus on the switch. Its click has no detail; WebKit gives it no :focus-visible.
+  if (e.detail > 0) $("join-sql").focus();
 };
-$("join-cancel").onclick = () => dialog.close();
 $("join-btn").onclick = () => openJoinDialog();
 $("join-edit-btn").onclick = () => openJoinDialog();

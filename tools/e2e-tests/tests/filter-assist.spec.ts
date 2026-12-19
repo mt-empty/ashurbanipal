@@ -77,6 +77,49 @@ test("Tab accepts the first suggestion", async ({ page }) => {
   await expect(page.locator("#filter")).toHaveValue(`category = '${first}' `);
 });
 
+test("Tab through an untouched filter, or Shift+Tab after typing, leaves it as it was", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "orders");
+  const filter = page.locator("#filter");
+  await filter.focus();
+  await expect(suggestions(page).first()).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(page.locator("#count-btn")).toBeFocused();
+  await expect(filter).toHaveValue("");
+
+  await filter.fill("stat");
+  await expect(suggestions(page).first()).toBeVisible();
+  await page.keyboard.press("Shift+Tab");
+  await expect(filter).not.toBeFocused();
+  await expect(filter).toHaveValue("stat");
+});
+
+test("Tab accepts a row picked with the arrow keys in an untouched filter", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "orders");
+  await page.locator("#filter").focus();
+  await expect(suggestions(page).first()).toBeVisible();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Tab");
+  await expect(page.locator("#filter")).toHaveValue("id ");
+});
+
+test("Enter that ends an input method's word does not accept a suggestion", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "orders");
+  const filter = page.locator("#filter");
+  await filter.fill("stat");
+  await expect(suggestions(page).first()).toBeVisible();
+  await filter.press("ArrowDown");
+  // `isComposing` as Chromium and Firefox send it, then the 229 code alone, as Safari does.
+  for (const init of [{ isComposing: true }, { keyCode: 229 }])
+    await filter.evaluate(
+      (f, extra) => f.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, ...extra })),
+      init,
+    );
+  await expect(filter).toHaveValue("stat");
+});
+
 test("undo after accepting a suggestion brings back the part-typed text", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "orders");

@@ -1,6 +1,6 @@
 import { loadData } from "../bootstrap/reload.js";
-import { tableEl } from "../bootstrap/table-focus.js";
-import { $, copyText, el, qs } from "../core/dom.js";
+import { moveFocusToTable, tableEl } from "../bootstrap/table-focus.js";
+import { $, copyText, disableEnds, el, qs } from "../core/dom.js";
 import { hasModKey } from "../core/platform.js";
 import {
   getAppliedFilterAst,
@@ -21,7 +21,7 @@ import { eqButton, fkLink, keyIcon, typeChip } from "./column-parts.js";
 import { columnMinWidth } from "./column-widths.js";
 import { noteDrawnPage, syncCopyButtons } from "./copy-menu.js";
 import { applyFilter, bindCompose, commonValueSource, commonValuesButton } from "./filter-ui.js";
-import { anchorPopover, sameRowCell } from "./grid-anchor.js";
+import { anchorOf, anchorPopover, sameRowCell } from "./grid-anchor.js";
 import { gridIsStale, markGridDrawn } from "./grid-lock.js";
 import { switchToLeftJoin } from "./join-dialog.js";
 import {
@@ -34,6 +34,7 @@ import {
   tableGroups,
 } from "./join-view.js";
 import { caseOnlyHint, matchSpans } from "./json-path.js";
+import { returnFocusOnClose } from "./popover-focus.js";
 import { holdSize, releaseSize } from "./popover-size.js";
 import { openRecordView } from "./record-view.js";
 import { openReferencedByPopover } from "./referenced-by.js";
@@ -94,12 +95,12 @@ export function renderHeader(columns: Column[]): void {
     nameEl.title = col.comment ? `${fullName} — ${col.comment}` : fullName;
     const key = keyDescriptionOf(col, meta);
     if (key) {
-      head.append(keyIcon(key), nameEl, " ");
+      head.append(keyIcon(key), nameEl);
       // Layers onto the accessible name rather than replacing the key
       // description — the icon keeps its own `title` above.
       th.setAttribute("aria-label", col.comment ? `${label}, ${key.label}, ${col.comment}` : `${label}, ${key.label}`);
     } else {
-      head.append(nameEl, " ");
+      head.append(nameEl);
     }
     if (col.comment) th.title = col.comment;
     th.setAttribute(
@@ -170,13 +171,15 @@ const rowActionTemplate = $<HTMLTemplateElement>("row-action-template");
 // ---- cell preview ----
 // Capture runs before a control's own handler, so a click inside never shrinks the popup (R17).
 $("cell-pop").addEventListener("click", () => holdSize($("cell-pop")), true);
+returnFocusOnClose($("cell-pop"), () => anchorOf($("cell-pop")));
 
 function showCellPop(e: MouseEvent, text: string, col: Column, row: Row): void {
   releaseSize($("cell-pop"));
   fillValue($("cell-pre"), $("cell-json"), text, col, () => $("cell-pop").hidePopover());
   const cell = e.currentTarget as HTMLElement;
   anchorPopover($("cell-pop"), "--cell-anchor", cell, sameRowCell(row, cell));
-  $("cell-pop").showPopover();
+  // `source` puts the popup after its cell in Tab order.
+  $("cell-pop").showPopover({ source: cell });
 }
 
 // The value window's table and row, when the view is a table with a one-column key.
@@ -209,6 +212,7 @@ function washedJson(col: Column, raw: string): Node {
 
 // A real <button> as the click target so it's keyboard-focusable and
 // Enter/Space-activatable, matching the copy button one element over.
+// The template takes it out of the Tab order; a cell whose click does something puts it back.
 function buildCell(col: Column, row: Row, { hidden, meta }: CellContext, changed = false): HTMLTableCellElement {
   const raw = row[col.name];
   const isNull = raw == null;
@@ -255,12 +259,14 @@ function buildCell(col: Column, row: Row, { hidden, meta }: CellContext, changed
   const link = fkLink(col, raw, row, meta);
   if (link) {
     cellText.classList.add("fk-cell");
+    cellText.tabIndex = 0;
     cellText.title = link.title;
     cellText.onclick = () => navigateWithSeededFilter(link.target, link.clause);
   } else if (col.key === "pk" && meta !== undefined && meta.referrers !== 0) {
     // What points *at* this row, once the table is known to have referrers (or
     // the lookup failed); FK-bearing PKs and no-PK tables use the record dialog.
     cellText.classList.add("pk-cell");
+    cellText.tabIndex = 0;
     // Embeds `raw` so a truncated PK stays readable via hover, same as the
     // fk-cell title above — the overflow-expand skip below relies on it.
     const n = meta.referrers;
@@ -272,19 +278,21 @@ function buildCell(col: Column, row: Row, { hidden, meta }: CellContext, changed
     // scrollWidth > clientWidth is only known after layout, so decide
     // per click rather than per render.
     const opens = () => jsonAtRender || cellText.scrollWidth > cellText.clientWidth;
+    const openWindow = () => openValueDialog(raw, col, rowLabel(row), sameRowCell(row, cellText));
     cellText.onclick = (e) => {
       if (!opens()) return;
-      if (hasModKey(e)) openValueDialog(raw, col, rowLabel(row));
+      if (hasModKey(e)) openWindow();
       else showCellPop(e, raw, col, row);
     };
     // A keyboard-activated click carries no modifier flags, so Ctrl/⌘+Enter is caught here.
     cellText.onkeydown = (e) => {
       if (e.key !== "Enter" || !hasModKey(e) || !opens()) return;
       e.preventDefault();
-      openValueDialog(raw, col, rowLabel(row));
+      openWindow();
     };
     if (jsonAtRender) {
       td.classList.add("expandable");
+      cellText.tabIndex = 0;
       jsonCells.add(td);
     }
   }
@@ -307,6 +315,8 @@ function setHidden(next: readonly string[]): void {
       if (after.has(name)) cell.classList.remove("cell-changed");
     }
   }
+  // A hidden cell measures as not cut off.
+  if ([...before].some((name) => !after.has(name))) markOverflowCells();
   countColumns();
   refreshBands();
   syncColumnChrome();
@@ -326,6 +336,7 @@ const sortArrow = (): string => (state.order === "desc" ? "↓" : "↑");
 
 // With nothing in view the grid is left as it was, but nothing is sorted or hidden.
 export function hideColumnNotes(): void {
+  moveFocusToTable($("sort-note"));
   $("sort-note").hidden = true;
   $("all-hidden").hidden = true;
 }
@@ -351,14 +362,17 @@ function syncColumnChrome(): void {
   }
 
   // Named even when its header is in view: on a wide table it is often scrolled out of sight.
+  if (sorted === undefined) moveFocusToTable($("sort-note"));
   $("sort-note").hidden = sorted === undefined;
   if (sorted) {
     $("sort-note-col").textContent = columnKey(sorted);
     $("sort-note-col").title = columnKey(sorted);
     $("sort-note-dir").textContent = sortArrow();
+    if (!hidden.has(sorted.name)) moveFocusToTable($("sort-note-show"));
     $("sort-note-show").hidden = !hidden.has(sorted.name);
   }
 
+  if (shown > 0) moveFocusToTable($("all-hidden"));
   $("all-hidden").hidden = total === 0 || shown > 0;
   $("all-hidden-text").textContent = `All ${total} columns are hidden.`;
   // Set when the rows rendered; a column shown since then must widen it.
@@ -499,10 +513,15 @@ export function renderRows(data: ViewData, { newRowKeys, changedCells, pkNames }
 // fk-cell/pk-cell are excluded: their title is already the escape hatch, and a
 // click navigates rather than expands.
 export function markOverflowCells(): void {
-  for (const el of $("tbody").querySelectorAll<HTMLElement>(".cell-text:not(.fk-cell):not(.pk-cell)")) {
-    const td = el.closest("td");
-    if (td && !jsonCells.has(td)) td.classList.toggle("expandable", el.scrollWidth > el.clientWidth);
-  }
+  const cells = $("tbody").querySelectorAll<HTMLElement>("button.cell-text:not(.fk-cell):not(.pk-cell)");
+  // Measured all at once, before the first change to the page.
+  const cutOff = [...cells].map((text) => text.scrollWidth > text.clientWidth);
+  cells.forEach((text, i) => {
+    const td = text.closest("td");
+    if (!td || jsonCells.has(td)) return;
+    td.classList.toggle("expandable", cutOff[i]);
+    text.tabIndex = cutOff[i] ? 0 : -1;
+  });
 }
 
 // The page label reads the exact count once one is known (features/row-count.ts).
@@ -525,7 +544,9 @@ onCountChange(writePageLabel);
 
 export function updatePager(data: ViewData, shown: ShownRequest): void {
   paged = { data, shown };
-  $<HTMLButtonElement>("prev").disabled = shown.offset === 0;
-  $<HTMLButtonElement>("next").disabled = shown.view.kind === "join" ? !data.has_more : data.rows.length < shown.limit;
+  const atStart = shown.offset === 0;
+  const atEnd = shown.view.kind === "join" ? !data.has_more : data.rows.length < shown.limit;
+  disableEnds($("prev"), $("next"), { atStart, atEnd });
+  $("skip-to-pages").hidden = atStart && atEnd;
   writePageLabel();
 }

@@ -159,6 +159,13 @@ test("hovering or keyboard-focusing the top bar's ⌘ / Ctrl button outlines the
   await page.keyboard.press("Tab");
   await expect(note).toBeHidden();
 
+  // Escape closes the note with the pointer still on the button.
+  await btn.hover();
+  await expect(note).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(note).toBeHidden();
+  await page.mouse.move(0, 0);
+
   // A click alone is not a toggle: the note goes once the pointer leaves.
   await btn.click();
   await page.mouse.move(0, 0);

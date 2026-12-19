@@ -6,7 +6,8 @@ import { fkTarget } from "../lib/column-key.js";
 import { filterClauses } from "../lib/filter-dsl.js";
 import { createPromiseCache } from "../lib/promise-cache.js";
 import { near, refKey, tableParams } from "../lib/table-ref.js";
-import { anchorPopover, sameRowCell } from "./grid-anchor.js";
+import { anchorOf, anchorPopover, sameRowCell } from "./grid-anchor.js";
+import { returnFocusOnClose } from "./popover-focus.js";
 import { navigateWithSeededFilter } from "./view-history.js";
 
 // ---- "referenced by": the incoming FKs that target the viewed table
@@ -124,12 +125,15 @@ export function renderReferencedBy(container: HTMLElement, row: Row, dismiss: ()
     });
 }
 
+returnFocusOnClose($("refby-pop"), () => anchorOf($("refby-pop")));
+
 // Surface A: anchor the popover to the clicked PK cell (mirror of the
 // FK-cell click). Separate anchor-name from #cell-pop's — both can be
 // resolved from one render pass.
 export function openReferencedByPopover(e: MouseEvent, row: Row): void {
   const cell = e.currentTarget as HTMLElement;
   anchorPopover($("refby-pop"), "--refby-anchor", cell, sameRowCell(row, cell));
-  $("refby-pop").showPopover();
+  // `source` puts the pop-up after its cell in Tab order.
+  $("refby-pop").showPopover({ source: cell });
   renderReferencedBy($("refby-pop-list"), row, () => $("refby-pop").hidePopover());
 }

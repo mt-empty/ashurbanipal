@@ -137,9 +137,6 @@ export function mountJoinSql(onChange: () => void): JoinSql {
 
   function render(): void {
     const text = field.value;
-    // Wrapped lines count too, and the field cannot scroll: grow to the content, never below its rows.
-    field.style.height = "";
-    if (field.scrollHeight > field.clientHeight) field.style.height = `${field.scrollHeight}px`;
     const result = text.trim() ? parse() : null;
     // An error at the very end is just unfinished typing.
     const error = result && "error" in result && result.error.index < text.trimEnd().length ? result.error : null;

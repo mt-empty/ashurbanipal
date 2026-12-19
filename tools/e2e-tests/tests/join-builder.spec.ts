@@ -550,7 +550,7 @@ test("showing a join again from the form keeps its written column order and its 
   await waitForIdle(page);
 
   await page.locator("#join-edit-btn").click();
-  await expect(page.locator("#join-mode-form")).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("#join-mode-form")).toBeChecked();
   const again = await showResult(page);
   expect(joinParam(again.url())).toMatchObject({
     columns: [
@@ -560,4 +560,67 @@ test("showing a join again from the form keeps its written column order and its 
   });
   expect(urlParam(page, "join")).toBe(text);
   await expect(page.locator("#filter")).toHaveValue("o.total_cents > 1");
+});
+
+test("the overlay opens on its first field; a click outside keeps it and Escape closes it", async ({ page }) => {
+  await openJoinOverlay(page);
+  await expect(page.locator("#join-form button").first()).toBeFocused();
+  await page.mouse.click(3, 3);
+  await expect(page.locator("#join-dialog")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#join-dialog")).toBeHidden();
+});
+
+test("the first field keeps the focus when the tables' columns arrive", async ({ page }) => {
+  await gotoJoin(page, ORDERS_USERS);
+  await page.locator("#join-edit-btn").click();
+  await expect(page.locator("#join-form .j-card")).toHaveCount(2);
+  await expect(page.locator("#join-form button").first()).toBeFocused();
+});
+
+test("Enter in the name shows the result and saves the join", async ({ page }) => {
+  await openJoinOverlay(page);
+  await writeSql(page, ORDERS_USERS);
+  await page.locator("#join-name").fill("by enter");
+  const response = nextJoinResponse(page);
+  await page.locator("#join-name").press("Enter");
+  expect((await response).status()).toBe(200);
+  await expect(page.locator("#join-dialog")).toBeHidden();
+  expect(await storedSavedJoins(page)).toContain("by enter");
+});
+
+test("a click on another field closes an open menu and the field keeps the focus", async ({ page }) => {
+  await openJoinOverlay(page);
+  await page.getByRole("button", { name: "start table", exact: true }).click();
+  await expect(page.locator("#dd-pop")).toBeVisible();
+  const alias = page.getByRole("textbox", { name: "start table alias" });
+  await alias.click();
+  await expect(page.locator("#dd-pop")).toBeHidden();
+  await page.keyboard.type("o");
+  await expect(alias).toHaveValue("o");
+
+  // Closed from the keyboard, focus goes back to the menu's button.
+  await page.getByRole("button", { name: "start table", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "start table", exact: true })).toBeFocused();
+});
+
+test("an arrow key on the Form / SQL switch changes the mode and keeps the focus", async ({ page }) => {
+  await openJoinOverlay(page);
+  await page.locator("#join-mode-form").focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.locator("#join-sql-pane")).toBeVisible();
+  await expect(page.locator("#join-mode-sql")).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.locator("#join-form-pane")).toBeVisible();
+});
+
+test("the SQL box grows with its text, wrapped lines included", async ({ page }) => {
+  await openJoinOverlay(page);
+  await writeSql(page, "FROM orders");
+  const height = () => page.locator("#join-sql").evaluate((f) => f.getBoundingClientRect().height);
+  const empty = await height();
+  await page.locator("#join-sql").fill(`SELECT ${"orders.id, ".repeat(120)}orders.id FROM orders`);
+  expect(await height()).toBeGreaterThan(empty);
+  expect(await page.locator("#join-sql").evaluate((f) => f.scrollHeight - f.clientHeight)).toBe(0);
 });

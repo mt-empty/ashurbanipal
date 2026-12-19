@@ -6,6 +6,7 @@ import { $, copyText, el } from "../core/dom.js";
 import { modKeyLabel } from "../core/platform.js";
 import type { Column } from "../core/types.js";
 import { rendersAsJson, warnBadJsonCell } from "../lib/format.js";
+import { returnFocusToGrid } from "./grid-anchor.js";
 import { displayName, filterColumn } from "./join-view.js";
 import { jsonLeafActions, jsonTreeOf } from "./record-view.js";
 
@@ -35,7 +36,8 @@ export function fillValue(pre: HTMLElement, tree: HTMLElement, text: string, col
 const dialog = () => $<HTMLDialogElement>("value-dialog");
 
 // `where` names the table and row, or is empty when the view has no single row identity.
-export function openValueDialog(text: string, col: Column, where: string): void {
+// `findCell` finds the opening cell again if a redraw replaced it.
+export function openValueDialog(text: string, col: Column, where: string, findCell: () => HTMLElement | null): void {
   $("cell-pop").hidePopover();
   $("value-name").textContent = displayName(col);
   const type = $("value-type");
@@ -46,6 +48,7 @@ export function openValueDialog(text: string, col: Column, where: string): void 
   const copy = $("value-copy");
   copy.onclick = () => copyText(text, copy);
   fillValue($("value-pre"), $("value-json"), text, col, () => dialog().close());
+  returnFocusToGrid(dialog(), findCell);
   dialog().showModal();
 }
 

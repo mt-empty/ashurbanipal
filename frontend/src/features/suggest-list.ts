@@ -1,4 +1,4 @@
-import { el } from "../core/dom.js";
+import { el, isComposing } from "../core/dom.js";
 import type { KeyDescription } from "../lib/column-key.js";
 import { keyIcon } from "./column-parts.js";
 
@@ -40,9 +40,10 @@ export interface SuggestList {
 }
 
 // A listbox of suggestions under a text field. It opens with no row
-// highlighted; the arrow keys move a highlight, Tab accepts (the first
-// unblocked row when none is highlighted), Enter accepts only a highlighted
-// row so it still submits otherwise, Escape and a click elsewhere close it.
+// highlighted; the arrow keys move a highlight, Enter accepts only a
+// highlighted row so it still submits otherwise, Escape and a click elsewhere
+// close it. Tab accepts the highlighted row, or the first unblocked one once
+// the user has typed; until then, and with Shift, it leaves the field as usual.
 // The field keeps focus throughout.
 export function createSuggestList(opts: SuggestOptions): SuggestList {
   const { input, popup, list, idPrefix } = opts;
@@ -50,6 +51,7 @@ export function createSuggestList(opts: SuggestOptions): SuggestList {
   let index = -1; // highlighted row, -1 = none
   let head = ""; // text before the word being completed
   let token = 0;
+  let typed = false; // since the field got focus, by key or by accepting a row
 
   const close = (): void => {
     token++;
@@ -62,7 +64,9 @@ export function createSuggestList(opts: SuggestOptions): SuggestList {
   };
 
   const accept = (i: number): void => {
-    if (matches[i] && !matches[i].blocked) opts.accept(matches[i], head);
+    if (!matches[i] || matches[i].blocked) return;
+    typed = true;
+    opts.accept(matches[i], head);
   };
 
   const render = (): void => {
@@ -105,7 +109,7 @@ export function createSuggestList(opts: SuggestOptions): SuggestList {
 
   const field: HTMLElement = input; // one addEventListener overload, not the union of two
   field.addEventListener("keydown", (e: KeyboardEvent) => {
-    if (matches.length === 0) return;
+    if (matches.length === 0 || isComposing(e)) return;
     const count = matches.length;
     if (e.key === "ArrowDown") {
       e.preventDefault();
@@ -118,15 +122,27 @@ export function createSuggestList(opts: SuggestOptions): SuggestList {
     } else if (e.key === "Enter" && index >= 0) {
       e.preventDefault();
       accept(index);
-    } else if (e.key === "Tab") {
+    } else if (e.key === "Tab" && !e.shiftKey) {
+      const row = index >= 0 ? index : typed ? matches.findIndex((m) => !m.blocked) : -1;
+      if (row < 0) {
+        // Before focus moves: the list's own buttons would be the next Tab stop, and they hide on blur.
+        close();
+        return;
+      }
       e.preventDefault();
-      accept(index >= 0 ? index : matches.findIndex((m) => !m.blocked));
+      accept(row);
     } else if (e.key === "Escape") {
       e.preventDefault();
       close();
     }
   });
-  field.addEventListener("blur", close);
+  field.addEventListener("input", () => {
+    typed = true;
+  });
+  field.addEventListener("blur", () => {
+    typed = false;
+    close();
+  });
   // addEventListener, not `document.onpointerdown =`: the single IDL slot on
   // document is shared global state any other module could silently overwrite
   // (frontend-style-guide.md §3).

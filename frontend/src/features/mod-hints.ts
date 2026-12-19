@@ -64,3 +64,10 @@ btn.addEventListener("blur", () => {
   focused = false;
   sync();
 });
+// A manual popover has no Escape of its own.
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  hovered = false;
+  focused = false;
+  sync();
+});

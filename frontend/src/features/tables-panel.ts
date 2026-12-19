@@ -43,7 +43,7 @@ function fitPanel(): void {
   const height = Math.max(0, Math.floor(main.clientHeight - shown));
   if (height === panelHeight) return;
   panelHeight = height;
-  root.style.setProperty("--tables-panel-h", `${height}px`);
+  panel.style.setProperty("--tables-panel-h", `${height}px`);
 }
 main.addEventListener("scroll", fitPanel, { passive: true });
 const fit = new ResizeObserver(fitPanel);

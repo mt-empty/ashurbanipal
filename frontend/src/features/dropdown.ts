@@ -1,5 +1,6 @@
-import { $, el } from "../core/dom.js";
+import { $, el, isComposing } from "../core/dom.js";
 import { fuzzyFilter } from "../lib/fuzzy.js";
+import { returnFocusOnClose } from "./popover-focus.js";
 
 // A button that opens a menu of rows, each a label on the left and a note on
 // the right; a row with a `blocked` note stays visible, greyed, and cannot be
@@ -155,7 +156,7 @@ search().addEventListener("input", () => {
   if (current) renderRows(search().value);
 });
 search().addEventListener("keydown", (e: KeyboardEvent) => {
-  if (e.key !== "Enter") return;
+  if (e.key !== "Enter" || isComposing(e)) return;
   e.preventDefault();
   pickable()[0]?.click();
 });
@@ -182,8 +183,6 @@ pop().addEventListener("keydown", (e: KeyboardEvent) => {
   rows[next].focus();
 });
 pop().addEventListener("toggle", (e) => {
-  if ((e as ToggleEvent).newState === "closed" && anchor) {
-    anchor.style.anchorName = "";
-    anchor.focus({ preventScroll: true });
-  }
+  if ((e as ToggleEvent).newState === "closed" && anchor) anchor.style.anchorName = "";
 });
+returnFocusOnClose(pop(), () => anchor);
