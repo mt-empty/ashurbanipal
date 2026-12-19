@@ -26,8 +26,11 @@ export function qs<T extends Element>(root: ParentNode, selector: string): T {
   return el;
 }
 
-export function setStatus(text: string): void {
-  $("status").textContent = text;
+// An open modal makes the rest of the page inert, live regions included, so a
+// message about a control in a dialog goes to that dialog's own line.
+export function setStatus(text: string, near?: Element): void {
+  const line = near?.closest("dialog")?.querySelector(".dialog-status") ?? $("status");
+  line.textContent = text;
 }
 
 // The only writers of #error, so there is one place to look for what can
@@ -136,6 +139,8 @@ export function replaceFieldText(field: HTMLInputElement | HTMLTextAreaElement, 
 export async function copyText(text: string, btn: HTMLElement): Promise<void> {
   const mark = btn.querySelector<HTMLElement>(".copy-icon") ?? btn;
   let glyph = "✓";
+  // Emptied first, so copying twice announces twice.
+  setStatus("", btn);
   try {
     if (navigator.clipboard) {
       await navigator.clipboard.writeText(text);
@@ -164,4 +169,5 @@ export async function copyText(text: string, btn: HTMLElement): Promise<void> {
     glyph = "✗";
   }
   flashIcon(mark, glyph);
+  setStatus(glyph === "✓" ? "copied" : "copy failed", btn);
 }

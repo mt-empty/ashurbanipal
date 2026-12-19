@@ -51,7 +51,7 @@ test("a change made in another tab survives this tab's next write", async ({ pag
   expect(stored.sortByTable[tableKey("orders")]).toEqual({ col: "status", order: "asc" });
 
   await selectTable(page, "orders");
-  await expect(page.locator('th[data-col="status"]')).not.toHaveAttribute("aria-sort", "none");
+  await expect(page.locator('th[data-col="status"]')).toHaveAttribute("aria-sort", /./);
 });
 
 test("another tab switching tables leaves this tab on its own table", async ({ page, context }) => {

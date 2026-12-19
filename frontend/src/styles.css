@@ -336,10 +336,10 @@ ul#tables { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: .375rem 
    first-click behavior (ascending — see th.onclick). The fixed box keeps
    both arrows one width, and its line-height keeps the header's height. */
 .th-name { display: flex; align-items: center; min-height: 1rem; }
-th[aria-sort] .th-name::after { content: "↑"; flex: none; width: 1.1em; text-align: center;
+th[data-col] .th-name::after { content: "↑" / ""; flex: none; width: 1.1em; text-align: center;
                                 font-size: 1.125rem; line-height: .875rem; opacity: .5; }
-th[aria-sort="ascending"] .th-name::after { content: "↑"; font-weight: 700; opacity: 1; }
-th[aria-sort="descending"] .th-name::after { content: "↓"; font-weight: 700; opacity: 1; }
+th[aria-sort="ascending"] .th-name::after { font-weight: 700; opacity: 1; }
+th[aria-sort="descending"] .th-name::after { content: "↓" / ""; font-weight: 700; opacity: 1; }
 /* Decorative (aria-hidden) — the th carries an aria-label with the text
    equivalent. */
 .key-icon { margin-right: .2rem; }
@@ -350,8 +350,10 @@ code.col-type { display: block; width: fit-content; max-width: 10rem; overflow: 
             font-size: .7rem; font-weight: normal; opacity: .75;
             background: color-mix(in srgb, currentColor 10%, transparent);
             padding: 0 .25em; border-radius: 3px; }
-/* Not part of the sort click target — its onclick stops propagation so
-   it doesn't also trigger th's sort handler. */
+/* Not part of the sort click target (its onclick stops propagation). The target
+   spans the header's height, so a near miss on the small ▾ does not sort. */
+.common-values-btn { position: relative; z-index: 1; }
+.common-values-btn::before { content: ""; position: absolute; inset: -.2rem 0 -1.2rem; }
 .common-values-btn { background: none; border: none; cursor: pointer; font: inherit; font-size: 1rem; line-height: 1;
             color: inherit; padding: 0; border-radius: 4px; }
 /* A full-size target in a line only its text's height: the margins take the rest back. */
@@ -482,8 +484,7 @@ mark.json-match { background: var(--json-match-bg); color: inherit; border-radiu
 @media (prefers-reduced-motion: reduce) { .count-spinner { animation: none; border-top-color: currentColor; } }
 #apply { background: var(--chip-active-bg); color: var(--chip-active-fg); border: none;
          border-radius: 8px; padding: 0 1.1rem; font: inherit; cursor: pointer; }
-/* Visually hidden but still in the accessibility tree — the aria-live
-   loading text never occupies layout space. */
+/* Visually hidden but still in the accessibility tree. */
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0;
            margin: -1px; overflow: hidden; clip-path: inset(50%);
            white-space: nowrap; border: 0; }
@@ -646,6 +647,7 @@ dialog::backdrop { background: var(--backdrop); }
                gap: 1rem; padding: var(--gap) var(--gap-lg); border-bottom: 1px solid var(--border); }
 .dialog-head button { min-width: var(--target); min-height: var(--target); background: none; border: none; cursor: pointer;
                       font: inherit; color: inherit; }
+.dialog-head h2 { margin: 0; font-size: inherit; }
 /* border-box (here and on <dialog> above) keeps padding inside the
    max-height budget — content-box padding let long content overflow the
    dialog and add a second scrollbar around the pre's own. */
@@ -737,7 +739,7 @@ dialog dl .record-acts:hover { opacity: 1; }
 /* The record view wraps long values, edge whitespace included. */
 dialog dl dd .cell-ws { white-space: pre-wrap; }
 .cell-zw { display: inline-block; width: .35em; height: 1em; vertical-align: text-bottom; }
-.cell-nl::after { content: "↵"; color: var(--text-muted); font-family: system-ui, sans-serif; font-size: .8em; }
+.cell-nl::after { content: "↵" / ""; color: var(--text-muted); font-family: system-ui, sans-serif; font-size: .8em; }
 
 /* Icon buttons in the top bar. */
 #mod-hints-btn, #api-help-btn, #theme-toggle { flex: none; width: 1.75rem; height: 1.75rem; border-radius: 6px; padding: 0;
@@ -1001,7 +1003,7 @@ thead tr.bands + tr th { top: var(--band-h); }
                box-shadow: 0 12px 40px #0004; }
 #join-dialog[open] { display: flex; flex-direction: column; }
 #join-dialog .dialog-head { padding: 1rem 1.5rem .25rem; border-bottom: none; }
-#join-dialog .dialog-head strong { font-size: 1rem; }
+#join-dialog .dialog-head h2 { font-size: 1rem; }
 /* Radio buttons drawn as one switch: each input lies unseen over its label. */
 #join-modes { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 8px; }
 #join-modes label { position: relative; padding: .3rem .85rem; border-radius: 7px; font-size: .75rem; }

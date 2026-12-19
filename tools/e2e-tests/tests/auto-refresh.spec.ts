@@ -288,7 +288,7 @@ test("a tick leaves an error from the user's own action in place", async ({ page
   await expect(page.locator("#error")).toHaveText("database unavailable");
 });
 
-test("a slow tick shows the bar but does not announce loading", async ({ page }) => {
+test("a slow tick shows the bar but announces nothing", async ({ page }) => {
   const mock = await setup(page);
   await choose(page, "5 s");
   let release!: () => void;
@@ -299,7 +299,8 @@ test("a slow tick shows the bar but does not announce loading", async ({ page })
   await page.clock.fastForward(300);
 
   await expect(page.locator("#load-bar")).toHaveAttribute("data-state", "loading");
-  await expect(page.locator("#status")).not.toHaveText("loading…");
+  // Still the switch to this table, announced before the tick.
+  await expect(page.locator("#status")).toHaveText("users");
   mock.gate = null;
   release();
   await waitForIdle(page);

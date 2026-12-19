@@ -3,7 +3,7 @@ import { gotoApp, holdRequests, selectTable, tableData, waitForIdle, waitForTabl
 
 const expectBarIdle = (page: Page) => expect(page.locator("#load-bar")).not.toHaveAttribute("data-state", /.*/);
 
-test("a fast fetch shows no bar, no dimming and no loading text", async ({ page }) => {
+test("a fast fetch shows no bar and no dimming", async ({ page }) => {
   await gotoApp(page);
   await page.evaluate(() => {
     const w = window as unknown as { seen: string[] };
@@ -12,7 +12,6 @@ test("a fast fetch shows no bar, no dimming and no loading text", async ({ page 
       const bar = document.getElementById("load-bar")?.dataset.state;
       if (bar) w.seen.push(bar);
       if (document.getElementById("data-table")?.hasAttribute("data-slow")) w.seen.push("slow");
-      if (document.getElementById("status")?.textContent === "loading…") w.seen.push("loading…");
     }).observe(document.body, { subtree: true, attributes: true, childList: true, characterData: true });
   });
   await page.locator("#refresh").click();
@@ -29,13 +28,13 @@ test("a slow fetch shows the bar, dims the rows, and clears when it lands", asyn
   await expect(page.locator("#load-bar")).toHaveAttribute("data-state", "loading");
   await expect(page.locator("#data-table")).toHaveAttribute("data-slow", "");
   await expect(page.locator("#data-table")).toHaveAttribute("aria-busy", "true");
-  await expect(page.locator("#status")).toHaveText("loading…");
+  await expect(page.locator("#status")).toHaveText("orders");
 
   release();
   await waitForTable(page, "users");
   await expectBarIdle(page);
   await expect(page.locator("#data-table")).not.toHaveAttribute("data-slow", "");
-  await expect(page.locator("#status")).toHaveText("");
+  await expect(page.locator("#status")).toHaveText("users");
 });
 
 test("overlapping fetches keep the bar until the last one settles", async ({ page }) => {

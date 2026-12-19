@@ -123,7 +123,7 @@ for (const width of [320, 390]) {
     await expect(page.locator("#join-dialog")).toBeVisible();
     expect(await overhang(page, "#join-dialog :is(button, input)", "#join-dialog")).toEqual([]);
     await page.keyboard.press("Escape");
-    expect(await overhang(page, "#actions button", "")).toEqual([]);
+    expect(await overhang(page, ":is(#filter-form, #actions) button", "")).toEqual([]);
     await page.locator("#tbody .record-btn").first().click();
     await expect(page.locator("#record-dialog")).toBeVisible();
     expect(await overhang(page, "#record-dialog .dialog-head button", "#record-dialog")).toEqual([]);

@@ -85,7 +85,7 @@ test("a chip's remembered sort the backend refuses is dropped and the table open
   await selectTable(page, "orders");
 
   await expect(page.locator("#error")).toBeEmpty();
-  await expect(page.locator('thead th[data-col]:not([aria-sort="none"])')).toHaveCount(0);
+  await expect(page.locator("thead th[aria-sort]")).toHaveCount(0);
   expect((await uiState(page)).sortByTable[tableKey("orders")]).toBeUndefined();
 });
 

@@ -103,10 +103,7 @@ export function renderHeader(columns: Column[]): void {
       head.append(nameEl);
     }
     if (col.comment) th.title = col.comment;
-    th.setAttribute(
-      "aria-sort",
-      fullName === state.sort ? (state.order === "desc" ? "descending" : "ascending") : "none",
-    );
+    if (fullName === state.sort) th.setAttribute("aria-sort", state.order === "desc" ? "descending" : "ascending");
     th.onclick = () => {
       setSort(fullName, state.sort === fullName && state.order === "asc" ? "desc" : "asc");
       loadData({ resetScroll: false });

@@ -18,7 +18,7 @@ async function serveOtherMount(page: Page) {
 }
 
 const savedChips = (page: Page) => page.locator("#tables li.join-chip.saved");
-const sortedHeaders = (page: Page) => page.locator('thead th[data-col]:not([aria-sort="none"])');
+const sortedHeaders = (page: Page) => page.locator("thead th[aria-sort]");
 
 test("saved joins and the remembered view stay with the mount they were made on", async ({ page }) => {
   await serveOtherMount(page);

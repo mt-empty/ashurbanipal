@@ -11,7 +11,7 @@ import { constants, gzipSync } from "node:zlib";
 // frontend/dbviewer.html release artifact; here it pins this repo's own
 // copy since there is no separate tagged release to vendor from yet
 // (same caveat the go-nethttp port documents).
-const PINNED_FRONTEND_SHA256 = "5c42ef6f041bfbbf156ace63b5b1dec3786f3347dc06a5b69d0e6398b5132b00";
+const PINNED_FRONTEND_SHA256 = "2dc04f0a4b6ff3a8422d8750f83c9d487d47ff39402057274ccd19743221f0ff";
 
 const here = dirname(fileURLToPath(import.meta.url));
 // From dist/ (built) or src/ (tsx dev run) the frontend dir is one level up, at the package root.

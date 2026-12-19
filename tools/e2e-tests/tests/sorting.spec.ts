@@ -18,7 +18,7 @@ test("a column sorts ascending then descending, and another column starts ascend
   await categoryHeader.click({ position: { x: 6, y: 6 } });
   await waitForIdle(page);
   await expect(categoryHeader).toHaveAttribute("aria-sort", "ascending");
-  await expect(priceHeader).toHaveAttribute("aria-sort", "none");
+  await expect(priceHeader).not.toHaveAttribute("aria-sort", /./);
 });
 
 test("ascending sort actually reorders rows by value", async ({ page }) => {
