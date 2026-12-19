@@ -1,5 +1,6 @@
 import { $, el, isComposing } from "../core/dom.js";
 import { fuzzyFilter } from "../lib/fuzzy.js";
+import { stepIndex } from "../lib/list-keys.js";
 import { returnFocusOnClose } from "./popover-focus.js";
 
 // A button that opens a menu of rows, each a label on the left and a note on
@@ -179,8 +180,7 @@ pop().addEventListener("keydown", (e: KeyboardEvent) => {
     box.focus();
     return;
   }
-  const next = e.key === "ArrowDown" ? (at + 1) % rows.length : (at <= 0 ? rows.length : at) - 1;
-  rows[next].focus();
+  rows[stepIndex(at, rows.length, e.key === "ArrowDown" ? 1 : -1)].focus();
 });
 pop().addEventListener("toggle", (e) => {
   if ((e as ToggleEvent).newState === "closed" && anchor) anchor.style.anchorName = "";

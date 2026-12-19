@@ -23,6 +23,7 @@ import type { CountsResponse, SchemaRef, TableListEntry } from "../core/types.js
 import { kindLabel, listCount, listCountTitle } from "../lib/format.js";
 import { scopeQuery } from "../lib/table-ref.js";
 import { syncGridLock } from "./grid-lock.js";
+import { focusEntry, syncTabStop } from "./table-list-keys.js";
 import { revealInPanel, tablesPanelOpen } from "./tables-panel.js";
 
 // ---- table list: one set of entries shown as side-panel rows or as chips
@@ -66,9 +67,14 @@ let tablesExpanded = readStored(TABLES_EXPANDED_KEY) === "true";
 // skips the measuring (an active join chip is setJoinChips' to measure).
 let cappedActive: string | null = null;
 
+function updateTablesCap(): void {
+  capTables();
+  syncTabStop();
+}
+
 // Measures the full layout (offsetTop per chip), so the cap is by rendered
 // lines and tracks the list's width without a per-chip width model.
-function updateTablesCap(): void {
+function capTables(): void {
   const entries = allEntries();
   cappedActive = tableEntries.find((e) => e.chip.classList.contains("active"))?.name ?? null;
   for (const e of entries) {
@@ -275,7 +281,7 @@ function linkTo(a: HTMLAnchorElement, href: string, run: () => void): HTMLAnchor
 }
 
 // Only a resting mouse asks ahead: touch has no hover before its tap, and
-// tabbing would focus, and so fetch, every chip it passes.
+// the arrow keys would focus, and so fetch, every chip they pass.
 const PREFETCH_REST_MS = 100;
 // Short, so a page shown from it is as fresh as one asked for on the click (R10).
 const PREFETCH_TTL_MS = 5000;
@@ -312,6 +318,7 @@ export function hasJoinChips(): boolean {
 // `savedCount` is the saved joins among them, for the panel's heading.
 export function setJoinChips(chips: JoinChip[], savedCount: number): void {
   const ul = $("tables");
+  const focused = joinEntries.find((e) => e.chip === document.activeElement);
   for (const e of joinEntries) e.li.remove();
   joinsHeadingText.textContent = savedCount ? `Joins · ${savedCount}` : "Joins";
   ul.insertBefore(joinsHeading, tablesMoreItem);
@@ -319,6 +326,7 @@ export function setJoinChips(chips: JoinChip[], savedCount: number): void {
     const li = el("li", `join-chip ${c.className}${i === 0 ? " join-first" : ""}`);
     const chip = c.href ? linkTo(el("a"), c.href, c.run) : actionButton(c.run);
     chip.appendChild(el("span", "chip-name", c.label));
+    chip.tabIndex = -1;
     chip.title = c.title;
     chip.classList.toggle("active", c.active);
     if (c.active) chip.setAttribute("aria-current", "true");
@@ -328,6 +336,7 @@ export function setJoinChips(chips: JoinChip[], savedCount: number): void {
   });
   joinScope = scopeIdentity();
   updateTablesCap();
+  if (focused) focusEntry(joinEntries.find((e) => e.name === focused.name)?.chip);
 }
 
 // Keyed by table name rather than "whichever chip is .active" so it's

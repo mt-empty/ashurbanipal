@@ -1201,7 +1201,7 @@ thead tr.bands + tr th { top: var(--band-h); }
       </div>
       <ul id="tables" aria-busy="true"><li id="tables-more-item" hidden><button id="tables-more" type="button" aria-expanded="false"></button></li></ul>
     </div>
-    <template id="table-chip-template"><li><a><span class="chip-name"></span><span class="chip-right"><span class="chip-spinner" aria-hidden="true"></span><span class="count"></span></span></a></li></template>
+    <template id="table-chip-template"><li><a tabindex="-1"><span class="chip-name"></span><span class="chip-right"><span class="chip-spinner" aria-hidden="true"></span><span class="count"></span></span></a></li></template>
   </nav>
   <div id="chrome">
     <div id="toolbar">
@@ -2393,8 +2393,8 @@ function isFilterGroup(item) {
 }
 function filterLeaves(items) {
   const leaves = [];
-  const walk = (list, negated) => {
-    for (const item of list)
+  const walk = (list2, negated) => {
+    for (const item of list2)
       if (isFilterGroup(item)) walk(item.group, negated || item.not === true);
       else leaves.push({ condition: item, negated });
   };
@@ -4362,8 +4362,8 @@ function setRowChangeChips(newCount, changedText) {
   }, CHIP_MS);
 }
 function startAutoRefresh() {
-  const list = $("refresh-pop-list");
-  list.replaceChildren(
+  const list2 = $("refresh-pop-list");
+  list2.replaceChildren(
     ...STEPS.map(({ ms, label: label2 }) => {
       const radio = el("input");
       radio.type = "radio";
@@ -4378,7 +4378,7 @@ function startAutoRefresh() {
       return row3;
     })
   );
-  list.onkeydown = (e) => {
+  list2.onkeydown = (e) => {
     if (e.key !== "Enter") return;
     e.preventDefault();
     closeMenu2();
@@ -5090,6 +5090,20 @@ function fuzzyFilter(query, items, key3) {
   return items.map((item) => ({ item, score: fuzzyScore(query.trim(), key3(item)) })).filter((m) => m.score !== null).sort((a, b) => b.score - a.score).map((m) => m.item);
 }
 
+// src/lib/list-keys.ts
+function stepIndex(at, count2, by) {
+  if (by === 1) return (at + 1) % count2;
+  return (at <= 0 ? count2 : at) - 1;
+}
+function nextStartingWith(names, letter, at) {
+  const wanted = letter.toLowerCase();
+  for (let i = 1; i <= names.length; i++) {
+    const index = (at + i) % names.length;
+    if (names[index].toLowerCase().startsWith(wanted)) return index;
+  }
+  return -1;
+}
+
 // src/features/popover-focus.ts
 function returnFocusOnClose(pop3, opener) {
   let hadFocus = false;
@@ -5136,10 +5150,10 @@ function reattachOpenMenu(root4) {
 }
 var search = () => $("dd-pop-search");
 function renderRows(query) {
-  const list = $("dd-pop-list");
+  const list2 = $("dd-pop-list");
   const opts = current;
   const shown5 = query.trim() ? fuzzyFilter(query, rows, (o) => o.label) : rows;
-  list.replaceChildren(
+  list2.replaceChildren(
     ...shown5.map((o) => {
       const row3 = el("button");
       row3.type = "button";
@@ -5173,7 +5187,7 @@ function renderRows(query) {
   );
   if (shown5.length === 0) {
     const none = el("p", "dd-none", `Nothing matches ${query.trim()}.`);
-    list.appendChild(none);
+    list2.appendChild(none);
   }
 }
 var pickable = () => [...pop2().querySelectorAll(".dd-row:not(.blocked)")];
@@ -5182,8 +5196,8 @@ function open(button2, opts) {
   anchor = button2;
   current = opts;
   button2.style.anchorName = "--dd-anchor";
-  const list = $("dd-pop-list");
-  list.setAttribute("aria-label", opts.ariaLabel);
+  const list2 = $("dd-pop-list");
+  list2.setAttribute("aria-label", opts.ariaLabel);
   const box2 = search();
   box2.hidden = !opts.searchable;
   box2.value = "";
@@ -5191,7 +5205,7 @@ function open(button2, opts) {
   rows = optionsOf(opts);
   renderRows("");
   pop2().showPopover();
-  const start = list.querySelector('[aria-selected="true"]') ?? pickable()[0];
+  const start = list2.querySelector('[aria-selected="true"]') ?? pickable()[0];
   start?.scrollIntoView({ block: "nearest" });
   if (opts.searchable) box2.focus();
   else start?.focus();
@@ -5233,8 +5247,7 @@ pop2().addEventListener("keydown", (e) => {
     box2.focus();
     return;
   }
-  const next = e.key === "ArrowDown" ? (at + 1) % rows3.length : (at <= 0 ? rows3.length : at) - 1;
-  rows3[next].focus();
+  rows3[stepIndex(at, rows3.length, e.key === "ArrowDown" ? 1 : -1)].focus();
 });
 pop2().addEventListener("toggle", (e) => {
   if (e.newState === "closed" && anchor) anchor.style.anchorName = "";
@@ -5368,6 +5381,51 @@ function revealInPanel(entry) {
   else if (r.top < box2.top) panel.scrollTop -= box2.top - r.top;
 }
 
+// src/features/table-list-keys.ts
+var list = $("tables");
+var entries = () => [
+  ...list.querySelectorAll("li:not([hidden]) > :is(a, button):not(#tables-more)")
+];
+function syncTabStop(focused2 = document.activeElement) {
+  const shown5 = entries();
+  const stop2 = shown5.find((e) => e === focused2) ?? shown5.find((e) => e.classList.contains("active")) ?? shown5[0];
+  for (const e of list.querySelectorAll('[tabindex="0"]')) if (e !== stop2) e.tabIndex = -1;
+  if (stop2) stop2.tabIndex = 0;
+}
+function focusEntry(entry) {
+  const to = entry ?? list.querySelector('[tabindex="0"]');
+  if (!to) return;
+  const inPanel = tablesPanelOpen();
+  to.focus({ preventScroll: inPanel });
+  if (inPanel) revealInPanel(to);
+}
+function destination(e, shown5, at) {
+  if (e.key.length === 1) {
+    const tables = shown5.filter((s) => s.dataset.table !== void 0);
+    const names = tables.map((t) => t.dataset.table);
+    return tables[nextStartingWith(names, e.key, tables.indexOf(shown5[at]))];
+  }
+  if (e.shiftKey) return void 0;
+  const chips = !tablesPanelOpen();
+  if (e.key === "ArrowDown" || chips && e.key === "ArrowRight") return shown5[stepIndex(at, shown5.length, 1)];
+  if (e.key === "ArrowUp" || chips && e.key === "ArrowLeft") return shown5[stepIndex(at, shown5.length, -1)];
+  if (e.key === "Home") return shown5[0];
+  if (e.key === "End") return shown5.at(-1);
+  return void 0;
+}
+list.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || isComposing(e)) return;
+  const shown5 = entries();
+  const at = shown5.indexOf(e.target);
+  if (at < 0) return;
+  const to = destination(e, shown5, at);
+  if (!to) return;
+  e.preventDefault();
+  focusEntry(to);
+});
+list.addEventListener("focusin", (e) => syncTabStop(e.target));
+list.addEventListener("focusout", (e) => syncTabStop(e.relatedTarget));
+
 // src/features/table-chips.ts
 var tableEntries = [];
 var listed = /* @__PURE__ */ new Map();
@@ -5385,22 +5443,26 @@ var TABLES_EXPANDED_KEY = "ashurbanipal_tables_expanded";
 var tablesExpanded = readStored(TABLES_EXPANDED_KEY) === "true";
 var cappedActive = null;
 function updateTablesCap() {
-  const entries = allEntries();
+  capTables();
+  syncTabStop();
+}
+function capTables() {
+  const entries2 = allEntries();
   cappedActive = tableEntries.find((e) => e.chip.classList.contains("active"))?.name ?? null;
-  for (const e of entries) {
+  for (const e of entries2) {
     e.li.hidden = false;
     e.li.classList.remove("pulled");
   }
   if (tablesPanelOpen()) {
     tablesMoreItem.hidden = true;
-    const active2 = entries.find((e) => e.chip.classList.contains("active"));
+    const active2 = entries2.find((e) => e.chip.classList.contains("active"));
     if (active2) revealInPanel(active2.chip);
     return;
   }
-  const tops = [...new Set(entries.map((e) => e.li.offsetTop))].sort((a, b) => a - b);
+  const tops = [...new Set(entries2.map((e) => e.li.offsetTop))].sort((a, b) => a - b);
   const lastLineTop = tops[TABLE_CAP_LINES - 1];
-  const beyond = tops.length > TABLE_CAP_LINES ? entries.filter((e) => e.li.offsetTop > lastLineTop) : [];
-  const active = entries.find((e) => e.chip.classList.contains("active"));
+  const beyond = tops.length > TABLE_CAP_LINES ? entries2.filter((e) => e.li.offsetTop > lastLineTop) : [];
+  const active = entries2.find((e) => e.chip.classList.contains("active"));
   const kept = (e) => e === active || e.keepVisible === true;
   const hidden = new Set(beyond.filter((e) => !kept(e)));
   tablesMoreItem.hidden = hidden.size === 0;
@@ -5412,7 +5474,7 @@ function updateTablesCap() {
   }
   for (const e of hidden) e.li.hidden = true;
   active?.li.classList.add("pulled");
-  const shown5 = entries.filter((e) => !hidden.has(e) && !kept(e));
+  const shown5 = entries2.filter((e) => !hidden.has(e) && !kept(e));
   tablesMore.textContent = `+ ${hidden.size} more`;
   while (tablesMoreItem.offsetTop > lastLineTop && shown5.length) {
     const last = shown5.pop();
@@ -5421,9 +5483,9 @@ function updateTablesCap() {
     tablesMore.textContent = `+ ${hidden.size} more`;
   }
   if (!active) return;
-  const at = entries.indexOf(active);
-  const movedUp = [...hidden].some((e) => entries.indexOf(e) < at);
-  const before = entries.slice(0, at).filter((e) => !e.li.hidden).pop();
+  const at = entries2.indexOf(active);
+  const movedUp = [...hidden].some((e) => entries2.indexOf(e) < at);
+  const before = entries2.slice(0, at).filter((e) => !e.li.hidden).pop();
   if (!movedUp || !before || before.li.offsetTop !== active.li.offsetTop || active.li.classList.contains("join-first"))
     active.li.classList.remove("pulled");
 }
@@ -5558,6 +5620,7 @@ function hasJoinChips() {
 }
 function setJoinChips(chips, savedCount) {
   const ul = $("tables");
+  const focused2 = joinEntries.find((e) => e.chip === document.activeElement);
   for (const e of joinEntries) e.li.remove();
   joinsHeadingText.textContent = savedCount ? `Joins \xB7 ${savedCount}` : "Joins";
   ul.insertBefore(joinsHeading, tablesMoreItem);
@@ -5565,6 +5628,7 @@ function setJoinChips(chips, savedCount) {
     const li = el("li", `join-chip ${c.className}${i === 0 ? " join-first" : ""}`);
     const chip = c.href ? linkTo(el("a"), c.href, c.run) : actionButton(c.run);
     chip.appendChild(el("span", "chip-name", c.label));
+    chip.tabIndex = -1;
     chip.title = c.title;
     chip.classList.toggle("active", c.active);
     if (c.active) chip.setAttribute("aria-current", "true");
@@ -5574,6 +5638,7 @@ function setJoinChips(chips, savedCount) {
   });
   joinScope = scopeIdentity();
   updateTablesCap();
+  if (focused2) focusEntry(joinEntries.find((e) => e.name === focused2.name)?.chip);
 }
 function setTableChipLoading(name, loading2) {
   tableEntries.find((e) => e.name === name)?.chip.classList.toggle("loading", loading2);
@@ -5609,9 +5674,9 @@ function row(text, detail) {
 function section(label2, rows3, emptyText) {
   const wrap4 = el("div", "structure-section");
   const heading = el("span", "section-label", label2);
-  const list = el("div");
-  list.replaceChildren(...rows3.length ? rows3 : [msg(emptyText)]);
-  wrap4.append(heading, list);
+  const list2 = el("div");
+  list2.replaceChildren(...rows3.length ? rows3 : [msg(emptyText)]);
+  wrap4.append(heading, list2);
   return wrap4;
 }
 function fkRow(fk) {
@@ -6041,13 +6106,13 @@ function msg2(text) {
 function drillInClause(entry, row3) {
   return filterClauses(entry.columns.map((c) => ({ column: c.from, value: row3[c.to] })));
 }
-function renderList(container, target, entries, row3, dismiss) {
-  if (entries.length === 0) {
+function renderList(container, target, entries2, row3, dismiss) {
+  if (entries2.length === 0) {
     container.replaceChildren(msg2("nothing references this table"));
     return;
   }
   container.replaceChildren(
-    ...entries.map((entry) => {
+    ...entries2.map((entry) => {
       const label2 = fkTarget(entry);
       const btn2 = el("button");
       btn2.type = "button";
@@ -6080,9 +6145,9 @@ function renderReferencedBy(container, row3, dismiss) {
     return;
   }
   container.replaceChildren(msg2("loading\u2026"));
-  fetchReferencedBy(table).then((entries) => {
+  fetchReferencedBy(table).then((entries2) => {
     if (renderTokens.get(container) !== token) return;
-    renderList(container, table, entries, row3, dismiss);
+    renderList(container, table, entries2, row3, dismiss);
   }).catch((e) => {
     if (renderTokens.get(container) !== token) return;
     container.replaceChildren(msg2(e.message));
@@ -6512,9 +6577,9 @@ function sanitizeEntries(raw) {
 function sanitizeSaved(raw, isScope) {
   const store = dict();
   if (!isPlainObject2(raw)) return store;
-  for (const [scope2, entries] of Object.entries(raw)) {
+  for (const [scope2, entries2] of Object.entries(raw)) {
     if (!isScope(scope2)) continue;
-    const clean = sanitizeEntries(entries);
+    const clean = sanitizeEntries(entries2);
     if (clean.length) store[scope2] = clean;
   }
   return store;
@@ -6522,9 +6587,9 @@ function sanitizeSaved(raw, isScope) {
 function scopeEntries(store, scope2) {
   return own(store, scope2) ?? [];
 }
-function withEntries(store, scope2, entries) {
+function withEntries(store, scope2, entries2) {
   const next = dict(store);
-  if (entries.length) next[scope2] = entries;
+  if (entries2.length) next[scope2] = entries2;
   else delete next[scope2];
   return next;
 }
@@ -6533,12 +6598,12 @@ function withSaved(store, scope2, entry, replacing) {
   if (name === "") return { error: "Give the join a name to save it." };
   if (name.length > MAX_SAVED_NAME) return { error: `A name can be at most ${MAX_SAVED_NAME} characters.` };
   if (entry.text.length > MAX_SAVED_TEXT) return { error: "This join is too long to save." };
-  const entries = scopeEntries(store, scope2);
+  const entries2 = scopeEntries(store, scope2);
   const same = (e) => e.name === name || e.name === replacing || e.text === entry.text;
-  const kept = entries.filter((e) => !same(e));
+  const kept = entries2.filter((e) => !same(e));
   if (kept.length >= MAX_SAVED_PER_SCOPE)
     return { error: `You can save at most ${MAX_SAVED_PER_SCOPE} joins here; delete one first.` };
-  const at = entries.findIndex(same);
+  const at = entries2.findIndex(same);
   kept.splice(at < 0 ? kept.length : at, 0, { name, text: entry.text });
   return { store: withEntries(store, scope2, kept) };
 }
@@ -6690,7 +6755,7 @@ function copyButton(raw) {
 
 // src/features/suggest-list.ts
 function createSuggestList(opts) {
-  const { input: input3, popup, list, idPrefix } = opts;
+  const { input: input3, popup, list: list2, idPrefix } = opts;
   let matches = [];
   let index = -1;
   let head = "";
@@ -6711,7 +6776,7 @@ function createSuggestList(opts) {
     opts.accept(matches[i], head);
   };
   const render9 = () => {
-    list.replaceChildren(
+    list2.replaceChildren(
       ...matches.map((suggestion, i) => {
         const btn2 = el("button");
         btn2.type = "button";
@@ -6738,7 +6803,7 @@ function createSuggestList(opts) {
         return btn2;
       })
     );
-    list.children[index]?.scrollIntoView({ block: "nearest" });
+    list2.children[index]?.scrollIntoView({ block: "nearest" });
     if (index >= 0) input3.setAttribute("aria-activedescendant", `${idPrefix}-${index}`);
     else input3.removeAttribute("aria-activedescendant");
   };
@@ -7246,7 +7311,7 @@ function scanJson(text) {
     const c = text[i];
     if (c === "{") {
       i++;
-      const entries = [];
+      const entries2 = [];
       ws();
       if (text[i] === "}") i++;
       else
@@ -7257,7 +7322,7 @@ function scanJson(text) {
           ws();
           if (text[i] !== ":") throw new ScanError();
           i++;
-          entries.push({ key: key3.value, keyStart: key3.start, node: value(depth + 1) });
+          entries2.push({ key: key3.value, keyStart: key3.start, node: value(depth + 1) });
           ws();
           if (text[i] === ",") i++;
           else if (text[i] === "}") {
@@ -7265,7 +7330,7 @@ function scanJson(text) {
             break;
           } else throw new ScanError();
         }
-      return { kind: "object", entries, start, end: i };
+      return { kind: "object", entries: entries2, start, end: i };
     }
     if (c === "[") {
       i++;
@@ -7548,10 +7613,10 @@ function tableMeta(ref) {
 function keyDescriptionOf(col, meta) {
   return keyDescription(col, meta?.compositeFkOf.get(col.name));
 }
-function referrerCount(entries) {
-  return new Set(entries.map((e) => `${e.schema ?? ""}.${e.table}`)).size;
+function referrerCount(entries2) {
+  return new Set(entries2.map((e) => `${e.schema ?? ""}.${e.table}`)).size;
 }
-function buildMeta(structure, entries) {
+function buildMeta(structure, entries2) {
   const compositeFkOf = /* @__PURE__ */ new Map();
   const uniqueColumns = /* @__PURE__ */ new Set();
   if (structure) {
@@ -7565,7 +7630,7 @@ function buildMeta(structure, entries) {
     for (const i of structure.indexes)
       if (i.unique && !i.predicate && i.columns.length === 1) uniqueColumns.add(i.columns[0]);
   }
-  return { referrers: entries ? referrerCount(entries) : null, compositeFkOf, uniqueColumns };
+  return { referrers: entries2 ? referrerCount(entries2) : null, compositeFkOf, uniqueColumns };
 }
 var loads = /* @__PURE__ */ new Map();
 function expireTableMeta() {
@@ -7581,14 +7646,14 @@ function loadTableMeta(ref) {
   return load;
 }
 async function fetchTableMeta(ref, key3, current2) {
-  const [structure, entries] = await Promise.allSettled([tableStructure(ref), fetchReferencedBy(ref)]);
+  const [structure, entries2] = await Promise.allSettled([tableStructure(ref), fetchReferencedBy(ref)]);
   if (!current2()) return;
-  const failed = [structure, entries].filter((r) => r.status === "rejected");
+  const failed = [structure, entries2].filter((r) => r.status === "rejected");
   for (const r of failed) console.warn("ashurbanipal: table metadata lookup failed", r.reason);
   if (failed.length > 0 && metas.has(key3)) return;
   const meta = buildMeta(
     structure.status === "fulfilled" ? structure.value : null,
-    entries.status === "fulfilled" ? entries.value : null
+    entries2.status === "fulfilled" ? entries2.value : null
   );
   const shape = JSON.stringify([meta.referrers, [...meta.compositeFkOf], [...meta.uniqueColumns]]);
   if (metas.get(key3)?.shape !== shape) metas.set(key3, { meta, shape });
@@ -7958,12 +8023,11 @@ $("cv-pop").addEventListener("keydown", (e) => {
   if (rows3.length === 0) return;
   e.preventDefault();
   const at = rows3.indexOf(document.activeElement);
-  const next = e.key === "ArrowDown" ? (at + 1) % rows3.length : (at <= 0 ? rows3.length : at) - 1;
-  rows3[next].focus();
+  rows3[stepIndex(at, rows3.length, e.key === "ArrowDown" ? 1 : -1)].focus();
 });
-function showCv(list, foot) {
+function showCv(list2, foot) {
   holdSize($("cv-pop"));
-  if (list !== null) $("cv-pop-list").replaceChildren(...list);
+  if (list2 !== null) $("cv-pop-list").replaceChildren(...list2);
   $("cv-pop-foot").replaceChildren(...foot);
 }
 function valueButton(value, cv) {
@@ -8291,14 +8355,14 @@ function render6(body) {
   else matrixShape = "";
   renderList2(listedSiblings(siblings), !matrix);
 }
-function renderList2(list, newTab) {
-  const shape = JSON.stringify([newTab, list.map((l) => [l.sibling.name, l.note])]);
+function renderList2(list2, newTab) {
+  const shape = JSON.stringify([newTab, list2.map((l) => [l.sibling.name, l.note])]);
   if (shape !== listShape) {
     listShape = shape;
-    rowRefs = list.map(() => listRow(newTab));
+    rowRefs = list2.map(() => listRow(newTab));
     $("siblings-list").replaceChildren(...rowRefs.map((r) => r.a));
   }
-  list.forEach((l, i) => {
+  list2.forEach((l, i) => {
     paintRow(rowRefs[i], l, newTab);
   });
 }
@@ -8537,13 +8601,13 @@ function stringNode(value) {
 }
 function foldDoc(doc, node = doc.root) {
   if (node.kind === "array") {
-    const entries = node.items.map((item) => ({ node: foldDoc(doc, item) }));
-    return entries.length === 0 ? { kind: "empty", open: "[", close: "]" } : { kind: "container", open: "[", close: "]", entries };
+    const entries2 = node.items.map((item) => ({ node: foldDoc(doc, item) }));
+    return entries2.length === 0 ? { kind: "empty", open: "[", close: "]" } : { kind: "container", open: "[", close: "]", entries: entries2 };
   }
   if (node.kind === "object") {
     const last = new Map(node.entries.map((e) => [e.key, e.node]));
-    const entries = [...last].map(([key3, value]) => ({ key: key3, node: foldDoc(doc, value) }));
-    return entries.length === 0 ? { kind: "empty", open: "{", close: "}" } : { kind: "container", open: "{", close: "}", entries };
+    const entries2 = [...last].map(([key3, value]) => ({ key: key3, node: foldDoc(doc, value) }));
+    return entries2.length === 0 ? { kind: "empty", open: "{", close: "}" } : { kind: "container", open: "{", close: "}", entries: entries2 };
   }
   if (node.kind === "string") return stringNode(node.value);
   if (node.kind === "null") return { kind: "scalar", scalar: "null", text: "null", value: null };

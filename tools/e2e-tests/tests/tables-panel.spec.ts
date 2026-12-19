@@ -81,17 +81,14 @@ test("a stored choice wins at any width, and a bad one falls back to the width's
 });
 
 for (const mode of ["open", "hidden"]) {
-  test(`Tab reaches the toggle, then the tables in order (${mode})`, async ({ page, browserName }) => {
-    test.skip(browserName === "webkit", "WebKit's Tab skips links unless the user turns on full keyboard access");
+  test(`Tab reaches the toggle, then the table in view (${mode})`, async ({ page }) => {
     if (mode === "hidden") await hideTablesPanel(page);
-    await gotoApp(page);
+    await gotoApp(page, "#table=orders");
     await page.locator("#theme-toggle").focus();
     await page.keyboard.press("Tab");
     await expect(toggle(page)).toBeFocused();
     await page.keyboard.press("Tab");
-    await expect(row(page, "_conformance_meta")).toBeFocused();
-    await page.keyboard.press("Tab");
-    await expect(row(page, "active_users")).toBeFocused();
+    await expect(row(page, "orders")).toBeFocused();
   });
 
   test(`the load bar, grid and pager line up with the filter (${mode})`, async ({ page }) => {
@@ -223,7 +220,7 @@ test("a saved join in view is marked like the active table; an unsaved one is da
   await expect(unsaved).toHaveCSS("border-top-width", "0px");
   // Reached by keyboard, it gets the same focus ring as every other entry.
   await page.locator("#tables li.join-chip.saved a").last().focus();
-  await page.keyboard.press("Tab");
+  await page.keyboard.press("ArrowDown");
   await expect(unsaved).toBeFocused();
   await expect(unsaved).toHaveCSS("outline-style", "solid");
   await toggle(page).click();

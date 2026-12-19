@@ -27,6 +27,7 @@ import { type Completion, completionAt, expectsValue, nameOf, optionsFor, stepOf
 import { shareLabel } from "../lib/format.js";
 import { compareMismatch, truncateType } from "../lib/join-types.js";
 import { type Doc, keysAt, valuesAt } from "../lib/json-doc.js";
+import { stepIndex } from "../lib/list-keys.js";
 import { refKey, tableParams } from "../lib/table-ref.js";
 import { composedText, composeModeOf } from "./compose-keys.js";
 import { anchorOf, anchorPopover } from "./grid-anchor.js";
@@ -470,8 +471,7 @@ $("cv-pop").addEventListener("keydown", (e) => {
   if (rows.length === 0) return;
   e.preventDefault();
   const at = rows.indexOf(document.activeElement as HTMLButtonElement);
-  const next = e.key === "ArrowDown" ? (at + 1) % rows.length : (at <= 0 ? rows.length : at) - 1;
-  rows[next].focus();
+  rows[stepIndex(at, rows.length, e.key === "ArrowDown" ? 1 : -1)].focus();
 });
 
 // The list and its one footer change in place; the pop-up keeps its height while open.
