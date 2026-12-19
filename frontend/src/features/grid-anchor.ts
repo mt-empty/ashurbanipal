@@ -1,3 +1,4 @@
+import { focusTable } from "../bootstrap/table-focus.js";
 import { getLastPayload } from "../core/state.js";
 import type { Row } from "../core/types.js";
 
@@ -43,19 +44,41 @@ export function followGridAnchors(): void {
   }
 }
 
-/**
- * Finds `cell`'s counterpart after a redraw: the same column of a row whose
- * values all still match `row`. A row that changed or left the page has none,
- * since a popover about it would show stale values.
- */
+// The row on the page whose values all still match `row`. A row that changed or
+// left the page has none, since a popover about it would show stale values.
+function sameRow(row: Row): Element | null {
+  const data = getLastPayload();
+  if (!data) return null;
+  const index = data.rows.findIndex((r) => data.columns.every((c) => r[c.name] === row[c.name]));
+  return index < 0 ? null : (document.getElementById("tbody")?.children[index] ?? null);
+}
+
+/** Finds `cell`'s counterpart after a redraw: the same column of the same row. */
 export function sameRowCell(row: Row, cell: HTMLElement): () => HTMLElement | null {
   const column = cell.closest("td")?.dataset.col;
-  return () => {
-    const data = getLastPayload();
-    if (column === undefined || !data) return null;
-    const index = data.rows.findIndex((r) => data.columns.every((c) => r[c.name] === row[c.name]));
-    if (index < 0) return null;
-    const td = document.getElementById("tbody")?.children[index]?.querySelector(`td[data-col="${CSS.escape(column)}"]`);
-    return td?.querySelector<HTMLElement>(".cell-text") ?? null;
+  return () =>
+    column === undefined
+      ? null
+      : (sameRow(row)?.querySelector<HTMLElement>(`td[data-col="${CSS.escape(column)}"] .cell-text`) ?? null);
+}
+
+/** Finds `row`'s record button after a redraw. */
+export function sameRowRecordButton(row: Row): () => HTMLElement | null {
+  return () => sameRow(row)?.querySelector<HTMLElement>(".record-btn") ?? null;
+}
+
+/**
+ * The browser returns focus to a dialog's opener, unless a redraw replaced it
+ * while the dialog was open: then focus goes to `find()`'s answer, or the table.
+ */
+export function returnFocusToGrid(dialog: HTMLDialogElement, find: () => HTMLElement | null): void {
+  const refocus = () => {
+    const at = document.activeElement;
+    // Chromium can fire `close` before it takes focus off the hidden dialog's own button.
+    if (at !== document.body && !dialog.contains(at)) return;
+    const opener = find();
+    if (opener) opener.focus({ preventScroll: true });
+    else focusTable({ preventScroll: true });
   };
+  dialog.addEventListener("close", refocus, { once: true });
 }

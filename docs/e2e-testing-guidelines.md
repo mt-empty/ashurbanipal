@@ -23,9 +23,9 @@ an element attribute changing, `aria-busy` clearing.
 ## 2. A finished fetch is not a finished render
 
 `aria-busy` clearing only proves the fetch resolved and the re-render ran
-inside `document.startViewTransition()`. The fade that follows can still
-leave a clicked element unstable or route the click to the transition's
-snapshot overlay. `waitForIdle` (`support/helpers.ts`) also waits for
+inside `document.startViewTransition()`. The old page still fades out over
+the new one after that; it takes no clicks, but it is in the way of a
+check on what shows. `waitForIdle` (`support/helpers.ts`) also waits for
 `document.getAnimations()` to empty out — use it (or extend it) rather
 than adding a `waitForTimeout`-shaped workaround for a similar gap.
 
@@ -35,8 +35,9 @@ fades) imports `test` and `expect` from `support/fixtures.ts`, not
 length in every page a test opens, which cut about 30% of suite time: no
 app code waits on a fade, so only the wait shrinks. Specs that need the
 real fade set `test.use({ realFades: true })`: `view-switch.spec.ts`, so
-`waitForIdle`'s wait on it stays exercised, and `reduced-motion.spec.ts`,
-which checks the fade is there or gone.
+`waitForIdle`'s wait on it stays exercised, `reduced-motion.spec.ts`,
+which checks the fade is there or gone, and `view-transitions.spec.ts`,
+which clicks through it.
 
 ## 3. Don't assume a page's own automatic state has settled before you act
 

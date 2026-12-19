@@ -172,6 +172,21 @@ test("the panel stays at the left over a table scrolled sideways, and pins once 
   expect(geometry).toEqual({ scrolledLeft: true, panelLeft: 0, panelTop: 0, rowOnTop: true, headerOnTop: true });
 });
 
+test("a table scrolled to its end leaves no empty space past its last column", async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 600 });
+  await gotoApp(page);
+  for (const table of ["orders", "json_docs", "audit_log"]) {
+    await selectTable(page, table);
+    const space = await page.evaluate(() => {
+      const main = document.getElementById("main") as HTMLElement;
+      main.scrollTo(main.scrollWidth, 0);
+      const right = (document.getElementById("data-table") as HTMLElement).getBoundingClientRect().right;
+      return main.clientWidth - right;
+    });
+    expect(space, table).toBeLessThan(40);
+  }
+});
+
 test("a long list scrolls inside the panel and never makes a short table scroll", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 400 });
   await gotoApp(page);

@@ -81,7 +81,7 @@ export function mountJoinForm(root: HTMLElement, onChange: () => void): JoinForm
       const fk = first && first.leftColumn === "" && first.rightColumn === "" ? foreignKey(i + 1) : null;
       if (fk) j.on[0] = fk;
     });
-    render();
+    renderKeepingFocus(focusedLabel());
     onChange();
   }
 
@@ -94,11 +94,18 @@ export function mountJoinForm(root: HTMLElement, onChange: () => void): JoinForm
       );
   }
 
-  const changed = (fromMenu = false): void => {
+  const focusedLabel = (): string | null => {
     const active = document.activeElement;
-    const focused = fromMenu ? lastDropdownLabel() : root.contains(active) ? active?.getAttribute("aria-label") : null;
+    return active && root.contains(active) ? active.getAttribute("aria-label") : null;
+  };
+
+  function renderKeepingFocus(label: string | null): void {
     render();
-    if (focused) root.querySelector<HTMLElement>(`[aria-label="${CSS.escape(focused)}"]`)?.focus();
+    if (label) root.querySelector<HTMLElement>(`[aria-label="${CSS.escape(label)}"]`)?.focus();
+  }
+
+  const changed = (fromMenu = false): void => {
+    renderKeepingFocus(fromMenu ? lastDropdownLabel() : focusedLabel());
     onChange();
   };
 

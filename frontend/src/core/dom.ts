@@ -54,19 +54,41 @@ export function populateSelect(select: HTMLSelectElement, values: string[], sele
   select.value = selected;
 }
 
-// Runs `update` inside a view transition where the browser has them; resolves once it has run.
+// Runs `update` behind a cross-fade; resolves once it has run. Only the old page is captured, so
+// its picture fades out over the live new one, which takes clicks at once: the browser gives none
+// to anything a running transition has captured.
 // A transition the next one interrupts is skipped and its `ready` rejects with an AbortError,
 // though `update` still runs, so that rejection is expected and dropped. An error `update`
 // throws also rejects `finished`; it is dropped there because the returned promise carries it.
 export function viewTransition(update: () => void): Promise<void> {
-  if (!document.startViewTransition) {
+  const root = document.documentElement.style;
+  root.viewTransitionName = "";
+  const transition = document.startViewTransition(() => {
+    root.viewTransitionName = "none";
     update();
-    return Promise.resolve();
-  }
-  const transition = document.startViewTransition(update);
+  });
   transition.ready.catch(() => {});
   transition.finished.catch(() => {});
   return transition.updateCallbackDone;
+}
+
+// Previous and next buttons at either end of a list: a disabled button drops focus, so it moves to the other one.
+export function disableEnds(
+  prev: HTMLButtonElement,
+  next: HTMLButtonElement,
+  ends: { atStart: boolean; atEnd: boolean },
+): void {
+  const focused = document.activeElement;
+  prev.disabled = ends.atStart;
+  next.disabled = ends.atEnd;
+  if (focused === next && next.disabled) prev.focus();
+  if (focused === prev && prev.disabled) next.focus();
+}
+
+// A key that belongs to an input method (choosing a Japanese or Chinese word), not to the page.
+// Safari ends the composition before its last keydown, so only the old 229 code marks that one.
+export function isComposing(e: KeyboardEvent): boolean {
+  return e.isComposing || e.keyCode === 229;
 }
 
 // Flashes `glyph` on `el`, then restores whatever glyph was resting there.

@@ -4,12 +4,29 @@ import { $ } from "../core/dom.js";
 // than on every fetch and every focus restore.
 export const tableEl = $<HTMLTableElement>("data-table");
 
+// A click on plain text focuses the nearest ancestor that has a tabindex, and
+// in Chromium the next Tab then starts at that ancestor's first control, not
+// at the click. So main and the table have one only until the next press.
+document.addEventListener(
+  "pointerdown",
+  () => {
+    $("main").removeAttribute("tabindex");
+    tableEl.removeAttribute("tabindex");
+  },
+  { capture: true },
+);
+
+export function focusTable(options?: FocusOptions): void {
+  tableEl.tabIndex = -1;
+  tableEl.focus(options);
+}
+
 // ---- focus preservation across thead/tbody re-renders ----
 // replaceChildren() detaches whatever was focused inside it, and the
 // browser falls back to <body> — a real defect for keyboard users on every
 // sort/page/filter/table-switch change. Capture the focused cell's
 // position before the replace and restore it afterward, falling back to
-// the table itself (tabindex="-1") if that slot no longer exists. Covers
+// the table itself if that slot no longer exists. Covers
 // both tbody and thead (the common-values ▾ button).
 interface FocusCapture {
   region: string; // "thead" | "tbody"
@@ -48,5 +65,11 @@ export function restoreTableFocus(captured: FocusCapture | null): void {
     .map((c) => `.${CSS.escape(c)}`)
     .join("");
   const target = classSelector ? cell?.querySelector<HTMLElement>(classSelector) : null;
-  (target ?? tableEl).focus();
+  if (target) target.focus();
+  else focusTable();
+}
+
+// Call before `region` hides: focus inside it goes to the table instead of falling to <body>.
+export function moveFocusToTable(region: HTMLElement): void {
+  if (region.contains(document.activeElement)) focusTable({ preventScroll: true });
 }

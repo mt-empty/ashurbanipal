@@ -1,3 +1,4 @@
+import { moveFocusToTable } from "../bootstrap/table-focus.js";
 import { $, el } from "../core/dom.js";
 import {
   chosenScope,
@@ -33,6 +34,7 @@ function render(segment: NoteSegment): Node {
 function clearViewNotice(): void {
   shownFor = null;
   customText = null;
+  moveFocusToTable($("view-notice"));
   $("view-notice").hidden = true;
 }
 

@@ -35,6 +35,8 @@ these on purpose rather than by neglect:
    Full weight; no need to paper over DB jargon for this audience.
 3. **User control and freedom** — every modal/popup has an obvious,
    consistent way out (Esc, backdrop click, light-dismiss). Full weight.
+   A dialog that holds unsaved work (the join builder) ignores the backdrop
+   click, so a stray one can't drop it.
 4. **Consistency and standards** — prefer platform conventions over
    inventing new ones. This is *why* native `<dialog>`/Popover/Clipboard
    were chosen over bespoke widgets — see R2.

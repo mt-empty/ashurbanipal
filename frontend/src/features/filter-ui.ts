@@ -32,6 +32,7 @@ import { composedText, composeModeOf } from "./compose-keys.js";
 import { anchorOf, anchorPopover } from "./grid-anchor.js";
 import { columnKey, columnNamed, filterColumn, filterColumnsInView } from "./join-view.js";
 import { docsOf, numberFilterable, pathColumnProblem } from "./json-path.js";
+import { returnFocusOnClose } from "./popover-focus.js";
 import { holdSize, releaseSize } from "./popover-size.js";
 import { createSuggestList, type Suggestion } from "./suggest-list.js";
 import { keyDescriptionOf, tableMeta } from "./table-meta.js";
@@ -447,17 +448,11 @@ const plural = (n: number, one: string, many: string) => `${numberFormat.format(
 
 let cvRequestToken = 0;
 
-// Focus inside the pop-up when it closes goes back to its ▾, found again if a redraw replaced it.
-let cvHadFocus = false;
-$("cv-pop").addEventListener("beforetoggle", (e) => {
-  if ((e as ToggleEvent).newState === "closed") cvHadFocus = $("cv-pop").contains(document.activeElement);
-});
 $("cv-pop").addEventListener("toggle", (e) => {
-  if ((e as ToggleEvent).newState !== "closed") return;
-  dropValueCounts();
-  const lost = document.activeElement === document.body || $("cv-pop").contains(document.activeElement);
-  if (cvHadFocus && lost) anchorOf($("cv-pop"))?.focus({ preventScroll: true });
+  if ((e as ToggleEvent).newState === "closed") dropValueCounts();
 });
+// The ▾ is found again if a redraw replaced it.
+returnFocusOnClose($("cv-pop"), () => anchorOf($("cv-pop")));
 
 const cvValues = (): HTMLButtonElement[] => [
   ...$("cv-pop-list").querySelectorAll<HTMLButtonElement>("button.cv-value:not(:disabled)"),
@@ -639,7 +634,7 @@ async function showCommonValues(opener: HTMLButtonElement, keyboard: boolean, cv
   $("cv-pop-foot").replaceChildren(el("p", "cv-note", "loading…"));
   countsShown = null;
   dropValueCounts();
-  // `source` puts the pop-up after its ▾ in Tab order where supported.
+  // `source` puts the pop-up after its ▾ in Tab order.
   $("cv-pop").showPopover({ source: opener });
   // A second header's ▾ can be clicked before the first request resolves;
   // the token discards a stale response instead of clobbering the column

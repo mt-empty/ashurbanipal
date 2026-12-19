@@ -29,16 +29,16 @@
   /* Table list: a chip's height, and a side-panel row's. */
   --chip-h: 1.625rem;
   --panel-row-h: 1.75rem;
-  /* Scrollable content budget inside a modal <dialog> (max-height 80vh
+  /* Scrollable content budget inside a modal <dialog> (max-height 80dvh
      less the header). */
-  --dialog-body-max-h: calc(80vh - 3rem);
+  --dialog-body-max-h: calc(80dvh - 3rem);
   /* --type-* (grid/record cells) and --json-* (json tree tokens) share
      values for bool/number/uuid, so a value looks identical whether it's
      a top-level column or nested inside a jsonb blob. */
   --json-string: light-dark(#8f4a4a, #d4a0a0);
   --json-number: light-dark(#2f6b6b, #86bcbc);
   --json-bool: light-dark(#8a6a2e, #d6b980);
-  --json-null: light-dark(#888, #999);
+  --json-null: var(--text-muted);
   --type-uuid: light-dark(#6e5a8a, #bba8d6);
   --type-bool: var(--json-bool);
   --type-number: var(--json-number);
@@ -51,6 +51,9 @@
   --filter-key: light-dark(#9a5b13, #e0a96d);
   --json-match-bg: light-dark(#f6e7cf, #4a3820);
   --mod-hint: light-dark(#2563eb, #6ea8fe);
+  --focus-ring: 2px solid var(--chip-active-bg);
+  /* The smallest a control may be, however small its glyph. */
+  --target: 1.5rem;
   /* The scroller's layers, lowest first. #chrome is on top at rest and drops
      to the header's level once the header pins (features/sticky-header.ts),
      where the header wins by coming later: the filter's suggestion list
@@ -72,12 +75,23 @@
    attribute's UA-level display:none. until-found stays the browser's, as
    display:none would hide it from find. */
 [hidden]:not([hidden="until-found" i]) { display: none !important; }
-body { margin: 0; height: 100vh; font-size: .875rem; }
+body { margin: 0; height: 100dvh; font-size: .875rem; }
 /* main is the only scroller: the chrome scrolls away with the page and only
    the table header pins (thead th, top: 0). The stable gutter keeps a classic
    vertical scrollbar from narrowing the page, and so rewrapping the table
    chips, when a short table switches to a tall one. */
-main { height: 100%; overflow: auto; scrollbar-gutter: stable; scroll-padding-left: var(--tables-panel-w); }
+main { height: 100%; overflow: auto; scrollbar-gutter: stable; outline: none;
+       scroll-padding-left: var(--tables-panel-w); }
+/* What the pinned table header covers, so a focused cell is never scrolled to under it. Not
+   scroll-padding on main: focusing the header's own buttons would then scroll the page up. */
+main { --thead-h: 3.5rem; }
+main:has(tr.bands) { --thead-h: 5.25rem; }
+#tbody button { scroll-margin-top: var(--thead-h); }
+/* Shown only while focused, over whatever is there. */
+#skip-links button { position: fixed; top: var(--gap); left: var(--gap); z-index: calc(var(--z-tables-panel) + 1);
+                     padding: .5rem .85rem; border: 1px solid var(--border-strong); border-radius: 8px;
+                     background: canvas; color: CanvasText; font: inherit; box-shadow: 0 4px 16px #0004; }
+#skip-links button:not(:focus) { clip-path: inset(50%); pointer-events: none; }
 /* sticky left keeps the chrome in view when a wide table scrolls sideways;
    it works because #content below is as wide as the table (see #content).
    Each stays a direct child of main so its sticky offset can travel the
@@ -136,10 +150,10 @@ h1 { font-size: .9rem; margin: 0; font-weight: 600; max-width: 20rem; min-width:
    in that case, so the wire shape matches a build without the selectors. */
 #source-select-wrap, #schema-select-wrap { display: flex; align-items: center; gap: .35rem;
                                            background: var(--surface); border-radius: 6px;
-                                           padding: .2rem .25rem .2rem .6rem; }
+                                           padding: .05rem .25rem .05rem .6rem; }
 .scope-label { font-size: .75rem; color: var(--text-muted); }
 #source-select, #schema-select { border: none; background: transparent; font: inherit;
-                                 color: inherit; padding: .1rem; cursor: pointer;
+                                 color: inherit; padding: .1rem; min-height: var(--target); cursor: pointer;
                                  max-width: 12rem; text-overflow: ellipsis; }
 /* The transparent select background is inherited by the popup list in some
    browsers, leaving light-on-light text in dark theme; pin the options. */
@@ -174,7 +188,7 @@ ul#tables { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: .375rem 
    so its chip keeps the regular weight and the chips after it never shift. */
 #tables li:not(.join-chip) :is(a, button).active .chip-name { font-weight: 600; }
 #tables li :is(a, button):focus-visible, #tables-more:focus-visible, #tables-panel-toggle:focus-visible {
-  outline: 2px solid var(--chip-active-bg); outline-offset: 1px; }
+  outline: var(--focus-ring); outline-offset: 1px; }
 /* min-width:0 plus the cap lets one very long name ellipsize instead of
    widening the row; the full name is in `title` (see loadTables()). */
 /* A block, not a flex box: text-overflow applies only to a block container. */
@@ -212,7 +226,7 @@ ul#tables { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: .375rem 
    table scrolled sideways, without main knowing its height. */
 [data-tables-panel="open"] #tables-bar { top: 0; z-index: var(--z-tables-panel); height: 0; padding: 0; }
 [data-tables-panel="open"] #tables-panel { display: block; box-sizing: border-box; width: var(--tables-panel-w);
-                                           height: var(--tables-panel-h, 100vh); overflow-y: auto; overscroll-behavior: contain;
+                                           height: var(--tables-panel-h, 100dvh); overflow-y: auto; overscroll-behavior: contain;
                                            padding: var(--gap-xl) .75rem 1rem 1rem;
                                            border-right: 1px solid var(--rule); background: canvas; }
 [data-tables-panel="open"] #tables-head { display: flex; align-items: center; justify-content: space-between;
@@ -233,6 +247,9 @@ ul#tables { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: .375rem 
 [data-tables-panel="open"] .count { font-size: .75rem; }
 [data-tables-panel="open"] #joins-heading { margin: .625rem 0 0 .5rem; padding: .625rem 0 .375rem;
                                             border-top: 1px solid var(--rule); }
+@media (forced-colors: active) {
+  :root #tables li :is(a, button).active { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+}
 /* One rotation per click, always run to completion (JS drops .spinning on a
    timer) so a sub-100ms re-fetch still acknowledges the click, separately
    from #status/aria-busy. inline-block so the rotate applies. */
@@ -249,7 +266,7 @@ ul#tables { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: .375rem 
 #copy-split { anchor-name: --copy-anchor; }
 #refresh-split.on { background: var(--surface); }
 #refresh-split.on #refresh { color: CanvasText; }
-#actions #refresh-menu-btn, #actions #copy-menu-btn { padding: .25rem .4rem; }
+#actions #refresh-menu-btn, #actions #copy-menu-btn { min-width: var(--target); padding: 0; font-size: 1rem; line-height: 1; }
 #refresh-pop, #copy-pop { position: fixed; position-try-fallbacks: flip-block, flip-inline;
           inset: auto; top: calc(anchor(bottom) + .3rem); right: anchor(right);
           margin: 0; border: 1px solid var(--border-strong); border-radius: 8px;
@@ -312,14 +329,17 @@ ul#tables { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: .375rem 
   vertical-align: bottom; padding-block: .15em; margin-block: -.15em; }
 .sort-btn { background: none; border: none; padding-inline: 0; font: inherit; color: inherit; cursor: pointer;
             text-align: left; }
-.sort-btn:focus-visible { outline: 2px solid var(--chip-active-bg); outline-offset: 1px; }
+.sort-btn:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
 /* Arrow always rendered (dim when unsorted), not just on the active
    column: keeps every th's width stable across sort changes and shows
    sortability before the first click. "↑" default previews the real
-   first-click behavior (ascending — see th.onclick). */
-th[aria-sort] .th-name::after { content: " ↑"; opacity: .35; }
-th[aria-sort="ascending"] .th-name::after { content: " ↑"; opacity: 1; }
-th[aria-sort="descending"] .th-name::after { content: " ↓"; opacity: 1; }
+   first-click behavior (ascending — see th.onclick). The fixed box keeps
+   both arrows one width, and its line-height keeps the header's height. */
+.th-name { display: flex; align-items: center; min-height: 1rem; }
+th[aria-sort] .th-name::after { content: "↑"; flex: none; width: 1.1em; text-align: center;
+                                font-size: 1.125rem; line-height: .875rem; opacity: .5; }
+th[aria-sort="ascending"] .th-name::after { content: "↑"; font-weight: 700; opacity: 1; }
+th[aria-sort="descending"] .th-name::after { content: "↓"; font-weight: 700; opacity: 1; }
 /* Decorative (aria-hidden) — the th carries an aria-label with the text
    equivalent. */
 .key-icon { margin-right: .2rem; }
@@ -332,8 +352,10 @@ code.col-type { display: block; width: fit-content; max-width: 10rem; overflow: 
             padding: 0 .25em; border-radius: 3px; }
 /* Not part of the sort click target — its onclick stops propagation so
    it doesn't also trigger th's sort handler. */
-.common-values-btn { background: none; border: none; cursor: pointer; font: inherit;
-            color: inherit; margin-left: .3rem; padding: 0 .15rem; border-radius: 3px; }
+.common-values-btn { background: none; border: none; cursor: pointer; font: inherit; font-size: 1rem; line-height: 1;
+            color: inherit; padding: 0; border-radius: 4px; }
+/* A full-size target in a line only its text's height: the margins take the rest back. */
+.common-values-btn, .record-btn, #sort-note-clear { min-width: var(--target); min-height: var(--target); margin-block: -.3rem; }
 .common-values-btn:hover { background: var(--hover); }
 /* A foreign key leads to another table: solid, like a link. A primary key
    opens what references this row: dotted. Half strength keeps a grid of
@@ -343,10 +365,11 @@ code.col-type { display: block; width: fit-content; max-width: 10rem; overflow: 
                      text-underline-offset: .15em; }
 .pk-cell { text-decoration-style: dotted; }
 .fk-cell:hover, .pk-cell:hover { text-decoration-color: currentColor; }
-th.row-actions, td.row-actions { width: 1%; white-space: nowrap; cursor: default; }
-td.row-actions { padding-right: .25rem; }
-.record-btn { background: none; border: none; cursor: pointer; font: inherit;
-              color: var(--text-muted); padding: 0 .15rem; border-radius: 3px; }
+/* Not a percentage: WebKit would let the page scroll as far as a table this column is that share of. */
+th.row-actions, td.row-actions { width: 1px; white-space: nowrap; cursor: default; }
+:where(#data-table) :is(th, td).row-actions { padding-right: .15rem; }
+.record-btn { display: block; background: none; border: none; cursor: pointer; font: inherit; font-size: 1.125rem; line-height: 1;
+              color: var(--text-muted); padding: 0; border-radius: 4px; }
 .record-btn:hover { background: var(--hover); color: inherit; }
 .cell-text { display: block; max-width: 24rem; overflow: hidden;
              text-overflow: ellipsis; white-space: nowrap; }
@@ -370,7 +393,7 @@ td.expandable .cell-text { cursor: zoom-in; }
 .cell-actions { position: absolute; right: .25rem; top: 50%; transform: translateY(-50%);
                 display: flex; gap: 2px; padding: 2px; border-radius: 6px; background: canvas;
                 box-shadow: 0 0 0 1px var(--border), 0 2px 6px #0002; opacity: 0; }
-.cell-actions button { padding: .1rem .45rem; border-radius: 4px; }
+.cell-actions button { min-width: var(--target); min-height: var(--target); padding: 0 .4rem; border-radius: 4px; }
 /* Short values (ids, booleans) must leave room for the overlay beside them. */
 :where(#data-table) td[data-col] { min-width: 5.5rem; }
 td:hover .cell-actions, td:focus-within .cell-actions { opacity: 1; }
@@ -395,7 +418,8 @@ mark.json-match { background: var(--json-match-bg); color: inherit; border-radiu
   tbody tr.row-new { animation: none; background: var(--row-new-bg); }
   tbody td.cell-changed { animation: none; background: var(--cell-changed-bg); }
 }
-/* startViewTransition (table render, record dialog) cross-fades by default. */
+/* The cross-fade (table render, record dialog) lies over the live page, which takes the clicks. */
+::view-transition { pointer-events: none; }
 @media (prefers-reduced-motion: reduce) {
   ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none; }
 }
@@ -415,7 +439,7 @@ mark.json-match { background: var(--json-match-bg); color: inherit; border-radiu
 #filter::placeholder { color: var(--text-muted); opacity: 1; }
 /* The ring goes round the whole field, so the count at its end reads as part of it. */
 #filter:focus-visible { outline: none; }
-#filter-wrap:has(#filter:focus-visible) { outline: 2px solid var(--chip-active-bg); outline-offset: 1px; }
+#filter-wrap:has(#filter:focus-visible) { outline: var(--focus-ring); outline-offset: 1px; }
 /* Dashed, as an unsaved join is: the text is not the filter behind the rows (features/filter-applied.ts). */
 #filter-wrap.unapplied { outline: 1px dashed var(--border-strong); outline-offset: 1px; }
 #filter-wrap.unapplied:has(#filter:focus-visible) { outline: 2px dashed var(--chip-active-bg); }
@@ -439,7 +463,7 @@ mark.json-match { background: var(--json-match-bg); color: inherit; border-radiu
 /* After the input (and its native clear button), so long filter text scrolls under nothing. */
 #row-count { flex: none; display: flex; align-items: center; gap: .15rem; padding-right: .35rem;
              font-size: .75rem; white-space: nowrap; }
-#count-btn { display: inline-flex; align-items: center; gap: .35rem; padding: .2rem .55rem;
+#count-btn { display: inline-flex; align-items: center; gap: .35rem; min-height: var(--target); padding: .2rem .55rem;
              border: 1px solid var(--border-strong); border-radius: 6px; background: canvas;
              font: inherit; color: CanvasText; cursor: pointer; }
 #count-btn:hover:not(:disabled, [aria-disabled]) { background: var(--hover); }
@@ -487,19 +511,20 @@ mark.json-match { background: var(--json-match-bg); color: inherit; border-radiu
 #sort-note-col { font-family: var(--font-mono); }
 #sort-note-show { background: none; border: none; padding: 0 .15rem; font: inherit; color: inherit;
                   text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
-#sort-note-clear { background: none; border: none; padding: 0 .3rem; margin-left: .1rem; border-radius: 4px;
-                   font: inherit; font-size: .75rem; color: var(--text-muted); cursor: pointer; }
+#sort-note-clear { background: none; border: none; padding: 0;
+                   border-radius: 4px; font: inherit; color: var(--text-muted); cursor: pointer; }
 #sort-note-clear:hover { background: var(--hover); color: CanvasText; }
 #all-hidden { display: flex; align-items: center; gap: var(--gap); width: fit-content; margin: var(--gap) 0;
               padding: .6rem .8rem; border: 1px solid var(--rule); border-radius: 6px; }
 /* Data and identifiers stay monospace; the chrome around them is system-ui. */
 .json-tree, dialog pre, dialog dl, .structure-row, button.refby-entry, #cv-pop button.cv-value { font-family: var(--font-mono); }
 #current { font-family: var(--font-mono); color: CanvasText; }
-#actions { display: flex; gap: 2px; }
+#actions { display: flex; flex-wrap: wrap; gap: 2px; }
 #actions button, #pager button { background: none; border: none; font: inherit;
         font-size: .8125rem; color: var(--text-muted); padding: .25rem .5rem;
         border-radius: 6px; cursor: pointer; }
 #actions button:hover:not(:disabled), #pager button:hover:not(:disabled) { background: var(--hover); color: inherit; }
+#pager button { min-height: var(--target); }
 #actions button:disabled, #pager button:disabled { opacity: .4; cursor: default; }
 #protocol-warning { display: flex; justify-content: space-between; gap: var(--gap);
                     align-items: baseline; margin-top: var(--gap-lg); padding: .5rem .75rem;
@@ -587,6 +612,13 @@ mark.json-match { background: var(--json-match-bg); color: inherit; border-radiu
   background: var(--hover); box-shadow: inset 0 0 0 1.5px currentColor; }
 .sibling-cell.same .sibling-state { color: inherit; }
 .sibling-here { background: var(--chip-active-bg); color: var(--chip-active-fg); }
+/* Forced colors drop shadows and repaint backgrounds, which draw these cells' edges and fills. */
+@media (forced-colors: active) {
+  .sibling-cell { border: 1px solid LinkText; }
+  #siblings-matrix tr:has(.sibling-name-link:hover) .sibling-cell.name-target { outline: 2px solid Highlight; }
+  .sibling-here { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .dot { forced-color-adjust: none; }
+}
 .sibling-missing { color: var(--text-muted); font-size: .75rem; }
 #siblings-foot { margin: .5rem .6rem .2rem; padding-top: .5rem; border-top: 1px solid var(--rule);
                  font-size: .75rem; color: var(--text-muted); line-height: 1.5; }
@@ -608,17 +640,19 @@ kbd { font-family: var(--font-mono); font-size: .7rem; line-height: 1.4; padding
 /* Native <dialog>: showModal() gives backdrop, Esc-to-close, and focus
    trapping for free. */
 dialog { border: 1px solid var(--border-strong); border-radius: 8px; padding: 0;
-         max-width: min(60rem, 92vw); max-height: 80vh; box-sizing: border-box; }
+         max-width: min(60rem, 92vw); max-height: 80dvh; box-sizing: border-box; }
 dialog::backdrop { background: var(--backdrop); }
 .dialog-head { display: flex; justify-content: space-between; align-items: center;
                gap: 1rem; padding: var(--gap) var(--gap-lg); border-bottom: 1px solid var(--border); }
-.dialog-head button { background: none; border: none; cursor: pointer;
+.dialog-head button { min-width: var(--target); min-height: var(--target); background: none; border: none; cursor: pointer;
                       font: inherit; color: inherit; }
 /* border-box (here and on <dialog> above) keeps padding inside the
    max-height budget — content-box padding let long content overflow the
    dialog and add a second scrollbar around the pre's own. */
 dialog pre, dialog dl { margin: 0; padding: var(--gap-lg); overflow: auto;
                         max-height: var(--dialog-body-max-h); box-sizing: border-box; }
+/* Scrollers with nothing else in them to focus take it themselves, so the arrow keys scroll them. */
+:is(dialog, #cell-pop) [tabindex="0"]:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 /* Key icon, name over its type chip, value, then = and copy. */
 dialog dl { display: grid; grid-template-columns: max-content max-content 1fr max-content;
             gap: .3rem var(--gap-lg); align-items: baseline; }
@@ -638,16 +672,22 @@ dialog dl dt.record-group { grid-column: 1 / -1; color: var(--text-muted); font-
 /* Revealed on hover like the grid's cell actions, keyed off dd:hover since
    dt/dd/actions are flat grid siblings; opacity keeps them focusable. */
 dialog dl .record-acts { display: flex; gap: 2px; opacity: 0; align-self: start; }
+dialog dl .record-acts button { min-width: var(--target); min-height: var(--target); }
 dialog dl dd:hover + .record-acts, dialog dl .record-acts:focus-within { opacity: .7; }
 dialog dl .record-acts:hover { opacity: 1; }
 .record-nav { display: flex; align-items: center; gap: .4rem; margin-left: auto; margin-right: .5rem;
               font-size: .8rem; color: var(--text-muted); }
+/* On a phone the row buttons take a line of their own, so the close button stays in the corner. */
+@media (max-width: 30rem) {
+  .dialog-head:has(.record-nav) { flex-wrap: wrap; }
+  .record-nav { order: 1; width: 100%; }
+}
 /* .dialog-head button resets the border, so it comes back here. */
 .dialog-head .record-nav .btn { border: 1px solid var(--border); border-radius: 4px; padding: .1rem .45rem;
                                 font-size: .8rem; color: CanvasText; }
 /* Lives in the dialog header, so it stays visible regardless of hover —
    a standalone action, not a per-field affordance. */
-.dialog-head-title { display: flex; align-items: center; gap: .5rem; }
+.dialog-head-title { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; min-width: 0; }
 .dialog-head-title a { color: inherit; text-decoration: underline solid; text-underline-offset: .15em;
                        text-decoration-color: color-mix(in srgb, currentColor 50%, transparent); }
 .dialog-head-title a:hover { text-decoration-color: currentColor; }
@@ -669,14 +709,15 @@ dialog dl .record-acts:hover { opacity: 1; }
 .json-acts:hover { opacity: 1; }
 .json-children { margin-left: 1.05rem; border-left: 1px solid var(--border); padding-left: .5rem; }
 .json-fold { all: unset; cursor: pointer; flex: none; width: 1rem; text-align: center;
-             color: var(--border-strong); transform-origin: 45% 50%; }
-.json-fold::before { content: "▾"; font-size: .65em; }
+             color: var(--text-muted); transform-origin: 45% 50%; }
+.json-fold::before { content: "▾"; }
+.json-fold:focus-visible { outline: var(--focus-ring); outline-offset: -1px; border-radius: 3px; }
 .json-node.collapsed > .json-line:first-child .json-fold { transform: rotate(-90deg); }
 /* A folded block's children carry hidden="until-found" (lib/json-tree.ts). */
 .json-node.collapsed > .json-line:last-child { display: none; }
 .json-ellipsis { display: none; opacity: .7; }
 .json-node.collapsed .json-ellipsis { display: inline; }
-.json-punct { color: var(--border-strong); }
+.json-punct { color: var(--text-muted); }
 .json-key { font-weight: 600; }
 .json-string { color: var(--json-string); }
 .json-number { color: var(--json-number); }
@@ -705,7 +746,7 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
 /* Icon is pure CSS, no JS: it's driven by the same cascade the
    color-scheme rules above use (system prefers-color-scheme by default,
    overridden by an explicit :root[data-theme]), so it always reflects
-   the theme actually in effect without a matchMedia listener. */
+   the theme actually in effect. */
 #theme-toggle::before { content: "☀️"; }
 @media (prefers-color-scheme: dark) {
   #theme-toggle::before { content: "🌙"; }
@@ -716,8 +757,7 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
 /* Popover API: non-modal, light-dismiss. Positioned via CSS Anchor
    Positioning — the clicked cell gets anchor-name set in JS, and
    position-try-fallbacks flips it away from the viewport edge with no
-   clamping math. Unsupported browsers fall back to default placement,
-   not breakage. */
+   clamping math. */
 /* width:max-content sidesteps a Firefox shrink-to-fit quirk: with only
    max-width set, Firefox sizes the popover from min-content rather than
    available space, and break-word's min-content is a single character —
@@ -734,7 +774,7 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
 #cell-pop:popover-open { display: flex; flex-direction: column; }
 #cell-pop > :is(pre, .json-tree) { flex: 1; }
 #cell-pop pre, #cell-pop .json-tree { margin: 0; padding: .6rem var(--gap-lg); overflow: auto;
-                max-height: 50vh; word-break: break-word; }
+                max-height: 50dvh; word-break: break-word; }
 #cell-pop pre { white-space: pre-wrap; }
 /* contain keeps the hint from widening the popup past its value. */
 #cell-pop-hint { margin: 0; padding: .3rem var(--gap-lg); border-top: 1px solid var(--rule);
@@ -779,7 +819,7 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
           inset: auto; top: calc(anchor(bottom) + .3rem); left: anchor(left);
           margin: 0; border: 1px solid var(--border-strong);
           border-radius: 8px; padding: .3rem .3rem 0; width: min(18rem, 90vw);
-          max-height: 50vh; overflow: auto; box-shadow: 0 4px 16px #0004; }
+          max-height: 50dvh; overflow: auto; box-shadow: 0 4px 16px #0004; }
 #cv-pop button.cv-value { display: flex; justify-content: space-between; gap: .75rem;
           width: 100%; box-sizing: border-box; background: none; border: none;
           font: inherit; color: inherit; text-align: left; padding: .3rem .5rem;
@@ -791,7 +831,7 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
 /* An exact count: the bar is the value's share of the matching rows. */
 #cv-pop button.cv-counted {
           background-image: linear-gradient(to right, var(--active) var(--share), transparent var(--share)); }
-#cv-pop button.cv-count { display: block; margin: .3rem .2rem .1rem; padding: .2rem .55rem;
+#cv-pop button.cv-count { display: block; min-height: var(--target); margin: .3rem .2rem .1rem; padding: .2rem .55rem;
           border: 1px solid var(--border-strong); border-radius: 6px; background: canvas;
           font: inherit; font-size: .75rem; color: CanvasText; cursor: pointer; }
 /* One footer for the note, the count button, the spinner and the summary; it stays in sight while a long list scrolls. */
@@ -808,7 +848,7 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
 #cv-pop button.cv-counted.stale .cv-freq { text-decoration: underline dotted; text-underline-offset: 3px; }
 #cv-pop .cv-note.stale { display: flex; align-items: center; justify-content: space-between; gap: .3rem;
           text-decoration: underline dotted; text-underline-offset: 3px; }
-#cv-pop .cv-note.stale .cv-again { min-width: 1.4rem; min-height: 1.4rem; text-decoration: none; }
+#cv-pop .cv-note.stale .cv-again { min-width: var(--target); min-height: var(--target); text-decoration: none; }
 #cv-pop .cv-note { margin: 0; padding: .3rem .5rem 0; color: var(--text-muted); font-size: .85em; }
 
 /* ==== referenced-by (§5.9): incoming-FK list, shared by the PK-cell
@@ -821,7 +861,7 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
           margin: 0; border: 1px solid var(--border-strong);
           border-radius: 8px; padding: .3rem; width: max-content;
           max-width: min(24rem, 90vw);
-          max-height: 50vh; overflow: auto; box-shadow: 0 4px 16px #0004; }
+          max-height: 50dvh; overflow: auto; box-shadow: 0 4px 16px #0004; }
 #refby-pop-list, #record-referenced-by { display: flex; flex-direction: column; }
 .refby-empty { opacity: .6; padding: .3rem .5rem; margin: 0; }
 button.refby-entry { width: 100%; box-sizing: border-box; background: none;
@@ -855,7 +895,7 @@ button.refby-entry:disabled { opacity: .5; cursor: not-allowed; }
           inset: auto; top: calc(anchor(bottom) + .3rem); left: anchor(left);
           margin: 0; border: 1px solid var(--border-strong);
           border-radius: 8px; padding: .3rem; width: max-content; max-width: min(28rem, 90vw);
-          max-height: 50vh; overflow: auto; box-shadow: 0 4px 16px #0004; }
+          max-height: 50dvh; overflow: auto; box-shadow: 0 4px 16px #0004; }
 #columns-pop label { display: flex; align-items: center; gap: .4rem;
           padding: .3rem .5rem; border-radius: 4px; cursor: pointer; }
 /* Right-aligned as in #filter-suggest, so the types line up. */
@@ -876,7 +916,7 @@ button.refby-entry:disabled { opacity: .5; cursor: not-allowed; }
 .cols-count, .cols-sorted { flex: none; margin-left: auto; font-size: .75rem; color: var(--text-muted); }
 .cols-sorted { padding: 0 .35rem; border-radius: 4px; background: var(--hover); }
 .cols-action { flex: none; background: none; border: 1px solid var(--border-strong); border-radius: 4px;
-               padding: 0 .4rem; font: inherit; font-size: .6875rem; color: inherit; cursor: pointer; }
+               min-height: var(--target); padding: 0 .4rem; font: inherit; font-size: .6875rem; color: inherit; cursor: pointer; }
 .cols-action:hover { background: var(--hover); }
 .col-hidden { display: none; }
 
@@ -899,6 +939,10 @@ button.refby-entry:disabled { opacity: .5; cursor: not-allowed; }
 /* A fixed slot, empty on columns without a key, so the names line up too. */
 #filter-suggest .key-icon, #columns-pop .key-icon { flex: none; width: 1.5em; margin-right: 0; }
 #filter-suggest button:hover, #filter-suggest button.active { background: var(--hover); }
+@media (forced-colors: active) {
+  :is(#filter-suggest, #join-sql-suggest) button.active { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  :is(#filter-suggest, #join-sql-suggest) button.active * { color: inherit; }
+}
 
 /* ==== Join: saved chips, bands, notices ==== */
 /* Saved joins follow the tables: past a divider among the chips, under their
@@ -912,7 +956,7 @@ button.refby-entry:disabled { opacity: .5; cursor: not-allowed; }
 [data-tables-panel="open"] #tables li.join-first { margin-left: 0; }
 [data-tables-panel="open"] #tables li.join-first::before { content: none; }
 [data-tables-panel="open"] #tables li.join-chip.unsaved button { outline: 1px dashed var(--border-strong); outline-offset: -1px; }
-[data-tables-panel="open"] #tables li.join-chip.unsaved button:focus-visible { outline: 2px solid var(--chip-active-bg);
+[data-tables-panel="open"] #tables li.join-chip.unsaved button:focus-visible { outline: var(--focus-ring);
                                                                                outline-offset: 1px; }
 /* One tint per table position in a join, shared by the bands over the headers. */
 :root {
@@ -953,15 +997,22 @@ thead tr.bands + tr th { top: var(--band-h); }
 .btn:disabled { opacity: .4; cursor: not-allowed; }
 
 /* ==== Join: overlay ==== */
-#join-dialog { width: min(57.5rem, 94vw); max-width: none; max-height: 90vh; border-radius: 12px; overflow: visible;
+#join-dialog { width: min(57.5rem, 94vw); max-width: none; max-height: 90dvh; border-radius: 12px; overflow: visible;
                box-shadow: 0 12px 40px #0004; }
 #join-dialog[open] { display: flex; flex-direction: column; }
 #join-dialog .dialog-head { padding: 1rem 1.5rem .25rem; border-bottom: none; }
 #join-dialog .dialog-head strong { font-size: 1rem; }
-#join-modes { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; }
-#join-modes button { padding: .3rem .85rem; font-size: .75rem; }
-#join-modes button[aria-selected="true"] { background: var(--chip-active-bg); color: var(--chip-active-fg); }
-#join-modes button:disabled { color: var(--text-muted); opacity: .6; cursor: not-allowed; }
+/* Radio buttons drawn as one switch: each input lies unseen over its label. */
+#join-modes { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 8px; }
+#join-modes label { position: relative; padding: .3rem .85rem; border-radius: 7px; font-size: .75rem; }
+#join-modes input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+#join-modes label:has(:checked) { background: var(--chip-active-bg); color: var(--chip-active-fg); }
+#join-modes label:has(:focus-visible) { outline: var(--focus-ring); outline-offset: 2px; }
+#join-modes label:has(:disabled) { color: var(--text-muted); opacity: .6; }
+#join-modes input:disabled { cursor: not-allowed; }
+@media (forced-colors: active) {
+  #join-modes label:has(:checked) { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+}
 #join-body { overflow: auto; flex: 1; min-height: 0; padding: 0 1.5rem; }
 .jlab { margin: 1rem 0 .4rem; font-size: .6875rem; letter-spacing: .04em; text-transform: uppercase;
         color: var(--text-muted); }
@@ -977,8 +1028,8 @@ thead tr.bands + tr th { top: var(--band-h); }
 .j-ok { font-size: .75rem; color: var(--type-date); }
 .j-hint { margin: .5rem 0 0; font-size: .75rem; color: var(--text-muted); display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
 .j-bad { margin: .4rem 0 0; font-size: .75rem; color: var(--danger); }
-.j-rm { margin-left: auto; background: none; border: none; color: var(--text-muted); cursor: pointer; font: inherit;
-        padding: .1rem .4rem; border-radius: 6px; }
+.j-rm { margin-left: auto; min-width: var(--target); min-height: var(--target); background: none; border: none;
+        color: var(--text-muted); cursor: pointer; font: inherit; padding: .1rem .4rem; border-radius: 6px; }
 .j-rm:hover { background: var(--hover); color: inherit; }
 .j-link { background: none; border: none; font: inherit; font-size: .75rem; color: inherit; text-decoration: underline;
           padding: 0; cursor: pointer; }
@@ -993,8 +1044,9 @@ thead tr.bands + tr th { top: var(--band-h); }
 .dd.mono { font-family: var(--font-mono); }
 .dd.empty { color: var(--text-muted); }
 .dd.bad { box-shadow: 0 0 0 2px var(--danger); }
+@media (forced-colors: active) { .dd.bad { border: 2px dashed; } }
 .dd:hover { background: var(--hover); }
-.dd:focus-visible, .j-alias:focus-visible { outline: 2px solid var(--chip-active-bg); outline-offset: 1px; }
+.dd:focus-visible, .j-alias:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
 #dd-pop { position: fixed; position-anchor: --dd-anchor; position-try-fallbacks: flip-block;
           inset: auto; top: calc(anchor(bottom) + .25rem); left: anchor(left); margin: 0;
           border: 1px solid var(--border-strong); border-radius: 8px; padding: .2rem; min-width: 14rem;
@@ -1004,13 +1056,14 @@ thead tr.bands + tr th { top: var(--band-h); }
 #dd-pop-search { position: sticky; top: 0; z-index: 1; box-sizing: border-box; width: 100%; margin-bottom: .2rem;
                  padding: .3rem .5rem; border: 1px solid var(--border); border-radius: 6px; font: inherit;
                  font-family: var(--font-mono); background: Canvas; color: inherit; }
-#dd-pop-search:focus-visible { outline: 2px solid var(--chip-active-bg); outline-offset: -1px; }
+#dd-pop-search:focus-visible { outline: var(--focus-ring); outline-offset: -1px; }
 #dd-pop-search[hidden] { display: none; }
 .dd-none { margin: 0; padding: .25rem .5rem; color: var(--text-muted); }
 .dd-row { display: flex; justify-content: space-between; gap: 1rem; width: 100%; box-sizing: border-box;
           background: none; border: none; font: inherit; font-family: var(--font-mono); color: inherit;
           text-align: left; padding: .25rem .5rem; border-radius: 4px; cursor: pointer; white-space: nowrap; }
-.dd-row:hover:not(.blocked), .dd-row:focus-visible { background: var(--hover); outline: none; }
+.dd-row:hover:not(.blocked) { background: var(--hover); }
+.dd-row:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 .dd-row[aria-selected="true"] { background: var(--hover); }
 .dd-note { font-family: var(--font-sans, system-ui, sans-serif); font-size: .6875rem; color: var(--text-muted); align-self: center; }
 .dd-tag { margin-left: .25rem; padding: 0 .3rem; border: 1px solid var(--border); border-radius: 4px;
@@ -1018,7 +1071,7 @@ thead tr.bands + tr th { top: var(--band-h); }
 .dd-row.blocked { color: var(--text-muted); opacity: .75; cursor: not-allowed; }
 .j-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: .75rem; }
 .j-card { border: 1px solid var(--border); border-radius: 8px; padding: .5rem .65rem; }
-.j-card h3 { margin: 0 0 .35rem; font-size: .75rem; font-weight: 600; display: flex; justify-content: space-between;
+.j-card h3 { margin: 0 0 .35rem; font-size: .75rem; font-weight: 600; display: flex; align-items: center; justify-content: space-between;
              gap: .5rem; font-family: var(--font-mono); }
 .j-card h3 span { font-weight: 400; color: var(--text-muted); }
 .j-card h3 span.j-card-name { font-weight: 600; color: inherit; margin-right: auto; }
@@ -1026,21 +1079,24 @@ thead tr.bands + tr th { top: var(--band-h); }
 .j-card input { margin: 0; }
 .j-sql { margin: 0; padding: .6rem .85rem; background: var(--surface); border-radius: 8px; font-family: var(--font-mono);
          font-size: .75rem; line-height: 1.25rem; white-space: pre-wrap; overflow-wrap: anywhere; max-height: none; }
-#join-preview { opacity: .85; }
 #join-error { margin: .6rem 0 0; font-size: .8125rem; color: var(--danger); }
 #join-error:empty { display: none; }
-.dialog-foot { display: flex; align-items: center; gap: .6rem; padding: .85rem 1.5rem 1.1rem; margin-top: 1rem;
+.dialog-foot { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; padding: .85rem 1.5rem 1.1rem; margin-top: 1rem;
                border-top: 1px solid var(--rule); }
 #join-name-label { font-size: .75rem; color: var(--text-muted); }
 #join-name { box-sizing: border-box; background: var(--surface); border: none; border-radius: 6px; padding: .4rem .65rem;
              font: inherit; font-size: .8125rem; width: 14rem; max-width: 40vw; color: inherit; }
-#join-name-note { font-size: .75rem; color: var(--text-muted); margin-right: auto; }
+/* The zero basis lets the note wrap beside the name before the buttons need a line of their own. */
+#join-name-note { flex: 1 1 0; min-width: 5rem; font-size: .75rem; color: var(--text-muted); }
+#join-foot-buttons { display: flex; gap: .6rem; margin-left: auto; }
 /* SQL pane: the field's own text is transparent and #join-sql-hl, behind it,
    draws the coloured copy; font, padding and wrapping must match. */
 #join-sql-wrap { position: relative; background: var(--surface); border-radius: 8px; }
 #join-sql, #join-sql-hl { font-family: var(--font-mono); font-size: .8125rem; line-height: 1.375rem; padding: .6rem .85rem;
                           box-sizing: border-box; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
-#join-sql { display: block; width: 100%; border: none; border-radius: 8px; background: transparent; resize: none;
+/* Grows with its text, wrapped lines included, from five lines up. */
+#join-sql { display: block; width: 100%; field-sizing: content; min-height: calc(5lh + 1.2rem);
+            border: none; border-radius: 8px; background: transparent; resize: none;
             color: transparent; caret-color: CanvasText; position: relative; overflow: hidden; }
 #join-sql::selection { color: transparent; background: color-mix(in srgb, Highlight 40%, transparent); }
 #join-sql::placeholder { color: var(--text-muted); opacity: 1; }

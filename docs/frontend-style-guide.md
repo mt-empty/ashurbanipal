@@ -33,7 +33,7 @@ src/
                referenced-by, structure, table-meta, column-parts, siblings, auto-refresh, load-bar, view-notice,
                api-reference, theme, value-dialog, mod-hints,
                join-dialog / join-form / join-sql / join-view / join-saved /
-               join-catalog, dropdown (the join builder), suggest-list, overlay-highlight
+               join-catalog, dropdown (the join builder), suggest-list, overlay-highlight, popover-focus
   core/        api, app-name, dom, platform, types, state (+ store, url), url-intent, perf-marks
   lib/         column-key, filter-dsl, filter-tokens, fuzzy, join-dsl, join-def, join-draft,
                join-tokens, join-types, join-saved, json-tree, format, row-diff,
@@ -56,7 +56,8 @@ src/
 - `features/` — one module per feature or chrome unit, each holding that
   feature's render logic *and* its event wiring together (locality of
   behavior). May import `core/` and `lib/`, never `bootstrap/` (except
-  `loadData` and `supersedeLoads` via `reload.ts`).
+  `loadData` and `supersedeLoads` via `reload.ts`, and the table's focus
+  via `table-focus.ts`).
 - `core/` — shared infrastructure. `dom.ts` is generic feature-agnostic
   helpers (`$`, `setStatus`, `copyText`, `reportError`/`clearError`,
   `populateSelect`, `flashIcon`). The client state is behind one
@@ -107,7 +108,14 @@ misplaced import shows up as a wrong-looking path.
   styles.
 - Selector convention: `#id` for one-off structural elements, `.class` for
   anything reusable or purely presentational.
-- Relative units (`rem`, `%`, `vh`/`vw`) over hard pixel values.
+- Relative units (`rem`, `%`, `dvh`) over hard pixel values. `dvh`, not
+  `vh`: a phone's browser bars come and go, and `vh` ignores them.
+- Any control is at least `--target` (24 px) each way, however small its
+  glyph; negative margins keep it from making its row taller.
+- Text has at least 4.5:1 contrast in both themes. Quiet text uses
+  `--text-muted`; `--border` and `--border-strong` are for lines only.
+- A state drawn only with a background or a shadow needs a
+  `forced-colors: active` rule beside it, since that mode drops both.
 - Repeated colors/spacing are `:root` custom properties (`--border`,
   `--gap`, `--active`, etc.), not literals copy-pasted at each use site —
   makes every future color/spacing change a one-line edit at the
@@ -195,9 +203,10 @@ Before adding a dependency or hand-rolling a widget, check whether a native
 HTML/CSS/browser API already does the job. House patterns already in use,
 as reference points for the next feature:
 
-- `<dialog>` (`showModal()`) + `closedBy="any"` for anything modal — free
-  backdrop, Esc-to-close, focus trap, light-dismiss.
-- `<form method="dialog">` to close a dialog, and a plain `<form>` submit
+- `<dialog>` (`showModal()`) + `closedby="any"` for anything modal — free
+  backdrop, Esc-to-close, focus trap, light-dismiss. The join dialog is
+  `closedby="closerequest"`: a click outside must not drop a half-written join.
+- `<form method="dialog">` or `command="close"` to close a dialog, and a plain `<form>` submit
   (not keydown-sniffing) for Enter-to-apply on the filter input.
 - CSS Anchor Positioning (`anchor-name` / `position-anchor` /
   `position-try-fallbacks`) for the cell-preview popover, instead of manual
@@ -208,12 +217,14 @@ as reference points for the next feature:
   for computed status/page text.
 - `<template>` + `content.cloneNode(true)` for repeated DOM (table
   rows/cells), instead of nested `document.createElement()` calls.
-- `document.startViewTransition()` (feature-detected) around the table
-  re-render, for a free cross-fade instead of an instant swap.
+- `document.startViewTransition()` around the table re-render, for a free
+  cross-fade instead of an instant swap. Only through `viewTransition()`
+  (`core/dom.ts`): the browser gives no clicks to what a transition has
+  captured, so that helper captures only the old page.
 
-Every one of these must degrade gracefully on an unsupported browser —
-same bar as `ui-guidelines.md` R3 sets for CDN loss: a missing nicety, not
-a broken page.
+The page supports the current major version of Chrome, Firefox and Safari.
+A feature all three have needs no feature check and no fallback; one that
+any of them lacks may add a nicety, never something the page depends on.
 
 ## 5. Accessibility baseline
 
@@ -228,7 +239,14 @@ a broken page.
   target, not a bare `onclick` on a `<div>`/`<td>`.
 - Focus survives re-renders. Table redraws (`replaceChildren()`) must
   capture and restore focus (or move it somewhere stable), never let it
-  silently fall through to `<body>`.
+  silently fall through to `<body>`. The same goes for a control that hides
+  or disables itself (`moveFocusToTable`, `disableEnds`) and for a dialog
+  whose opener a redraw replaced (`returnFocusToGrid`).
+- Only a control that does something is a Tab stop, and Tab never changes
+  what the user has not started to edit.
+- Give a container a `tabindex` only while a script has put focus on it
+  (`focusTable`): with a permanent one, a click on its text focuses it, and
+  Tab then starts from its first control instead of from the click.
 
 ## 6. State and URLs
 
@@ -257,7 +275,7 @@ a broken page.
   |---|---|---|---|
   | `ashurbanipal_view:<mount>` | per service | table, page size, sorts, hidden columns, schema per source | `core/store.ts` |
   | `ashurbanipal_saved_joins:<mount>` | per service | saved joins, per source and schema | `features/join-saved.ts` |
-  | `ashurbanipal_theme` | shared | light or dark | `features/theme.ts`, read early by `index.html` |
+  | `ashurbanipal_theme` | shared | light or dark, only while it differs from the system's at the click; absent, the page follows the system | `features/theme.ts`, read early by `index.html` |
   | `ashurbanipal_tables_panel` | shared | side panel or chips | `features/tables-panel.ts`, read early by `index.html` |
   | `ashurbanipal_tables_expanded` | shared | chip list expanded | `features/table-chips.ts` |
 

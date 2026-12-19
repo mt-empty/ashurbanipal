@@ -1,4 +1,4 @@
-import { $, copyText, el, viewTransition } from "../core/dom.js";
+import { $, copyText, disableEnds, el, viewTransition } from "../core/dom.js";
 import { qualifiedTable, state, tableInView, viewKey } from "../core/state.js";
 import type { Column, ConstraintFk, JoinDef, Row, TableRef } from "../core/types.js";
 import { compositeLabel, refTarget } from "../lib/column-key.js";
@@ -9,6 +9,7 @@ import { recordJson } from "../lib/json-text.js";
 import { foldDoc, type LeafActions, renderJsonTree } from "../lib/json-tree.js";
 import { copyButton, eqButton, fkLink, keyIcon, typeChip } from "./column-parts.js";
 import { bindCompose } from "./filter-ui.js";
+import { returnFocusToGrid, sameRowRecordButton } from "./grid-anchor.js";
 import { columnKey, displayName, filterColumn, tableGroups } from "./join-view.js";
 import { matchedPath, numberFilterable } from "./json-path.js";
 import { renderReferencedBy } from "./referenced-by.js";
@@ -217,12 +218,7 @@ export function openRecordView(columns: Column[], rows: Row[], index: number, de
     const row = rows[i];
     $("record-dl").replaceChildren(...buildRecordEntries(columns, row, ctx));
     $("record-pos").textContent = `${i + 1} of ${rows.length}`;
-    // A disabled button drops focus, so at an end it moves to the other one.
-    const focused = document.activeElement;
-    prev.disabled = i === 0;
-    next.disabled = i === rows.length - 1;
-    if (focused === next && next.disabled) prev.focus();
-    if (focused === prev && prev.disabled) next.focus();
+    disableEnds(prev, next, { atStart: i === 0, atEnd: i === rows.length - 1 });
     prev.onclick = () => show(i - 1);
     next.onclick = () => show(i + 1);
     if (table !== null) {
@@ -232,6 +228,7 @@ export function openRecordView(columns: Column[], rows: Row[], index: number, de
     copyRowBtn.onclick = () => copyText(recordAsJson(columns, row), copyRowBtn);
   };
   show(index);
+  returnFocusToGrid(dialog(), sameRowRecordButton(rows[index]));
   const open = () => dialog().showModal();
   viewTransition(open).catch((e) => console.warn("ashurbanipal: opening the record view failed", e));
 }
