@@ -1,7 +1,8 @@
 import { $ } from "../core/dom.js";
 
 // The one progress bar on the grid's top edge. A slow fetch ("loading") wins
-// over the auto-refresh countdown; both are decorative (aria-hidden).
+// over the auto-refresh countdown, which is decorative and hidden from
+// assistive technology.
 
 const bar = $("load-bar");
 
@@ -12,6 +13,7 @@ function render(): void {
   if (loading) bar.dataset.state = "loading";
   else if (counting) bar.dataset.state = "countdown";
   else delete bar.dataset.state;
+  bar.ariaHidden = loading ? null : "true";
 }
 
 export function setLoadingBar(on: boolean): void {

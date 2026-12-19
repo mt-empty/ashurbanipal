@@ -1,6 +1,6 @@
 import { loadData } from "../bootstrap/reload.js";
 import { api, prefetch } from "../core/api.js";
-import { $, el, qs, setStatus } from "../core/dom.js";
+import { $, el, qs } from "../core/dom.js";
 import { type LoadReason, markTiming } from "../core/perf-marks.js";
 import {
   applyStoredSort,
@@ -162,7 +162,6 @@ export async function loadTables({
   reason?: LoadReason;
 } = {}): Promise<TablesOutcome> {
   syncGridLock();
-  setStatus("loading tables…");
   const token = ++loadTablesToken;
   const [{ tables }, counts] = await Promise.all([
     api<{ tables: TableListEntry[] }>(`/tables${scopeQuery(scopeRef())}`),

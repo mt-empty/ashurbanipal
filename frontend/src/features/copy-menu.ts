@@ -1,4 +1,4 @@
-import { $, copyText, flashIcon } from "../core/dom.js";
+import { $, copyText, flashIcon, setStatus } from "../core/dom.js";
 import { hiddenColumns } from "../core/state.js";
 import type { Column, ViewData } from "../core/types.js";
 import { toTsv } from "../lib/tsv.js";
@@ -46,6 +46,7 @@ export function noteDrawnPage(data: ViewData): void {
 function copyRows(feedback: HTMLElement): void {
   if (!canCopyRows()) {
     flashIcon(feedback.querySelector<HTMLElement>(".copy-icon") ?? feedback, "✗");
+    setStatus("copy failed", feedback);
     return;
   }
   const columns = visibleColumns();

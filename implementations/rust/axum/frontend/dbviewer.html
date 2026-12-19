@@ -366,10 +366,10 @@ ul#tables { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: .375rem 
    first-click behavior (ascending — see th.onclick). The fixed box keeps
    both arrows one width, and its line-height keeps the header's height. */
 .th-name { display: flex; align-items: center; min-height: 1rem; }
-th[aria-sort] .th-name::after { content: "↑"; flex: none; width: 1.1em; text-align: center;
+th[data-col] .th-name::after { content: "↑" / ""; flex: none; width: 1.1em; text-align: center;
                                 font-size: 1.125rem; line-height: .875rem; opacity: .5; }
-th[aria-sort="ascending"] .th-name::after { content: "↑"; font-weight: 700; opacity: 1; }
-th[aria-sort="descending"] .th-name::after { content: "↓"; font-weight: 700; opacity: 1; }
+th[aria-sort="ascending"] .th-name::after { font-weight: 700; opacity: 1; }
+th[aria-sort="descending"] .th-name::after { content: "↓" / ""; font-weight: 700; opacity: 1; }
 /* Decorative (aria-hidden) — the th carries an aria-label with the text
    equivalent. */
 .key-icon { margin-right: .2rem; }
@@ -380,8 +380,10 @@ code.col-type { display: block; width: fit-content; max-width: 10rem; overflow: 
             font-size: .7rem; font-weight: normal; opacity: .75;
             background: color-mix(in srgb, currentColor 10%, transparent);
             padding: 0 .25em; border-radius: 3px; }
-/* Not part of the sort click target — its onclick stops propagation so
-   it doesn't also trigger th's sort handler. */
+/* Not part of the sort click target (its onclick stops propagation). The target
+   spans the header's height, so a near miss on the small ▾ does not sort. */
+.common-values-btn { position: relative; z-index: 1; }
+.common-values-btn::before { content: ""; position: absolute; inset: -.2rem 0 -1.2rem; }
 .common-values-btn { background: none; border: none; cursor: pointer; font: inherit; font-size: 1rem; line-height: 1;
             color: inherit; padding: 0; border-radius: 4px; }
 /* A full-size target in a line only its text's height: the margins take the rest back. */
@@ -512,8 +514,7 @@ mark.json-match { background: var(--json-match-bg); color: inherit; border-radiu
 @media (prefers-reduced-motion: reduce) { .count-spinner { animation: none; border-top-color: currentColor; } }
 #apply { background: var(--chip-active-bg); color: var(--chip-active-fg); border: none;
          border-radius: 8px; padding: 0 1.1rem; font: inherit; cursor: pointer; }
-/* Visually hidden but still in the accessibility tree — the aria-live
-   loading text never occupies layout space. */
+/* Visually hidden but still in the accessibility tree. */
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0;
            margin: -1px; overflow: hidden; clip-path: inset(50%);
            white-space: nowrap; border: 0; }
@@ -676,6 +677,7 @@ dialog::backdrop { background: var(--backdrop); }
                gap: 1rem; padding: var(--gap) var(--gap-lg); border-bottom: 1px solid var(--border); }
 .dialog-head button { min-width: var(--target); min-height: var(--target); background: none; border: none; cursor: pointer;
                       font: inherit; color: inherit; }
+.dialog-head h2 { margin: 0; font-size: inherit; }
 /* border-box (here and on <dialog> above) keeps padding inside the
    max-height budget — content-box padding let long content overflow the
    dialog and add a second scrollbar around the pre's own. */
@@ -767,7 +769,7 @@ dialog dl .record-acts:hover { opacity: 1; }
 /* The record view wraps long values, edge whitespace included. */
 dialog dl dd .cell-ws { white-space: pre-wrap; }
 .cell-zw { display: inline-block; width: .35em; height: 1em; vertical-align: text-bottom; }
-.cell-nl::after { content: "↵"; color: var(--text-muted); font-family: system-ui, sans-serif; font-size: .8em; }
+.cell-nl::after { content: "↵" / ""; color: var(--text-muted); font-family: system-ui, sans-serif; font-size: .8em; }
 
 /* Icon buttons in the top bar. */
 #mod-hints-btn, #api-help-btn, #theme-toggle { flex: none; width: 1.75rem; height: 1.75rem; border-radius: 6px; padding: 0;
@@ -1031,7 +1033,7 @@ thead tr.bands + tr th { top: var(--band-h); }
                box-shadow: 0 12px 40px #0004; }
 #join-dialog[open] { display: flex; flex-direction: column; }
 #join-dialog .dialog-head { padding: 1rem 1.5rem .25rem; border-bottom: none; }
-#join-dialog .dialog-head strong { font-size: 1rem; }
+#join-dialog .dialog-head h2 { font-size: 1rem; }
 /* Radio buttons drawn as one switch: each input lies unseen over its label. */
 #join-modes { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 8px; }
 #join-modes label { position: relative; padding: .3rem .85rem; border-radius: 7px; font-size: .75rem; }
@@ -1209,7 +1211,7 @@ thead tr.bands + tr th { top: var(--band-h); }
         <form id="filter-form">
           <div id="filter-wrap">
             <div id="filter-hl" aria-hidden="true"><span id="filter-hl-text"></span></div>
-            <input id="filter" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="filter-suggest-list" spellcheck="false" enterkeyhint="search" placeholder="filter: col = 'text' AND (n > 5 OR m IS NULL) … — OP: = != > < >= <= LIKE ILIKE (or col IS [NOT] NULL)" title="filter: col = 'text' AND (n > 5 OR m IS NULL) … — OP: = != > < >= <= LIKE ILIKE (or col IS [NOT] NULL)" autocomplete="off">
+            <input id="filter" type="search" role="combobox" aria-label="filter" aria-autocomplete="list" aria-expanded="false" aria-controls="filter-suggest-list" spellcheck="false" autocapitalize="none" autocorrect="off" enterkeyhint="search" placeholder="filter: col = 'text' AND (n > 5 OR m IS NULL) … — OP: = != > < >= <= LIKE ILIKE (or col IS [NOT] NULL)" title="filter: col = 'text' AND (n > 5 OR m IS NULL) … — OP: = != > < >= <= LIKE ILIKE (or col IS [NOT] NULL)" autocomplete="off">
             <div id="filter-suggest" hidden><div id="filter-suggest-heading" class="section-label" hidden></div><div id="filter-suggest-list" role="listbox" aria-label="filter suggestions"></div></div>
             <span id="row-count"><button id="count-btn" type="button" disabled>count rows</button><span id="count-result" tabindex="-1" hidden></span><button id="count-again" type="button" hidden aria-label="count again" title="count again">↻</button></span>
           </div>
@@ -1239,8 +1241,8 @@ thead tr.bands + tr th { top: var(--band-h); }
     </div>
   </div>
   <div id="content">
-    <div id="load-bar" aria-hidden="true"><i></i></div>
-    <table id="data-table"><thead id="thead"></thead><tbody id="tbody"></tbody></table>
+    <div id="load-bar" role="progressbar" aria-label="loading rows" aria-hidden="true"><i></i></div>
+    <table id="data-table" aria-labelledby="current"><thead id="thead"></thead><tbody id="tbody"></tbody></table>
     <p id="all-hidden" hidden><span id="all-hidden-text"></span> <button id="all-hidden-show" class="btn" type="button">Show all</button></p>
     <template id="cell-template"><td><button class="cell-text" tabindex="-1"></button><span class="cell-actions"><button class="filter-eq" aria-label="filter by this value"><span class="eq-glyph">=</span></button><button class="copy" aria-label="copy cell value"><span class="copy-icon">⧉</span></button></span></td></template>
     <template id="row-action-template"><td class="row-actions"><button class="record-btn" aria-label="view row as record">▤</button></td></template>
@@ -1252,26 +1254,28 @@ thead tr.bands + tr th { top: var(--band-h); }
   </div>
 </main>
 
-<dialog id="payload-dialog" closedby="any">
+<dialog id="payload-dialog" closedby="any" aria-labelledby="payload-title">
   <div class="dialog-head">
-    <span class="dialog-head-title"><strong>raw JSON response</strong><button id="payload-copy" class="copy" aria-label="copy the raw JSON response" title="copy the raw JSON response"><span class="copy-icon">⧉</span> JSON</button></span>
+    <span class="dialog-head-title"><h2 id="payload-title">raw JSON response</h2><button id="payload-copy" class="copy" aria-label="copy the raw JSON response" title="copy the raw JSON response"><span class="copy-icon">⧉</span> JSON</button></span>
     <form method="dialog"><button type="submit" aria-label="close">✕</button></form>
   </div>
   <pre id="payload-pre" role="region" aria-label="raw JSON" tabindex="0"></pre>
+  <output class="dialog-status sr-only" aria-live="polite"></output>
 </dialog>
 
-<dialog id="value-dialog" closedby="any">
+<dialog id="value-dialog" closedby="any" aria-labelledby="value-name">
   <div class="dialog-head">
-    <span class="dialog-head-title"><strong id="value-name"></strong><code id="value-type" class="col-type"></code><button id="value-copy" class="copy" aria-label="copy value" title="copy value"><span class="copy-icon">⧉</span> copy</button><span id="value-where"></span></span>
+    <span class="dialog-head-title"><h2 id="value-name"></h2><code id="value-type" class="col-type"></code><button id="value-copy" class="copy" aria-label="copy value" title="copy value"><span class="copy-icon">⧉</span> copy</button><span id="value-where"></span></span>
     <form method="dialog"><button type="submit" aria-label="close">✕</button></form>
   </div>
   <pre id="value-pre" role="region" aria-labelledby="value-name" tabindex="0"></pre>
   <div id="value-json" class="json-tree"></div>
+  <output class="dialog-status sr-only" aria-live="polite"></output>
 </dialog>
 
-<dialog id="record-dialog" closedby="any">
+<dialog id="record-dialog" closedby="any" aria-labelledby="record-title">
   <div class="dialog-head">
-    <span class="dialog-head-title"><strong>record</strong><button id="record-copy-row" class="copy" aria-label="copy row as JSON" title="copy row as JSON"><span class="copy-icon">⧉</span> JSON</button><button id="record-copy-insert" class="copy" aria-label="copy row as SQL INSERT statement" title="copy row as an INSERT statement"><span class="copy-icon">⧉</span> SQL INSERT</button></span>
+    <span class="dialog-head-title"><h2 id="record-title">record</h2><button id="record-copy-row" class="copy" aria-label="copy row as JSON" title="copy row as JSON"><span class="copy-icon">⧉</span> JSON</button><button id="record-copy-insert" class="copy" aria-label="copy row as SQL INSERT statement" title="copy row as an INSERT statement"><span class="copy-icon">⧉</span> SQL INSERT</button></span>
     <span class="record-nav"><button id="record-prev" class="btn" type="button" aria-label="previous row">‹ previous</button><span id="record-pos"></span><button id="record-next" class="btn" type="button" aria-label="next row">next ›</button></span>
     <form method="dialog"><button type="submit" aria-label="close">✕</button></form>
   </div>
@@ -1279,11 +1283,12 @@ thead tr.bands + tr th { top: var(--band-h); }
     <dl id="record-dl"></dl>
     <div id="record-referenced-by-wrap"><span class="section-label">referenced by</span><div id="record-referenced-by"></div></div>
   </div>
+  <output class="dialog-status sr-only" aria-live="polite"></output>
 </dialog>
 
-<dialog id="structure-dialog" closedby="any">
+<dialog id="structure-dialog" closedby="any" aria-labelledby="structure-title">
   <div class="dialog-head">
-    <span class="dialog-head-title"><strong id="structure-title">structure</strong></span>
+    <span class="dialog-head-title"><h2 id="structure-title">structure</h2></span>
     <form method="dialog"><button type="submit" aria-label="close">✕</button></form>
   </div>
   <div id="structure-body" role="region" aria-labelledby="structure-title" tabindex="0"></div>
@@ -1293,7 +1298,7 @@ thead tr.bands + tr th { top: var(--band-h); }
 <dialog id="join-dialog" closedby="closerequest" aria-labelledby="join-title">
   <div class="dialog-head">
     <span class="dialog-head-title">
-      <strong id="join-title">Join tables</strong>
+      <h2 id="join-title">Join tables</h2>
       <span id="join-modes" role="radiogroup" aria-label="how to write the join">
         <label><input id="join-mode-form" type="radio" name="join-mode" checked>Form</label>
         <label><input id="join-mode-sql" type="radio" name="join-mode">SQL</label>
@@ -1311,7 +1316,7 @@ thead tr.bands + tr th { top: var(--band-h); }
       <div class="jlab">Join</div>
       <div id="join-sql-wrap">
         <div id="join-sql-hl" aria-hidden="true"><span id="join-sql-hl-text"></span></div>
-        <textarea id="join-sql" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="join-sql-suggest-list" aria-label="join as SQL text" spellcheck="false" autocomplete="off" placeholder="FROM orders o&#10;LEFT JOIN users u ON o.user_id = u.id"></textarea>
+        <textarea id="join-sql" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="join-sql-suggest-list" aria-label="join as SQL text" spellcheck="false" autocapitalize="none" autocorrect="off" autocomplete="off" placeholder="FROM orders o&#10;LEFT JOIN users u ON o.user_id = u.id"></textarea>
         <div id="join-sql-suggest" hidden><div id="join-sql-suggest-list" role="listbox" aria-label="join suggestions"></div></div>
       </div>
       <p id="join-sql-error" role="status"></p>
@@ -1363,12 +1368,13 @@ FROM table [alias]
 </div>
 <div id="columns-pop" popover tabindex="-1"><div id="columns-pop-list"></div></div>
 
-<dialog id="api-help-dialog" closedby="any">
+<dialog id="api-help-dialog" closedby="any" aria-labelledby="api-help-title">
   <div class="dialog-head">
-    <span class="dialog-head-title"><strong><a href="https://github.com/mt-empty/ashurbanipal" target="_blank" rel="noopener">Ashurbanipal</a> API reference (for AI agents)</strong><button id="api-help-copy" class="copy" aria-label="copy API reference as JSON" autofocus><span class="copy-icon">⧉</span></button></span>
+    <span class="dialog-head-title"><h2 id="api-help-title"><a href="https://github.com/mt-empty/ashurbanipal" target="_blank" rel="noopener">Ashurbanipal</a> API reference (for AI agents)</h2><button id="api-help-copy" class="copy" aria-label="copy API reference as JSON" autofocus><span class="copy-icon">⧉</span></button></span>
     <form method="dialog"><button type="submit" aria-label="close">✕</button></form>
   </div>
   <pre id="api-help-pre" role="region" aria-label="API reference" tabindex="0"></pre>
+  <output class="dialog-status sr-only" aria-live="polite"></output>
 </dialog>
 
 <script type="module">
@@ -1517,8 +1523,9 @@ function qs(root4, selector) {
   if (!el2) throw new Error(`no element matches ${selector}`);
   return el2;
 }
-function setStatus(text) {
-  $("status").textContent = text;
+function setStatus(text, near2) {
+  const line = near2?.closest("dialog")?.querySelector(".dialog-status") ?? $("status");
+  line.textContent = text;
 }
 function reportError(e) {
   $("error").textContent = e instanceof Error ? e.message : String(e);
@@ -1595,6 +1602,7 @@ function replaceFieldText(field, text) {
 async function copyText(text, btn2) {
   const mark = btn2.querySelector(".copy-icon") ?? btn2;
   let glyph = "\u2713";
+  setStatus("", btn2);
   try {
     if (navigator.clipboard) {
       await navigator.clipboard.writeText(text);
@@ -1617,6 +1625,7 @@ async function copyText(text, btn2) {
     glyph = "\u2717";
   }
   flashIcon(mark, glyph);
+  setStatus(glyph === "\u2713" ? "copied" : "copy failed", btn2);
 }
 
 // src/features/api-reference.ts
@@ -4006,6 +4015,7 @@ function noteDrawnPage(data) {
 function copyRows(feedback) {
   if (!canCopyRows()) {
     flashIcon(feedback.querySelector(".copy-icon") ?? feedback, "\u2717");
+    setStatus("copy failed", feedback);
     return;
   }
   const columns = visibleColumns();
@@ -4068,6 +4078,7 @@ function render() {
   if (loading) bar.dataset.state = "loading";
   else if (counting) bar.dataset.state = "countdown";
   else delete bar.dataset.state;
+  bar.ariaHidden = loading ? null : "true";
 }
 function setLoadingBar(on) {
   loading = on;
@@ -5508,7 +5519,6 @@ async function loadTables({
   reason
 } = {}) {
   syncGridLock();
-  setStatus("loading tables\u2026");
   const token = ++loadTablesToken;
   const [{ tables }, counts2] = await Promise.all([
     api(`/tables${scopeQuery(scopeRef())}`),
@@ -8977,7 +8987,7 @@ async function runCount() {
   inFlight3 = abort;
   setPhase("counting");
   keepFocus(hadFocus);
-  setStatus("counting rows\u2026");
+  setStatus("");
   const settled = (next) => {
     const focused2 = $("row-count").contains(document.activeElement);
     setPhase(next);
@@ -8994,7 +9004,6 @@ async function runCount() {
   } catch (e) {
     if (mine !== seq2) return;
     inFlight3 = null;
-    setStatus("");
     if (e instanceof ApiError && e.code === "query_timeout") {
       settled("slow");
       return;
@@ -9113,10 +9122,7 @@ function renderHeader(columns) {
       head.append(nameEl);
     }
     if (col.comment) th.title = col.comment;
-    th.setAttribute(
-      "aria-sort",
-      fullName === state.sort ? state.order === "desc" ? "descending" : "ascending" : "none"
-    );
+    if (fullName === state.sort) th.setAttribute("aria-sort", state.order === "desc" ? "descending" : "ascending");
     th.onclick = () => {
       setSort(fullName, state.sort === fullName && state.order === "asc" ? "desc" : "asc");
       loadData({ resetScroll: false });
@@ -9472,10 +9478,9 @@ var inFlightFetches = 0;
 var NEXT_PAGE_TTL_MS = 3e4;
 var LOADING_DELAY_MS = 250;
 var slowTimer;
-function setSlow(slow, announce = true) {
+function setSlow(slow) {
   tableEl.toggleAttribute("data-slow", slow);
   setLoadingBar(slow);
-  if (announce || !slow) setStatus(slow ? "loading\u2026" : "");
 }
 function plainError(e, view) {
   return e instanceof ApiError && e.code === "not_readable" ? new Error(`you don't have access to ${tableLabelOf(startRef(view))}`) : e;
@@ -9513,7 +9518,7 @@ function dataPath(view, params) {
     }
   }
 }
-async function fetchViewData(req, auto) {
+async function fetchViewData(req) {
   const { view, sort, order } = req;
   const table = startTable(view);
   const params = dataParams(req, scopeRef());
@@ -9525,7 +9530,7 @@ async function fetchViewData(req, auto) {
   }
   if (inFlightFetches++ === 0) {
     setFetching(true);
-    slowTimer = setTimeout(() => setSlow(true, !auto), LOADING_DELAY_MS);
+    slowTimer = setTimeout(() => setSlow(true), LOADING_DELAY_MS);
   }
   const releaseBusy = holdBusy();
   if (table !== null) setTableChipLoading(table, true);
@@ -9537,6 +9542,7 @@ async function fetchViewData(req, auto) {
     if (--inFlightFetches === 0) {
       clearTimeout(slowTimer);
       setSlow(false);
+      setStatus("");
       setFetching(false);
     }
   }
@@ -9562,6 +9568,13 @@ function failedLoadError(e, view, next) {
   const switching = next !== void 0 && viewKey(next.view) !== viewKey(state.view) || gridIsStale();
   if (!switching || plain !== e) return plain;
   return new Error(`Couldn't open ${viewTitle2(view)}: ${e instanceof Error ? e.message : String(e)}`);
+}
+function loadAnnouncement(before, now) {
+  if (before === null) return null;
+  const viewOf = (r) => JSON.stringify([r.scope, viewKey(r.view)]);
+  if (viewOf(before) !== viewOf(now)) return viewTitle2(now.view);
+  if (before.sort === now.sort && before.order === now.order) return null;
+  return now.sort ? `sorted by ${now.sort}, ${now.order === "desc" ? "descending" : "ascending"}` : "not sorted";
 }
 function updateViewChrome() {
   const title = viewTitle2(state.view);
@@ -9610,7 +9623,7 @@ async function runLoad({
   const tableMetaLoad = view.kind === "table" ? loadTableMeta(metaTables[0]) : null;
   let data;
   try {
-    data = await fetchViewData(req, auto);
+    data = await fetchViewData(req);
   } catch (e) {
     if (superseded()) return;
     syncRowCount(shownRequest());
@@ -9636,6 +9649,7 @@ async function runLoad({
   if (next) commitRequest(next);
   markStoredSortVerified();
   markFilterVerified();
+  const before = shownRequest();
   const shown5 = markShown(req, reason === "refresh" || reason === "auto");
   if (view.kind === "table") seedColumns(metaTables[0], data.columns);
   pruneHiddenColumns(data.columns.map((c) => c.name));
@@ -9681,10 +9695,13 @@ async function runLoad({
   }
   noteLoadOk();
   const newCount = changes.newRowKeys?.size ?? 0;
+  const announcement2 = auto ? null : loadAnnouncement(before, shown5);
   const changedText = changedRowsText(changes.changedCells, new Set(hiddenColumns()));
   setRowChangeChips(newCount, changedText);
   if (newCount || changedText) {
     setStatus([newCount ? `${newCount} new` : "", changedText].filter(Boolean).join(" \xB7 "));
+  } else if (announcement2) {
+    setStatus(announcement2);
   } else if (highlightNew && changes.newRowKeys && !auto) {
     setStatus("no changes");
   }

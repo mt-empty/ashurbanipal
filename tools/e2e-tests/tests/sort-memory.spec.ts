@@ -35,12 +35,12 @@ test("the sort note's ✕ clears the sort, and the table stays unsorted when you
   await page.locator("#sort-note-clear").click();
   await waitForIdle(page);
   await expect(page.locator("#sort-note")).toBeHidden();
-  await expect(page.locator('thead th[data-col]:not([aria-sort="none"])')).toHaveCount(0);
+  await expect(page.locator("thead th[aria-sort]")).toHaveCount(0);
   expect(urlParam(page, "sort")).toBeNull();
 
   await selectTable(page, "users");
   await selectTable(page, "products");
-  await expect(page.locator('thead th[data-col]:not([aria-sort="none"])')).toHaveCount(0);
+  await expect(page.locator("thead th[aria-sort]")).toHaveCount(0);
 });
 
 test("a sort stored under a bare table name, from before keys were scoped, is dropped", async ({ page }) => {
@@ -52,7 +52,7 @@ test("a sort stored under a bare table name, from before keys were scoped, is dr
   }, VIEW_KEY);
   await gotoApp(page);
   await page.locator("#current").getByText("products", { exact: true }).waitFor();
-  await expect(page.locator('thead th[data-col]:not([aria-sort="none"])')).toHaveCount(0);
+  await expect(page.locator("thead th[aria-sort]")).toHaveCount(0);
 });
 
 test("switching to a table that was never sorted carries no sort", async ({ page }) => {
@@ -62,7 +62,7 @@ test("switching to a table that was never sorted carries no sort", async ({ page
   await waitForIdle(page);
 
   await selectTable(page, "orders");
-  await expect(page.locator('thead th[data-col]:not([aria-sort="none"])')).toHaveCount(0);
+  await expect(page.locator("thead th[aria-sort]")).toHaveCount(0);
 });
 
 test("a remembered sort column the backend rejects is dropped and the view recovers", async ({ page }) => {
@@ -84,7 +84,7 @@ test("a remembered sort column the backend rejects is dropped and the view recov
 
   await expect(page.locator("#error")).toBeEmpty();
   await expect(page.locator("#tbody tr").first()).toBeVisible();
-  await expect(page.locator('thead th[data-col]:not([aria-sort="none"])')).toHaveCount(0);
+  await expect(page.locator("thead th[aria-sort]")).toHaveCount(0);
 
   expect((await uiState(page)).sortByTable[tableKey("products")]).toBeUndefined();
 });
@@ -99,7 +99,7 @@ test("a sort on a column with no ordering is dropped and the banner says why", a
 
   await expect(page.locator("#error")).toHaveText("cannot sort by price: its type has no ordering");
   await expect(page.locator("#tbody tr").first()).toBeVisible();
-  await expect(page.locator('thead th[data-col]:not([aria-sort="none"])')).toHaveCount(0);
+  await expect(page.locator("thead th[aria-sort]")).toHaveCount(0);
   expect((await uiState(page)).sortByTable[tableKey("products")]).toBeUndefined();
 
   // The page recovered, so the next click on another column sorts as usual.
@@ -138,7 +138,7 @@ test("a stale remembered sort is dropped without discarding a shared link's filt
 
   await expect(page.locator("#error")).toBeEmpty();
   await expect(page.locator("#filter")).toHaveValue("status = 'completed'");
-  await expect(page.locator('thead th[data-col]:not([aria-sort="none"])')).toHaveCount(0);
+  await expect(page.locator("thead th[aria-sort]")).toHaveCount(0);
   // The filter is actually applied, not merely left sitting in the box.
   await expect
     .poll(async () => {

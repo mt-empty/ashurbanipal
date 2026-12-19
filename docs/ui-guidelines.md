@@ -150,9 +150,10 @@ should block on.
 - **R9 — Every async action reports its own status.** Loading, success, and
   error are all visible states — not just error. A fetch that outlasts a
   short delay shows a progress bar on the grid's top edge with the old rows
-  dimmed, and posts `loading…` to the `#status` live region; `aria-busy` on
-  the table and a spinner on the table's entry in the list cover the rest. `#error`
-  covers failure. *(Derives from: visibility of system status — heuristic
+  dimmed; the bar is a named `progressbar`, and `aria-busy` on the table and
+  a spinner on the table's entry in the list cover the rest. The `#status`
+  live region announces results, never waiting: the view or sort now shown, a
+  count, a copy. `#error` covers failure. *(Derives from: visibility of system status — heuristic
   #1, given full weight above.)*
 - **R10 — The `refresh` button and its new-row and changed-cell tints are
   the sanctioned "what changed" affordance.** A user-clicked re-fetch of the

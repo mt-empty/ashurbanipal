@@ -16,6 +16,7 @@ import {
   pruneHiddenColumns,
   refFor,
   refInScope,
+  type ShownRequest,
   scopeRef,
   scopeSettled,
   setSort,
@@ -92,12 +93,9 @@ const NEXT_PAGE_TTL_MS = 30_000;
 const LOADING_DELAY_MS = 250;
 let slowTimer: ReturnType<typeof setTimeout> | undefined;
 
-// Everything a sighted or screen-reader user sees of a slow fetch comes on
-// together; an auto tick stays silent so a screen reader isn't told every interval.
-function setSlow(slow: boolean, announce = true): void {
+function setSlow(slow: boolean): void {
   tableEl.toggleAttribute("data-slow", slow);
   setLoadingBar(slow);
-  if (announce || !slow) setStatus(slow ? "loading…" : "");
 }
 
 // The one code the frontend branches on (ui-guidelines R9): a table that
@@ -150,7 +148,7 @@ function dataPath(view: View, params: URLSearchParams): Promise<string> | string
   }
 }
 
-async function fetchViewData(req: ViewRequest, auto: boolean): Promise<ViewData> {
+async function fetchViewData(req: ViewRequest): Promise<ViewData> {
   const { view, sort, order } = req;
   // Captured once, never re-read later: without this, a slow fetch for
   // table A would clear table B's row-loading flag (whatever the view
@@ -166,7 +164,7 @@ async function fetchViewData(req: ViewRequest, auto: boolean): Promise<ViewData>
   }
   if (inFlightFetches++ === 0) {
     setFetching(true);
-    slowTimer = setTimeout(() => setSlow(true, !auto), LOADING_DELAY_MS);
+    slowTimer = setTimeout(() => setSlow(true), LOADING_DELAY_MS);
   }
   const releaseBusy = holdBusy();
   if (table !== null) setTableChipLoading(table, true);
@@ -178,6 +176,7 @@ async function fetchViewData(req: ViewRequest, auto: boolean): Promise<ViewData>
     if (--inFlightFetches === 0) {
       clearTimeout(slowTimer);
       setSlow(false);
+      setStatus("");
       setFetching(false);
     }
   }
@@ -207,6 +206,16 @@ function failedLoadError(e: unknown, view: View, next: ViewRequest | undefined):
   const switching = (next !== undefined && viewKey(next.view) !== viewKey(state.view)) || gridIsStale();
   if (!switching || plain !== e) return plain;
   return new Error(`Couldn't open ${viewTitle(view)}: ${e instanceof Error ? e.message : String(e)}`);
+}
+
+// What #status says of a load that changed the view or its sort; null for any
+// other load and for the first, which the page title covers.
+function loadAnnouncement(before: ShownRequest | null, now: ShownRequest): string | null {
+  if (before === null) return null;
+  const viewOf = (r: ShownRequest) => JSON.stringify([r.scope, viewKey(r.view)]);
+  if (viewOf(before) !== viewOf(now)) return viewTitle(now.view);
+  if (before.sort === now.sort && before.order === now.order) return null;
+  return now.sort ? `sorted by ${now.sort}, ${now.order === "desc" ? "descending" : "ascending"}` : "not sorted";
 }
 
 // Must only ever move in lockstep with a *successful* render, never ahead
@@ -267,7 +276,7 @@ async function runLoad({
   const tableMetaLoad = view.kind === "table" ? loadTableMeta(metaTables[0]) : null;
   let data: ViewData;
   try {
-    data = await fetchViewData(req, auto);
+    data = await fetchViewData(req);
   } catch (e) {
     if (superseded()) return;
     // The rows on screen are unchanged, but a filter submitted for this load may now differ from theirs.
@@ -302,6 +311,7 @@ async function runLoad({
   if (next) commitRequest(next);
   markStoredSortVerified();
   markFilterVerified();
+  const before = shownRequest();
   const shown = markShown(req, reason === "refresh" || reason === "auto");
   if (view.kind === "table") seedColumns(metaTables[0], data.columns);
   pruneHiddenColumns(data.columns.map((c) => c.name));
@@ -363,12 +373,15 @@ async function runLoad({
   }
   noteLoadOk();
   // Sighted users see the tints; announce the counts for everyone else. The
-  // next loadData clears #status the same way it clears "loading…".
+  // next load clears #status when its fetch ends.
   const newCount = changes.newRowKeys?.size ?? 0;
+  const announcement = auto ? null : loadAnnouncement(before, shown);
   const changedText = changedRowsText(changes.changedCells, new Set(hiddenColumns()));
   setRowChangeChips(newCount, changedText);
   if (newCount || changedText) {
     setStatus([newCount ? `${newCount} new` : "", changedText].filter(Boolean).join(" · "));
+  } else if (announcement) {
+    setStatus(announcement);
   } else if (highlightNew && changes.newRowKeys && !auto) {
     // Nothing new, so no tint: the icon's spin and the "updated" time are the
     // sighted cue; this line is for everyone else.

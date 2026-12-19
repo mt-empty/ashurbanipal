@@ -143,7 +143,7 @@ async function runCount(): Promise<void> {
   inFlight = abort;
   setPhase("counting");
   keepFocus(hadFocus);
-  setStatus("counting rows…");
+  setStatus("");
   const settled = (next: Phase) => {
     const focused = $("row-count").contains(document.activeElement);
     setPhase(next);
@@ -161,7 +161,6 @@ async function runCount(): Promise<void> {
   } catch (e) {
     if (mine !== seq) return;
     inFlight = null;
-    setStatus("");
     if (e instanceof ApiError && e.code === "query_timeout") {
       settled("slow");
       return;

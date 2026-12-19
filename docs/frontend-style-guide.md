@@ -228,10 +228,14 @@ any of them lacks may add a nicety, never something the page depends on.
 
 ## 5. Accessibility baseline
 
-- Every async status has a live-region announcement: `aria-live="polite"`
-  for routine status, `role="alert"` for errors.
+- Every async result has a live-region announcement: `setStatus`
+  (`core/dom.ts`) for routine ones, `role="alert"` for errors. Pass it the
+  control when that can sit in a dialog: an open modal silences `#status`.
+  Waiting is not announced (`ui-guidelines.md` R9).
+- Every dialog is named by its `<h2>` through `aria-labelledby`, and a glyph
+  drawn with CSS `content` has an empty text alternative (`"↑" / ""`).
 - Every state conveyed by color also has a non-color equivalent:
-  `aria-sort` on sortable headers, `aria-current="true"` on the active
+  `aria-sort` on the sorted header, `aria-current="true"` on the active
   table chip, `aria-label` on icon-only buttons, text alternatives on
   the sibling health dots (never color-only status).
 - Every interactive affordance is keyboard-reachable — a real `<button>`
