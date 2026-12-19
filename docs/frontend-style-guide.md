@@ -29,14 +29,14 @@ src/
   index.html   styles.css
   bootstrap/   main, controller, reload, table-focus, boot-prefetch
   features/    grid, column-widths, sticky-header, filter-ui, filter-highlight,
-               scope-select (source/schema selectors), table-chips, tables-panel, view-history, record-view,
+               scope-select (source/schema selectors), table-chips, table-list-keys, tables-panel, view-history, record-view,
                referenced-by, structure, table-meta, column-parts, siblings, auto-refresh, load-bar, view-notice,
                api-reference, theme, value-dialog, mod-hints,
                join-dialog / join-form / join-sql / join-view / join-saved /
                join-catalog, dropdown (the join builder), suggest-list, overlay-highlight, popover-focus
   core/        api, app-name, dom, platform, types, state (+ store, url), url-intent, perf-marks
   lib/         column-key, filter-dsl, filter-tokens, fuzzy, join-dsl, join-def, join-draft,
-               join-tokens, join-types, join-saved, json-tree, format, row-diff,
+               join-tokens, join-types, join-saved, json-tree, list-keys, format, row-diff,
                scope-key, fallback-note, sibling-matrix
   demo/        GitHub Pages demo only: seeds/*.sql (its one data source),
                live/ (PGlite worker + node-express PostgresSource),
@@ -244,6 +244,8 @@ any of them lacks may add a nicety, never something the page depends on.
   whose opener a redraw replaced (`returnFocusToGrid`).
 - Only a control that does something is a Tab stop, and Tab never changes
   what the user has not started to edit.
+- A long list is one Tab stop (`table-list-keys.ts`): keys move between its
+  entries, and only Enter acts.
 - Give a container a `tabindex` only while a script has put focus on it
   (`focusTable`): with a permanent one, a click on its text focuses it, and
   Tab then starts from its first control instead of from the click.

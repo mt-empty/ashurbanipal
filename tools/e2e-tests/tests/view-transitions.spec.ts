@@ -50,8 +50,9 @@ test.describe("with a slow fade", () => {
     await page.locator("#columns-btn").click();
     await expect(page.locator("#columns-pop")).toBeVisible();
     await page.keyboard.press("Escape");
-    await price.click({ position: { x: 6, y: 6 } });
+    // Before the click: it starts a fade of its own, which ends this one.
     expect(await fading()).toBe(true);
+    await price.click({ position: { x: 6, y: 6 } });
     await expect(price).toHaveAttribute("aria-sort", "descending");
   });
 });
