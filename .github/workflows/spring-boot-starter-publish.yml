@@ -76,7 +76,8 @@ jobs:
     uses: ./.github/workflows/_conformance-behavior.yml
     with:
       toolchain: java
-      start-command: "cd implementations/spring-boot-starter && ./gradlew :demo:bootRun"
+      demo-artifact: spring-demo
+      start-command: "java -jar $RUNNER_TEMP/demo/demo-0.0.1.jar"
       start-env: "SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/ashurbanipal SPRING_DATASOURCE_USERNAME=ashurbanipal SPRING_DATASOURCE_PASSWORD=ashurbanipal PORT=4100 ASHURBANIPAL_ENABLED=true"
       health-url: "http://localhost:4100/__ashurbanipal/api/tables"
       conformance-url: "http://localhost:4100/__ashurbanipal"
@@ -88,7 +89,8 @@ jobs:
     uses: ./.github/workflows/_conformance-schema.yml
     with:
       toolchain: java
-      start-command: "cd implementations/spring-boot-starter && ./gradlew :demo:bootRun"
+      demo-artifact: spring-demo
+      start-command: "java -jar $RUNNER_TEMP/demo/demo-0.0.1.jar"
       # Tomcat's 8 KiB default would refuse most fuzzed filters with its own
       # 400. 64 KB matches the other demos; conformance/schemathesis/hooks.py
       # skips anything longer.
