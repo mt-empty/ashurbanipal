@@ -68,7 +68,8 @@ dir = "implementations/rust/axum"
 
 ["rust:audit"]
 description = "cargo audit: the workspace's Cargo.lock against the RustSec advisory database (network); not in `rust` or `check`"
-run = "cargo-audit audit"
+# Named here, not in mise.toml: `mise run` installs everything listed there, whatever the task.
+run = "mise x aqua:rustsec/rustsec/cargo-audit@0.23.0 -- cargo-audit audit"
 dir = "implementations/rust"
 
 ["rust:min-versions"]
