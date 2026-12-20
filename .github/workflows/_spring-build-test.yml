@@ -96,6 +96,14 @@ jobs:
           ./gradlew test -PspringBootVersion=4.0.9 -PtestJavaVersion=17
           -Porg.gradle.java.installations.fromEnv=JAVA_HOME_17_X64
 
+      # check.sh keeps Maven's downloads here, apart from the Gradle cache. Without
+      # a cache, each run fetches them all and Maven Central may answer 429.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: implementations/spring-boot-starter/build/m2
+          key: spring-consumer-m2-${{ hashFiles('implementations/spring-boot-starter/consumer-check/maven/pom.xml', 'implementations/spring-boot-starter/build.gradle.kts') }}
+          restore-keys: spring-consumer-m2-
+
       - name: Check what a host app resolves
         run: bash implementations/spring-boot-starter/consumer-check/check.sh
 
