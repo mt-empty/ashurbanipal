@@ -129,6 +129,7 @@ mise run rust:dev                        # demo app, auto-rebuild/restart on Rus
 mise run actix:demo / actix:dev          # same pair, for the actix-web adapter
 mise run go:demo / go:dev                # same pair, for go-nethttp
 mise run go:latest-check                 # go-nethttp tests with every direct dependency at its newest release; weekly in CI, not in `go` or `check`
+mise run upcoming:check <target>         # one port's tests on its framework's unreleased version (axum, actix-web, sqlx, flask, express, spring, go); weekly in CI, not in `check`
 mise run node:demo / node:dev            # same pair, for node-express
 mise run flask:demo / flask:dev          # same pair, for flask-python
 mise run spring:demo / spring:dev        # same pair, for spring-boot-starter (port 4100, not 4000)
