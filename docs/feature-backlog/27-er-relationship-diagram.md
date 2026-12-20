@@ -1,6 +1,6 @@
 # ER / relationship diagram for the current schema
 
-> **Status:** PARTIAL · **Priority:** P3 · **Area:** frontend, docs, e2e · **Ref:** the route (§3.2) is in every port; the page (§3.3) is open
+> **Status:** DONE · **Area:** spec, ports, conformance, frontend, docs, e2e · **Ref:** PR #465 (the route), then the page: `diagram.spec.ts`
 
 ## 1. The ask
 

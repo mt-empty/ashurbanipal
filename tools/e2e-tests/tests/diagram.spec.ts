@@ -1,0 +1,224 @@
+import { expect, type Locator, type Page, test } from "./support/fixtures";
+import { apiCall, failRequests, gotoApp, pageParams, recordRequests, reloadApp, selectTable } from "./support/helpers";
+
+// Seed shape (conformance/seed): orders references users, and reviews references orders and products;
+// inventory_counts has a two-column key; warehouse.shipments references public.orders. saved_reports
+// takes no part in any foreign key.
+
+const isForeignKeys = apiCall("/foreign-keys");
+
+const note = (page: Page) => page.locator("#diagram-note");
+const reach = (page: Page, label: string) => page.locator("#diagram-reach").getByText(label, { exact: true });
+const tableNamed = (page: Page, name: string): Locator =>
+  page.locator(".dg-table").filter({ has: page.locator(".dg-name").getByText(name, { exact: true }) });
+
+async function openDiagram(page: Page) {
+  await page.locator("#diagram-btn").click();
+  await expect(page.locator(".dg-stage")).toBeVisible();
+}
+
+/** The middle of a line, on the screen. */
+const lineMiddle = (link: Locator) =>
+  link.locator(".dg-link-hit").evaluate((e: SVGPathElement) => {
+    const p = e.getPointAtLength(e.getTotalLength() / 2).matrixTransform(e.getScreenCTM() as DOMMatrix);
+    return { x: p.x, y: p.y };
+  });
+
+test("opens one step around the table in view, from one request", async ({ page }) => {
+  const requests = recordRequests(page, isForeignKeys);
+  await gotoApp(page, "#table=orders");
+  await openDiagram(page);
+
+  await expect(page.locator("#diagram-title")).toHaveText("diagram — public");
+  await expect(page.locator(".dg-table.current .dg-name")).toHaveText("orders");
+  await expect(tableNamed(page, "users")).toBeVisible();
+  // Two steps away, through reviews.
+  await expect(tableNamed(page, "products")).toHaveCount(0);
+  await expect(note(page)).toContainText("around orders");
+
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#diagram-dialog")).toBeHidden();
+  await openDiagram(page);
+  expect(requests).toHaveLength(1);
+});
+
+test("how much shows is kept over a reload", async ({ page }) => {
+  await gotoApp(page, "#table=orders");
+  await openDiagram(page);
+  const oneStep = await page.locator(".dg-table").count();
+  await reach(page, "2 steps").click();
+  await expect(tableNamed(page, "products")).toBeVisible();
+  expect(await page.locator(".dg-table").count()).toBeGreaterThan(oneStep);
+  await reach(page, "whole schema").click();
+  await expect(page.locator("#diagram-unlinked summary")).toHaveText(/\d+ tables not linked here/);
+
+  await reloadApp(page);
+  await openDiagram(page);
+  await expect(page.getByRole("radio", { name: "whole schema" })).toBeChecked();
+  await expect(note(page)).toHaveText(/^\d+ tables, \d+ foreign keys$/);
+});
+
+test("a stored choice that isn't one falls back to 1 step", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("ashurbanipal_diagram_reach", "everything"));
+  await gotoApp(page, "#table=orders");
+  await openDiagram(page);
+  await expect(page.getByRole("radio", { name: "1 step" })).toBeChecked();
+});
+
+test("clicking a table keeps its neighbours bright and the view as it was; again clears it", async ({ page }) => {
+  await gotoApp(page, "#table=orders");
+  await openDiagram(page);
+  const before = page.url();
+  const users = tableNamed(page, "users");
+  await users.locator(".dg-name").click();
+
+  await expect(users).toHaveClass(/selected/);
+  await expect(tableNamed(page, "orders")).toHaveClass(/picked/);
+  await expect(users.locator(".dg-name")).toHaveAttribute("aria-pressed", "true");
+  await expect(note(page)).toHaveText(/^users: linked to \d+ tables?$/);
+  expect(page.url()).toBe(before);
+
+  await users.locator(".dg-name").click();
+  await expect(page.locator(".dg-stage.picking")).toHaveCount(0);
+});
+
+test("the arrow opens a table in a new tab, in its own schema", async ({ page, context }) => {
+  await gotoApp(page, "#table=shipments&schema=warehouse");
+  await openDiagram(page);
+  const orders = tableNamed(page, "public.orders");
+  await expect(orders).toHaveClass(/outside/);
+
+  const opened = context.waitForEvent("page");
+  await orders.getByRole("link", { name: "open public.orders in a new tab" }).click();
+  const tab = await opened;
+  await expect(tab.locator("#current")).toHaveText("orders");
+  expect(pageParams(tab).get("schema")).toBe("public");
+  await expect(page.locator("#diagram-dialog")).toBeVisible();
+});
+
+test("the target button moves the diagram to another table and keeps the focus there", async ({ page }) => {
+  await gotoApp(page, "#table=orders");
+  await openDiagram(page);
+  await tableNamed(page, "users").getByRole("button", { name: "show what is around users" }).click();
+  await expect(page.locator(".dg-table.current .dg-name")).toHaveText("users");
+  await expect(page.locator(".dg-table.current .dg-name")).toBeFocused();
+});
+
+test("pointing at a line names its key and moves nothing", async ({ page }) => {
+  await gotoApp(page, "#table=inventory_counts");
+  // Narrow enough that a long name would wrap the header.
+  await page.setViewportSize({ width: 900, height: 700 });
+  await openDiagram(page);
+  const top = () => page.locator("#diagram-scroll").evaluate((e) => e.getBoundingClientRect().top);
+  const before = await top();
+
+  // A key of two columns is one line, with a bracket over the columns at each end.
+  const composite = page.locator(".dg-link").filter({ has: page.locator("path:nth-child(3)") });
+  await expect(composite).toHaveCount(1);
+  const at = await lineMiddle(composite);
+  await page.mouse.move(at.x, at.y);
+  await expect(note(page)).toContainText(
+    "inventory_counts(warehouse_code, bin_code) → inventory_locations(warehouse_code, bin_code)",
+  );
+  expect(await top()).toBe(before);
+
+  await page.mouse.click(at.x, at.y);
+  await expect(page.locator(".dg-table.picked")).toHaveCount(2);
+});
+
+test("the find box goes to a table, also to one with no foreign keys", async ({ page }) => {
+  await gotoApp(page, "#table=orders");
+  await openDiagram(page);
+  const find = page.getByRole("searchbox", { name: "find a table" });
+  await find.fill("products");
+  await expect(page.locator(".dg-table.current .dg-name")).toHaveText("products");
+  await expect(find).toBeFocused();
+
+  await find.fill("saved_reports");
+  await expect(page.locator("#diagram-message")).toContainText("saved_reports has no foreign keys to show");
+  await find.fill("zzz");
+  await expect(page.locator("#diagram-find-count")).toHaveText("no match");
+
+  await reach(page, "whole schema").click();
+  await find.fill("saved_reports");
+  await expect(page.locator("#diagram-unlinked")).toHaveAttribute("open");
+  await expect(note(page)).toHaveText("saved_reports: not linked here");
+});
+
+test("the tables are one Tab stop; arrow keys move between them", async ({ page }) => {
+  await gotoApp(page, "#table=orders");
+  await openDiagram(page);
+  await expect(page.locator('.dg-name[tabindex="0"]')).toHaveText("orders");
+  await tableNamed(page, "orders").locator(".dg-name").focus();
+  // orders references users, so users is on its left.
+  await page.keyboard.press("ArrowLeft");
+  const focused = page.locator(".dg-name:focus");
+  await expect(focused).not.toHaveText("orders");
+  await expect(page.locator('.dg-name[tabindex="0"]')).toHaveCount(1);
+  await page.keyboard.press("Enter");
+  await expect(focused).toHaveAttribute("aria-pressed", "true");
+});
+
+test("a drag pans and picks nothing, and leaves the next key press alone", async ({ page }) => {
+  // Small enough that the whole schema scrolls both ways.
+  await page.setViewportSize({ width: 700, height: 500 });
+  await gotoApp(page, "#table=orders");
+  await openDiagram(page);
+  await reach(page, "whole schema").click();
+  const scroller = page.locator("#diagram-scroll");
+  for (let i = 0; i < 3; i++) await page.locator("#diagram-zoom-in").click();
+  await scroller.evaluate((e) => e.scrollTo(100, 100));
+  const box = await scroller.boundingBox();
+  if (!box) throw new Error("no #diagram-scroll box");
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 60, y - 40, { steps: 4 });
+  expect(await scroller.evaluate((e) => [e.scrollLeft, e.scrollTop])).toEqual([160, 140]);
+
+  // The system takes the pointer over, so no click ends this drag.
+  await scroller.dispatchEvent("pointercancel");
+  await page.locator('.dg-name[tabindex="0"]').focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".dg-table.selected")).toHaveCount(1);
+  await page.mouse.up();
+});
+
+test("a schema with no foreign keys says so", async ({ page }) => {
+  await gotoApp(page, "#schema=other_schema");
+  await page.locator("#diagram-btn").click();
+  await expect(page.locator("#diagram-message")).toHaveText("No foreign keys to show in this schema.");
+});
+
+test("a failed request is reported in the dialog, and trying again draws the diagram", async ({ page }) => {
+  await gotoApp(page, "#table=orders");
+  await failRequests(page, isForeignKeys);
+  await page.locator("#diagram-btn").click();
+  await expect(page.locator("#diagram-message")).toContainText("database unavailable");
+  await expect(page.locator("#error")).toBeEmpty();
+
+  await page.unroute(isForeignKeys);
+  await page.getByRole("button", { name: "try again" }).click();
+  await expect(page.locator(".dg-stage")).toBeVisible();
+});
+
+test("trying again also reloads a table list that failed", async ({ page }) => {
+  const isTableList = apiCall("/tables");
+  await failRequests(page, isTableList);
+  await gotoApp(page, "#table=orders");
+  await page.locator("#diagram-btn").click();
+  await expect(page.locator("#diagram-message")).toContainText("database unavailable");
+
+  await page.unroute(isTableList);
+  await page.getByRole("button", { name: "try again" }).click();
+  await expect(page.locator(".dg-table.current .dg-name")).toHaveText("orders");
+  await expect(page.locator('#tables [data-table="orders"]')).toHaveCount(1);
+});
+
+test("a step back closes the diagram", async ({ page }) => {
+  await gotoApp(page, "#table=orders");
+  await selectTable(page, "users");
+  await openDiagram(page);
+  await page.goBack({ waitUntil: "commit" });
+  await expect(page.locator("#diagram-dialog")).toBeHidden();
+});

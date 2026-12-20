@@ -289,3 +289,10 @@ export function formatCellValue(col: Column, raw: string): Node {
   if (trail) out.append(...edgeMarks(trail, "trailing"));
   return out;
 }
+
+const numberFormat = new Intl.NumberFormat("en");
+
+/** A count with its noun: `1 row`, `1,200 rows`. */
+export function plural(n: number, one: string, many: string): string {
+  return `${numberFormat.format(n)} ${n === 1 ? one : many}`;
+}

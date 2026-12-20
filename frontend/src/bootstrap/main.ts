@@ -7,6 +7,7 @@ import { startAutoRefresh } from "../features/auto-refresh.js";
 import { resetColumnWidths } from "../features/column-widths.js";
 import "../features/filter-highlight.js";
 import "../features/join-dialog.js";
+import { clearForeignKeyCache } from "../features/diagram.js";
 import { clearCommonValueCache } from "../features/filter-ui.js";
 import { clearJoinCatalog } from "../features/join-catalog.js";
 import { loadSchemas, loadSources } from "../features/scope-select.js";
@@ -73,6 +74,7 @@ $<HTMLButtonElement>("next").onclick = () => {
 $<HTMLButtonElement>("refresh").onclick = () => {
   const btn = $<HTMLButtonElement>("refresh");
   clearStructureCache();
+  clearForeignKeyCache();
   clearCommonValueCache();
   clearReferencedByCache();
   expireTableMeta();

@@ -249,3 +249,11 @@ should block on.
   value list's rows follow the same keys with no icon of their own. A plain
   click keeps its one meaning, so the keys add power without changing it. *(Derives from: visibility of system
   status; flexibility and efficiency of use.)*
+- **R19 — The schema diagram explores; only its links navigate.** Clicking a
+  table or a line highlights what it is linked to, and the target icon
+  redraws the diagram around another table. Neither changes the page behind
+  the dialog. A table's rows open in a new tab, from the link beside its
+  name, so the diagram is still there to come back to. The diagram starts at
+  the table in view and one step around it, since a whole schema rarely fits
+  a screen. *(Derives from: user control and freedom; recognition rather
+  than recall.)*

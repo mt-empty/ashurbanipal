@@ -33,11 +33,13 @@ src/
                referenced-by, structure, table-meta, column-parts, siblings, auto-refresh, load-bar, view-notice,
                api-reference, theme, value-dialog, mod-hints,
                join-dialog / join-form / join-sql / join-view / join-saved /
-               join-catalog, dropdown (the join builder), suggest-list, overlay-highlight, popover-focus
+               join-catalog, dropdown (the join builder), suggest-list, overlay-highlight, popover-focus,
+               diagram (opens and fills the dialog) / diagram-draw / diagram-select / diagram-find-box / diagram-zoom
   core/        api, app-name, dom, platform, types, state (+ store, url), url-intent, perf-marks
   lib/         column-key, filter-dsl, filter-tokens, fuzzy, join-dsl, join-def, join-draft,
                join-tokens, join-types, join-saved, json-tree, list-keys, format, row-diff,
-               scope-key, fallback-note, sibling-matrix
+               scope-key, fallback-note, sibling-matrix, diagram-graph / diagram-layout / diagram-route
+               (tables and keys → boxes → lines), diagram-reach, diagram-find
   demo/        GitHub Pages demo only: seeds/*.sql (its one data source),
                live/ (PGlite worker + node-express PostgresSource),
                build/ (Node tools), page-shim, wire, siblings
@@ -284,6 +286,7 @@ any of them lacks may add a nicety, never something the page depends on.
   | `ashurbanipal_theme` | shared | light or dark, only while it differs from the system's at the click; absent, the page follows the system | `features/theme.ts`, read early by `index.html` |
   | `ashurbanipal_tables_panel` | shared | side panel or chips | `features/tables-panel.ts`, read early by `index.html` |
   | `ashurbanipal_tables_expanded` | shared | chip list expanded | `features/table-chips.ts` |
+  | `ashurbanipal_diagram_reach` | shared | how much the schema diagram shows: 1 step, 2 steps or the whole schema | `features/diagram.ts` |
 
   `RETIRED_KEYS` in `core/storage.ts` lists the old keys that are deleted on load.
 

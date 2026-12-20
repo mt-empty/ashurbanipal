@@ -1,6 +1,6 @@
 import { loadData } from "../bootstrap/reload.js";
 import { api, prefetch } from "../core/api.js";
-import { $, el, qs } from "../core/dom.js";
+import { $, el, qs, reportError } from "../core/dom.js";
 import { type LoadReason, markTiming } from "../core/perf-marks.js";
 import {
   applyStoredSort,
@@ -145,6 +145,7 @@ new ResizeObserver(([entry]) => {
 // table list — same guard as reload.ts's load token and cvRequestToken.
 let loadTablesToken = 0;
 let listedScope: string | null = null;
+let tablesRequest: Promise<unknown> | null = null;
 
 // `next`: a view in this table list to open instead of the current one; the
 // stale-state fallback below drops it.
@@ -163,10 +164,17 @@ export async function loadTables({
 } = {}): Promise<TablesOutcome> {
   syncGridLock();
   const token = ++loadTablesToken;
-  const [{ tables }, counts] = await Promise.all([
+  const request = Promise.all([
     api<{ tables: TableListEntry[] }>(`/tables${scopeQuery(scopeRef())}`),
     readTableCounts(scopeRef()),
   ]);
+  tablesRequest = request;
+  // tablesListed() then asks again instead of waiting on the failure.
+  request.catch(() => {
+    if (tablesRequest === request) tablesRequest = null;
+  });
+  // Awaited directly, so the chips are in before tablesListed() goes on.
+  const [{ tables }, counts] = await request;
   if (token !== loadTablesToken) return "superseded";
   const ul = $("tables");
   ul.replaceChildren();
@@ -225,6 +233,16 @@ export async function loadTables({
 // False while a source, schema or history switch still shows the last scope's chips.
 export function chipsListScopeInView(): boolean {
   return scopeSettled() && listedScope === scopeIdentity();
+}
+
+/** Waits until the table list shows the scope in view; fails as its request did. Loads the list again after a failure. */
+export async function tablesListed(): Promise<void> {
+  while (!chipsListScopeInView()) {
+    if (!tablesRequest) loadTables({ replaceHistory: true }).catch(reportError);
+    const request = tablesRequest;
+    await request;
+    if (request === tablesRequest && !chipsListScopeInView()) throw new Error("the table list has not loaded");
+  }
 }
 
 export function listedTableNames(): string[] {
