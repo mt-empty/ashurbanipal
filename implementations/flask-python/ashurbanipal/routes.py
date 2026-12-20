@@ -176,7 +176,9 @@ def router(config: Config, sources: Sequence[tuple[str, DbSource]], mount: str =
     def serve_html() -> Response:
         if not compress_page:
             return Response(DBVIEWER_HTML, mimetype="text/html")
-        if request.accept_encodings["gzip"] > 0:
+        # Werkzeug 3.2 development builds give None, not an empty Accept, when the header is absent.
+        accepted = request.accept_encodings
+        if accepted and accepted["gzip"] > 0:
             resp = Response(DBVIEWER_HTML_GZIP, mimetype="text/html")
             resp.content_encoding = "gzip"
         else:
