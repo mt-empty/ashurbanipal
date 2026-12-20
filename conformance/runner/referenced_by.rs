@@ -4,7 +4,7 @@
 //! un-referenced `feature_flags` (`conformance/seed/README.md`).
 
 use crate::assert::{assert_exact, assert_status};
-use crate::backend::{Backend, CrossSchemaReferrers};
+use crate::backend::{Backend, SchemaModel};
 use crate::common::TestServer;
 
 async fn referenced_by(srv: &TestServer, table: &str) -> Vec<serde_json::Value> {
@@ -70,9 +70,9 @@ async fn lists_incoming_fk_constraints_with_explicit_column_pairs() {
         ],
         "same-schema referrers of users",
     );
-    let expected_other: Vec<(&str, &str)> = match Backend::current().cross_schema_referrers() {
-        CrossSchemaReferrers::Reported => vec![("warehouse", "shipment_events")],
-        CrossSchemaReferrers::ScopedToResolvedSchema => Vec::new(),
+    let expected_other: Vec<(&str, &str)> = match Backend::current().schema_model() {
+        SchemaModel::Namespaced => vec![("warehouse", "shipment_events")],
+        SchemaModel::Single => Vec::new(),
     };
     assert_exact(
         other_schema,
@@ -133,18 +133,13 @@ async fn a_table_nothing_references_returns_an_empty_list() {
     assert_exact(entries, Vec::new(), "referenced_by(feature_flags)");
 }
 
-/// P5.9-CROSS-SCHEMA (Postgres): a referrer in another schema is reported
-/// with a `schema` field. MySQL scopes to the resolved database and SQLite
-/// has one schema, so both self-skip.
+/// P5.9-CROSS-SCHEMA: a referrer in another schema is reported with a
+/// `schema` field. SQLite has one schema and self-skips.
 #[tokio::test]
 async fn cross_schema_referrers_carry_a_schema_field() {
     let srv = TestServer::spawn().await;
-    if let CrossSchemaReferrers::ScopedToResolvedSchema =
-        Backend::current().cross_schema_referrers()
-    {
-        eprintln!(
-            "referenced_by: skipping cross-schema check — this backend scopes referrers to the resolved schema"
-        );
+    if let SchemaModel::Single = Backend::current().schema_model() {
+        eprintln!("referenced_by: skipping cross-schema check — this backend has one schema");
         return;
     }
     let entries = referenced_by(&srv, "users").await;

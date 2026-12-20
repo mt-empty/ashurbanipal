@@ -228,7 +228,7 @@ Out of scope for this runner — see [Explicitly out of scope](#explicitly-out-o
 | `P5.9-COMPOSITE-INCLUDED` | Composite FKs ARE included here (contrast §5.4.1), one entry with every column pair in constraint order | `referenced_by::composite_foreign_keys_are_included_with_every_column_pair` |
 | `P5.9-ZERO-REFERRERS` | A table nothing references returns `[]`, not an error | `referenced_by::a_table_nothing_references_returns_an_empty_list` |
 | `P5.9-VIEW` | A view or materialized view returns `[]` | `referenced_by::a_view_has_no_referrers` |
-| `P5.9-CROSS-SCHEMA` | A referrer in another schema carries a `schema` field (Postgres; MySQL/SQLite self-skip) | `referenced_by::cross_schema_referrers_carry_a_schema_field` |
+| `P5.9-CROSS-SCHEMA` | A referrer in another schema carries a `schema` field (SQLite self-skips: one schema) | `referenced_by::cross_schema_referrers_carry_a_schema_field` |
 | `P5.9-TABLE-EXACT-MATCH` | `table` matched against §5.2 exactly; unknown or injection-shaped input → 400, never reaches SQL; `table` required | `referenced_by::unknown_or_malicious_table_values_are_rejected_cleanly` |
 | `P5.9-SCHEMA-PARAM` | Explicit default `schema` resolves like an absent one; unrecognized → 400 | `referenced_by::schema_param_resolves_like_the_other_routes` |
 | `P5.9-SOURCE-PARAM` | Unrecognized `source` → 400 | `referenced_by::unknown_source_is_rejected` |
@@ -248,7 +248,7 @@ Out of scope for this runner — see [Explicitly out of scope](#explicitly-out-o
 | `P5.10-INDEX-PARTIAL` | A partial index carries `predicate` (Postgres, SQLite); never emitted on MySQL/MariaDB, nor `null` for a non-partial index | `structure::partial_index_predicate_is_reported_where_supported` |
 | `P5.10-INDEX-EXPRESSION` | An expression entry stays in position, as its expression text where the catalog keeps it (Postgres); SQLite reports a placeholder; MySQL/MariaDB self-skip (no expression index in the seed) | `structure::expression_index_entries_are_kept_as_expression_text` |
 | `P5.10-CHECK` | A named check carries its SQL text (Postgres, MySQL/MariaDB); `[]` on SQLite | `structure::check_constraints_are_reported_where_introspectable` |
-| `P5.10-CROSS-SCHEMA` | An FK into another schema carries the referenced `schema` (Postgres; MySQL/SQLite self-skip) | `structure::cross_schema_foreign_keys_carry_the_referenced_schema` |
+| `P5.10-CROSS-SCHEMA` | An FK into another schema carries the referenced `schema` (SQLite self-skips: one schema) | `structure::cross_schema_foreign_keys_carry_the_referenced_schema` |
 | `P5.10-TABLE-EXACT-MATCH` | `table` matched against §5.2 exactly; unknown or injection-shaped input → 400, never reaches SQL; `table` required | `structure::unknown_or_malicious_table_values_are_rejected_cleanly` |
 | `P5.10-SCHEMA-PARAM` | Explicit default `schema` resolves like an absent one; unrecognized → 400 | `structure::schema_param_resolves_like_the_other_routes` |
 | `P5.10-SOURCE-PARAM` | Unrecognized `source` → 400 | `structure::unknown_source_is_rejected` |
@@ -316,6 +316,24 @@ Out of scope for this runner — see [Explicitly out of scope](#explicitly-out-o
 | `P5.13-JOIN-ERRORS` | `column_join` out of range or not a number → 400 `invalid_parameter`; unknown column at that position → 400 `unknown_column`; a bad `join` or filter gets the same 400 code as §5.11 | `value_counts::join_value_counts_reject_bad_requests` |
 | `P5.13-HEADER` | Both routes carry the protocol version and `nosniff` headers and set no cookie | `protocol::every_api_response_carries_the_protocol_version_header` |
 | `P5.13-TIMEOUT` | A timed-out request is a 500 `query_timeout` | not provokable over black-box HTTP: each port's own value-counts timeout test |
+
+## §5.14 `GET /api/foreign-keys`
+
+| ID | Requirement | Test |
+|---|---|---|
+| `P5.14-SHAPE` | One entry per FK constraint with an end in the resolved schema, an exact list on every engine; `schema` only on an end outside it; `constraint` present; `(schema, table, constraint)` unique per response | `foreign_keys::lists_every_foreign_key_of_the_schema_once` |
+| `P5.14-COMPOSITE` | A composite FK is one entry with every column pair in constraint order | `foreign_keys::lists_every_foreign_key_of_the_schema_once` |
+| `P5.14-CROSS-SCHEMA` | A key into another schema carries `references.schema` (SQLite self-skips: one schema) | `foreign_keys::a_key_into_another_schema_names_the_schema_of_its_target` |
+| `P5.14-EMPTY` | A schema with no FKs returns `[]`, not an error (SQLite self-skips: one schema) | `foreign_keys::a_schema_without_foreign_keys_returns_an_empty_list` |
+| `P5.14-MATCHES-REFERENCED-BY` | The entries whose target is a table carry the same `table`, `schema`, `constraint` and `columns` as §5.9's entries for it | `foreign_keys::the_keys_to_each_table_are_its_referenced_by_entries` |
+| `P5.14-READABLE-ENDS` | A key to a table the role can't read, or in a schema it can't use, is left out | `foreign_keys::a_key_to_a_table_the_client_cannot_open_is_left_out`, only as the read-only role (Postgres); on MySQL/MariaDB, a table the role has no privilege on: each port's own integration test |
+| `P5.14-PARTITIONED` | A foreign key on or to a Postgres partitioned table is one entry, not one per partition | the read-only probe can't show it: the copies point at partitions that role can't read — covered by each port's own integration test |
+| `P5.14-SELF-REFERENCE` | A table's key to itself is one entry | the seeds have none — covered by each port's own integration test |
+| `P5.14-NO-SUCH-TARGET` | A key to a view or to a table that does not exist is left out | the seeds have none — covered by each port's own SQLite and MySQL tests |
+| `P5.14-CATALOG-SPELLING` | Table and column names are spelled as §5.2 and §5.4.1 report them | only SQLite keeps the key's own spelling, and its seed writes them alike — covered by each port's own SQLite test |
+| `P5.14-SCHEMA-PARAM` | Explicit default `schema` resolves like an absent one; unrecognized → 400 | `foreign_keys::schema_and_source_params_resolve_like_the_other_routes` |
+| `P5.14-SOURCE-PARAM` | Unrecognized `source` → 400 | `foreign_keys::schema_and_source_params_resolve_like_the_other_routes` |
+| `P5.14-HEADER` | Carries the protocol version header on 200 and 400 | `protocol::every_api_response_carries_the_protocol_version_header`, `foreign_keys::schema_and_source_params_resolve_like_the_other_routes` |
 
 ## §6 Server invariants
 
