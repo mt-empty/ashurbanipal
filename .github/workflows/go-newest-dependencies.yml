@@ -1,4 +1,4 @@
-name: go-newest-dependencies
+name: Go newest dependencies
 
 # go.mod holds the minimums, which every pull request tests. This tests the
 # newest releases hosts may run, off the pull-request path so an upstream

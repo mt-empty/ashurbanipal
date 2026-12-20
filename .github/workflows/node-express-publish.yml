@@ -1,4 +1,4 @@
-name: node-express-publish
+name: Publish Node
 
 # Publishes implementations/node-express to npm as ashurbanipal-node-express,
 # gated on an ashurbanipal-node-express-v* tag (docs/publishing-checklist.md's

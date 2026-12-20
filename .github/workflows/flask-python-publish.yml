@@ -1,4 +1,4 @@
-name: flask-python-publish
+name: Publish Flask
 
 # Publishes implementations/flask-python to PyPI as ashurbanipal-flask,
 # gated on an ashurbanipal-flask-v* tag (docs/publishing-checklist.md's

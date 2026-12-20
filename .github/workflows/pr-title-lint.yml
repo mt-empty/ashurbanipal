@@ -1,4 +1,4 @@
-name: pr-title-lint
+name: PR title
 
 # PRs are squash-merged, so the PR title becomes the commit subject on main.
 # git-cliff builds each port's CHANGELOG.md from those subjects

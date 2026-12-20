@@ -1,4 +1,4 @@
-name: zizmor
+name: Workflow security (zizmor)
 
 on:
   push:

@@ -1,4 +1,4 @@
-name: rust-core-publish
+name: Publish Rust core
 
 # Publishes implementations/rust/core to crates.io as `ashurbanipal`,
 # gated on an ashurbanipal-v* tag (see docs/publishing-checklist.md's per-port
