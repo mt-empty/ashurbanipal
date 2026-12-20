@@ -43,7 +43,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # One browser per runner: each gets all four vCPUs and its own demo server.
-    # Firefox, the slowest, is split over two.
+    # Firefox and WebKit, the slowest, are each split over two.
     strategy:
       fail-fast: false
       matrix:
@@ -51,7 +51,8 @@ jobs:
           - { browser: chromium }
           - { browser: firefox, shard: 1/2 }
           - { browser: firefox, shard: 2/2 }
-          - { browser: webkit }
+          - { browser: webkit, shard: 1/2 }
+          - { browser: webkit, shard: 2/2 }
     services:
       db:
         image: postgres:18.4-alpine
