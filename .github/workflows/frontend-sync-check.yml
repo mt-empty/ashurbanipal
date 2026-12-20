@@ -1,4 +1,4 @@
-name: frontend sync check
+name: Frontend checks
 
 on:
   push:

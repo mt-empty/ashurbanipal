@@ -1,4 +1,4 @@
-name: go-nethttp-publish
+name: Publish Go
 
 # "Publishing" the Go port is just the tag — proxy.golang.org indexes
 # github.com/mt-empty/ashurbanipal/implementations/go-nethttp on the first

@@ -1,7 +1,7 @@
 name: _demo-smoke
 
-# Shared by demo.yml (pull requests and pushes that touch the demo) and
-# pages.yml (every deploy), so both gates run the same smoke.
+# Shared by demo.yml (pull requests that touch the demo) and pages.yml (every
+# deploy), so both gates run the same smoke.
 
 on:
   workflow_call:

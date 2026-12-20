@@ -1,4 +1,4 @@
-name: spring-boot-starter conformance
+name: Spring conformance
 
 on:
   push:

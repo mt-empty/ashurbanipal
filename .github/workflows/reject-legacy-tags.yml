@@ -1,4 +1,4 @@
-name: reject-legacy-tags
+name: Reject legacy tags
 
 # The per-port publish tags were renamed to ashurbanipal-<name>-v* (see
 # docs/publishing-checklist.md). The old short prefixes (core-v*, axum-v*,

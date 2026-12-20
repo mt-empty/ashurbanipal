@@ -1,4 +1,4 @@
-name: rust-axum-publish
+name: Publish Rust axum
 
 # Publishes implementations/rust/axum to crates.io as `ashurbanipal-axum`,
 # gated on an ashurbanipal-axum-v* tag (see docs/publishing-checklist.md's

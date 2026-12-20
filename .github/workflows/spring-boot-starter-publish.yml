@@ -1,4 +1,4 @@
-name: spring-boot-starter-publish
+name: Publish Spring
 
 # Publishes implementations/spring-boot-starter to Maven Central as
 # io.github.mt-empty:ashurbanipal-spring-boot-starter, gated on an

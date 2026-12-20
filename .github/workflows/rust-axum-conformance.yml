@@ -1,4 +1,4 @@
-name: rust axum conformance
+name: Rust axum conformance
 
 on:
   push:

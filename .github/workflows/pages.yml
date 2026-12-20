@@ -1,4 +1,4 @@
-name: GitHub Pages
+name: Deploy GitHub Pages
 
 # Deploys docs/ — the Jekyll-rendered docs and the demo. The demo
 # (docs/demo/live/: its page, PGlite worker, and PGlite's ~11 MB of files) is
@@ -44,7 +44,7 @@ jobs:
 
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
 
-  # demo.yml runs only when demo sources change, so this gate runs on every deploy.
+  # The only smoke on main: demo.yml runs it on pull requests alone.
   # It smokes docs/ as demo-preview.mjs serves it, not the Jekyll-built artifact.
   smoke:
     uses: ./.github/workflows/_demo-smoke.yml

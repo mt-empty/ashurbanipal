@@ -1,4 +1,4 @@
-name: rust-actix-web-publish
+name: Publish Rust actix-web
 
 # Publishes implementations/rust/actix-web to crates.io as
 # `ashurbanipal-actix-web`, gated on an ashurbanipal-actix-web-v* tag (see

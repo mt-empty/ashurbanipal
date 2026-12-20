@@ -1,4 +1,4 @@
-name: node-express conformance
+name: Node conformance
 
 on:
   push:

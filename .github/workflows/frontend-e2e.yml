@@ -1,4 +1,4 @@
-name: frontend e2e
+name: Frontend e2e
 
 on:
   push:

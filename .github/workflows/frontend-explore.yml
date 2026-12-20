@@ -1,4 +1,4 @@
-name: frontend explore
+name: Frontend random exploration
 
 # Bombadil exploration of dbviewer.html on the Postgres seed: docs/e2e-testing-guidelines.md §7.
 on:

@@ -1,4 +1,4 @@
-name: GitHub Pages demo
+name: Demo tests
 
 # The PGlite demo (docs/demo/live/). Its backend imports node-express's
 # PostgresSource, so its sources trigger this too.
@@ -45,7 +45,9 @@ permissions:
   contents: read
 
 jobs:
+  # On main, pages.yml runs the same smoke before it deploys.
   test-demo:
+    if: github.event_name == 'pull_request'
     uses: ./.github/workflows/_demo-smoke.yml
     with:
       artifact-name: demo-test-results

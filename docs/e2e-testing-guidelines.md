@@ -113,8 +113,9 @@ loaded from `conformance/seed/seed.mysql.sql`, named `ashurbanipal`, at
 `playwright.demo.config.ts`, from `demo/*.demo.ts`. It serves `docs/` as
 Pages does, not a port. The demo answers `fetch` inside the page, so
 Playwright sees no network response for `/api/*`: wait on what the page
-shows. The `demo.yml` workflow runs it, plus the conformance kit against the
-demo's backend; `pages.yml` runs it again before every deploy.
+shows. The `demo.yml` workflow runs it on pull requests, plus the conformance
+kit against the demo's backend; `pages.yml` runs it on `main` before every
+deploy.
 
 ## 6. Measure coverage on demand
 

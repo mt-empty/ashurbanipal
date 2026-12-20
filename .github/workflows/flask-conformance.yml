@@ -1,4 +1,4 @@
-name: flask-python conformance
+name: Flask conformance
 
 on:
   push:
