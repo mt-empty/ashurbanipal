@@ -5,11 +5,12 @@ use std::collections::{HashMap, HashSet};
 use sqlx::{PgPool, Postgres, Transaction};
 
 use super::{
-    column_key, filter_value_error, group_referenced_by, merge_runs, no_default_schema,
-    quote_ident, row_to_json, ColumnPair, ColumnRef, ConstraintCheck, ConstraintFk, ConstraintPk,
-    ConstraintUnique, Constraints, CountOpts, DbError, DbSource, Engine, Ident, IndexInfo,
-    NotAllowedKind, QueryOpts, ReferencedBy, SchemaListing, Structure, TableData, TableInfo,
-    TableKind, ValueCounts, ValueCountsOpts, CATALOG_TIMEOUT_SECS,
+    column_key, filter_value_error, group_foreign_keys, group_referenced_by, merge_runs,
+    no_default_schema, quote_ident, row_to_json, ColumnPair, ColumnRef, ConstraintCheck,
+    ConstraintFk, ConstraintPk, ConstraintUnique, Constraints, CountOpts, DbError, DbSource,
+    Engine, ForeignKey, ForeignKeyTarget, Ident, IndexInfo, NotAllowedKind, QueryOpts,
+    ReferencedBy, SchemaListing, Structure, TableData, TableInfo, TableKind, ValueCounts,
+    ValueCountsOpts, CATALOG_TIMEOUT_SECS,
 };
 use crate::filter::{FilterOp, ValueForm};
 use crate::join::{
@@ -328,6 +329,47 @@ macro_rules! unkeyed_parent_sql {
              where inh.inhparent = ",
             $oid,
             " and parent.relkind <> 'p')"
+        )
+    };
+}
+
+/// True when the role can read the `pg_class` row aliased `rel`: `SELECT` on the
+/// table and `USAGE` on its schema.
+macro_rules! readable_rel_sql {
+    ($rel:literal) => {
+        concat!(
+            "has_table_privilege(",
+            $rel,
+            ".oid, 'SELECT') and has_schema_privilege(",
+            $rel,
+            ".relnamespace, 'USAGE')"
+        )
+    };
+}
+
+/// The foreign keys of the database, one row per column pair: the key `con`,
+/// its table `rc` in `rn`, and the pair's columns `fa` and `ta`.
+macro_rules! foreign_key_pairs_sql {
+    () => {
+        " from pg_constraint con \
+          join pg_class rc on rc.oid = con.conrelid \
+          join pg_namespace rn on rn.oid = rc.relnamespace \
+          join lateral unnest(con.conkey, con.confkey) with ordinality \
+               as k(from_attnum, to_attnum, n) on true \
+          join pg_attribute fa on fa.attrelid = con.conrelid and fa.attnum = k.from_attnum \
+          join pg_attribute ta on ta.attrelid = con.confrelid and ta.attnum = k.to_attnum "
+    };
+}
+
+/// Keeps the rows of [`foreign_key_pairs_sql`] that are a key the role may see
+/// from its table's side. `conparentid = 0` drops the copies Postgres puts on
+/// each partition, which would fan one key out into an entry per partition.
+/// Only ordinary and partitioned tables can hold a foreign key.
+macro_rules! visible_foreign_key_sql {
+    () => {
+        concat!(
+            "con.contype = 'f' and con.conparentid = 0 and rc.relkind in ('r', 'p') and ",
+            readable_rel_sql!("rc")
         )
     };
 }
@@ -1029,31 +1071,16 @@ impl DbSource for PgPoolSource {
 
         // `pg_catalog`, not `information_schema`: the reverse (`confrelid`)
         // filter over the standard-SQL views runs 20–40x slower on a large
-        // catalog (`docs/adapter-decisions.md` §5.9). `has_table_privilege`
-        // is the per-referrer read gate — it works across schemas, so
-        // cross-schema referrers are reported and gated without a separate
-        // allow-list pass. `conparentid = 0` excludes a partitioned
-        // referrer's per-partition constraint copies (Postgres clones the
-        // parent's FK onto each partition) — without it, one logical FK
-        // fans out into one entry per partition plus the parent.
-        // Only ordinary and partitioned tables can hold a foreign key.
-        let rows = sqlx::query_as::<_, (String, String, String, String, String)>(
-            "select rn.nspname, rc.relname, con.conname, fa.attname, ta.attname \
-             from pg_constraint con \
-             join pg_class rc on rc.oid = con.conrelid \
-             join pg_namespace rn on rn.oid = rc.relnamespace \
-             join lateral unnest(con.conkey, con.confkey) with ordinality \
-                  as k(from_attnum, to_attnum, n) on true \
-             join pg_attribute fa on fa.attrelid = con.conrelid and fa.attnum = k.from_attnum \
-             join pg_attribute ta on ta.attrelid = con.confrelid and ta.attnum = k.to_attnum \
-             where con.contype = 'f' \
-               and con.conparentid = 0 \
-               and con.confrelid = $1 \
-               and rc.relkind in ('r', 'p') \
-               and has_table_privilege(con.conrelid, 'SELECT') \
-               and has_schema_privilege(rc.relnamespace, 'USAGE') \
-             order by rn.nspname, rc.relname, con.conname, k.n",
-        )
+        // catalog (`docs/adapter-decisions.md` §5.9). The read gate works
+        // across schemas, so cross-schema referrers are reported and gated
+        // without a separate allow-list pass.
+        let rows = sqlx::query_as::<_, (String, String, String, String, String)>(concat!(
+            "select rn.nspname, rc.relname, con.conname, fa.attname, ta.attname",
+            foreign_key_pairs_sql!(),
+            "where con.confrelid = $1 and ",
+            visible_foreign_key_sql!(),
+            " order by rn.nspname, rc.relname, con.conname, k.n"
+        ))
         .bind(target_oid)
         .fetch_all(&mut *tx)
         .await?;
@@ -1064,6 +1091,44 @@ impl DbSource for PgPoolSource {
                 schema: (ref_schema != schema.as_str()).then_some(ref_schema),
                 table: ref_table,
                 constraint,
+                columns: vec![ColumnPair { from, to }],
+            },
+        )))
+    }
+
+    async fn foreign_keys(&self, schema: Option<&str>) -> Result<Vec<ForeignKey>, DbError> {
+        let mut tx = self.bounded_tx(CATALOG_TIMEOUT_SECS).await?;
+        let schema = self.resolve_schema_in_tx(&mut tx, schema).await?;
+        // Both ends pass `list_tables`' read gate, so the diagram never shows a
+        // table the role can't open.
+        type Row = (String, String, String, String, String, String, String);
+        let rows = sqlx::query_as::<_, Row>(concat!(
+            "select rn.nspname, rc.relname, con.conname, tn.nspname, tc.relname, \
+                        fa.attname, ta.attname",
+            foreign_key_pairs_sql!(),
+            "join pg_class tc on tc.oid = con.confrelid \
+                 join pg_namespace tn on tn.oid = tc.relnamespace \
+                 where (rn.nspname = $1 or tn.nspname = $1) and ",
+            visible_foreign_key_sql!(),
+            " and ",
+            readable_rel_sql!("tc"),
+            " order by rn.nspname, rc.relname, con.conname, k.n"
+        ))
+        .bind(schema.as_str())
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        let other = |name: String| (name != schema.as_str()).then_some(name);
+        Ok(group_foreign_keys(rows.into_iter().map(
+            |(from_schema, table, constraint, to_schema, to_table, from, to)| ForeignKey {
+                table,
+                schema: other(from_schema),
+                constraint,
+                references: ForeignKeyTarget {
+                    table: to_table,
+                    schema: other(to_schema),
+                },
                 columns: vec![ColumnPair { from, to }],
             },
         )))

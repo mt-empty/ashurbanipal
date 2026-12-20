@@ -3,8 +3,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use super::{
-    CountOpts, DbError, DbSource, Engine, QueryOpts, ReferencedBy, SchemaListing, Structure,
-    TableData, TableInfo, ValueCounts, ValueCountsOpts,
+    CountOpts, DbError, DbSource, Engine, ForeignKey, QueryOpts, ReferencedBy, SchemaListing,
+    Structure, TableData, TableInfo, ValueCounts, ValueCountsOpts,
 };
 use crate::join::{JoinData, JoinOpts, JoinSpec};
 
@@ -33,6 +33,7 @@ trait ErasedSource: Send + Sync + 'static {
         schema: Option<&'a str>,
         table: &'a str,
     ) -> BoxFut<'a, Vec<ReferencedBy>>;
+    fn foreign_keys<'a>(&'a self, schema: Option<&'a str>) -> BoxFut<'a, Vec<ForeignKey>>;
     fn query_join<'a>(
         &'a self,
         schema: Option<&'a str>,
@@ -102,6 +103,9 @@ impl<T: DbSource> ErasedSource for T {
         table: &'a str,
     ) -> BoxFut<'a, Vec<ReferencedBy>> {
         Box::pin(DbSource::referenced_by(self, schema, table))
+    }
+    fn foreign_keys<'a>(&'a self, schema: Option<&'a str>) -> BoxFut<'a, Vec<ForeignKey>> {
+        Box::pin(DbSource::foreign_keys(self, schema))
     }
     fn query_join<'a>(
         &'a self,
@@ -201,6 +205,9 @@ impl DbSource for Source {
         table: &str,
     ) -> Result<Vec<ReferencedBy>, DbError> {
         self.0.referenced_by(schema, table).await
+    }
+    async fn foreign_keys(&self, schema: Option<&str>) -> Result<Vec<ForeignKey>, DbError> {
+        self.0.foreign_keys(schema).await
     }
     async fn query_join(
         &self,

@@ -40,13 +40,13 @@ run = "cargo test --lib --features mysql"
 dir = "implementations/rust"
 
 ["rust:integration-test"]
-description = "cargo test --test schema_isolation --test multi_source --test table_listing_privileges --test referenced_by_partitioning --test structure_partitioning --test nul_byte_identifiers --test join_postgres --test read_only_transaction --test inheritance_parent: axum's own Postgres-backed integration tests (needs DATABASE_URL)"
+description = "cargo test --test schema_isolation --test multi_source --test table_listing_privileges --test referenced_by_partitioning --test structure_partitioning --test nul_byte_identifiers --test join_postgres --test read_only_transaction --test inheritance_parent --test foreign_keys: axum's own Postgres-backed integration tests (needs DATABASE_URL)"
 # Separate from rust:test (--lib) for the same reason that task excludes
 # the conformance target: these open their own DB pools and would add
 # concurrent connection pressure if run alongside conformance:test.
 # The *_mysql.rs tests need the mysql feature + MYSQL_TEST_URL; they run in
 # rust:integration-test-mysql instead.
-run = "cargo test --test schema_isolation --test multi_source --test table_listing_privileges --test referenced_by_partitioning --test structure_partitioning --test nul_byte_identifiers --test join_postgres --test read_only_transaction --test inheritance_parent"
+run = "cargo test --test schema_isolation --test multi_source --test table_listing_privileges --test referenced_by_partitioning --test structure_partitioning --test nul_byte_identifiers --test join_postgres --test read_only_transaction --test inheritance_parent --test foreign_keys"
 dir = "implementations/rust/axum"
 
 ["rust:integration-test-actix"]
@@ -57,8 +57,8 @@ run = "cargo test --test multi_source"
 dir = "implementations/rust/actix-web"
 
 ["rust:integration-test-mysql"]
-description = "cargo test --features sqlite,mysql --test schema_isolation_mysql --test table_listing_privileges_mysql --test mixed_backends: axum's MySQL/MariaDB integration tests, plus one router mixing a SQLite and a MySQL source (needs MYSQL_TEST_URL, MARIADB_TEST_URL)"
-run = "cargo test --features sqlite,mysql --test schema_isolation_mysql --test table_listing_privileges_mysql --test mixed_backends"
+description = "cargo test --features sqlite,mysql --test schema_isolation_mysql --test table_listing_privileges_mysql --test foreign_keys_mysql --test mixed_backends: axum's MySQL/MariaDB integration tests, plus one router mixing a SQLite and a MySQL source (needs MYSQL_TEST_URL, MARIADB_TEST_URL)"
+run = "cargo test --features sqlite,mysql --test schema_isolation_mysql --test table_listing_privileges_mysql --test foreign_keys_mysql --test mixed_backends"
 dir = "implementations/rust/axum"
 
 ["rust:integration-test-sqlite"]

@@ -12,9 +12,9 @@ use axum::Router;
 use ashurbanipal::page_encoding::{accepts_gzip, gzip_page};
 use ashurbanipal::protocol_wire::{
     CommonValuesParams, CommonValuesResponse, CountParams, CountsResponse, DataParams,
-    JoinCountParams, JoinParams, JoinValueCountsParams, ReferencedByResponse, RowCountResponse,
-    SchemaParams, SchemasResponse, SourceParams, SourcesResponse, TableParams, TablesResponse,
-    ValueCountsParams,
+    ForeignKeysResponse, JoinCountParams, JoinParams, JoinValueCountsParams, ReferencedByResponse,
+    RowCountResponse, SchemaParams, SchemasResponse, SourceParams, SourcesResponse, TableParams,
+    TablesResponse, ValueCountsParams,
 };
 use ashurbanipal::{
     resolve_source, Config, DbError, DbSource, HostAllowList, JoinData, ProblemDetails,
@@ -69,6 +69,7 @@ pub fn router<S: DbSource>(config: Config, sources: Vec<(String, S)>) -> Router 
         .route("/__ashurbanipal/api/schemas", get(list_schemas::<S>))
         .route("/__ashurbanipal/api/tables", get(list_tables::<S>))
         .route("/__ashurbanipal/api/table-counts", get(table_counts::<S>))
+        .route("/__ashurbanipal/api/foreign-keys", get(foreign_keys::<S>))
         .route("/__ashurbanipal/api/tables/data", get(table_data::<S>))
         .route(
             "/__ashurbanipal/api/tables/common-values",
@@ -348,6 +349,15 @@ async fn referenced_by<S: DbSource>(
     Ok(Json(ReferencedByResponse { referenced_by }))
 }
 
+async fn foreign_keys<S: DbSource>(
+    State(state): State<Arc<AppState<S>>>,
+    Query(params): Query<SchemaParams>,
+) -> Result<Json<ForeignKeysResponse>, ApiError> {
+    let source = resolve_source(&state.sources, params.source.as_deref())?;
+    let foreign_keys = source.foreign_keys(params.schema.as_deref()).await?;
+    Ok(Json(ForeignKeysResponse { foreign_keys }))
+}
+
 async fn structure<S: DbSource>(
     State(state): State<Arc<AppState<S>>>,
     Query(params): Query<TableParams>,
@@ -367,7 +377,9 @@ async fn siblings<S: DbSource>(State(state): State<Arc<AppState<S>>>) -> Respons
 mod tests {
     use super::*;
     use ashurbanipal::Engine;
-    use ashurbanipal::{JoinOpts, JoinSpec, QueryOpts, ReferencedBy, SchemaListing, TableInfo};
+    use ashurbanipal::{
+        ForeignKey, JoinOpts, JoinSpec, QueryOpts, ReferencedBy, SchemaListing, TableInfo,
+    };
 
     // resolve_source itself now lives in ashurbanipal-core (see its own
     // tests there) — only the router()-specific behavior below is
@@ -418,6 +430,9 @@ mod tests {
             _schema: Option<&str>,
             _table: &str,
         ) -> Result<Vec<ReferencedBy>, DbError> {
+            unreachable!()
+        }
+        async fn foreign_keys(&self, _schema: Option<&str>) -> Result<Vec<ForeignKey>, DbError> {
             unreachable!()
         }
         async fn structure(

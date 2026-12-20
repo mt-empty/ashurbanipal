@@ -16,9 +16,9 @@ use actix_web::{Error, HttpRequest, HttpResponse, Scope};
 use ashurbanipal::page_encoding::{accepts_gzip, gzip_page};
 use ashurbanipal::protocol_wire::{
     CommonValuesParams, CommonValuesResponse, CountParams, CountsResponse, DataParams,
-    JoinCountParams, JoinParams, JoinValueCountsParams, ReferencedByResponse, RowCountResponse,
-    SchemaParams, SchemasResponse, SourceParams, SourcesResponse, TableParams, TablesResponse,
-    ValueCountsParams,
+    ForeignKeysResponse, JoinCountParams, JoinParams, JoinValueCountsParams, ReferencedByResponse,
+    RowCountResponse, SchemaParams, SchemasResponse, SourceParams, SourcesResponse, TableParams,
+    TablesResponse, ValueCountsParams,
 };
 use ashurbanipal::{
     resolve_source, Config, DbError, DbSource, HostAllowList, JoinData, ProblemDetails,
@@ -76,8 +76,8 @@ pub fn app_state<S: DbSource>(config: Config, sources: Vec<(String, S)>) -> Data
 
 const MOUNT: &str = "/__ashurbanipal";
 
-/// The fourteen API routes, relative to the mount (`spec/protocol.md` §3).
-const VIEWER_API_PATHS: [&str; 14] = [
+/// The fifteen API routes, relative to the mount (`spec/protocol.md` §3).
+const VIEWER_API_PATHS: [&str; 15] = [
     "/api/sources",
     "/api/schemas",
     "/api/tables",
@@ -91,6 +91,7 @@ const VIEWER_API_PATHS: [&str; 14] = [
     "/api/tables/join/count",
     "/api/tables/value-counts",
     "/api/tables/join/value-counts",
+    "/api/foreign-keys",
     "/api/siblings",
 ];
 
@@ -138,6 +139,7 @@ pub fn service<S: DbSource>(state: Data<AppState<S>>) -> Scope {
                 .service(web::resource("/schemas").route(web::get().to(list_schemas::<S>)))
                 .service(web::resource("/tables").route(web::get().to(list_tables::<S>)))
                 .service(web::resource("/table-counts").route(web::get().to(table_counts::<S>)))
+                .service(web::resource("/foreign-keys").route(web::get().to(foreign_keys::<S>)))
                 .service(web::resource("/tables/data").route(web::get().to(table_data::<S>)))
                 .service(
                     web::resource("/tables/common-values").route(web::get().to(common_values::<S>)),
@@ -405,6 +407,15 @@ async fn referenced_by<S: DbSource>(
     Ok(HttpResponse::Ok().json(ReferencedByResponse { referenced_by }))
 }
 
+async fn foreign_keys<S: DbSource>(
+    state: Data<AppState<S>>,
+    params: web::Query<SchemaParams>,
+) -> Result<HttpResponse, ApiError> {
+    let source = resolve_source(&state.sources, params.source.as_deref())?;
+    let foreign_keys = source.foreign_keys(params.schema.as_deref()).await?;
+    Ok(HttpResponse::Ok().json(ForeignKeysResponse { foreign_keys }))
+}
+
 async fn structure<S: DbSource>(
     state: Data<AppState<S>>,
     params: web::Query<TableParams>,
@@ -427,7 +438,8 @@ mod kill_switch_tests {
     use super::*;
     use ashurbanipal::Engine;
     use ashurbanipal::{
-        JoinOpts, JoinSpec, QueryOpts, ReferencedBy, SchemaListing, Structure, TableData, TableInfo,
+        ForeignKey, JoinOpts, JoinSpec, QueryOpts, ReferencedBy, SchemaListing, Structure,
+        TableData, TableInfo,
     };
 
     /// Routing-only double — the disabled-config kill switch must reject
@@ -469,6 +481,9 @@ mod kill_switch_tests {
             _schema: Option<&str>,
             _table: &str,
         ) -> Result<Vec<ReferencedBy>, DbError> {
+            unreachable!("kill switch must 404 before reaching the handler")
+        }
+        async fn foreign_keys(&self, _schema: Option<&str>) -> Result<Vec<ForeignKey>, DbError> {
             unreachable!("kill switch must 404 before reaching the handler")
         }
         async fn structure(

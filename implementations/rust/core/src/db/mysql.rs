@@ -5,11 +5,11 @@ use std::sync::{Arc, OnceLock};
 use sqlx::{MySql, MySqlPool, Transaction};
 
 use super::{
-    column_key, filter_value_error, group_referenced_by, merge_runs, no_default_schema,
-    row_to_json, ColumnPair, ColumnRef, ConstraintCheck, ConstraintFk, ConstraintPk,
-    ConstraintUnique, Constraints, CountOpts, DbError, DbSource, Engine, Ident, IndexInfo,
-    NotAllowedKind, QueryOpts, ReferencedBy, SchemaListing, Structure, TableData, TableInfo,
-    TableKind, ValueCounts, ValueCountsOpts, CATALOG_TIMEOUT_SECS,
+    column_key, filter_value_error, group_foreign_keys, group_referenced_by, merge_runs,
+    no_default_schema, row_to_json, ColumnPair, ColumnRef, ConstraintCheck, ConstraintFk,
+    ConstraintPk, ConstraintUnique, Constraints, CountOpts, DbError, DbSource, Engine, ForeignKey,
+    ForeignKeyTarget, Ident, IndexInfo, NotAllowedKind, QueryOpts, ReferencedBy, SchemaListing,
+    Structure, TableData, TableInfo, TableKind, ValueCounts, ValueCountsOpts, CATALOG_TIMEOUT_SECS,
 };
 use crate::filter::{FilterOp, ValueForm};
 use crate::join::{
@@ -394,6 +394,88 @@ impl MySqlSource {
         Ok(rows.into_iter().map(Ident::from_catalog).collect())
     }
 
+    /// Every foreign key with an end in `schema`, or only those to its table
+    /// `target`, in any database. Both ends must be tables that
+    /// `information_schema.tables` lists, which shows a table only to a role
+    /// with some privilege on it (`docs/adapter-decisions.md` §5.9).
+    async fn foreign_key_rows_in_tx(
+        &self,
+        tx: &mut Transaction<'_, MySql>,
+        variant: Variant,
+        schema: &Ident,
+        target: Option<&Ident>,
+    ) -> Result<Vec<ForeignKeyRow>, DbError> {
+        // Not `referential_constraints`, whose referenced-name column MariaDB
+        // nulls for a role lacking privilege on the referenced table.
+        let filter = match target {
+            Some(_) => "kcu.referenced_table_schema = ? and kcu.referenced_table_name = ?",
+            None => {
+                "kcu.referenced_table_schema is not null \
+                 and (kcu.referenced_table_schema = ? or kcu.table_schema = ?)"
+            }
+        };
+        let sql = timed_select(
+            variant,
+            CATALOG_TIMEOUT_SECS,
+            &format!(
+                "kcu.table_schema as from_schema, kcu.table_name as from_table, \
+                        kcu.constraint_name as constraint_label, \
+                        kcu.referenced_table_schema as to_schema, \
+                        kcu.referenced_table_name as to_table, \
+                        kcu.column_name as from_column, \
+                        kcu.referenced_column_name as to_column \
+                 from information_schema.key_column_usage kcu \
+                 where {filter} \
+                 order by cast(kcu.table_schema as binary), cast(kcu.table_name as binary), \
+                          kcu.constraint_name, kcu.ordinal_position"
+            ),
+        );
+        let mut rows: Vec<ForeignKeyRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(schema.as_str())
+            .bind(target.unwrap_or(schema).as_str())
+            .fetch_all(&mut **tx)
+            .await?;
+
+        let schemas: HashSet<&str> = rows
+            .iter()
+            .flat_map(|r| [r.from_schema.as_str(), r.to_schema.as_str()])
+            .collect();
+        if schemas.is_empty() {
+            return Ok(rows);
+        }
+        // Views stay out: a key made with `foreign_key_checks` off can name
+        // one, or a table that doesn't exist.
+        let sql = timed_select(
+            variant,
+            CATALOG_TIMEOUT_SECS,
+            &format!(
+                "table_schema, table_name, @@lower_case_table_names = 2 \
+                 from information_schema.tables \
+                 where table_schema in ({}) and {} and table_type <> 'VIEW'",
+                vec!["?"; schemas.len()].join(", "),
+                listed_table_type_sql!()
+            ),
+        );
+        let mut query = sqlx::query_as::<_, (String, String, bool)>(sqlx::AssertSqlSafe(sql));
+        for name in schemas {
+            query = query.bind(name.to_string());
+        }
+        let tables = query.fetch_all(&mut **tx).await?;
+        let listed = ListedTables::new(tables);
+        rows.retain_mut(|r| {
+            listed.respell(&mut r.from_schema, &mut r.from_table)
+                && listed.respell(&mut r.to_schema, &mut r.to_table)
+        });
+
+        // Compared again here: the catalog's collation can fold case, and
+        // `App` and `app` can be two databases.
+        rows.retain(|r| match target {
+            Some(target) => r.to_schema == schema.as_str() && r.to_table == target.as_str(),
+            None => r.from_schema == schema.as_str() || r.to_schema == schema.as_str(),
+        });
+        Ok(rows)
+    }
+
     async fn allowed_columns_in_tx(
         &self,
         tx: &mut Transaction<'_, MySql>,
@@ -721,6 +803,65 @@ impl MySqlSource {
         }
         Ok((join::plan(spec, tables, opts)?, schema))
     }
+}
+
+/// One column pair of a foreign key.
+#[derive(sqlx::FromRow)]
+struct ForeignKeyRow {
+    from_schema: String,
+    from_table: String,
+    constraint_label: String,
+    to_schema: String,
+    to_table: String,
+    from_column: String,
+    to_column: String,
+}
+
+/// The tables `information_schema.tables` shows, by database and name.
+///
+/// With `lower_case_table_names = 2` (macOS) names ignore case, and InnoDB can
+/// give a key's tables in lower case, so there they are looked up by lower-cased name.
+struct ListedTables {
+    folds_case: bool,
+    by_name: HashMap<(String, String), (String, String)>,
+}
+
+impl ListedTables {
+    /// Rows of (database, table, whether names ignore case).
+    fn new(rows: Vec<(String, String, bool)>) -> Self {
+        let folds_case = rows.first().is_some_and(|(.., folds)| *folds);
+        let by_name = rows
+            .into_iter()
+            .map(|(schema, table, _)| (Self::key(folds_case, &schema, &table), (schema, table)))
+            .collect();
+        Self {
+            folds_case,
+            by_name,
+        }
+    }
+
+    fn key(folds_case: bool, schema: &str, table: &str) -> (String, String) {
+        if folds_case {
+            (schema.to_lowercase(), table.to_lowercase())
+        } else {
+            (schema.to_string(), table.to_string())
+        }
+    }
+
+    /// Gives a key's table its listed spelling; `false` when it isn't listed.
+    fn respell(&self, schema: &mut String, table: &mut String) -> bool {
+        let listed = self.by_name.get(&Self::key(self.folds_case, schema, table));
+        if let Some((listed_schema, listed_table)) = listed {
+            schema.clone_from(listed_schema);
+            table.clone_from(listed_table);
+        }
+        listed.is_some()
+    }
+}
+
+/// `name`, when it is not the resolved schema.
+fn other_schema(name: String, resolved: &Ident) -> Option<String> {
+    (name != resolved.as_str()).then_some(name)
 }
 
 impl DbSource for MySqlSource {
@@ -1068,55 +1209,50 @@ impl DbSource for MySqlSource {
         let schema = self
             .resolve_schema_in_tx(&mut tx, variant, schema, CATALOG_TIMEOUT_SECS)
             .await?;
-        let allowed: HashSet<Ident> = self
+        let allowed = self
             .allowed_tables_in_tx(&mut tx, variant, schema.as_str(), CATALOG_TIMEOUT_SECS)
-            .await?
-            .into_iter()
-            .collect();
-        if !allowed.contains(table) {
-            return Err(DbError::not_allowed(
-                NotAllowedKind::Table,
-                format!("table {table:?}"),
-            ));
-        }
-
-        // `table_schema = ?` keeps referrers to the same database — MySQL /
-        // MariaDB have no cross-schema `has_table_privilege` gate
-        // (`docs/adapter-decisions.md` §5.9). Read `key_column_usage`, not
-        // `referential_constraints`, whose referenced-name column MariaDB
-        // nulls for a role lacking privilege on the referenced table.
-        let rows = sqlx::query_as::<_, (String, String, String, String)>(sqlx::AssertSqlSafe(
-            timed_select(
-                variant,
-                CATALOG_TIMEOUT_SECS,
-                "kcu.table_name, kcu.constraint_name, kcu.column_name, \
-                        kcu.referenced_column_name \
-                 from information_schema.key_column_usage kcu \
-                 where kcu.referenced_table_schema = ? and kcu.referenced_table_name = ? \
-                   and kcu.table_schema = ? \
-                 order by kcu.table_name, kcu.constraint_name, kcu.ordinal_position",
-            ),
-        ))
-        .bind(schema.as_str())
-        .bind(table)
-        .bind(schema.as_str())
-        .fetch_all(&mut *tx)
-        .await?;
+            .await?;
+        let table = Ident::find_in(&allowed, table, NotAllowedKind::Table)?;
+        let rows = self
+            .foreign_key_rows_in_tx(&mut tx, variant, &schema, Some(table))
+            .await?;
         tx.commit().await?;
+        Ok(group_referenced_by(rows.into_iter().map(|row| {
+            ReferencedBy {
+                table: row.from_table,
+                schema: other_schema(row.from_schema, &schema),
+                constraint: row.constraint_label,
+                columns: vec![ColumnPair {
+                    from: row.from_column,
+                    to: row.to_column,
+                }],
+            }
+        })))
+    }
 
-        // Keep the referrer set inside the same allow-list every other
-        // route on this backend serves from, so this route can never name a
-        // table the rest of the API won't.
-        Ok(group_referenced_by(
-            rows.into_iter()
-                .filter(|(ref_table, ..)| allowed.contains(ref_table.as_str()))
-                .map(|(ref_table, constraint, from, to)| ReferencedBy {
-                    table: ref_table,
-                    schema: None,
-                    constraint,
-                    columns: vec![ColumnPair { from, to }],
-                }),
-        ))
+    async fn foreign_keys(&self, schema: Option<&str>) -> Result<Vec<ForeignKey>, DbError> {
+        let variant = self.variant().await?;
+        let mut tx = self.pinned_tx().await?;
+        let schema = self
+            .resolve_schema_in_tx(&mut tx, variant, schema, CATALOG_TIMEOUT_SECS)
+            .await?;
+        let rows = self
+            .foreign_key_rows_in_tx(&mut tx, variant, &schema, None)
+            .await?;
+        tx.commit().await?;
+        Ok(group_foreign_keys(rows.into_iter().map(|row| ForeignKey {
+            table: row.from_table,
+            schema: other_schema(row.from_schema, &schema),
+            constraint: row.constraint_label,
+            references: ForeignKeyTarget {
+                table: row.to_table,
+                schema: other_schema(row.to_schema, &schema),
+            },
+            columns: vec![ColumnPair {
+                from: row.from_column,
+                to: row.to_column,
+            }],
+        })))
     }
 
     async fn structure(&self, schema: Option<&str>, table: &str) -> Result<Structure, DbError> {
@@ -1694,6 +1830,88 @@ mod tests {
             source.referenced_by(None, "nope").await,
             Err(DbError::NotAllowed(_))
         ));
+    }
+
+    #[test]
+    fn a_keys_table_takes_its_listed_spelling_only_where_names_ignore_case() {
+        for folds_case in [true, false] {
+            let listed = ListedTables::new(vec![("App".into(), "Users".into(), folds_case)]);
+            let (mut schema, mut table) = ("app".to_string(), "users".to_string());
+            assert_eq!(listed.respell(&mut schema, &mut table), folds_case);
+            let expected = if folds_case {
+                ("App", "Users")
+            } else {
+                ("app", "users")
+            };
+            assert_eq!((&*schema, &*table), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn foreign_keys_lists_each_key_between_listed_tables() {
+        for var in ["MYSQL_TEST_URL", "MARIADB_TEST_URL"] {
+            let url = std::env::var(var).unwrap_or_else(|_| panic!("{var} must be set"));
+            // Dropped last: `db` holds a key to it.
+            let other = seeded_db_at(url.clone()).await;
+            let db = seeded_db_at(url).await;
+            let mut conn = db.pool.acquire().await.unwrap();
+            for sql in [
+                "create table bins (wh varchar(9), bin varchar(9), primary key (bin, wh))".into(),
+                format!(
+                    "create table links (id int primary key, parent int, wh varchar(9), \
+                     bin varchar(9), far int, \
+                     constraint links_parent foreign key (parent) references links(ID), \
+                     constraint links_bin foreign key (bin, wh) references bins(bin, wh), \
+                     constraint links_far foreign key (far) references `{}`.users(id))",
+                    other.name
+                ),
+                "set foreign_key_checks = 0".into(),
+                "create table gone (id int primary key)".into(),
+                "create table stale (id int primary key, a int, b int, \
+                 constraint stale_a foreign key (a) references gone(id), \
+                 constraint stale_b foreign key (b) references no_such_table(id))"
+                    .into(),
+                "drop table gone".into(),
+                "create view gone as select 1 as id".into(),
+            ] {
+                sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .execute(&mut *conn)
+                    .await
+                    .unwrap();
+            }
+            drop(conn);
+
+            let source = MySqlSource::new(db.pool.clone());
+            let keys = source.foreign_keys(None).await.unwrap();
+            let far = |k: &ForeignKey| k.references.schema.as_deref() == Some(&*other.name);
+            assert!(keys
+                .iter()
+                .all(|k| k.schema.is_none() && (far(k) || k.references.schema.is_none())));
+            assert_eq!(keys.iter().filter(|k| far(k)).count(), 1, "{var}");
+            let texts: Vec<String> = keys
+                .iter()
+                .map(|k| {
+                    let pairs: Vec<_> = k.columns.iter().map(|c| (&*c.from, &*c.to)).collect();
+                    format!(
+                        "{}: {} -> {} {pairs:?}",
+                        k.constraint, k.table, k.references.table
+                    )
+                })
+                .collect();
+            assert_eq!(
+                texts,
+                [
+                    r#"links_bin: links -> bins [("bin", "bin"), ("wh", "wh")]"#,
+                    r#"links_far: links -> users [("far", "id")]"#,
+                    r#"links_parent: links -> links [("parent", "id")]"#,
+                    r#"fk_order_extra_order: order_extra -> orders [("order_id", "id")]"#,
+                    r#"fk_orders_approver: orders -> users [("approved_by", "id")]"#,
+                    r#"fk_orders_user: orders -> users [("user_id", "id")]"#,
+                ],
+                "{var}: no key to a view or a missing table"
+            );
+            assert!(source.referenced_by(None, "gone").await.unwrap().is_empty());
+        }
     }
 
     #[tokio::test]

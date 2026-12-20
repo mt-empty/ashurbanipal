@@ -4,10 +4,11 @@ use std::time::{Duration, Instant};
 use sqlx::SqlitePool;
 
 use super::{
-    column_key, group_referenced_by, merge_runs, quote_ident, row_to_json, ColumnPair, ColumnRef,
-    ConstraintFk, ConstraintPk, ConstraintUnique, Constraints, CountOpts, DbError, DbSource,
-    Engine, Ident, IndexInfo, NotAllowedKind, QueryOpts, ReferencedBy, SchemaListing, Structure,
-    TableData, TableInfo, TableKind, ValueCounts, ValueCountsOpts, CATALOG_TIMEOUT_SECS,
+    column_key, group_foreign_keys, group_referenced_by, merge_runs, quote_ident, row_to_json,
+    ColumnPair, ColumnRef, ConstraintFk, ConstraintPk, ConstraintUnique, Constraints, CountOpts,
+    DbError, DbSource, Engine, ForeignKey, ForeignKeyTarget, Ident, IndexInfo, NotAllowedKind,
+    QueryOpts, ReferencedBy, SchemaListing, Structure, TableData, TableInfo, TableKind,
+    ValueCounts, ValueCountsOpts, CATALOG_TIMEOUT_SECS,
 };
 use crate::join::{
     self, group_unique_keys, tie_break_keys, ColMeta, ColumnClass, Dialect, IlikeStyle, JoinData,
@@ -190,6 +191,55 @@ async fn key_metadata_on(
         );
     }
     Ok((pk_columns, fk_columns))
+}
+
+/// One column pair of a foreign key between two listed tables.
+#[derive(sqlx::FromRow)]
+struct ForeignKeyRow {
+    table: String,
+    id: i64,
+    ref_table: String,
+    from: String,
+    to: String,
+}
+
+impl ForeignKeyRow {
+    /// SQLite's foreign keys are unnamed; the label is stable within one
+    /// catalog read (`spec/protocol.md` §5.9).
+    fn constraint(&self) -> String {
+        format!("fk_{}", self.id)
+    }
+}
+
+/// Every foreign key between two listed tables, or only those to `target`.
+///
+/// The pragma gives the target's table and column as the DDL wrote them, in
+/// any case, so both are read from the catalog. It gives no column for
+/// `REFERENCES parent`, which means the parent's primary key by position, or
+/// its rowid. Joining the target as a table drops a key to a view or to no
+/// table at all, which SQLite accepts in DDL. `cross join` fixes the join
+/// order: the planner's own choice takes seconds on 2,000 tables.
+async fn foreign_key_rows_on(
+    conn: &mut sqlx::SqliteConnection,
+    target: Option<&Ident>,
+) -> Result<Vec<ForeignKeyRow>, DbError> {
+    Ok(sqlx::query_as(
+        "select m.name as \"table\", fkl.id, t.name as ref_table, fkl.\"from\", \
+                coalesce(c.name, fkl.\"to\", 'rowid') as \"to\" \
+         from sqlite_master m \
+         cross join pragma_foreign_key_list(m.name) fkl \
+         cross join sqlite_master t on t.name = fkl.\"table\" collate nocase \
+         left join pragma_table_xinfo(t.name) c \
+           on case when fkl.\"to\" is null then c.pk = fkl.seq + 1 \
+                   else c.name = fkl.\"to\" collate nocase end \
+         where m.type = 'table' and m.name not like 'sqlite\\_%' escape '\\' \
+           and t.type = 'table' and t.name not like 'sqlite\\_%' escape '\\' \
+           and (?1 is null or t.name = ?1) \
+         order by m.name, fkl.id, fkl.seq",
+    )
+    .bind(target.map(Ident::as_str))
+    .fetch_all(&mut *conn)
+    .await?)
 }
 
 /// The text after a `CREATE INDEX` statement's top-level `WHERE`, ignoring
@@ -682,71 +732,46 @@ impl DbSource for SqliteSource {
         table: &str,
     ) -> Result<Vec<ReferencedBy>, DbError> {
         check_schema(schema)?;
-        let table = table.to_string();
-
-        // No reverse-FK index and no `information_schema`: walk every
-        // table's `pragma_foreign_key_list` (the schema is already parsed
-        // in memory). The TVF argument is a column reference — not spliced;
-        // `fkl."table"` is bound. `COLLATE NOCASE` because the pragma
-        // returns the referenced name as written in the DDL, which SQLite
-        // itself resolves case-insensitively.
-        //
-        // `REFERENCES parent` with no parenthesised column list is valid
-        // DDL meaning "parent's own primary key", and for that form the
-        // pragma reports `to` as NULL rather than filling in the PK name.
-        // `ppk` resolves it: `pragma_table_info(table)`'s `pk` column is the
-        // 1-indexed position of a column within the parent's primary key,
-        // matching `fkl.seq`'s 0-indexed position within the FK's column
-        // list — SQLite requires an omitted column list to align
-        // position-for-position with the parent PK, so this pairing holds
-        // for composite keys too. The `'rowid'` fallback covers a parent
-        // with no declared primary key, where SQLite's parent key is the
-        // implicit rowid.
         let rows = self
             .bounded(CATALOG_TIMEOUT_SECS, async move |conn| {
-                let listed = listed_tables_on(conn).await?;
-                let allowed: Vec<Ident> = listed.iter().map(|(name, _)| name.clone()).collect();
-                Ident::find_in(&allowed, &table, NotAllowedKind::Table)?;
-                // SQLite accepts `REFERENCES some_view` in DDL, but no row can
-                // satisfy it, so a view has no referrers (`spec/protocol.md` §5.9).
-                if listed
-                    .iter()
-                    .any(|(name, kind)| name.as_str() == table && *kind == TableKind::View)
-                {
-                    return Ok(Vec::new());
-                }
-                let rows = sqlx::query_as::<_, (String, i64, String, String)>(sqlx::AssertSqlSafe(
-                    "select m.name, fkl.id, fkl.\"from\", \
-                            coalesce(fkl.\"to\", ppk.name, 'rowid') \
-                     from sqlite_master m \
-                     join pragma_foreign_key_list(m.name) fkl \
-                     left join pragma_table_info(?) ppk on ppk.pk = fkl.seq + 1 \
-                     where m.type = 'table' \
-                       and m.name not like 'sqlite\\_%' escape '\\' \
-                       and fkl.\"table\" = ? collate nocase \
-                     order by m.name, fkl.id, fkl.seq"
-                        .to_string(),
-                ))
-                .bind(&table)
-                .bind(&table)
-                .fetch_all(&mut *conn)
-                .await?;
-                Ok(rows)
+                let allowed = allowed_tables_on(conn).await?;
+                let table = Ident::find_in(&allowed, table, NotAllowedKind::Table)?;
+                foreign_key_rows_on(conn, Some(table)).await
             })
             .await?;
-
-        // SQLite FKs are unnamed; `fk_<id>` is a per-table-stable synthetic
-        // label (`spec/protocol.md` §5.9 permits this). The query's
-        // `sqlite_master` predicate keeps a subset of `allowed_tables`, so
-        // every referrer is already allow-listed.
-        Ok(group_referenced_by(rows.into_iter().map(
-            |(ref_table, fk_id, from, to)| ReferencedBy {
-                table: ref_table,
+        Ok(group_referenced_by(rows.into_iter().map(|row| {
+            ReferencedBy {
+                constraint: row.constraint(),
+                table: row.table,
                 schema: None,
-                constraint: format!("fk_{fk_id}"),
-                columns: vec![ColumnPair { from, to }],
+                columns: vec![ColumnPair {
+                    from: row.from,
+                    to: row.to,
+                }],
+            }
+        })))
+    }
+
+    async fn foreign_keys(&self, schema: Option<&str>) -> Result<Vec<ForeignKey>, DbError> {
+        check_schema(schema)?;
+        let rows = self
+            .bounded(CATALOG_TIMEOUT_SECS, async move |conn| {
+                foreign_key_rows_on(conn, None).await
+            })
+            .await?;
+        Ok(group_foreign_keys(rows.into_iter().map(|row| ForeignKey {
+            constraint: row.constraint(),
+            table: row.table,
+            schema: None,
+            references: ForeignKeyTarget {
+                table: row.ref_table,
+                schema: None,
             },
-        )))
+            columns: vec![ColumnPair {
+                from: row.from,
+                to: row.to,
+            }],
+        })))
     }
 
     async fn structure(&self, schema: Option<&str>, table: &str) -> Result<Structure, DbError> {
@@ -1269,6 +1294,94 @@ mod tests {
             pets.columns[0].to, "id",
             "an unnamed parent column must resolve to users' primary key, not NULL/empty"
         );
+    }
+
+    fn key_text(key: &ForeignKey) -> String {
+        assert!(key.schema.is_none() && key.references.schema.is_none());
+        let side = |name: fn(&ColumnPair) -> &str| {
+            let names: Vec<&str> = key.columns.iter().map(name).collect();
+            names.join(",")
+        };
+        format!(
+            "{}({}) -> {}({})",
+            key.table,
+            side(|c| &c.from),
+            key.references.table,
+            side(|c| &c.to)
+        )
+    }
+
+    #[tokio::test]
+    async fn foreign_keys_lists_each_key_between_tables_in_catalog_spelling() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(
+            "create table Users (Id integer primary key, Code text unique); \
+             create table Bins (Wh text, Bin text, primary key (Bin, Wh)); \
+             create table bare (note text); \
+             create view user_ids as select Id from Users; \
+             create table links (\
+                id integer primary key, \
+                Parent_Id integer references LINKS(ID), \
+                owner integer references users, \
+                code text references USERS(CODE), \
+                wh text, bin text, \
+                bare_row integer references bare, \
+                twice integer generated always as (id * 2) virtual references users(id), \
+                through_view integer references user_ids(id), \
+                nowhere integer references no_such_table(id), \
+                foreign key (bin, wh) references bins, \
+                foreign key (WH, BIN) references bins(WH, BIN)\
+             );"
+            .to_string(),
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let source = SqliteSource::new(pool);
+
+        let keys = source.foreign_keys(None).await.unwrap();
+        let mut texts: Vec<String> = keys.iter().map(key_text).collect();
+        texts.sort();
+        assert_eq!(
+            texts,
+            [
+                "links(Parent_Id) -> links(id)",
+                "links(bare_row) -> bare(rowid)",
+                "links(bin,wh) -> Bins(Bin,Wh)",
+                "links(code) -> Users(Code)",
+                "links(owner) -> Users(Id)",
+                "links(twice) -> Users(Id)",
+                "links(wh,bin) -> Bins(Wh,Bin)",
+            ],
+            "no key to a view or to a missing table"
+        );
+
+        for table in ["Users", "Bins", "bare", "links"] {
+            let entry = |table: &str, constraint: &str, columns: &[ColumnPair]| {
+                let pairs: Vec<_> = columns.iter().map(|c| (&*c.from, &*c.to)).collect();
+                format!("{table} {constraint} {pairs:?}")
+            };
+            let expected: Vec<String> = keys
+                .iter()
+                .filter(|k| k.references.table == table)
+                .map(|k| entry(&k.table, &k.constraint, &k.columns))
+                .collect();
+            let referrers = source.referenced_by(None, table).await.unwrap();
+            let actual: Vec<String> = referrers
+                .iter()
+                .map(|r| entry(&r.table, &r.constraint, &r.columns))
+                .collect();
+            assert_eq!(actual, expected, "referenced-by of {table}");
+        }
+        assert!(source
+            .referenced_by(None, "user_ids")
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(matches!(
+            source.foreign_keys(Some("other")).await,
+            Err(DbError::NotAllowed(_))
+        ));
     }
 
     #[tokio::test]
