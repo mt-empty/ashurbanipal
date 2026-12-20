@@ -52,6 +52,9 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: gradle
+          # This job resolves only compile and test dependencies. Saving that would
+          # claim the key _spring-build-test.yml needs for its complete cache.
+          cache-read-only: true
       - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: ${{ matrix.language }}

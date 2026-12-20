@@ -10,6 +10,7 @@ on:
       - "conformance/**"
       - "frontend/dbviewer.html"
       - ".github/workflows/node-conformance.yml"
+      - ".github/workflows/_node-build-test.yml"
       - ".github/workflows/_conformance-behavior.yml"
       - ".github/workflows/_conformance-schema.yml"
   pull_request:
@@ -20,6 +21,7 @@ on:
       - "conformance/**"
       - "frontend/dbviewer.html"
       - ".github/workflows/node-conformance.yml"
+      - ".github/workflows/_node-build-test.yml"
       - ".github/workflows/_conformance-behavior.yml"
       - ".github/workflows/_conformance-schema.yml"
 

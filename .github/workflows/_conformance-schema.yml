@@ -27,6 +27,16 @@ on:
         required: false
         type: string
         default: ""
+      demo-artifact:
+        description: "Optional artifact from an earlier job of the same run, unpacked to $RUNNER_TEMP/demo for start-command"
+        required: false
+        type: string
+        default: ""
+      rust-cache-key:
+        description: "Names the demo build this job caches (toolchain == 'rust'); each crate and feature set needs its own"
+        required: false
+        type: string
+        default: ""
       start-command:
         description: "Foreground command that starts the demo (backgrounded by this workflow)"
         required: true
@@ -76,10 +86,10 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
+          --health-cmd "pg_isready -h 127.0.0.1"
+          --health-interval 2s
           --health-timeout 5s
-          --health-retries 5
+          --health-retries 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,7 +97,6 @@ jobs:
 
       - name: Apply the conformance seed
         run: |
-          sudo apt-get update && sudo apt-get install -y postgresql-client
           psql -v ON_ERROR_STOP=1 "$DATABASE_URL" -f conformance/seed/seed.sql
 
       - name: Set up Java toolchain
@@ -96,7 +105,6 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-          cache: gradle
 
       - name: Set up Go toolchain
         if: inputs.toolchain == 'go'
@@ -124,18 +132,30 @@ jobs:
           python-version: ${{ inputs.python-version }}
           enable-cache: true
 
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+      - if: inputs.toolchain == 'rust'
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # The first job to finish saves the cache for every job with the same key.
+      - if: inputs.toolchain == 'rust'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: "implementations/rust -> target"
+          key: ${{ inputs.rust-cache-key }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install schemathesis
         run: uv sync --locked --project conformance/schemathesis
         env:
           UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}/.venv-schemathesis
+
+      - name: Download the built demo
+        if: inputs.demo-artifact != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.demo-artifact }}
+          path: ${{ runner.temp }}/demo
 
       - name: Start the demo
         run: |

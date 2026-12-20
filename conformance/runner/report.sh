@@ -12,6 +12,8 @@
 # Usage: conformance/runner/report.sh [extra cargo-test args, e.g. a test
 # filter]. Respects the same ASHURBANIPAL_CONFORMANCE_URL /
 # ASHURBANIPAL_CONFORMANCE_SEED_DSN env vars as the suite itself.
+# CONFORMANCE_RUNNER names a binary from build-runner.sh to run instead of
+# compiling the suite; it needs ASHURBANIPAL_CONFORMANCE_URL.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -20,6 +22,12 @@ OUT="${CONFORMANCE_REPORT_OUT:-$ROOT/conformance-report.json}"
 SUITE_VERSION="$(tr -d '[:space:]' <"$ROOT/conformance/seed/VERSION")"
 TARGET="${ASHURBANIPAL_CONFORMANCE_URL:-spawned (examples/demo against \$DATABASE_URL)}"
 
+RUN=(cargo test --test conformance --)
+if [ -n "${CONFORMANCE_RUNNER:-}" ]; then
+    : "${ASHURBANIPAL_CONFORMANCE_URL:?CONFORMANCE_RUNNER needs ASHURBANIPAL_CONFORMANCE_URL}"
+    RUN=("$CONFORMANCE_RUNNER")
+fi
+
 TEST_LOG="$(mktemp)"
 RESULTS_TSV="$(mktemp)"
 COVERAGE_TSV="$(mktemp)"
@@ -27,7 +35,7 @@ trap 'rm -f "$TEST_LOG" "$RESULTS_TSV" "$COVERAGE_TSV"' EXIT
 
 # Human output is unchanged (tee), suite's own exit code decides ours.
 set +e
-(cd "$ROOT/implementations/rust/axum" && cargo test --test conformance -- "$@") 2>&1 | tee "$TEST_LOG"
+(cd "$ROOT/implementations/rust/axum" && "${RUN[@]}" "$@") 2>&1 | tee "$TEST_LOG"
 SUITE_STATUS="${PIPESTATUS[0]}"
 set -e
 

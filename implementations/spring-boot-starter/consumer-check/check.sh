@@ -34,11 +34,23 @@ unchanged build/host-without.txt build/host-with.txt Gradle
 # A host with no BOM gets every version from the starter's own metadata.
 host -Pstarter="$version" >/dev/null
 
+# Waits and retries when Maven Central rate-limits; any other failure is final.
+# -U: Maven may otherwise remember the failed download.
+mvn_retrying() {
+  local delay log=build/mvn.log
+  for delay in 30 60 120 0; do
+    mvn -U "$@" 2>&1 | tee "$log" && return 0
+    grep -q 'status code: 429' "$log" && [ "$delay" -gt 0 ] || return 1
+    echo "consumer-check: Maven Central answered 429, retrying in ${delay}s" >&2
+    sleep "$delay"
+  done
+}
+
 # dependency:list lines become group:artifact:type:version.
 maven() {
   local out="$PWD/build/$1"
   shift
-  mvn -q -B -f consumer-check/maven/pom.xml -Dmaven.repo.local="$PWD/build/m2" dependency:list \
+  mvn_retrying -q -B -f consumer-check/maven/pom.xml -Dmaven.repo.local="$PWD/build/m2" dependency:list \
     -DoutputFile="$out" "$@"
   sed -i -n 's/^ *\([^ :]*:[^ :]*:[^ :]*:[^ :]*\):[a-z]*.*$/\1/p' "$out"
 }
