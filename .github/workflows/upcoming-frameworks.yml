@@ -1,0 +1,91 @@
+name: upcoming-frameworks
+
+# Tests each port on its framework's unreleased version, so a breaking change
+# shows up before hosts can install it. Off the pull-request path so an
+# upstream change never blocks unrelated work.
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+env:
+  DATABASE_URL: postgres://ashurbanipal:ashurbanipal@localhost:5432/ashurbanipal
+  MYSQL_TEST_URL: mysql://root:ashurbanipal@127.0.0.1:3306/ashurbanipal
+  MARIADB_TEST_URL: mysql://root:ashurbanipal@127.0.0.1:3307/ashurbanipal
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: ${{ matrix.target }} (unreleased)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [axum, actix-web, sqlx, flask, express, spring, go]
+    services:
+      db:
+        image: postgres:18.4-alpine
+        env:
+          POSTGRES_USER: ashurbanipal
+          POSTGRES_PASSWORD: ashurbanipal
+          POSTGRES_DB: ashurbanipal
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+      # Each MySQL/MariaDB test creates its own database. Under CI a missing URL fails the test.
+      mysql:
+        image: mysql:8.4.13
+        env:
+          MYSQL_ROOT_PASSWORD: ashurbanipal
+          MYSQL_DATABASE: ashurbanipal
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -pashurbanipal"
+          --health-interval 2s --health-timeout 5s --health-retries 50
+      mariadb:
+        image: mariadb:11.8.8
+        env:
+          MARIADB_ROOT_PASSWORD: ashurbanipal
+          MARIADB_DATABASE: ashurbanipal
+        ports:
+          - 3307:3306
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 2s --health-timeout 5s --health-retries 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Apply the conformance seed
+        run: |
+          psql -v ON_ERROR_STOP=1 "$DATABASE_URL" -f conformance/seed/seed.sql
+
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: 2026.7.13
+          install: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        if: contains(fromJSON('["axum", "actix-web", "sqlx"]'), matrix.target)
+        with:
+          toolchain: stable
+          components: clippy
+
+      # No dependency cache: unreleased code must not write one that other workflows restore.
+      - run: mise run upcoming:check "$TARGET"
+        env:
+          TARGET: ${{ matrix.target }}

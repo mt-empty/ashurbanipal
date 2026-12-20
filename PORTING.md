@@ -196,6 +196,9 @@ A port's published requirements are minimums every host must meet.
 - Publish no BOM, platform or other constraint on a library the port doesn't
   use.
 - Test a changed minimum at the version declared.
+- `upcoming-frameworks.yml` tests each port weekly on its framework's
+  unreleased version. Add a new port's framework to
+  `tools/check-upcoming.sh` and the workflow's matrix.
 - `.github/dependabot.yml` leaves minimums alone:
   - Cargo, npm and uv use `increase-if-necessary`. A security update whose fix
     the declared range already allows changes only the lockfile. Raise the

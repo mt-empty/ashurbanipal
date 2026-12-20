@@ -1,0 +1,5 @@
+# upcoming:* — each port on the unreleased version of its framework.
+
+["upcoming:check"]
+description = "one port's tests on the unreleased version of its framework or driver: axum, actix-web, sqlx, flask, express, spring or go (needs DATABASE_URL, MYSQL_TEST_URL, MARIADB_TEST_URL); weekly in CI, not in `check`"
+run = "tools/check-upcoming.sh"
