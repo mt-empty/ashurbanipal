@@ -89,3 +89,43 @@ jobs:
       - run: mise run upcoming:check "$TARGET"
         env:
           TARGET: ${{ matrix.target }}
+
+  report:
+    name: open or update the failure issue
+    needs: check
+    # Not failure(): a check that times out counts as cancelled, not failed.
+    if: ${{ !cancelled() && needs.check.result != 'success' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # The only job that can write, so it must never run unreleased code.
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - name: Open an issue, or comment on the one already open
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Upcoming framework check failed"
+          failed=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?per_page=100" --jq '
+            .jobs[]
+            | select(.name | endswith("(unreleased)"))
+            | select(.conclusion != "success")
+            | "- [\(.name)](\(.html_url)): \(.conclusion)"')
+          body="These checks failed in [this run]($RUN_URL):
+
+          $failed
+
+          Read the log first: unreleased code can be broken for a few days. To repeat a check, run \`mise run upcoming:check <target>\`."
+
+          # Only an issue this workflow's own account opened: anyone can open one with the same title.
+          issue=$(gh issue list --app github-actions --state open --limit 100 --json number,title |
+            jq -r --arg title "$title" 'map(select(.title == $title)) | first | .number // empty')
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi
