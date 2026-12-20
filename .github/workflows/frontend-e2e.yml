@@ -90,7 +90,7 @@ jobs:
           workspaces: "implementations/rust -> target"
           # The shards build the same demo; one cache, saved by one of them.
           shared-key: frontend-e2e
-          save-if: ${{ matrix.browser == 'chromium' }}
+          save-if: ${{ matrix.browser == 'chromium' && github.ref == 'refs/heads/main' }}
 
       - run: mise run frontend:test-e2e-install --browsers ${{ matrix.browser }}
 
@@ -142,6 +142,7 @@ jobs:
         with:
           workspaces: "implementations/rust -> target"
           shared-key: frontend-e2e-backend
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Built here so Playwright's 120 s server start-up doesn't include a cold compile.
       - run: cargo build -p ashurbanipal-axum --features ${{ matrix.backend }} --example demo
