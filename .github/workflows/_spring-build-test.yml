@@ -73,6 +73,13 @@ jobs:
             17
             21
           cache: gradle
+          # Not the root build.gradle.kts: it pins dbviewer.html's checksum, so every
+          # frontend change would empty the cache. The lockfiles track its dependencies.
+          cache-dependency-path: |
+            implementations/spring-boot-starter/gradle.lockfile
+            implementations/spring-boot-starter/demo/gradle.lockfile
+            implementations/spring-boot-starter/demo/build.gradle.kts
+            implementations/spring-boot-starter/consumer-check/build.gradle.kts
 
       # `./gradlew build` runs `vendorFrontend` (PORTING.md's vendoring
       # contract) on every invocation, re-hashing
@@ -101,7 +108,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: implementations/spring-boot-starter/build/m2
-          key: spring-consumer-m2-${{ hashFiles('implementations/spring-boot-starter/consumer-check/maven/pom.xml', 'implementations/spring-boot-starter/build.gradle.kts') }}
+          key: spring-consumer-m2-${{ hashFiles('implementations/spring-boot-starter/consumer-check/maven/pom.xml', 'implementations/spring-boot-starter/gradle.lockfile') }}
           restore-keys: spring-consumer-m2-
 
       - name: Check what a host app resolves
