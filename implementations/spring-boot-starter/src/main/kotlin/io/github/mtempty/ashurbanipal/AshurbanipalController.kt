@@ -51,6 +51,7 @@ data class TableDataResponse(
 )
 data class CommonValuesResponse(val values: List<CommonValueEntry>)
 data class ReferencedByResponse(@JsonProperty("referenced_by") val referencedBy: List<ReferencedByEntry>)
+data class ForeignKeysResponse(@JsonProperty("foreign_keys") val foreignKeys: List<ForeignKey>)
 data class SiblingStatus(
     val name: String,
     @JsonInclude(JsonInclude.Include.NON_NULL) val label: String?,
@@ -291,6 +292,13 @@ class AshurbanipalController(
         @RequestParam table: String,
     ): ResponseEntity<ReferencedByResponse> =
         apiOk(ReferencedByResponse(resolveSource(source).referencedBy(schema, table)))
+
+    @GetMapping("/api/foreign-keys")
+    fun foreignKeys(
+        @RequestParam(required = false) schema: String?,
+        @RequestParam(required = false) source: String?,
+    ): ResponseEntity<ForeignKeysResponse> =
+        apiOk(ForeignKeysResponse(resolveSource(source).foreignKeys(schema)))
 
     @GetMapping("/api/tables/structure")
     fun structure(
