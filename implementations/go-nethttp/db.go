@@ -48,6 +48,24 @@ type ReferencedByEntry struct {
 	Columns    []ColumnPair `json:"columns"`
 }
 
+// ForeignKeyTarget is the referenced end of a ForeignKey. Schema is set only
+// when it differs from the resolved one.
+type ForeignKeyTarget struct {
+	Table  string `json:"table"`
+	Schema string `json:"schema,omitempty"`
+}
+
+// ForeignKey is one foreign key with at least one end in the resolved schema
+// (spec/protocol.md §5.14): an edge of the schema diagram. Schema is the
+// referencing table's, set only when it differs from the resolved one.
+type ForeignKey struct {
+	Table      string           `json:"table"`
+	Schema     string           `json:"schema,omitempty"`
+	Constraint string           `json:"constraint"`
+	References ForeignKeyTarget `json:"references"`
+	Columns    []ColumnPair     `json:"columns"`
+}
+
 // IndexInfo is one index of a table (spec/protocol.md §5.10). Columns are
 // the key columns in index order; an expression entry is its expression text.
 type IndexInfo struct {
@@ -210,6 +228,9 @@ type DbSource interface {
 	// ReferencedBy lists every FK constraint elsewhere in the source whose
 	// target is table (spec/protocol.md §5.9).
 	ReferencedBy(ctx context.Context, schema *string, table string) ([]ReferencedByEntry, error)
+	// ForeignKeys lists every foreign key with an end in schema
+	// (spec/protocol.md §5.14).
+	ForeignKeys(ctx context.Context, schema *string) ([]ForeignKey, error)
 	// Structure reports table's indexes and constraints (spec/protocol.md §5.10).
 	Structure(ctx context.Context, schema *string, table string) (Structure, error)
 	// QueryJoin serves GET /api/tables/join (spec/protocol.md §5.11).
@@ -459,6 +480,24 @@ func groupReferencedBy(rows []ReferencedByEntry) []ReferencedByEntry {
 			return a.Table == b.Table && a.Schema == b.Schema && a.Constraint == b.Constraint
 		},
 		func(last *ReferencedByEntry, b ReferencedByEntry) { last.Columns = append(last.Columns, b.Columns...) })
+}
+
+// groupForeignKeys merges single-pair ForeignKey rows into one entry per
+// (schema, table, constraint).
+func groupForeignKeys(rows []ForeignKey) []ForeignKey {
+	return mergeRuns(rows,
+		func(a, b ForeignKey) bool {
+			return a.Table == b.Table && a.Schema == b.Schema && a.Constraint == b.Constraint
+		},
+		func(last *ForeignKey, b ForeignKey) { last.Columns = append(last.Columns, b.Columns...) })
+}
+
+// otherSchema is name, or "" when it is the resolved schema.
+func otherSchema(name, resolved string) string {
+	if name == resolved {
+		return ""
+	}
+	return name
 }
 
 // queryStrings runs a bounded query whose rows are one text column.
