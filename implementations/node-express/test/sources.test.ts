@@ -4,6 +4,7 @@ import type {
   CountEntry,
   DbSource,
   Engine,
+  ForeignKey,
   QueryOpts,
   ReferencedByEntry,
   SchemaListing,
@@ -54,6 +55,9 @@ class FakeDbSource implements DbSource {
 
   async referencedBy(): Promise<ReferencedByEntry[]> {
     return [{ table: `${this.label}-referrer`, constraint: `${this.label}_fk`, columns: [{ from: "a", to: "b" }] }];
+  }
+  async foreignKeys(): Promise<ForeignKey[]> {
+    return [];
   }
 
   async structure(): Promise<Structure> {

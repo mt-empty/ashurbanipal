@@ -4,6 +4,7 @@ import type {
   CommonValueEntry,
   CountEntry,
   DbSource,
+  ForeignKey,
   QueryOpts,
   ReferencedByEntry,
   SchemaListing,
@@ -44,6 +45,9 @@ class RecordingSource implements DbSource {
     return [];
   }
   async referencedBy(): Promise<ReferencedByEntry[]> {
+    return [];
+  }
+  async foreignKeys(): Promise<ForeignKey[]> {
     return [];
   }
   async structure(): Promise<Structure> {

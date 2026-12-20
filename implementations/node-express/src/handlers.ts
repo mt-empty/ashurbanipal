@@ -53,6 +53,7 @@ export const API_PATHS = [
   "/tables/join/count",
   "/tables/value-counts",
   "/tables/join/value-counts",
+  "/foreign-keys",
   "/siblings",
 ] as const;
 type ApiPath = (typeof API_PATHS)[number];
@@ -180,6 +181,10 @@ async function route(
     case "/tables/referenced-by": {
       const src = source();
       return json({ referenced_by: await src.referencedBy(schema, required(query, "table"), timeoutMs) });
+    }
+    case "/foreign-keys": {
+      const src = source();
+      return json({ foreign_keys: await src.foreignKeys(schema, timeoutMs) });
     }
     case "/tables/structure": {
       const src = source();

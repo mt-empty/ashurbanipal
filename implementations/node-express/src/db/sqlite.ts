@@ -42,8 +42,9 @@ import {
   concatColumns,
   type DbSource,
   emptyStructure,
+  type ForeignKey,
   findExact,
-  groupReferencedBy,
+  groupForeignKeyRows,
   type IndexInfo,
   mergeRuns,
   type QueryOpts,
@@ -340,6 +341,46 @@ async function uniqueKeys(db: Database, table: string): Promise<UniqueKey[]> {
   );
 }
 
+// One row per column pair of every foreign key between two listed tables, or
+// only of those to `target`. SQLite FKs are unnamed: `id` makes the per-table
+// label fk_<id> (spec/protocol.md §5.9 permits this).
+//
+// The pragma gives the target's table and column as the DDL wrote them, in any
+// case, so both are matched to the catalog without case and reported in its
+// spelling. A key to a view or a missing table has no match and is left out.
+//
+// "REFERENCES parent" with no column list means the parent's primary key, and
+// the pragma reports "to" as NULL for it. pk is a column's 1-indexed position
+// in that key, matching the 0-indexed fkl.seq. 'rowid' covers a parent with no
+// declared primary key.
+//
+// cross join fixes the order: SQLite's planner otherwise scans every table
+// pair, which takes seconds on a few thousand tables.
+function foreignKeyRows(
+  db: Database,
+  target: string | null,
+  timeoutMs: number,
+): Promise<{ table: string; id: number; ref_table: string; from: string; to: string }[]> {
+  return bounded(db, timeoutMs, () =>
+    dbAll(
+      db,
+      `select m.name as "table", fkl.id, t.name as ref_table, fkl."from",
+              coalesce(c.name, fkl."to", 'rowid') as "to"
+       from sqlite_master m
+       cross join pragma_foreign_key_list(m.name) fkl
+       cross join sqlite_master t on t.name = fkl."table" collate nocase
+       left join pragma_table_xinfo(t.name) c
+         on case when fkl."to" is null then c.pk = fkl.seq + 1
+                 else c.name = fkl."to" collate nocase end
+       where m.type = 'table' and m.name not like 'sqlite\\_%' escape '\\'
+         and t.type = 'table' and t.name not like 'sqlite\\_%' escape '\\'
+         and (? is null or t.name = ?)
+       order by m.name, fkl.id, fkl.seq`,
+      [target, target],
+    ),
+  );
+}
+
 /** SQLite implementation; see docs/adapter-decisions.md for protocol differences. */
 export class SqliteSource implements DbSource {
   readonly engine = "sqlite";
@@ -525,55 +566,21 @@ export class SqliteSource implements DbSource {
 
   async referencedBy(schema: string | undefined, table: string, timeoutMs: number): Promise<ReferencedByEntry[]> {
     checkSchema(schema);
-    const listed = await listedTables(this.db, timeoutMs);
-    requireExact(
-      listed.map((t) => t.name),
-      table,
-      "table",
+    requireExact(await allowedTables(this.db, timeoutMs), table, "table");
+    const rows = await foreignKeyRows(this.db, table, timeoutMs);
+    return groupForeignKeyRows(
+      rows.map((r) => ({ table: r.table, constraint: `fk_${r.id}`, columns: [{ from: r.from, to: r.to }] })),
     );
-    // SQLite accepts REFERENCES some_view in DDL, but no row can satisfy it,
-    // so a view has no referrers (spec/protocol.md §5.9).
-    if (listed.some((t) => t.name === table && t.kind === "view")) return [];
+  }
 
-    // No reverse-FK index and no information_schema: walk every table's
-    // pragma_foreign_key_list (the schema is parsed in memory on open).
-    // The TVF argument m.name is a column reference — not spliced;
-    // fkl."table" is bound. COLLATE NOCASE because the pragma returns the
-    // referenced name as written in the DDL, which SQLite resolves
-    // case-insensitively. The sqlite_master predicate here keeps a subset of
-    // allowedTables(), so every referrer is already allow-listed.
-    //
-    // "REFERENCES parent" with no parenthesised column list is valid DDL
-    // meaning "parent's own primary key", and for that form the pragma
-    // reports "to" as NULL rather than filling in the PK name. ppk resolves
-    // it: pragma_table_info(table)'s pk column is the 1-indexed position of
-    // a column within the parent's primary key, matching fkl.seq's
-    // 0-indexed position within the FK's column list — SQLite requires an
-    // omitted column list to align position-for-position with the parent
-    // PK, so this pairing holds for composite keys too. The 'rowid'
-    // fallback covers a parent with no declared primary key, where
-    // SQLite's parent key is the implicit rowid.
-    const rows = await bounded(this.db, timeoutMs, () =>
-      dbAll<{ name: string; id: number; from: string; to: string }>(
-        this.db,
-        `select m.name, fkl.id, fkl."from", coalesce(fkl."to", ppk.name, 'rowid') as "to"
-         from sqlite_master m
-         join pragma_foreign_key_list(m.name) fkl
-         left join pragma_table_info(?) ppk on ppk.pk = fkl.seq + 1
-         where m.type = 'table'
-           and m.name not like 'sqlite\\_%' escape '\\'
-           and fkl."table" = ? collate nocase
-         order by m.name, fkl.id, fkl.seq`,
-        [table, table],
-      ),
-    );
-
-    // SQLite FKs are unnamed; fk_<id> is a per-table-stable synthetic
-    // label (spec/protocol.md §5.9 permits this).
-    return groupReferencedBy(
+  async foreignKeys(schema: string | undefined, timeoutMs: number): Promise<ForeignKey[]> {
+    checkSchema(schema);
+    const rows = await foreignKeyRows(this.db, null, timeoutMs);
+    return groupForeignKeyRows(
       rows.map((r) => ({
-        table: r.name,
+        table: r.table,
         constraint: `fk_${r.id}`,
+        references: { table: r.ref_table },
         columns: [{ from: r.from, to: r.to }],
       })),
     );

@@ -44,9 +44,11 @@ import {
   concatColumns,
   type DbSource,
   emptyStructure,
-  groupReferencedBy,
+  type ForeignKey,
+  groupForeignKeyRows,
   type IndexInfo,
   mergeRuns,
+  otherSchema,
   pickSchema,
   type QueryOpts,
   quoteIdent,
@@ -621,6 +623,21 @@ const APPROX_ROWS_SQL = `case when c.relhassubclass then (
        from tree join pg_class d on d.oid = tree.oid and d.relkind <> 'p')
    else c.reltuples end::bigint`;
 
+// One row per column pair: referencing table rc in schema rn, its column fa,
+// and the referenced column ta.
+const FOREIGN_KEY_PAIRS_SQL = `from pg_constraint con
+         join pg_class rc on rc.oid = con.conrelid
+         join pg_namespace rn on rn.oid = rc.relnamespace
+         join lateral unnest(con.conkey, con.confkey) with ordinality
+              as k(from_attnum, to_attnum, n) on true
+         join pg_attribute fa on fa.attrelid = con.conrelid and fa.attnum = k.from_attnum
+         join pg_attribute ta on ta.attrelid = con.confrelid and ta.attnum = k.to_attnum`;
+
+// Each foreign key of a table the role can read, once: conparentid = 0 leaves
+// out the copy Postgres makes for every partition.
+const VISIBLE_FOREIGN_KEY_SQL = `con.contype = 'f' and con.conparentid = 0 and rc.relkind in ('r', 'p')
+           and has_table_privilege(rc.oid, 'SELECT') and has_schema_privilege(rc.relnamespace, 'USAGE')`;
+
 /** Postgres `DbSource`; transaction-local settings scope query timeouts (`spec/protocol.md` §6). */
 export class PostgresSource implements DbSource {
   readonly engine = "postgres";
@@ -994,11 +1011,6 @@ export class PostgresSource implements DbSource {
       // (docs/adapter-decisions.md §5.9). has_table_privilege is the
       // per-referrer read gate and works across schemas, so cross-schema
       // referrers are reported and gated without a separate allow-list pass.
-      // conparentid = 0 excludes a partitioned referrer's per-partition
-      // constraint copies (Postgres clones the parent's FK onto each
-      // partition) — without it, one logical FK fans out into one entry per
-      // partition plus the parent. Only ordinary and partitioned tables can
-      // hold a foreign key.
       const { rows } = await client.query<{
         nspname: string;
         relname: string;
@@ -1007,33 +1019,56 @@ export class PostgresSource implements DbSource {
         to_col: string;
       }>(
         `select rn.nspname, rc.relname, con.conname, fa.attname as from_col, ta.attname as to_col
-         from pg_constraint con
-         join pg_class rc on rc.oid = con.conrelid
-         join pg_namespace rn on rn.oid = rc.relnamespace
-         join lateral unnest(con.conkey, con.confkey) with ordinality
-              as k(from_attnum, to_attnum, n) on true
-         join pg_attribute fa on fa.attrelid = con.conrelid and fa.attnum = k.from_attnum
-         join pg_attribute ta on ta.attrelid = con.confrelid and ta.attnum = k.to_attnum
-         where con.contype = 'f'
-           and con.conparentid = 0
-           and con.confrelid = $1
-           and rc.relkind in ('r', 'p')
-           and has_table_privilege(con.conrelid, 'SELECT')
-           and has_schema_privilege(rc.relnamespace, 'USAGE')
+         ${FOREIGN_KEY_PAIRS_SQL}
+         where con.confrelid = $1 and ${VISIBLE_FOREIGN_KEY_SQL}
          order by rn.nspname, rc.relname, con.conname, k.n`,
         [targetOid],
       );
 
-      return groupReferencedBy(
-        rows.map((r) => {
-          const entry: ReferencedByEntry = {
-            table: r.relname,
-            constraint: r.conname,
-            columns: [{ from: r.from_col, to: r.to_col }],
-          };
-          if (r.nspname !== realSchema) entry.schema = r.nspname;
-          return entry;
-        }),
+      return groupForeignKeyRows(
+        rows.map((r) => ({
+          table: r.relname,
+          ...otherSchema(r.nspname, realSchema),
+          constraint: r.conname,
+          columns: [{ from: r.from_col, to: r.to_col }],
+        })),
+      );
+    });
+  }
+
+  async foreignKeys(schema: string | undefined, timeoutMs: number): Promise<ForeignKey[]> {
+    return this.withTimeout(timeoutMs, async (client) => {
+      const realSchema = await this.resolveSchema(client, schema);
+      // Both ends pass listTables' read gate, so the diagram never shows a
+      // table the role can't open.
+      const { rows } = await client.query<{
+        from_schema: string;
+        from_table: string;
+        conname: string;
+        to_schema: string;
+        to_table: string;
+        from_col: string;
+        to_col: string;
+      }>(
+        `select rn.nspname as from_schema, rc.relname as from_table, con.conname,
+                tn.nspname as to_schema, tc.relname as to_table,
+                fa.attname as from_col, ta.attname as to_col
+         ${FOREIGN_KEY_PAIRS_SQL}
+         join pg_class tc on tc.oid = con.confrelid
+         join pg_namespace tn on tn.oid = tc.relnamespace
+         where (rn.nspname = $1 or tn.nspname = $1) and ${VISIBLE_FOREIGN_KEY_SQL}
+           and has_table_privilege(tc.oid, 'SELECT') and has_schema_privilege(tc.relnamespace, 'USAGE')
+         order by rn.nspname, rc.relname, con.conname, k.n`,
+        [realSchema],
+      );
+      return groupForeignKeyRows(
+        rows.map((r) => ({
+          table: r.from_table,
+          ...otherSchema(r.from_schema, realSchema),
+          constraint: r.conname,
+          references: { table: r.to_table, ...otherSchema(r.to_schema, realSchema) },
+          columns: [{ from: r.from_col, to: r.to_col }],
+        })),
       );
     });
   }

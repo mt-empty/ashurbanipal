@@ -45,9 +45,11 @@ import {
   concatColumns,
   type DbSource,
   emptyStructure,
+  type ForeignKey,
   findExact,
-  groupReferencedBy,
+  groupForeignKeyRows,
   mergeRuns,
+  otherSchema,
   pickSchema,
   type QueryOpts,
   type ReferencedByEntry,
@@ -290,6 +292,43 @@ async function queryRows(
 
 /** The single value of a one-row, one-column result, such as a `count(*)`. */
 // Explicit aliases keep row keys stable across MySQL and MariaDB.
+
+/** One column pair of a foreign key, each end with the database it is in. */
+export interface ForeignKeyRow {
+  from_schema: string;
+  from_table: string;
+  constraint_label: string;
+  to_schema: string;
+  to_table: string;
+  from_column: string;
+  to_column: string;
+}
+
+/**
+ * The foreign key rows whose two tables are both in `listed`, each with its
+ * listed spelling.
+ *
+ * `foldsCase` is `lower_case_table_names = 2` (macOS): names ignore case, and
+ * InnoDB can give a key's tables in lower case, so they are looked up by
+ * lower-cased name.
+ */
+export function respellForeignKeyRows(
+  rows: ForeignKeyRow[],
+  listed: { schema: string; table: string }[],
+  foldsCase: boolean,
+): ForeignKeyRow[] {
+  const key = (schema: string, table: string) => {
+    const name = JSON.stringify([schema, table]);
+    return foldsCase ? name.toLowerCase() : name;
+  };
+  const byName = new Map(listed.map((t) => [key(t.schema, t.table), t]));
+  return rows.flatMap((r) => {
+    const from = byName.get(key(r.from_schema, r.from_table));
+    const to = byName.get(key(r.to_schema, r.to_table));
+    if (!from || !to) return [];
+    return [{ ...r, from_schema: from.schema, from_table: from.table, to_schema: to.schema, to_table: to.table }];
+  });
+}
 
 /** MySQL/MariaDB `DbSource` (`spec/protocol.md` §5). */
 export class MySqlSource implements DbSource {
@@ -804,46 +843,97 @@ export class MySqlSource implements DbSource {
     });
   }
 
+  // Each foreign key with an end in `schema`, or only those to `target` in it,
+  // one row per column pair. The other end may be in any database.
+  //
+  // key_column_usage names a referenced table even to a role with no privilege
+  // on it, so both ends must also be in information_schema.tables, which hides
+  // such a table.
+  private async foreignKeyRowsInTx(
+    conn: PoolConnection,
+    variant: Variant,
+    schema: string,
+    target: string | undefined,
+    timeoutMs: number,
+  ): Promise<ForeignKeyRow[]> {
+    // Not referential_constraints, whose referenced-name column MariaDB nulls
+    // for a role lacking privilege on the referenced table.
+    const filter =
+      target === undefined
+        ? "kcu.referenced_table_schema is not null and (kcu.referenced_table_schema = ? or kcu.table_schema = ?) "
+        : "kcu.referenced_table_schema = ? and kcu.referenced_table_name = ? ";
+    const rows = (await queryRows(
+      conn,
+      timedSelect(
+        variant,
+        timeoutMs,
+        "kcu.table_schema as from_schema, kcu.table_name as from_table, kcu.constraint_name as constraint_label, " +
+          "kcu.referenced_table_schema as to_schema, kcu.referenced_table_name as to_table, " +
+          "kcu.column_name as from_column, kcu.referenced_column_name as to_column " +
+          `from information_schema.key_column_usage kcu where ${filter}` +
+          "order by cast(kcu.table_schema as binary), cast(kcu.table_name as binary), " +
+          "kcu.constraint_name, kcu.ordinal_position",
+      ),
+      [schema, target ?? schema],
+    )) as unknown as ForeignKeyRow[];
+    if (rows.length === 0) return [];
+
+    // Views stay out: a key made with foreign_key_checks off can name one, or
+    // a table that doesn't exist.
+    const schemas = [...new Set(rows.flatMap((r) => [r.from_schema, r.to_schema]))];
+    const tables = await queryRows(
+      conn,
+      timedSelect(
+        variant,
+        timeoutMs,
+        "table_schema as table_schema, table_name as table_name, @@lower_case_table_names = 2 as folds_case " +
+          `from information_schema.tables where table_schema in (${schemas.map(() => "?").join(", ")}) ` +
+          `and ${LISTED_TABLE_TYPE_SQL} and table_type <> 'VIEW'`,
+      ),
+      schemas,
+    );
+    const respelled = respellForeignKeyRows(
+      rows,
+      tables.map((t) => ({ schema: t.table_schema as string, table: t.table_name as string })),
+      tables[0]?.folds_case === 1,
+    );
+    // Compared again here: the catalog's collation can fold case, and `App`
+    // and `app` can be two databases.
+    return respelled.filter((r) =>
+      target === undefined
+        ? r.from_schema === schema || r.to_schema === schema
+        : r.to_schema === schema && r.to_table === target,
+    );
+  }
+
   async referencedBy(schema: string | undefined, table: string, timeoutMs: number): Promise<ReferencedByEntry[]> {
     return this.withTx(timeoutMs, async (conn, variant) => {
       const realSchema = await this.resolveSchemaInTx(conn, variant, schema, timeoutMs);
-      // One allow-list read, shared by the target-table check and the
-      // referrer post-filter — MySQL/MariaDB have no cross-schema
-      // has_table_privilege gate (docs/adapter-decisions.md §5.9).
-      const allowed = new Set(await this.allowedTablesInTx(conn, variant, realSchema, timeoutMs));
-      if (!allowed.has(table)) {
-        throw new NotAllowedError(`table "${table}"`, "table");
-      }
-
-      // Read key_column_usage, not referential_constraints, whose
-      // referenced-name column MariaDB nulls for a role lacking privilege
-      // on the referenced table. table_schema = ? keeps referrers to the
-      // resolved database.
-      const rows = await queryRows(
-        conn,
-        timedSelect(
-          variant,
-          timeoutMs,
-          "kcu.table_name as table_name, kcu.constraint_name as constraint_name, " +
-            "kcu.column_name as column_name, kcu.referenced_column_name as referenced_column_name " +
-            "from information_schema.key_column_usage kcu " +
-            "where kcu.referenced_table_schema = ? and kcu.referenced_table_name = ? " +
-            "  and kcu.table_schema = ? " +
-            "order by kcu.table_name, kcu.constraint_name, kcu.ordinal_position",
-        ),
-        [realSchema, table, realSchema],
+      requireExact(await this.allowedTablesInTx(conn, variant, realSchema, timeoutMs), table, "table");
+      const rows = await this.foreignKeyRowsInTx(conn, variant, realSchema, table, timeoutMs);
+      return groupForeignKeyRows(
+        rows.map((r) => ({
+          table: r.from_table,
+          ...otherSchema(r.from_schema, realSchema),
+          constraint: r.constraint_label,
+          columns: [{ from: r.from_column, to: r.to_column }],
+        })),
       );
+    });
+  }
 
-      // Keep the referrer set inside the same allow-list every other route
-      // on this backend serves from.
-      return groupReferencedBy(
-        rows
-          .filter((r) => allowed.has(r.table_name as string))
-          .map((r) => ({
-            table: r.table_name as string,
-            constraint: r.constraint_name as string,
-            columns: [{ from: r.column_name as string, to: r.referenced_column_name as string }],
-          })),
+  async foreignKeys(schema: string | undefined, timeoutMs: number): Promise<ForeignKey[]> {
+    return this.withTx(timeoutMs, async (conn, variant) => {
+      const realSchema = await this.resolveSchemaInTx(conn, variant, schema, timeoutMs);
+      const rows = await this.foreignKeyRowsInTx(conn, variant, realSchema, undefined, timeoutMs);
+      return groupForeignKeyRows(
+        rows.map((r) => ({
+          table: r.from_table,
+          ...otherSchema(r.from_schema, realSchema),
+          constraint: r.constraint_label,
+          references: { table: r.to_table, ...otherSchema(r.to_schema, realSchema) },
+          columns: [{ from: r.from_column, to: r.to_column }],
+        })),
       );
     });
   }
