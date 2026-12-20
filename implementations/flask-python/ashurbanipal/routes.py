@@ -27,6 +27,7 @@ from .db import (
     DbError,
     DbSource,
     FilterParseError,
+    ForeignKey,
     NotAllowed,
     NotAllowedKind,
     QueryOpts,
@@ -52,7 +53,7 @@ _SIBLING_HEALTH_TIMEOUT_SECS = 3
 _log = logging.getLogger(__name__)
 
 
-# The fourteen API routes (spec/protocol.md §3), relative to the mount.
+# The fifteen API routes (spec/protocol.md §3), relative to the mount.
 VIEWER_API_PATHS = (
     "/api/sources",
     "/api/schemas",
@@ -67,6 +68,7 @@ VIEWER_API_PATHS = (
     "/api/tables/join/count",
     "/api/tables/value-counts",
     "/api/tables/join/value-counts",
+    "/api/foreign-keys",
     "/api/siblings",
 )
 
@@ -404,6 +406,12 @@ def router(config: Config, sources: Sequence[tuple[str, DbSource]], mount: str =
         entries = source.referenced_by(schema, table)
         return jsonify({"referenced_by": [_referenced_by_to_dict(e) for e in entries]})
 
+    @bp.get("/api/foreign-keys")
+    def foreign_keys() -> Response:
+        source = resolve_source(request.args.get("source"))
+        keys = source.foreign_keys(request.args.get("schema"))
+        return jsonify({"foreign_keys": [_foreign_key_to_dict(k) for k in keys]})
+
     @bp.get("/api/tables/structure")
     def structure() -> Response:
         source = resolve_source(request.args.get("source"))
@@ -487,6 +495,21 @@ def _referenced_by_to_dict(e: ReferencedBy) -> dict[str, Any]:
     # Present only for a cross-schema referrer (spec/protocol.md §5.9).
     if e.schema is not None:
         d["schema"] = e.schema
+    return d
+
+
+def _foreign_key_to_dict(k: ForeignKey) -> dict[str, Any]:
+    references = {"table": k.references.table}
+    if k.references.schema is not None:
+        references["schema"] = k.references.schema
+    d: dict[str, Any] = {
+        "table": k.table,
+        "constraint": k.constraint,
+        "references": references,
+        "columns": [{"from": p.from_, "to": p.to} for p in k.columns],
+    }
+    if k.schema is not None:
+        d["schema"] = k.schema
     return d
 
 

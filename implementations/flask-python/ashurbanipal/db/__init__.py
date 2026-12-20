@@ -88,6 +88,28 @@ class ReferencedBy:
 
 
 @dataclass
+class ForeignKeyTarget:
+    """The referenced end of a ForeignKey; `schema` is set only when it
+    differs from the resolved one."""
+
+    table: str
+    schema: str | None = None
+
+
+@dataclass
+class ForeignKey:
+    """One foreign key with at least one end in the resolved schema
+    (spec/protocol.md §5.14): an edge of the schema diagram. `schema` is the
+    referencing table's, set only when it differs from the resolved one."""
+
+    table: str
+    constraint: str
+    references: ForeignKeyTarget
+    columns: list[ColumnPair]
+    schema: str | None = None
+
+
+@dataclass
 class IndexInfo:
     """One index of a table (spec/protocol.md §5.10). `columns` are the key
     columns in index order; an expression entry is its expression text.
@@ -398,6 +420,11 @@ class DbSource(abc.ABC):
         ...
 
     @abc.abstractmethod
+    def foreign_keys(self, schema: str | None) -> list[ForeignKey]:
+        """Every foreign key with an end in `schema` (spec/protocol.md §5.14)."""
+        ...
+
+    @abc.abstractmethod
     def structure(self, schema: str | None, table: str) -> Structure:
         """Indexes and constraints of `table` (spec/protocol.md §5.10)."""
         ...
@@ -484,16 +511,19 @@ def concat_columns(last: _Run, item: _Run) -> None:
     last.columns.extend(item.columns)
 
 
-def group_referenced_by(rows: list[ReferencedBy]) -> list[ReferencedBy]:
-    """Merges single-pair ReferencedBy rows into one entry per
-    (schema, table, constraint). Each backend maps its own row shape (and
-    applies any allow-list filter) before calling this.
-    """
+def group_foreign_key_rows[K: (ReferencedBy, ForeignKey)](rows: list[K]) -> list[K]:
+    """Merges single-pair foreign key rows, of `referenced_by` or
+    `foreign_keys`, into one entry per (schema, table, constraint)."""
     return merge_runs(
         rows,
         lambda a, b: a.table == b.table and a.schema == b.schema and a.constraint == b.constraint,
         lambda last, row: last.columns.extend(row.columns),
     )
+
+
+def other_schema(name: str, resolved: str) -> str | None:
+    """`name`, or None when it is the resolved schema."""
+    return None if name == resolved else name
 
 
 def quote_ident(ident: str) -> str:
