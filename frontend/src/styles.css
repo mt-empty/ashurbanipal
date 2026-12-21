@@ -901,7 +901,10 @@ button.refby-entry:disabled { opacity: .5; cursor: not-allowed; }
 #diagram-note { flex: none; box-sizing: content-box; height: 1.4em; padding: .3rem var(--gap-lg); line-height: 1.4; color: var(--text-muted); font-size: .8rem;
                 overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 @media (max-width: 30rem) { #diagram-note { height: 2.8em; white-space: normal; overflow-wrap: anywhere; } }
-#diagram-reach { white-space: nowrap; }
+#diagram-reach { width: 8rem; min-height: var(--target); margin: 0; accent-color: CanvasText; cursor: pointer; }
+#diagram-reach:focus-visible { outline: var(--focus-ring); border-radius: 6px; }
+/* One width whatever it says, so nothing beside it moves while the slider does. */
+#diagram-reach-text { min-width: 12.5rem; font-size: .75rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 #diagram-zoom { display: flex; flex: none; gap: .25rem; margin-left: auto; }
 /* safe: a diagram larger than the scroller stays reachable from its top left corner. */
 #diagram-scroll { flex: 1; min-height: 0; overflow: auto; display: grid; place-content: safe center; cursor: grab; outline: none; }

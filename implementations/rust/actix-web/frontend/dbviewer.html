@@ -931,7 +931,10 @@ button.refby-entry:disabled { opacity: .5; cursor: not-allowed; }
 #diagram-note { flex: none; box-sizing: content-box; height: 1.4em; padding: .3rem var(--gap-lg); line-height: 1.4; color: var(--text-muted); font-size: .8rem;
                 overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 @media (max-width: 30rem) { #diagram-note { height: 2.8em; white-space: normal; overflow-wrap: anywhere; } }
-#diagram-reach { white-space: nowrap; }
+#diagram-reach { width: 8rem; min-height: var(--target); margin: 0; accent-color: CanvasText; cursor: pointer; }
+#diagram-reach:focus-visible { outline: var(--focus-ring); border-radius: 6px; }
+/* One width whatever it says, so nothing beside it moves while the slider does. */
+#diagram-reach-text { min-width: 12.5rem; font-size: .75rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 #diagram-zoom { display: flex; flex: none; gap: .25rem; margin-left: auto; }
 /* safe: a diagram larger than the scroller stays reachable from its top left corner. */
 #diagram-scroll { flex: 1; min-height: 0; overflow: auto; display: grid; place-content: safe center; cursor: grab; outline: none; }
@@ -1365,7 +1368,7 @@ thead tr.bands + tr th { top: var(--band-h); }
 
 <dialog id="diagram-dialog" closedby="any" aria-labelledby="diagram-title">
   <div class="dialog-head">
-    <span class="dialog-head-title"><h2 id="diagram-title">diagram</h2><input id="diagram-find" type="search" aria-label="find a table" placeholder="find a table" title="Enter goes to the next match, Shift+Enter to the one before" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="search"><span id="diagram-find-count" role="status"></span><span id="diagram-reach" class="segmented" role="radiogroup" aria-label="how much to show"><label><input type="radio" name="diagram-reach" value="1" checked>1 step</label><label><input type="radio" name="diagram-reach" value="2">2 steps</label><label><input type="radio" name="diagram-reach" value="all">whole schema</label></span></span>
+    <span class="dialog-head-title"><h2 id="diagram-title">diagram</h2><input id="diagram-find" type="search" aria-label="find a table" placeholder="find a table" title="Enter goes to the next match, Shift+Enter to the one before" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="search"><span id="diagram-find-count" role="status"></span><input id="diagram-reach" type="range" min="0" max="4" value="0" list="diagram-reach-stops" aria-label="how much to show" title="how many foreign keys away from the table to show, up to the whole schema"><datalist id="diagram-reach-stops"><option value="0"></option><option value="1"></option><option value="2"></option><option value="3"></option><option value="4"></option></datalist><span id="diagram-reach-text"></span></span>
     <span id="diagram-zoom" role="group" aria-label="zoom"><button id="diagram-zoom-out" class="btn" type="button" aria-label="zoom out">−</button><button id="diagram-zoom-in" class="btn" type="button" aria-label="zoom in">+</button><button id="diagram-zoom-fit" class="btn" type="button">fit</button></span>
     <form method="dialog"><button type="submit" aria-label="close">✕</button></form>
   </div>
@@ -7445,7 +7448,8 @@ function buildDiagramGraph(tableNames, keys2) {
 }
 
 // src/lib/diagram-reach.ts
-var parseDiagramReach = (stored2) => stored2 === "2" || stored2 === "all" ? stored2 : "1";
+var DIAGRAM_REACHES = [1, 2, 3, 4, "all"];
+var parseDiagramReach = (stored2) => DIAGRAM_REACHES.find((reach) => String(reach) === stored2) ?? 1;
 var isSameDiagramTable = (a, b) => a.table === b.table && a.schema === b.schema;
 var nameKey = (t) => JSON.stringify([t.schema ?? null, t.table]);
 function foreignKeysAround(keys2, centre2, steps) {
@@ -8281,7 +8285,8 @@ function focusMainDiagramTable() {
 // src/features/diagram.ts
 var dialog2 = $("diagram-dialog");
 var find2 = $("diagram-find");
-var reachChoice = $("diagram-reach");
+var reachSlider = $("diagram-reach");
+var reachText = $("diagram-reach-text");
 var scroller3 = $("diagram-scroll");
 var unlinkedList2 = $("diagram-unlinked");
 var REACH_KEY = "ashurbanipal_diagram_reach";
@@ -8327,19 +8332,29 @@ function fillUnlinked(names) {
   qs(unlinkedList2, "ul").replaceChildren(...entries2);
   return entries2;
 }
-var tableCount = ({ graph }) => plural(graph.tables.length + graph.unlinked.length, "table", "tables");
+var countTables = ({ graph }) => graph.tables.length + graph.unlinked.length;
+var tableCount = (schema) => plural(countTables(schema), "table", "tables");
 var schemaKeys = null;
 var centre = null;
 var wholeShown = false;
-var chooseReach = (reach) => {
-  qs(reachChoice, `[value="${reach}"]`).checked = true;
-};
-var currentReach = () => parseDiagramReach(qs(reachChoice, ":checked").value);
+var currentReach = () => DIAGRAM_REACHES[reachSlider.valueAsNumber];
+function showReach(drawnTables) {
+  const reach = currentReach();
+  const stop2 = reach === "all" ? "whole schema" : plural(reach, "step", "steps");
+  const text = drawnTables === void 0 ? stop2 : `${stop2} \xB7 ${plural(drawnTables, "table", "tables")}`;
+  reachText.textContent = text;
+  reachSlider.setAttribute("aria-valuetext", text);
+}
+function chooseReach(reach) {
+  reachSlider.valueAsNumber = DIAGRAM_REACHES.indexOf(reach);
+  showReach();
+}
 function renderWholeSchema(schema, reason) {
   const { graph, keys: keys2 } = schema;
   const drawn2 = drawDiagram(graph, null);
   const unlinked = fillUnlinked(graph.unlinked);
   setZoomedDiagram(drawn2);
+  showReach(countTables(schema));
   const restingNote = `${reason}${tableCount(schema)}, ${plural(keys2.length, "foreign key", "foreign keys")}`;
   setSelectableDiagram({ graph, schemaKeys: keys2, drawn: drawn2, unlinked, restingNote, main: centre });
   if (centre && !isTableInView(centre)) goToDiagramTable(centre);
@@ -8365,6 +8380,7 @@ function renderAroundCentre(schema, steps) {
   const drawn2 = drawDiagram(graph, { table: centre, moveTo: moveCentre });
   unlinkedList2.hidden = true;
   setZoomedDiagram(drawn2);
+  showReach(graph.tables.length);
   const restingNote = `${graph.tables.length} of ${tableCount(schema)}, around ${fkTarget(centre)}`;
   setSelectableDiagram({ graph, schemaKeys: schema.keys, drawn: drawn2, unlinked: [], restingNote, main: centre });
 }
@@ -8372,9 +8388,10 @@ function renderDiagram(wholeReason = "") {
   if (!schemaKeys) return;
   const reach = currentReach();
   wholeShown = reach === "all";
+  showReach();
   if (schemaKeys.keys.length === 0) showMessage("No foreign keys to show in this schema.");
   else if (reach === "all") renderWholeSchema(schemaKeys, wholeReason);
-  else renderAroundCentre(schemaKeys, Number(reach));
+  else renderAroundCentre(schemaKeys, reach);
 }
 function moveCentre(t) {
   centre = t;
@@ -8406,8 +8423,8 @@ function renderOpening({ keys: keys2 }) {
   chooseReach("all");
   renderDiagram(centre ? `${fkTarget(centre)} has no foreign keys to show, so this is the whole schema: ` : "");
 }
-reachChoice.onchange = () => {
-  writeStored(REACH_KEY, currentReach());
+reachSlider.oninput = () => {
+  writeStored(REACH_KEY, String(currentReach()));
   if (wholeShown) centre = selectedDiagramTable() ?? centre;
   renderDiagram();
 };

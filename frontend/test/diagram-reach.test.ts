@@ -47,7 +47,7 @@ test("tables of one name in two schemas are two tables", () => {
 });
 
 test("a stored reach that isn't known reads as one step", () => {
-  assert.deepEqual([null, "", "3", "1", "2", "all"].map(parseDiagramReach), ["1", "1", "1", "1", "2", "all"]);
+  assert.deepEqual([null, "", "0", "5", "1", "4", "all"].map(parseDiagramReach), [1, 1, 1, 1, 1, 4, "all"]);
 });
 
 test("a table's links are counted over every key, with those not drawn", () => {

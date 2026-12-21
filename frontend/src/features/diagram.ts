@@ -5,7 +5,13 @@ import { readStored, writeStored } from "../core/storage.js";
 import type { ForeignKeyEntry } from "../core/types.js";
 import { fkTarget } from "../lib/column-key.js";
 import { buildDiagramGraph, type DiagramGraph, type DiagramTableName } from "../lib/diagram-graph.js";
-import { type DiagramReach, foreignKeysAround, isSameDiagramTable, parseDiagramReach } from "../lib/diagram-reach.js";
+import {
+  DIAGRAM_REACHES,
+  type DiagramReach,
+  foreignKeysAround,
+  isSameDiagramTable,
+  parseDiagramReach,
+} from "../lib/diagram-reach.js";
 import { kindLabel, plural } from "../lib/format.js";
 import { createPromiseCache } from "../lib/promise-cache.js";
 import { scopeQuery } from "../lib/table-ref.js";
@@ -29,7 +35,8 @@ import { listedTableKind, listedTableNames, tablesListed } from "./table-chips.j
 
 const dialog = $<HTMLDialogElement>("diagram-dialog");
 const find = $<HTMLInputElement>("diagram-find");
-const reachChoice = $("diagram-reach");
+const reachSlider = $<HTMLInputElement>("diagram-reach");
+const reachText = $("diagram-reach-text");
 const scroller = $("diagram-scroll");
 const unlinkedList = $<HTMLDetailsElement>("diagram-unlinked");
 
@@ -96,8 +103,8 @@ interface SchemaKeys {
   keys: readonly ForeignKeyEntry[];
 }
 
-const tableCount = ({ graph }: SchemaKeys): string =>
-  plural(graph.tables.length + graph.unlinked.length, "table", "tables");
+const countTables = ({ graph }: SchemaKeys): number => graph.tables.length + graph.unlinked.length;
+const tableCount = (schema: SchemaKeys): string => plural(countTables(schema), "table", "tables");
 
 // What the open dialog draws from; null until the keys are in.
 let schemaKeys: SchemaKeys | null = null;
@@ -105,16 +112,28 @@ let schemaKeys: SchemaKeys | null = null;
 let centre: DiagramTableName | null = null;
 let wholeShown = false;
 
-const chooseReach = (reach: DiagramReach): void => {
-  qs<HTMLInputElement>(reachChoice, `[value="${reach}"]`).checked = true;
-};
-const currentReach = (): DiagramReach => parseDiagramReach(qs<HTMLInputElement>(reachChoice, ":checked").value);
+const currentReach = (): DiagramReach => DIAGRAM_REACHES[reachSlider.valueAsNumber];
+
+// "2 steps · 9 tables"; with no count while no table is drawn.
+function showReach(drawnTables?: number): void {
+  const reach = currentReach();
+  const stop = reach === "all" ? "whole schema" : plural(reach, "step", "steps");
+  const text = drawnTables === undefined ? stop : `${stop} · ${plural(drawnTables, "table", "tables")}`;
+  reachText.textContent = text;
+  reachSlider.setAttribute("aria-valuetext", text);
+}
+
+function chooseReach(reach: DiagramReach): void {
+  reachSlider.valueAsNumber = DIAGRAM_REACHES.indexOf(reach);
+  showReach();
+}
 
 function renderWholeSchema(schema: SchemaKeys, reason: string): void {
   const { graph, keys } = schema;
   const drawn = drawDiagram(graph, null);
   const unlinked = fillUnlinked(graph.unlinked);
   setZoomedDiagram(drawn);
+  showReach(countTables(schema));
   const restingNote = `${reason}${tableCount(schema)}, ${plural(keys.length, "foreign key", "foreign keys")}`;
   setSelectableDiagram({ graph, schemaKeys: keys, drawn, unlinked, restingNote, main: centre });
   // The table in view has an outline of its own.
@@ -142,6 +161,7 @@ function renderAroundCentre(schema: SchemaKeys, steps: number): void {
   const drawn = drawDiagram(graph, { table: centre, moveTo: moveCentre });
   unlinkedList.hidden = true;
   setZoomedDiagram(drawn);
+  showReach(graph.tables.length);
   const restingNote = `${graph.tables.length} of ${tableCount(schema)}, around ${fkTarget(centre)}`;
   setSelectableDiagram({ graph, schemaKeys: schema.keys, drawn, unlinked: [], restingNote, main: centre });
 }
@@ -151,9 +171,10 @@ function renderDiagram(wholeReason = ""): void {
   if (!schemaKeys) return;
   const reach = currentReach();
   wholeShown = reach === "all";
+  showReach();
   if (schemaKeys.keys.length === 0) showMessage("No foreign keys to show in this schema.");
   else if (reach === "all") renderWholeSchema(schemaKeys, wholeReason);
-  else renderAroundCentre(schemaKeys, Number(reach));
+  else renderAroundCentre(schemaKeys, reach);
 }
 
 function moveCentre(t: DiagramTableName): void {
@@ -192,8 +213,8 @@ function renderOpening({ keys }: SchemaKeys): void {
   renderDiagram(centre ? `${fkTarget(centre)} has no foreign keys to show, so this is the whole schema: ` : "");
 }
 
-reachChoice.onchange = () => {
-  writeStored(REACH_KEY, currentReach());
+reachSlider.oninput = () => {
+  writeStored(REACH_KEY, String(currentReach()));
   // A table picked out in the whole schema is the one to look around.
   if (wholeShown) centre = selectedDiagramTable() ?? centre;
   renderDiagram();

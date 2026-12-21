@@ -8,7 +8,8 @@ import { apiCall, failRequests, gotoApp, pageParams, recordRequests, reloadApp, 
 const isForeignKeys = apiCall("/foreign-keys");
 
 const note = (page: Page) => page.locator("#diagram-note");
-const reach = (page: Page, label: string) => page.locator("#diagram-reach").getByText(label, { exact: true });
+const reach = (page: Page) => page.getByRole("slider", { name: "how much to show" });
+const WHOLE_SCHEMA = "4";
 const tableNamed = (page: Page, name: string): Locator =>
   page.locator(".dg-table").filter({ has: page.locator(".dg-name").getByText(name, { exact: true }) });
 
@@ -46,23 +47,41 @@ test("how much shows is kept over a reload", async ({ page }) => {
   await gotoApp(page, "#table=orders");
   await openDiagram(page);
   const oneStep = await page.locator(".dg-table").count();
-  await reach(page, "2 steps").click();
+  await reach(page).press("ArrowRight");
+  await expect(reach(page)).toHaveAttribute("aria-valuetext", /^2 steps · \d+ tables$/);
   await expect(tableNamed(page, "products")).toBeVisible();
   expect(await page.locator(".dg-table").count()).toBeGreaterThan(oneStep);
-  await reach(page, "whole schema").click();
+  await reach(page).fill(WHOLE_SCHEMA);
   await expect(page.locator("#diagram-unlinked summary")).toHaveText(/\d+ tables not linked here/);
 
   await reloadApp(page);
   await openDiagram(page);
-  await expect(page.getByRole("radio", { name: "whole schema" })).toBeChecked();
+  await expect(reach(page)).toHaveValue(WHOLE_SCHEMA);
   await expect(note(page)).toHaveText(/^\d+ tables, \d+ foreign keys$/);
+});
+
+test("each stop of the slider shows at least as much as the one before, and says how much", async ({ page }) => {
+  await gotoApp(page, "#table=inventory_counts");
+  await openDiagram(page);
+  const slider = reach(page);
+  await slider.focus();
+  let before = 0;
+  for (const stop of ["1 step", "2 steps", "3 steps", "4 steps"]) {
+    const drawn = await page.locator(".dg-table").count();
+    expect(drawn).toBeGreaterThanOrEqual(before);
+    await expect(page.locator("#diagram-reach-text")).toHaveText(`${stop} · ${drawn} tables`);
+    before = drawn;
+    await page.keyboard.press("ArrowRight");
+    await expect(slider).toBeFocused();
+  }
+  await expect(page.locator("#diagram-reach-text")).toHaveText(/^whole schema · \d+ tables$/);
 });
 
 test("a stored choice that isn't one falls back to 1 step", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("ashurbanipal_diagram_reach", "everything"));
   await gotoApp(page, "#table=orders");
   await openDiagram(page);
-  await expect(page.getByRole("radio", { name: "1 step" })).toBeChecked();
+  await expect(reach(page)).toHaveValue("0");
 });
 
 test("clicking a table keeps its neighbours bright and the view as it was; again clears it", async ({ page }) => {
@@ -88,7 +107,7 @@ test("a table's note counts the links the diagram leaves out", async ({ page }) 
   // Its key to events is not drawn one step around orders.
   await tableNamed(page, "payments").locator(".dg-name").click();
   await expect(note(page)).toHaveText("payments: references 3 tables · 1 not shown");
-  await reach(page, "whole schema").click();
+  await reach(page).fill(WHOLE_SCHEMA);
   await tableNamed(page, "payments").locator(".dg-name").click();
   await expect(note(page)).toHaveText("payments: references 3 tables");
 });
@@ -120,7 +139,7 @@ test("the diagram is never drawn around a table in another schema", async ({ pag
 test("opened on a table with no keys, it shows the whole schema and keeps the stored choice", async ({ page }) => {
   await gotoApp(page, "#table=saved_reports");
   await openDiagram(page);
-  await expect(page.getByRole("radio", { name: "whole schema" })).toBeChecked();
+  await expect(reach(page)).toHaveValue(WHOLE_SCHEMA);
   await expect(note(page)).toHaveText(
     /^saved_reports has no foreign keys to show, so this is the whole schema: \d+ tables, \d+ foreign keys$/,
   );
@@ -128,14 +147,14 @@ test("opened on a table with no keys, it shows the whole schema and keeps the st
   await page.keyboard.press("Escape");
   await selectTable(page, "orders");
   await openDiagram(page);
-  await expect(page.getByRole("radio", { name: "1 step" })).toBeChecked();
+  await expect(reach(page)).toHaveValue("0");
 });
 
 test("a found table is large enough to read, and stays in view while zooming", async ({ page }) => {
   await page.setViewportSize({ width: 700, height: 500 });
   await gotoApp(page, "#table=orders");
   await openDiagram(page);
-  await reach(page, "whole schema").click();
+  await reach(page).fill(WHOLE_SCHEMA);
   for (let i = 0; i < 8; i++) await page.locator("#diagram-zoom-out").click();
   const users = tableNamed(page, "users");
   const height = async () => (await users.locator(".dg-column").first().boundingBox())?.height ?? 0;
@@ -208,7 +227,7 @@ test("the find box goes to a table, also to one with no foreign keys", async ({ 
   await find.fill("zzz");
   await expect(page.locator("#diagram-find-count")).toHaveText("no match");
 
-  await reach(page, "whole schema").click();
+  await reach(page).fill(WHOLE_SCHEMA);
   await find.fill("saved_reports");
   await expect(page.locator("#diagram-unlinked")).toHaveAttribute("open");
   await expect(note(page)).toHaveText("saved_reports: not linked here");
@@ -233,7 +252,7 @@ test("a drag pans and picks nothing, and leaves the next key press alone", async
   await page.setViewportSize({ width: 700, height: 500 });
   await gotoApp(page, "#table=orders");
   await openDiagram(page);
-  await reach(page, "whole schema").click();
+  await reach(page).fill(WHOLE_SCHEMA);
   const scroller = page.locator("#diagram-scroll");
   for (let i = 0; i < 3; i++) await page.locator("#diagram-zoom-in").click();
   await scroller.evaluate((e) => e.scrollTo(100, 100));

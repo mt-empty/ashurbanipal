@@ -286,7 +286,7 @@ any of them lacks may add a nicety, never something the page depends on.
   | `ashurbanipal_theme` | shared | light or dark, only while it differs from the system's at the click; absent, the page follows the system | `features/theme.ts`, read early by `index.html` |
   | `ashurbanipal_tables_panel` | shared | side panel or chips | `features/tables-panel.ts`, read early by `index.html` |
   | `ashurbanipal_tables_expanded` | shared | chip list expanded | `features/table-chips.ts` |
-  | `ashurbanipal_diagram_reach` | shared | how much the schema diagram shows: 1 step, 2 steps or the whole schema | `features/diagram.ts` |
+  | `ashurbanipal_diagram_reach` | shared | how much the schema diagram shows: 1 to 4 steps or the whole schema | `features/diagram.ts` |
 
   `RETIRED_KEYS` in `core/storage.ts` lists the old keys that are deleted on load.
 

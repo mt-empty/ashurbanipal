@@ -60,11 +60,12 @@ foreign key with an end in the resolved schema; mechanisms and gaps are in
 Choices from design-canvas round 28 (2026-12-20):
 
 - A `diagram` button in the table list opens a dialog with a find box.
-- It shows what is 1 step or 2 steps from one table, or the whole schema. It
-  starts at 1 step around the table in view; the last choice is kept in
-  `localStorage`, one for every schema and mount. When the table in view has
-  no keys it opens on the whole schema. The find box, or the target icon on
-  a box, moves it to another table of the schema.
+- A slider sets how much it shows: 1, 2, 3 or 4 steps from one table, or
+  the whole schema. It starts at 1 step around the table in view; the
+  last choice is kept in `localStorage`, one for every schema and mount.
+  When the table in view has no keys it opens on the whole schema. The
+  find box, or the target icon on a box, moves it to another table of
+  the schema.
 - A box shows the table's name and its key columns. A table in another
   schema is a dashed box.
 - Clicking a table highlights its neighbours; a link beside its name opens

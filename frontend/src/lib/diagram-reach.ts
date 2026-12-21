@@ -3,12 +3,14 @@ import type { DiagramTableName } from "./diagram-graph.js";
 
 // ==== Schema diagram: how far around one table it reaches ====
 
-/** How many foreign keys away from the centre table the schema diagram shows, or the whole schema. */
-export type DiagramReach = "1" | "2" | "all";
+/** The stops of the schema diagram's slider: how many foreign keys away from the centre table it shows. */
+export const DIAGRAM_REACHES = [1, 2, 3, 4, "all"] as const;
+
+export type DiagramReach = (typeof DIAGRAM_REACHES)[number];
 
 /** A stored diagram reach; anything unknown reads as one step. */
 export const parseDiagramReach = (stored: string | null): DiagramReach =>
-  stored === "2" || stored === "all" ? stored : "1";
+  DIAGRAM_REACHES.find((reach) => String(reach) === stored) ?? 1;
 
 export const isSameDiagramTable = (a: DiagramTableName, b: DiagramTableName): boolean =>
   a.table === b.table && a.schema === b.schema;
