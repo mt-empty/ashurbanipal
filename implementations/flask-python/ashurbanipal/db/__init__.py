@@ -108,6 +108,10 @@ class ForeignKey:
     columns: list[ColumnPair]
     schema: str | None = None
 
+    def as_referrer(self) -> ReferencedBy:
+        """The key as the table it references sees it."""
+        return ReferencedBy(self.table, self.constraint, self.columns, self.schema)
+
 
 @dataclass
 class IndexInfo:
@@ -511,9 +515,8 @@ def concat_columns(last: _Run, item: _Run) -> None:
     last.columns.extend(item.columns)
 
 
-def group_foreign_key_rows[K: (ReferencedBy, ForeignKey)](rows: list[K]) -> list[K]:
-    """Merges single-pair foreign key rows, of `referenced_by` or
-    `foreign_keys`, into one entry per (schema, table, constraint)."""
+def group_foreign_key_rows(rows: list[ForeignKey]) -> list[ForeignKey]:
+    """Merges single-pair foreign key rows into one entry per (schema, table, constraint)."""
     return merge_runs(
         rows,
         lambda a, b: a.table == b.table and a.schema == b.schema and a.constraint == b.constraint,

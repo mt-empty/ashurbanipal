@@ -515,7 +515,7 @@ class MySqlSource(DbSource):
             if ref_schema is None or ref_table is None or ref_column is None:
                 continue
             fk_columns[column_name] = ColumnRef(
-                table=ref_table, column=ref_column, schema=(ref_schema if ref_schema != schema else None)
+                table=ref_table, column=ref_column, schema=other_schema(ref_schema, schema)
             )
         return pk_columns, fk_columns
 
@@ -831,9 +831,9 @@ class MySqlSource(DbSource):
             # MySQL has no portable common-value statistics (`spec/protocol.md` §5.5).
             return []
 
-    def _foreign_key_rows(
+    def _foreign_keys(
         self, cur: Cursor, variant: str, schema: str, target: str | None, timeout_secs: int
-    ) -> list[ForeignKeyRow]:
+    ) -> list[ForeignKey]:
         """Each foreign key with an end in `schema`, or only those to `target`
         in it. The other end may be in any database.
 
@@ -886,8 +886,21 @@ class MySqlSource(DbSource):
         # Compared again here: the catalog's collation can fold case, and `App`
         # and `app` can be two databases.
         if target is None:
-            return [r for r in rows if schema in (r.from_schema, r.to_schema)]
-        return [r for r in rows if (r.to_schema, r.to_table) == (schema, target)]
+            rows = [r for r in rows if schema in (r.from_schema, r.to_schema)]
+        else:
+            rows = [r for r in rows if (r.to_schema, r.to_table) == (schema, target)]
+        return group_foreign_key_rows(
+            [
+                ForeignKey(
+                    table=r.from_table,
+                    schema=other_schema(r.from_schema, schema),
+                    constraint=r.constraint,
+                    references=ForeignKeyTarget(r.to_table, other_schema(r.to_schema, schema)),
+                    columns=[ColumnPair(from_=r.from_column, to=r.to_column)],
+                )
+                for r in rows
+            ]
+        )
 
     @wrap_driver_errors(pymysql.Error)
     def referenced_by(self, schema: str | None, table: str) -> list[ReferencedBy]:
@@ -897,18 +910,8 @@ class MySqlSource(DbSource):
                 resolved_schema = self._resolve_schema(cur, variant, schema, CATALOG_TIMEOUT_SECS)
                 if table not in self._allowed_tables(cur, variant, resolved_schema, CATALOG_TIMEOUT_SECS):
                     raise NotAllowed(f"table {table!r}", kind=NotAllowedKind.TABLE)
-                rows = self._foreign_key_rows(cur, variant, resolved_schema, table, CATALOG_TIMEOUT_SECS)
-        return group_foreign_key_rows(
-            [
-                ReferencedBy(
-                    table=r.from_table,
-                    schema=other_schema(r.from_schema, resolved_schema),
-                    constraint=r.constraint,
-                    columns=[ColumnPair(from_=r.from_column, to=r.to_column)],
-                )
-                for r in rows
-            ]
-        )
+                keys = self._foreign_keys(cur, variant, resolved_schema, table, CATALOG_TIMEOUT_SECS)
+        return [key.as_referrer() for key in keys]
 
     @wrap_driver_errors(pymysql.Error)
     def foreign_keys(self, schema: str | None) -> list[ForeignKey]:
@@ -916,19 +919,7 @@ class MySqlSource(DbSource):
             variant = self._variant_of(conn)
             with conn.cursor() as cur:
                 resolved_schema = self._resolve_schema(cur, variant, schema, CATALOG_TIMEOUT_SECS)
-                rows = self._foreign_key_rows(cur, variant, resolved_schema, None, CATALOG_TIMEOUT_SECS)
-        return group_foreign_key_rows(
-            [
-                ForeignKey(
-                    table=r.from_table,
-                    schema=other_schema(r.from_schema, resolved_schema),
-                    constraint=r.constraint,
-                    references=ForeignKeyTarget(r.to_table, other_schema(r.to_schema, resolved_schema)),
-                    columns=[ColumnPair(from_=r.from_column, to=r.to_column)],
-                )
-                for r in rows
-            ]
-        )
+                return self._foreign_keys(cur, variant, resolved_schema, None, CATALOG_TIMEOUT_SECS)
 
     @wrap_driver_errors(pymysql.Error)
     def structure(self, schema: str | None, table: str) -> Structure:
@@ -1020,7 +1011,7 @@ class MySqlSource(DbSource):
                     ConstraintFk(
                         name=name,
                         table=ref_table,
-                        schema=ref_schema if ref_schema != resolved_schema else None,
+                        schema=other_schema(ref_schema, resolved_schema),
                         columns=[ColumnPair(from_=from_col, to=to_col)],
                         on_delete=delete_rule.upper(),
                         on_update=update_rule.upper(),

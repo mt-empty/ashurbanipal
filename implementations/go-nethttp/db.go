@@ -471,17 +471,6 @@ func mergeUnique(last *ConstraintUnique, b ConstraintUnique) {
 func sameFK(a, b ConstraintFK) bool              { return a.Name == b.Name }
 func mergeFK(last *ConstraintFK, b ConstraintFK) { last.Columns = append(last.Columns, b.Columns...) }
 
-// groupReferencedBy merges single-pair ReferencedByEntry rows into one
-// entry per (schema, table, constraint). Each backend maps its own row
-// shape (and applies any allow-list filter) before calling this.
-func groupReferencedBy(rows []ReferencedByEntry) []ReferencedByEntry {
-	return mergeRuns(rows,
-		func(a, b ReferencedByEntry) bool {
-			return a.Table == b.Table && a.Schema == b.Schema && a.Constraint == b.Constraint
-		},
-		func(last *ReferencedByEntry, b ReferencedByEntry) { last.Columns = append(last.Columns, b.Columns...) })
-}
-
 // groupForeignKeys merges single-pair ForeignKey rows into one entry per
 // (schema, table, constraint).
 func groupForeignKeys(rows []ForeignKey) []ForeignKey {
@@ -490,6 +479,16 @@ func groupForeignKeys(rows []ForeignKey) []ForeignKey {
 			return a.Table == b.Table && a.Schema == b.Schema && a.Constraint == b.Constraint
 		},
 		func(last *ForeignKey, b ForeignKey) { last.Columns = append(last.Columns, b.Columns...) })
+}
+
+// referrersOf is each key as the table it references sees it. The result is
+// always non-nil (empty, never null on the wire).
+func referrersOf(keys []ForeignKey) []ReferencedByEntry {
+	out := make([]ReferencedByEntry, len(keys))
+	for i, k := range keys {
+		out[i] = ReferencedByEntry{Table: k.Table, Schema: k.Schema, Constraint: k.Constraint, Columns: k.Columns}
+	}
+	return out
 }
 
 // otherSchema is name, or "" when it is the resolved schema.

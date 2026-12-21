@@ -5,12 +5,11 @@ use std::collections::{HashMap, HashSet};
 use sqlx::{PgPool, Postgres, Transaction};
 
 use super::{
-    column_key, filter_value_error, group_foreign_keys, group_referenced_by, merge_runs,
-    no_default_schema, quote_ident, row_to_json, ColumnPair, ColumnRef, ConstraintCheck,
-    ConstraintFk, ConstraintPk, ConstraintUnique, Constraints, CountOpts, DbError, DbSource,
-    Engine, ForeignKey, ForeignKeyTarget, Ident, IndexInfo, NotAllowedKind, QueryOpts,
-    ReferencedBy, SchemaListing, Structure, TableData, TableInfo, TableKind, ValueCounts,
-    ValueCountsOpts, CATALOG_TIMEOUT_SECS,
+    column_key, filter_value_error, group_foreign_keys, merge_runs, no_default_schema,
+    other_schema, quote_ident, row_to_json, ColumnPair, ColumnRef, ConstraintCheck, ConstraintFk,
+    ConstraintPk, ConstraintUnique, Constraints, CountOpts, DbError, DbSource, Engine, ForeignKey,
+    ForeignKeyTarget, Ident, IndexInfo, NotAllowedKind, QueryOpts, ReferencedBy, SchemaListing,
+    Structure, TableData, TableInfo, TableKind, ValueCounts, ValueCountsOpts, CATALOG_TIMEOUT_SECS,
 };
 use crate::filter::{FilterOp, ValueForm};
 use crate::join::{
@@ -1086,14 +1085,19 @@ impl DbSource for PgPoolSource {
         .await?;
         tx.commit().await?;
 
-        Ok(group_referenced_by(rows.into_iter().map(
-            |(ref_schema, ref_table, constraint, from, to)| ReferencedBy {
-                schema: (ref_schema != schema.as_str()).then_some(ref_schema),
-                table: ref_table,
+        let keys = group_foreign_keys(rows.into_iter().map(
+            |(from_schema, from_table, constraint, from, to)| ForeignKey {
+                table: from_table,
+                schema: other_schema(from_schema, schema.as_str()),
                 constraint,
+                references: ForeignKeyTarget {
+                    table: table.to_string(),
+                    schema: None,
+                },
                 columns: vec![ColumnPair { from, to }],
             },
-        )))
+        ));
+        Ok(keys.into_iter().map(ReferencedBy::from).collect())
     }
 
     async fn foreign_keys(&self, schema: Option<&str>) -> Result<Vec<ForeignKey>, DbError> {
@@ -1119,15 +1123,14 @@ impl DbSource for PgPoolSource {
         .await?;
         tx.commit().await?;
 
-        let other = |name: String| (name != schema.as_str()).then_some(name);
         Ok(group_foreign_keys(rows.into_iter().map(
             |(from_schema, table, constraint, to_schema, to_table, from, to)| ForeignKey {
                 table,
-                schema: other(from_schema),
+                schema: other_schema(from_schema, schema.as_str()),
                 constraint,
                 references: ForeignKeyTarget {
                     table: to_table,
-                    schema: other(to_schema),
+                    schema: other_schema(to_schema, schema.as_str()),
                 },
                 columns: vec![ColumnPair { from, to }],
             },

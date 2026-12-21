@@ -391,42 +391,43 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
      * cross join fixes the order: SQLite's planner otherwise scans every table
      * pair, which takes seconds on a few thousand tables.
      */
-    private fun foreignKeyRowsOn(conn: Connection, target: String?): List<ForeignKey> = query(
-        conn,
-        "select m.name, fkl.id, t.name, fkl.\"from\", coalesce(c.name, fkl.\"to\", 'rowid') " +
-            "from sqlite_master m " +
-            "cross join pragma_foreign_key_list(m.name) fkl " +
-            "cross join sqlite_master t on t.name = fkl.\"table\" collate nocase " +
-            "left join pragma_table_xinfo(t.name) c " +
-            "  on case when fkl.\"to\" is null then c.pk = fkl.seq + 1 " +
-            "          else c.name = fkl.\"to\" collate nocase end " +
-            "where m.type = 'table' and m.name not like 'sqlite\\_%' escape '\\' " +
-            "  and t.type = 'table' and t.name not like 'sqlite\\_%' escape '\\' " +
-            "  and (? is null or t.name = ?) " +
-            "order by m.name, fkl.id, fkl.seq",
-        listOf(target, target),
-    ) { rs ->
-        ForeignKey(
-            table = rs.getString(1),
-            // SQLite FKs are unnamed; fk_<id> is a per-table-stable synthetic
-            // label (spec/protocol.md §5.9 permits this).
-            constraint = "fk_" + rs.getLong(2),
-            references = ForeignKeyTarget(rs.getString(3)),
-            columns = listOf(ColumnPair(rs.getString(4), rs.getString(5))),
-        )
+    private fun foreignKeysOn(conn: Connection, target: String?): List<ForeignKey> {
+        val rows = query(
+            conn,
+            "select m.name, fkl.id, t.name, fkl.\"from\", coalesce(c.name, fkl.\"to\", 'rowid') " +
+                "from sqlite_master m " +
+                "cross join pragma_foreign_key_list(m.name) fkl " +
+                "cross join sqlite_master t on t.name = fkl.\"table\" collate nocase " +
+                "left join pragma_table_xinfo(t.name) c " +
+                "  on case when fkl.\"to\" is null then c.pk = fkl.seq + 1 " +
+                "          else c.name = fkl.\"to\" collate nocase end " +
+                "where m.type = 'table' and m.name not like 'sqlite\\_%' escape '\\' " +
+                "  and t.type = 'table' and t.name not like 'sqlite\\_%' escape '\\' " +
+                "  and (? is null or t.name = ?) " +
+                "order by m.name, fkl.id, fkl.seq",
+            listOf(target, target),
+        ) { rs ->
+            ForeignKey(
+                table = rs.getString(1),
+                // SQLite FKs are unnamed; fk_<id> is a per-table-stable synthetic
+                // label (spec/protocol.md §5.9 permits this).
+                constraint = "fk_" + rs.getLong(2),
+                references = ForeignKeyTarget(rs.getString(3)),
+                columns = listOf(ColumnPair(rs.getString(4), rs.getString(5))),
+            )
+        }
+        return groupForeignKeys(rows)
     }
 
     override fun referencedBy(schema: String?, table: String): List<ReferencedByEntry> {
         checkSchema(schema)
-        val rows = bounded(queryTimeoutSecs) { conn -> foreignKeyRowsOn(conn, requireTableOn(conn, table)) }
-        return groupReferencedBy(
-            rows.map { ReferencedByEntry(table = it.table, constraint = it.constraint, columns = it.columns) },
-        )
+        val keys = bounded(queryTimeoutSecs) { conn -> foreignKeysOn(conn, requireTableOn(conn, table)) }
+        return keys.map(ForeignKey::toReferrer)
     }
 
     override fun foreignKeys(schema: String?): List<ForeignKey> {
         checkSchema(schema)
-        return groupForeignKeys(bounded(queryTimeoutSecs) { conn -> foreignKeyRowsOn(conn, null) })
+        return bounded(queryTimeoutSecs) { conn -> foreignKeysOn(conn, null) }
     }
 
     override fun structure(schema: String?, table: String): Structure {

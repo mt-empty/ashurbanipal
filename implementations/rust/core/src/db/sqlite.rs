@@ -4,11 +4,11 @@ use std::time::{Duration, Instant};
 use sqlx::SqlitePool;
 
 use super::{
-    column_key, group_foreign_keys, group_referenced_by, merge_runs, quote_ident, row_to_json,
-    ColumnPair, ColumnRef, ConstraintFk, ConstraintPk, ConstraintUnique, Constraints, CountOpts,
-    DbError, DbSource, Engine, ForeignKey, ForeignKeyTarget, Ident, IndexInfo, NotAllowedKind,
-    QueryOpts, ReferencedBy, SchemaListing, Structure, TableData, TableInfo, TableKind,
-    ValueCounts, ValueCountsOpts, CATALOG_TIMEOUT_SECS,
+    column_key, group_foreign_keys, merge_runs, quote_ident, row_to_json, ColumnPair, ColumnRef,
+    ConstraintFk, ConstraintPk, ConstraintUnique, Constraints, CountOpts, DbError, DbSource,
+    Engine, ForeignKey, ForeignKeyTarget, Ident, IndexInfo, NotAllowedKind, QueryOpts,
+    ReferencedBy, SchemaListing, Structure, TableData, TableInfo, TableKind, ValueCounts,
+    ValueCountsOpts, CATALOG_TIMEOUT_SECS,
 };
 use crate::join::{
     self, group_unique_keys, tie_break_keys, ColMeta, ColumnClass, Dialect, IlikeStyle, JoinData,
@@ -193,24 +193,6 @@ async fn key_metadata_on(
     Ok((pk_columns, fk_columns))
 }
 
-/// One column pair of a foreign key between two listed tables.
-#[derive(sqlx::FromRow)]
-struct ForeignKeyRow {
-    table: String,
-    id: i64,
-    ref_table: String,
-    from: String,
-    to: String,
-}
-
-impl ForeignKeyRow {
-    /// SQLite's foreign keys are unnamed; the label is stable within one
-    /// catalog read (`spec/protocol.md` §5.9).
-    fn constraint(&self) -> String {
-        format!("fk_{}", self.id)
-    }
-}
-
 /// Every foreign key between two listed tables, or only those to `target`.
 ///
 /// The pragma gives the target's table and column as the DDL wrote them, in
@@ -219,11 +201,14 @@ impl ForeignKeyRow {
 /// its rowid. Joining the target as a table drops a key to a view or to no
 /// table at all, which SQLite accepts in DDL. `cross join` fixes the join
 /// order: the planner's own choice takes seconds on 2,000 tables.
-async fn foreign_key_rows_on(
+///
+/// SQLite's foreign keys are unnamed; the `fk_` label is stable within one
+/// catalog read (`spec/protocol.md` §5.9).
+async fn foreign_keys_on(
     conn: &mut sqlx::SqliteConnection,
     target: Option<&Ident>,
-) -> Result<Vec<ForeignKeyRow>, DbError> {
-    Ok(sqlx::query_as(
+) -> Result<Vec<ForeignKey>, DbError> {
+    let rows = sqlx::query_as::<_, (String, i64, String, String, String)>(
         "select m.name as \"table\", fkl.id, t.name as ref_table, fkl.\"from\", \
                 coalesce(c.name, fkl.\"to\", 'rowid') as \"to\" \
          from sqlite_master m \
@@ -239,7 +224,19 @@ async fn foreign_key_rows_on(
     )
     .bind(target.map(Ident::as_str))
     .fetch_all(&mut *conn)
-    .await?)
+    .await?;
+    Ok(group_foreign_keys(rows.into_iter().map(
+        |(table, id, to_table, from, to)| ForeignKey {
+            table,
+            schema: None,
+            constraint: format!("fk_{id}"),
+            references: ForeignKeyTarget {
+                table: to_table,
+                schema: None,
+            },
+            columns: vec![ColumnPair { from, to }],
+        },
+    )))
 }
 
 /// The text after a `CREATE INDEX` statement's top-level `WHERE`, ignoring
@@ -732,46 +729,22 @@ impl DbSource for SqliteSource {
         table: &str,
     ) -> Result<Vec<ReferencedBy>, DbError> {
         check_schema(schema)?;
-        let rows = self
+        let keys = self
             .bounded(CATALOG_TIMEOUT_SECS, async move |conn| {
                 let allowed = allowed_tables_on(conn).await?;
                 let table = Ident::find_in(&allowed, table, NotAllowedKind::Table)?;
-                foreign_key_rows_on(conn, Some(table)).await
+                foreign_keys_on(conn, Some(table)).await
             })
             .await?;
-        Ok(group_referenced_by(rows.into_iter().map(|row| {
-            ReferencedBy {
-                constraint: row.constraint(),
-                table: row.table,
-                schema: None,
-                columns: vec![ColumnPair {
-                    from: row.from,
-                    to: row.to,
-                }],
-            }
-        })))
+        Ok(keys.into_iter().map(ReferencedBy::from).collect())
     }
 
     async fn foreign_keys(&self, schema: Option<&str>) -> Result<Vec<ForeignKey>, DbError> {
         check_schema(schema)?;
-        let rows = self
-            .bounded(CATALOG_TIMEOUT_SECS, async move |conn| {
-                foreign_key_rows_on(conn, None).await
-            })
-            .await?;
-        Ok(group_foreign_keys(rows.into_iter().map(|row| ForeignKey {
-            constraint: row.constraint(),
-            table: row.table,
-            schema: None,
-            references: ForeignKeyTarget {
-                table: row.ref_table,
-                schema: None,
-            },
-            columns: vec![ColumnPair {
-                from: row.from,
-                to: row.to,
-            }],
-        })))
+        self.bounded(CATALOG_TIMEOUT_SECS, async move |conn| {
+            foreign_keys_on(conn, None).await
+        })
+        .await
     }
 
     async fn structure(&self, schema: Option<&str>, table: &str) -> Result<Structure, DbError> {

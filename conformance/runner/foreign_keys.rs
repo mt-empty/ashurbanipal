@@ -7,6 +7,7 @@ use serde_json::Value;
 use crate::assert::{assert_exact, assert_status};
 use crate::backend::{Backend, SchemaModel};
 use crate::common::TestServer;
+use crate::referenced_by::referenced_by;
 use crate::table_data::connected_as_readonly_role;
 
 async fn foreign_keys(srv: &TestServer, query: &[(&str, &str)]) -> Vec<Value> {
@@ -159,19 +160,15 @@ async fn a_schema_without_foreign_keys_returns_an_empty_list() {
 #[tokio::test]
 async fn the_keys_to_each_table_are_its_referenced_by_entries() {
     let srv = TestServer::spawn().await;
-    let get = async |path: &str, query: &[(&str, &str)]| -> Value {
-        let req = srv.client().get(srv.url(path)).query(query);
-        req.send().await.unwrap().json().await.unwrap()
-    };
     let by_text = |mut entries: Vec<Value>| -> Vec<Value> {
         entries.sort_by_key(Value::to_string);
         entries
     };
     let keys = foreign_keys(&srv, &[]).await;
-    let tables = get("/api/tables", &[]).await;
+    let tables = srv.client().get(srv.url("/api/tables")).send();
+    let tables: Value = tables.await.unwrap().json().await.unwrap();
     for table in tables["tables"].as_array().unwrap() {
         let name = table["name"].as_str().unwrap();
-        let referrers = get("/api/tables/referenced-by", &[("table", name)]).await;
         let to_table: Vec<Value> = keys
             .iter()
             .filter(|k| end_name(&k["references"]) == name)
@@ -183,7 +180,7 @@ async fn the_keys_to_each_table_are_its_referenced_by_entries() {
             .collect();
         assert_exact(
             by_text(to_table),
-            by_text(referrers["referenced_by"].as_array().unwrap().clone()),
+            by_text(referenced_by(&srv, name).await),
             &format!("foreign keys to {name}, against its referenced-by entries"),
         );
     }

@@ -60,6 +60,7 @@ import {
   type TableData,
   type TableInfo,
   type TableKind,
+  toReferrer,
   type ValueCountRow,
   type ValueCounts,
   valueCountsFromRows,
@@ -1030,9 +1031,10 @@ export class PostgresSource implements DbSource {
           table: r.relname,
           ...otherSchema(r.nspname, realSchema),
           constraint: r.conname,
+          references: { table },
           columns: [{ from: r.from_col, to: r.to_col }],
         })),
-      );
+      ).map(toReferrer);
     });
   }
 

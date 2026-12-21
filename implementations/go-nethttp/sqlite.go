@@ -721,7 +721,7 @@ func (c *SQLiteSource) CommonValues(ctx context.Context, schema *string, table, 
 	return []CommonValueEntry{}, nil
 }
 
-// foreignKeyRowsOn lists one row per column pair of every foreign key between
+// foreignKeysOn lists one row per column pair of every foreign key between
 // two listed tables, or only of those to target.
 //
 // The pragma gives the target's table and column as the DDL wrote them, in any
@@ -735,7 +735,7 @@ func (c *SQLiteSource) CommonValues(ctx context.Context, schema *string, table, 
 //
 // cross join fixes the order: SQLite's planner otherwise scans every table
 // pair, which takes seconds on a few thousand tables.
-func foreignKeyRowsOn(ctx context.Context, q queryer, target *string) ([]ForeignKey, error) {
+func foreignKeysOn(ctx context.Context, q queryer, target *string) ([]ForeignKey, error) {
 	rows, err := q.QueryContext(ctx,
 		`select m.name, fkl.id, t.name, fkl."from", coalesce(c.name, fkl."to", 'rowid')
 		 from sqlite_master m
@@ -766,7 +766,7 @@ func foreignKeyRowsOn(ctx context.Context, q queryer, target *string) ([]Foreign
 		key.Columns = []ColumnPair{pair}
 		keys = append(keys, key)
 	}
-	return keys, rows.Err()
+	return groupForeignKeys(keys), rows.Err()
 }
 
 // ReferencedBy serves GET /api/tables/referenced-by (spec/protocol.md §5.9).
@@ -792,15 +792,11 @@ func (c *SQLiteSource) ReferencedBy(ctx context.Context, schema *string, table s
 
 	qctx, cancel := c.bounded(ctx)
 	defer cancel()
-	keys, err := foreignKeyRowsOn(qctx, conn, &table)
+	keys, err := foreignKeysOn(qctx, conn, &table)
 	if err != nil {
 		return nil, err
 	}
-	mapped := make([]ReferencedByEntry, len(keys))
-	for i, k := range keys {
-		mapped[i] = ReferencedByEntry{Table: k.Table, Constraint: k.Constraint, Columns: k.Columns}
-	}
-	return groupReferencedBy(mapped), nil
+	return referrersOf(keys), nil
 }
 
 // ForeignKeys serves GET /api/foreign-keys (spec/protocol.md §5.14).
@@ -810,11 +806,11 @@ func (c *SQLiteSource) ForeignKeys(ctx context.Context, schema *string) ([]Forei
 	}
 	qctx, cancel := c.bounded(ctx)
 	defer cancel()
-	keys, err := foreignKeyRowsOn(qctx, c.db, nil)
+	keys, err := foreignKeysOn(qctx, c.db, nil)
 	if err != nil {
 		return nil, err
 	}
-	return groupForeignKeys(keys), nil
+	return keys, nil
 }
 
 // partialIndexPredicate returns the text after a CREATE INDEX statement's

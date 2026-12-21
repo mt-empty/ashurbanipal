@@ -663,7 +663,7 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
      * privilege on it, so both ends must also be in
      * `information_schema.tables`, which hides such a table.
      */
-    private fun foreignKeyRows(variant: Variant, schema: String, target: String?): List<ForeignKeyRow> {
+    private fun foreignKeys(variant: Variant, schema: String, target: String?): List<ForeignKey> {
         // Not referential_constraints, whose referenced-name column MariaDB
         // nulls for a role lacking privilege on the referenced table.
         val filter = if (target == null) {
@@ -692,7 +692,7 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
                 columns = ColumnPair(rs.getString(6), rs.getString(7)),
             )
         }
-        if (rows.isEmpty()) return rows
+        if (rows.isEmpty()) return emptyList()
 
         // Views stay out: a key made with foreign_key_checks off can name one,
         // or a table that doesn't exist.
@@ -714,41 +714,32 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
         }
         // Compared again here: the catalog's collation can fold case, and
         // `App` and `app` can be two databases.
-        return respellForeignKeyRows(rows, listed, foldsCase).filter {
+        val inScope = respellForeignKeyRows(rows, listed, foldsCase).filter {
             if (target == null) it.from.schema == schema || it.to.schema == schema else it.to == TableName(schema, target)
         }
+        return groupForeignKeys(
+            inScope.map { row ->
+                ForeignKey(
+                    table = row.from.table,
+                    schema = row.from.schema.takeIf { it != schema },
+                    constraint = row.constraint,
+                    references = ForeignKeyTarget(row.to.table, row.to.schema.takeIf { it != schema }),
+                    columns = listOf(row.columns),
+                )
+            },
+        )
     }
 
     override fun referencedBy(schema: String?, table: String): List<ReferencedByEntry> = inReadOnlyTransaction {
         val variant = variant()
         val realSchema = resolveSchema(variant, schema)
         val realTable = requireTable(variant, realSchema, table)
-        groupReferencedBy(
-            foreignKeyRows(variant, realSchema, realTable).map { row ->
-                ReferencedByEntry(
-                    table = row.from.table,
-                    schema = row.from.schema.takeIf { it != realSchema },
-                    constraint = row.constraint,
-                    columns = listOf(row.columns),
-                )
-            },
-        )
+        foreignKeys(variant, realSchema, realTable).map(ForeignKey::toReferrer)
     }
 
     override fun foreignKeys(schema: String?): List<ForeignKey> = inReadOnlyTransaction {
         val variant = variant()
-        val realSchema = resolveSchema(variant, schema)
-        groupForeignKeys(
-            foreignKeyRows(variant, realSchema, null).map { row ->
-                ForeignKey(
-                    table = row.from.table,
-                    schema = row.from.schema.takeIf { it != realSchema },
-                    constraint = row.constraint,
-                    references = ForeignKeyTarget(row.to.table, row.to.schema.takeIf { it != realSchema }),
-                    columns = listOf(row.columns),
-                )
-            },
-        )
+        foreignKeys(variant, resolveSchema(variant, schema), null)
     }
 
     override fun structure(schema: String?, table: String): Structure = inReadOnlyTransaction {

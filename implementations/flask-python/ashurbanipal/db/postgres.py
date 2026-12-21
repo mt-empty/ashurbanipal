@@ -987,17 +987,19 @@ class PgSource(DbSource):
             )
             rows = list(cur.fetchall())
 
-        return group_foreign_key_rows(
+        keys = group_foreign_key_rows(
             [
-                ReferencedBy(
-                    table=ref_table,
+                ForeignKey(
+                    table=from_table,
+                    schema=other_schema(from_schema, resolved_schema),
                     constraint=constraint,
+                    references=ForeignKeyTarget(table),
                     columns=[ColumnPair(from_=from_col, to=to_col)],
-                    schema=other_schema(ref_schema, resolved_schema),
                 )
-                for ref_schema, ref_table, constraint, from_col, to_col in rows
+                for from_schema, from_table, constraint, from_col, to_col in rows
             ]
         )
+        return [key.as_referrer() for key in keys]
 
     @wrap_driver_errors(psycopg.Error)
     def foreign_keys(self, schema: str | None) -> list[ForeignKey]:

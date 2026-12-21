@@ -136,7 +136,10 @@ data class ForeignKey(
     val constraint: String,
     val references: ForeignKeyTarget,
     val columns: List<ColumnPair>,
-)
+) {
+    /** The key as the table it references sees it. */
+    internal fun toReferrer() = ReferencedByEntry(table, schema, constraint, columns)
+}
 
 /**
  * Merges each item into the run before it while `sameRun(previous, item)` holds;
@@ -157,18 +160,7 @@ internal fun <T> mergeRuns(items: List<T>, sameRun: (T, T) -> Boolean, merge: (L
     return out
 }
 
-/**
- * Merges single-pair [ReferencedByEntry] rows into one entry per
- * (schema, table, constraint).
- */
-internal fun groupReferencedBy(rows: List<ReferencedByEntry>): List<ReferencedByEntry> =
-    mergeRuns(
-        rows,
-        { a, b -> a.table == b.table && a.schema == b.schema && a.constraint == b.constraint },
-        { run -> run.first().copy(columns = run.flatMap { it.columns }) },
-    )
-
-/** [groupReferencedBy] for [ForeignKey] rows. */
+/** Merges single-pair [ForeignKey] rows into one entry per (schema, table, constraint). */
 internal fun groupForeignKeys(rows: List<ForeignKey>): List<ForeignKey> =
     mergeRuns(
         rows,

@@ -5,9 +5,9 @@ use std::sync::{Arc, OnceLock};
 use sqlx::{MySql, MySqlPool, Transaction};
 
 use super::{
-    column_key, filter_value_error, group_foreign_keys, group_referenced_by, merge_runs,
-    no_default_schema, row_to_json, ColumnPair, ColumnRef, ConstraintCheck, ConstraintFk,
-    ConstraintPk, ConstraintUnique, Constraints, CountOpts, DbError, DbSource, Engine, ForeignKey,
+    column_key, filter_value_error, group_foreign_keys, merge_runs, no_default_schema,
+    other_schema, row_to_json, ColumnPair, ColumnRef, ConstraintCheck, ConstraintFk, ConstraintPk,
+    ConstraintUnique, Constraints, CountOpts, DbError, DbSource, Engine, ForeignKey,
     ForeignKeyTarget, Ident, IndexInfo, NotAllowedKind, QueryOpts, ReferencedBy, SchemaListing,
     Structure, TableData, TableInfo, TableKind, ValueCounts, ValueCountsOpts, CATALOG_TIMEOUT_SECS,
 };
@@ -398,13 +398,13 @@ impl MySqlSource {
     /// `target`, in any database. Both ends must be tables that
     /// `information_schema.tables` lists, which shows a table only to a role
     /// with some privilege on it (`docs/adapter-decisions.md` §5.9).
-    async fn foreign_key_rows_in_tx(
+    async fn foreign_keys_in_tx(
         &self,
         tx: &mut Transaction<'_, MySql>,
         variant: Variant,
         schema: &Ident,
         target: Option<&Ident>,
-    ) -> Result<Vec<ForeignKeyRow>, DbError> {
+    ) -> Result<Vec<ForeignKey>, DbError> {
         // Not `referential_constraints`, whose referenced-name column MariaDB
         // nulls for a role lacking privilege on the referenced table.
         let filter = match target {
@@ -441,7 +441,7 @@ impl MySqlSource {
             .flat_map(|r| [r.from_schema.as_str(), r.to_schema.as_str()])
             .collect();
         if schemas.is_empty() {
-            return Ok(rows);
+            return Ok(Vec::new());
         }
         // Views stay out: a key made with `foreign_key_checks` off can name
         // one, or a table that doesn't exist.
@@ -473,7 +473,19 @@ impl MySqlSource {
             Some(target) => r.to_schema == schema.as_str() && r.to_table == target.as_str(),
             None => r.from_schema == schema.as_str() || r.to_schema == schema.as_str(),
         });
-        Ok(rows)
+        Ok(group_foreign_keys(rows.into_iter().map(|row| ForeignKey {
+            table: row.from_table,
+            schema: other_schema(row.from_schema, schema.as_str()),
+            constraint: row.constraint_label,
+            references: ForeignKeyTarget {
+                table: row.to_table,
+                schema: other_schema(row.to_schema, schema.as_str()),
+            },
+            columns: vec![ColumnPair {
+                from: row.from_column,
+                to: row.to_column,
+            }],
+        })))
     }
 
     async fn allowed_columns_in_tx(
@@ -681,7 +693,7 @@ impl MySqlSource {
             if let Some((column_name, Some(ref_schema), Some(ref_table), Some(ref_column))) =
                 members.into_iter().next()
             {
-                let ref_schema_field = (ref_schema != schema).then_some(ref_schema);
+                let ref_schema_field = other_schema(ref_schema, schema);
                 fk_columns.insert(
                     column_name,
                     ColumnRef {
@@ -857,11 +869,6 @@ impl ListedTables {
         }
         listed.is_some()
     }
-}
-
-/// `name`, when it is not the resolved schema.
-fn other_schema(name: String, resolved: &Ident) -> Option<String> {
-    (name != resolved.as_str()).then_some(name)
 }
 
 impl DbSource for MySqlSource {
@@ -1213,21 +1220,11 @@ impl DbSource for MySqlSource {
             .allowed_tables_in_tx(&mut tx, variant, schema.as_str(), CATALOG_TIMEOUT_SECS)
             .await?;
         let table = Ident::find_in(&allowed, table, NotAllowedKind::Table)?;
-        let rows = self
-            .foreign_key_rows_in_tx(&mut tx, variant, &schema, Some(table))
+        let keys = self
+            .foreign_keys_in_tx(&mut tx, variant, &schema, Some(table))
             .await?;
         tx.commit().await?;
-        Ok(group_referenced_by(rows.into_iter().map(|row| {
-            ReferencedBy {
-                table: row.from_table,
-                schema: other_schema(row.from_schema, &schema),
-                constraint: row.constraint_label,
-                columns: vec![ColumnPair {
-                    from: row.from_column,
-                    to: row.to_column,
-                }],
-            }
-        })))
+        Ok(keys.into_iter().map(ReferencedBy::from).collect())
     }
 
     async fn foreign_keys(&self, schema: Option<&str>) -> Result<Vec<ForeignKey>, DbError> {
@@ -1236,23 +1233,11 @@ impl DbSource for MySqlSource {
         let schema = self
             .resolve_schema_in_tx(&mut tx, variant, schema, CATALOG_TIMEOUT_SECS)
             .await?;
-        let rows = self
-            .foreign_key_rows_in_tx(&mut tx, variant, &schema, None)
+        let keys = self
+            .foreign_keys_in_tx(&mut tx, variant, &schema, None)
             .await?;
         tx.commit().await?;
-        Ok(group_foreign_keys(rows.into_iter().map(|row| ForeignKey {
-            table: row.from_table,
-            schema: other_schema(row.from_schema, &schema),
-            constraint: row.constraint_label,
-            references: ForeignKeyTarget {
-                table: row.to_table,
-                schema: other_schema(row.to_schema, &schema),
-            },
-            columns: vec![ColumnPair {
-                from: row.from_column,
-                to: row.to_column,
-            }],
-        })))
+        Ok(keys)
     }
 
     async fn structure(&self, schema: Option<&str>, table: &str) -> Result<Structure, DbError> {
@@ -1385,7 +1370,7 @@ impl DbSource for MySqlSource {
                 |(name, ref_schema, ref_table, from, to, on_delete, on_update)| ConstraintFk {
                     name,
                     table: ref_table,
-                    schema: (ref_schema != schema.as_str()).then_some(ref_schema),
+                    schema: other_schema(ref_schema, schema.as_str()),
                     columns: vec![ColumnPair { from, to }],
                     on_delete: on_delete.to_ascii_uppercase(),
                     on_update: on_update.to_ascii_uppercase(),

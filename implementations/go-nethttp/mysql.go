@@ -409,11 +409,11 @@ func (c *MySQLSource) keyMetadataInTx(ctx context.Context, tx queryer, variant m
 		}
 		first := members[0]
 		if first.refSchema.Valid && first.refTable.Valid && first.refColumn.Valid {
-			ref := ColumnRef{Table: first.refTable.String, Column: first.refColumn.String}
-			if first.refSchema.String != schema {
-				ref.Schema = first.refSchema.String
+			fkColumns[first.column] = ColumnRef{
+				Table:  first.refTable.String,
+				Column: first.refColumn.String,
+				Schema: otherSchema(first.refSchema.String, schema),
 			}
-			fkColumns[first.column] = ref
 		}
 	}
 	return pkColumns, fkColumns, nil
@@ -1116,13 +1116,13 @@ func (c *MySQLSource) listedTablesAmong(ctx context.Context, tx queryer, variant
 	return listed, rows.Err()
 }
 
-// foreignKeyRowsInTx lists each foreign key with an end in schema, or only
+// foreignKeysInTx lists each foreign key with an end in schema, or only
 // those to target in it. The other end may be in any database.
 //
 // key_column_usage names a referenced table even to a role with no privilege
 // on it, so both ends must also be in information_schema.tables, which hides
 // such a table.
-func (c *MySQLSource) foreignKeyRowsInTx(ctx context.Context, tx queryer, variant mysqlVariant, schema string, target *string) ([]mysqlForeignKeyRow, error) {
+func (c *MySQLSource) foreignKeysInTx(ctx context.Context, tx queryer, variant mysqlVariant, schema string, target *string) ([]ForeignKey, error) {
 	ctx, cancel := c.bounded(ctx)
 	defer cancel()
 
@@ -1153,8 +1153,11 @@ func (c *MySQLSource) foreignKeyRowsInTx(ctx context.Context, tx queryer, varian
 		}
 		keys = append(keys, k)
 	}
-	if err := rows.Err(); err != nil || len(keys) == 0 {
+	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	if len(keys) == 0 {
+		return []ForeignKey{}, nil
 	}
 
 	// Views stay out: a key made with foreign_key_checks off can name one, or
@@ -1163,7 +1166,7 @@ func (c *MySQLSource) foreignKeyRowsInTx(ctx context.Context, tx queryer, varian
 	if err != nil {
 		return nil, err
 	}
-	visible := keys[:0]
+	var visible []ForeignKey
 	for _, k := range keys {
 		if !listed.respell(&k.fromSchema, &k.fromTable) || !listed.respell(&k.toSchema, &k.toTable) {
 			continue
@@ -1175,10 +1178,16 @@ func (c *MySQLSource) foreignKeyRowsInTx(ctx context.Context, tx queryer, varian
 			inScope = k.toSchema == schema && k.toTable == *target
 		}
 		if inScope {
-			visible = append(visible, k)
+			visible = append(visible, ForeignKey{
+				Table:      k.fromTable,
+				Schema:     otherSchema(k.fromSchema, schema),
+				Constraint: k.constraint,
+				References: ForeignKeyTarget{Table: k.toTable, Schema: otherSchema(k.toSchema, schema)},
+				Columns:    []ColumnPair{k.pair},
+			})
 		}
 	}
-	return visible, nil
+	return groupForeignKeys(visible), nil
 }
 
 // ReferencedBy serves GET /api/tables/referenced-by (spec/protocol.md §5.9).
@@ -1204,7 +1213,7 @@ func (c *MySQLSource) ReferencedBy(ctx context.Context, schema *string, table st
 	if _, err := requireExact(allowed, table, NotAllowedTable); err != nil {
 		return nil, err
 	}
-	keys, err := c.foreignKeyRowsInTx(ctx, tx, variant, realSchema, &table)
+	keys, err := c.foreignKeysInTx(ctx, tx, variant, realSchema, &table)
 	if err != nil {
 		return nil, err
 	}
@@ -1212,16 +1221,7 @@ func (c *MySQLSource) ReferencedBy(ctx context.Context, schema *string, table st
 		return nil, err
 	}
 
-	mapped := make([]ReferencedByEntry, len(keys))
-	for i, k := range keys {
-		mapped[i] = ReferencedByEntry{
-			Table:      k.fromTable,
-			Schema:     otherSchema(k.fromSchema, realSchema),
-			Constraint: k.constraint,
-			Columns:    []ColumnPair{k.pair},
-		}
-	}
-	return groupReferencedBy(mapped), nil
+	return referrersOf(keys), nil
 }
 
 // ForeignKeys serves GET /api/foreign-keys (spec/protocol.md §5.14).
@@ -1240,7 +1240,7 @@ func (c *MySQLSource) ForeignKeys(ctx context.Context, schema *string) ([]Foreig
 	if err != nil {
 		return nil, err
 	}
-	keys, err := c.foreignKeyRowsInTx(ctx, tx, variant, realSchema, nil)
+	keys, err := c.foreignKeysInTx(ctx, tx, variant, realSchema, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1248,17 +1248,7 @@ func (c *MySQLSource) ForeignKeys(ctx context.Context, schema *string) ([]Foreig
 		return nil, err
 	}
 
-	mapped := make([]ForeignKey, len(keys))
-	for i, k := range keys {
-		mapped[i] = ForeignKey{
-			Table:      k.fromTable,
-			Schema:     otherSchema(k.fromSchema, realSchema),
-			Constraint: k.constraint,
-			References: ForeignKeyTarget{Table: k.toTable, Schema: otherSchema(k.toSchema, realSchema)},
-			Columns:    []ColumnPair{k.pair},
-		}
-	}
-	return groupForeignKeys(mapped), nil
+	return keys, nil
 }
 
 // Structure serves GET /api/tables/structure (spec/protocol.md §5.10).
@@ -1390,11 +1380,9 @@ func (c *MySQLSource) Structure(ctx context.Context, schema *string, table strin
 		}
 		fk := ConstraintFK{
 			Name: name, Table: refTable,
+			Schema:   otherSchema(refSchema, realSchema),
 			Columns:  []ColumnPair{{From: from, To: to}},
 			OnDelete: strings.ToUpper(del), OnUpdate: strings.ToUpper(upd),
-		}
-		if refSchema != realSchema {
-			fk.Schema = refSchema
 		}
 		out.Constraints.ForeignKeys = append(out.Constraints.ForeignKeys, fk)
 	}

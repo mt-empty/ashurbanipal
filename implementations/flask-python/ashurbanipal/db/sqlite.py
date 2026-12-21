@@ -236,10 +236,9 @@ def _bound(conn: sqlite3.Connection, timeout_secs: int) -> Iterator[None]:
         conn.set_progress_handler(None, 0)
 
 
-def _foreign_key_rows(cur: sqlite3.Cursor, target: str | None) -> list[tuple[str, int, str, str, str]]:
-    """One (table, id, referenced table, from, to) per column pair of every
-    foreign key between two listed tables, or only of those to `target`.
-    SQLite FKs are unnamed: `id` makes the per-table label fk_<id>
+def _foreign_keys(cur: sqlite3.Cursor, target: str | None) -> list[ForeignKey]:
+    """Every foreign key between two listed tables, or only those to `target`.
+    SQLite FKs are unnamed: the pragma's id makes the per-table label fk_<id>
     (spec/protocol.md §5.9 permits this).
 
     The pragma gives the target's table and column as the DDL wrote them, in
@@ -269,7 +268,17 @@ def _foreign_key_rows(cur: sqlite3.Cursor, target: str | None) -> list[tuple[str
         "order by m.name, fkl.id, fkl.seq",
         (target, target),
     )
-    return cur.fetchall()
+    return group_foreign_key_rows(
+        [
+            ForeignKey(
+                table=from_table,
+                constraint=f"fk_{fk_id}",
+                references=ForeignKeyTarget(to_table),
+                columns=[ColumnPair(from_=from_col, to=to_col)],
+            )
+            for from_table, fk_id, to_table, from_col, to_col in cur.fetchall()
+        ]
+    )
 
 
 class SqliteSource(DbSource):
@@ -555,32 +564,14 @@ class SqliteSource(DbSource):
         with self._cursor(CATALOG_TIMEOUT_SECS) as cur:
             if table not in self._allowed_tables(cur):
                 raise NotAllowed(f"table {table!r}", kind=NotAllowedKind.TABLE)
-            rows = _foreign_key_rows(cur, table)
-        return group_foreign_key_rows(
-            [
-                ReferencedBy(
-                    table=from_table, constraint=f"fk_{fk_id}", columns=[ColumnPair(from_=from_col, to=to_col)]
-                )
-                for from_table, fk_id, _, from_col, to_col in rows
-            ]
-        )
+            keys = _foreign_keys(cur, table)
+        return [key.as_referrer() for key in keys]
 
     @wrap_driver_errors(sqlite3.Error)
     def foreign_keys(self, schema: str | None) -> list[ForeignKey]:
         _check_schema(schema)
         with self._cursor(CATALOG_TIMEOUT_SECS) as cur:
-            rows = _foreign_key_rows(cur, None)
-        return group_foreign_key_rows(
-            [
-                ForeignKey(
-                    table=from_table,
-                    constraint=f"fk_{fk_id}",
-                    references=ForeignKeyTarget(to_table),
-                    columns=[ColumnPair(from_=from_col, to=to_col)],
-                )
-                for from_table, fk_id, to_table, from_col, to_col in rows
-            ]
-        )
+            return _foreign_keys(cur, None)
 
     @wrap_driver_errors(sqlite3.Error)
     def structure(self, schema: str | None, table: str) -> Structure:
