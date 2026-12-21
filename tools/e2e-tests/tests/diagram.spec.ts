@@ -310,3 +310,74 @@ test("a step back closes the diagram", async ({ page }) => {
   await page.goBack({ waitUntil: "commit" });
   await expect(page.locator("#diagram-dialog")).toBeHidden();
 });
+
+const routeTo = (page: Page) => page.getByRole("searchbox", { name: /^route from .+ to$/ });
+
+test("the route between two tables shows only the tables on the way, and closing it goes back", async ({ page }) => {
+  await gotoApp(page, "#table=inventory_counts");
+  await openDiagram(page);
+  const before = await page.locator(".dg-table").count();
+  await page.getByRole("button", { name: "route to…" }).click();
+  await expect(routeTo(page)).toBeFocused();
+  await expect(page.locator("#diagram-route-from")).toHaveText("route from inventory_counts to");
+
+  await routeTo(page).fill("orders");
+  await expect(note(page)).toHaveText("3 steps: inventory_counts – products – reviews – orders");
+  await expect(page.locator(".dg-table")).toHaveCount(4);
+  await expect(page.locator(".dg-table.current .dg-name")).toHaveText(["inventory_counts", "orders"], {
+    useInnerText: true,
+  });
+  await expect(page.locator("#diagram-reach-text")).toHaveText("route · 4 tables");
+  await expect(page.locator("#diagram-route-stepper")).toBeHidden();
+
+  await page.getByRole("button", { name: "close route" }).click();
+  await expect(page.locator(".dg-table")).toHaveCount(before);
+  await expect(page.locator("#diagram-reach-text")).toHaveText(`1 step · ${before} tables`);
+  await expect(page.getByRole("button", { name: "route to…" })).toBeFocused();
+});
+
+test("routes as short as each other are stepped through", async ({ page }) => {
+  await gotoApp(page, "#table=payments");
+  await openDiagram(page);
+  await page.getByRole("button", { name: "route to…" }).click();
+  await routeTo(page).fill("audit_log");
+  await expect(page.locator("#diagram-route-at")).toHaveText("route 1 of 2");
+  await expect(note(page)).toHaveText("2 steps: payments – events – audit_log");
+  await page.getByRole("button", { name: "next route" }).click();
+  await expect(page.locator("#diagram-route-at")).toHaveText("route 2 of 2");
+  await expect(note(page)).toHaveText("2 steps: payments – users – audit_log");
+  await page.getByRole("button", { name: "next route" }).click();
+  await expect(page.locator("#diagram-route-at")).toHaveText("route 1 of 2");
+});
+
+test("a route starts at the selected table; the slider and the find box leave it", async ({ page }) => {
+  await gotoApp(page, "#table=orders");
+  await openDiagram(page);
+  await tableNamed(page, "users").locator(".dg-name").click();
+  await page.getByRole("button", { name: "route to…" }).click();
+  await routeTo(page).fill("products");
+  await expect(note(page)).toHaveText("2 steps: users – reviews – products");
+
+  await reach(page).press("ArrowRight");
+  await expect(routeTo(page)).toBeHidden();
+  await expect(page.locator("#diagram-reach-text")).toHaveText(/^2 steps · \d+ tables$/);
+
+  await page.getByRole("button", { name: "route to…" }).click();
+  await routeTo(page).fill("products");
+  await expect(page.locator("#diagram-reach-text")).toHaveText(/^route/);
+  await page.getByRole("searchbox", { name: "find a table" }).fill("events");
+  await expect(routeTo(page)).toBeHidden();
+  await expect(page.locator(".dg-table.current .dg-name")).toHaveText("events");
+});
+
+test("a table no route leads to is said so, and an emptied box shows the diagram again", async ({ page }) => {
+  await gotoApp(page, "#table=orders");
+  await openDiagram(page);
+  await page.getByRole("button", { name: "route to…" }).click();
+  await routeTo(page).fill("saved_reports");
+  await expect(page.locator("#diagram-message")).toHaveText("No foreign keys lead from orders to saved_reports.");
+  await routeTo(page).fill("zzz");
+  await expect(page.locator("#diagram-route-count")).toHaveText("no match");
+  await expect(note(page)).toContainText("around orders");
+  await expect(routeTo(page)).toBeFocused();
+});

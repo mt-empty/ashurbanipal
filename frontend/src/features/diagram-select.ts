@@ -135,6 +135,9 @@ export function goToDiagramTable(t: DiagramTableName | null): void {
   setSelectionNote(`${t.table}: not linked here`);
 }
 
+/** Says something about the diagram that is drawn, until a table or a line is picked. */
+export const noteOnDiagram = setSelectionNote;
+
 /** Whether the drawn schema diagram has a box for a table. */
 export const isDiagramTableDrawn = (t: DiagramTableName): boolean =>
   shown?.graph.tables.some((other) => isSameDiagramTable(other, t)) ?? false;

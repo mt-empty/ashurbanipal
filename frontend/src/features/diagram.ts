@@ -16,22 +16,25 @@ import { kindLabel, plural } from "../lib/format.js";
 import { createPromiseCache } from "../lib/promise-cache.js";
 import { scopeQuery } from "../lib/table-ref.js";
 import { drawDiagram, isTableInView, newTabLink } from "./diagram-draw.js";
-import { setFindableTables } from "./diagram-find-box.js";
+import { createDiagramFindBox } from "./diagram-find-box.js";
 import {
   focusMainDiagramTable,
   goToDiagramTable,
   isDiagramTableDrawn,
+  noteOnDiagram,
   selectedDiagramTable,
   setSelectableDiagram,
 } from "./diagram-select.js";
+import { closeTableRoute, setTableRouteHost, type TableRouteHost } from "./diagram-table-route.js";
 import { setZoomedDiagram } from "./diagram-zoom.js";
 import { listedTableKind, listedTableNames, tablesListed } from "./table-chips.js";
 
 // ---- schema diagram dialog: a box per table and a line per foreign key.
 // This module fetches the keys and fills the dialog, with the whole schema or
 // what is around one table; diagram-draw.ts draws,
-// diagram-select.ts picks tables out, diagram-find-box.ts searches, and
-// diagram-zoom.ts zooms and pans. ----
+// diagram-select.ts picks tables out, diagram-find-box.ts searches,
+// diagram-table-route.ts leads from one table to another, and diagram-zoom.ts
+// zooms and pans. ----
 
 const dialog = $<HTMLDialogElement>("diagram-dialog");
 const find = $<HTMLInputElement>("diagram-find");
@@ -166,8 +169,8 @@ function renderAroundCentre(schema: SchemaKeys, steps: number): void {
   setSelectableDiagram({ graph, schemaKeys: schema.keys, drawn, unlinked: [], restingNote, main: centre });
 }
 
-// `wholeReason` says why the whole schema shows when nobody asked for it.
-function renderDiagram(wholeReason = ""): void {
+// What the slider asks for. `wholeReason` says why the whole schema shows when nobody asked for it.
+function renderReach(wholeReason = ""): void {
   if (!schemaKeys) return;
   const reach = currentReach();
   wholeShown = reach === "all";
@@ -177,6 +180,35 @@ function renderDiagram(wholeReason = ""): void {
   else renderAroundCentre(schemaKeys, reach);
 }
 
+function renderDiagram(wholeReason = ""): void {
+  closeTableRoute();
+  renderReach(wholeReason);
+}
+
+const tableRouteHost: TableRouteHost = {
+  start: () => selectedDiagramTable() ?? centre,
+  keys: () => schemaKeys?.keys ?? [],
+  drawRoute: (keys, from, to, restingNote) => {
+    if (!schemaKeys) return;
+    const graph = buildDiagramGraph([], keys);
+    const drawn = drawDiagram(graph, { table: from, moveTo: moveCentre });
+    drawn.tables[graph.tables.findIndex((t) => isSameDiagramTable(t, to))].classList.add("current");
+    unlinkedList.hidden = true;
+    setZoomedDiagram(drawn);
+    reachText.textContent = `route · ${plural(graph.tables.length, "table", "tables")}`;
+    setSelectableDiagram({ graph, schemaKeys: schemaKeys.keys, drawn, unlinked: [], restingNote, main: from });
+  },
+  showMessage: (text) => {
+    showMessage(text);
+    showReach();
+  },
+  showNote: noteOnDiagram,
+  restore: (from) => {
+    renderReach();
+    if (!centre || !isSameDiagramTable(from, centre)) goToDiagramTable(from);
+  },
+};
+
 function moveCentre(t: DiagramTableName): void {
   centre = t;
   renderDiagram();
@@ -185,6 +217,7 @@ function moveCentre(t: DiagramTableName): void {
 }
 
 function goToFoundTable(t: DiagramTableName | null): void {
+  if (closeTableRoute()) renderReach();
   if (currentReach() === "all") {
     goToDiagramTable(t);
     return;
@@ -200,6 +233,8 @@ function goToFoundTable(t: DiagramTableName | null): void {
   centre = t;
   renderDiagram();
 }
+
+const findBox = createDiagramFindBox(find, $("diagram-find-count"), goToFoundTable);
 
 // A table with no keys has nothing around it, so the diagram opens on the whole
 // schema. The stored choice stays as it is.
@@ -237,7 +272,9 @@ function loadDiagram(): void {
       const table = tableNameInView();
       centre = table === null ? null : { table };
       renderOpening(schemaKeys);
-      setFindableTables([...graph.tables, ...graph.unlinked.map((table) => ({ table }))], goToFoundTable);
+      const names = [...graph.tables, ...graph.unlinked.map((table) => ({ table }))];
+      setTableRouteHost(keys.length ? tableRouteHost : null, names);
+      findBox.setTables(names);
     })
     .catch((e) => {
       if (!isStale()) showMessage((e as Error).message, retryButton(loadDiagram));
@@ -249,9 +286,8 @@ function openSchemaDiagram(): void {
   if (!scopeSettled()) return;
   const { schema } = scopeRef();
   $("diagram-title").textContent = schema ? `diagram — ${schema}` : "diagram";
-  find.value = "";
   schemaKeys = null;
-  setFindableTables([], () => {});
+  findBox.clear();
   centre = null;
   chooseReach(parseDiagramReach(readStored(REACH_KEY)));
   // Shown first: the opening zoom depends on the dialog's size.
@@ -262,7 +298,8 @@ function openSchemaDiagram(): void {
 $("diagram-btn").onclick = openSchemaDiagram;
 dialog.addEventListener("close", () => {
   schemaKeys = null;
-  setFindableTables([], () => {});
+  findBox.setTables([]);
+  setTableRouteHost(null, []);
   clearDiagram();
 });
 // A history step can change the scope the diagram was drawn for.

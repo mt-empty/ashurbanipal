@@ -893,12 +893,17 @@ button.refby-entry:disabled { opacity: .5; cursor: not-allowed; }
 [data-tables-panel="open"] #diagram-btn { margin-left: auto; }
 #diagram-dialog { width: 96vw; max-width: none; height: 94dvh; max-height: none; overflow: hidden; }
 #diagram-dialog[open] { display: flex; flex-direction: column; }
-#diagram-find { box-sizing: border-box; width: 14rem; min-height: var(--target); padding: .2rem .5rem; border: none; border-radius: 6px;
+.diagram-find { box-sizing: border-box; width: 14rem; min-height: var(--target); padding: .2rem .5rem; border: none; border-radius: 6px;
                 background: var(--surface); color: inherit; font: .8rem var(--font-mono); }
-#diagram-find:focus-visible { outline: var(--focus-ring); }
-#diagram-find-count { color: var(--text-muted); font-size: .75rem; font-variant-numeric: tabular-nums; }
+.diagram-find:focus-visible { outline: var(--focus-ring); }
+.diagram-find-count { color: var(--text-muted); font-size: .75rem; font-variant-numeric: tabular-nums; }
 /* One height whatever it says: pointing at a line changes the text, and must not move the line. */
-#diagram-note { flex: none; box-sizing: content-box; height: 1.4em; padding: .3rem var(--gap-lg); line-height: 1.4; color: var(--text-muted); font-size: .8rem;
+#diagram-status { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 0 .75rem; padding: .3rem var(--gap-lg); }
+#diagram-route:not([hidden]), #diagram-route-stepper:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; }
+#diagram-route { font-size: .8rem; }
+#diagram-route-at { font-size: .75rem; font-variant-numeric: tabular-nums; }
+#diagram-status .btn { min-width: var(--target); min-height: var(--target); padding: .1rem .5rem; border-radius: 4px; font-size: .75rem; }
+#diagram-note { flex: 1; min-width: min(16rem, 100%); box-sizing: content-box; height: 1.4em; line-height: 1.4; color: var(--text-muted); font-size: .8rem;
                 overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 @media (max-width: 30rem) { #diagram-note { height: 2.8em; white-space: normal; overflow-wrap: anywhere; } }
 #diagram-reach { width: 8rem; min-height: var(--target); margin: 0; accent-color: CanvasText; cursor: pointer; }

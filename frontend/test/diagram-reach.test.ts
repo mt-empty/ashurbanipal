@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { countTableLinks, foreignKeysAround, parseDiagramReach } from "../src/lib/diagram-reach.ts";
+import fc from "fast-check";
+import {
+  countTableLinks,
+  findTableRoutes,
+  foreignKeysAlong,
+  foreignKeysAround,
+  parseDiagramReach,
+} from "../src/lib/diagram-reach.ts";
 
 const key = (from: string, to: string) => {
   const end = (name: string) => {
@@ -68,4 +75,54 @@ test("a table linked twice or both ways is one table, and itself is none", () =>
     hidden: 1,
     toItself: true,
   });
+});
+
+const route = (keys: ReturnType<typeof key>[], from: string, to: string, index = 0) =>
+  findTableRoutes(keys, { table: from }, { table: to })
+    ?.tablesAt(index)
+    .map((t) => t.table);
+
+test("a route follows keys in either direction and takes the fewest", () => {
+  assert.deepEqual(route(KEYS, "users", "notes"), ["users", "payments", "refunds", "notes"]);
+  assert.deepEqual(route(KEYS, "notes", "users"), ["notes", "refunds", "payments", "users"]);
+});
+
+test("no route leads to an unlinked table, or from a table to itself", () => {
+  assert.equal(findTableRoutes(KEYS, { table: "orders" }, { table: "flags" }), null);
+  assert.equal(findTableRoutes(KEYS, { table: "orders" }, { table: "logs" }), null);
+  assert.equal(findTableRoutes(KEYS, { table: "orders" }, { table: "orders" }), null);
+});
+
+test("of routes as short, the one through a less linked table comes first", () => {
+  const keys = [key("a", "hub"), key("b", "hub"), key("c", "hub"), key("a", "mid"), key("b", "mid")];
+  assert.equal(findTableRoutes(keys, { table: "a" }, { table: "b" })?.count, 2);
+  assert.deepEqual(route(keys, "a", "b", 0), ["a", "mid", "b"]);
+  assert.deepEqual(route(keys, "a", "b", 1), ["a", "hub", "b"]);
+});
+
+test("a route's keys are every key between one table and the next, and no other", () => {
+  const keys = [key("a", "b"), key("b", "a"), key("b", "b"), key("b", "c"), key("d", "a")];
+  const tables = findTableRoutes(keys, { table: "a" }, { table: "c" })?.tablesAt(0) ?? [];
+  assert.deepEqual(names(foreignKeysAlong(keys, tables)), ["a_b", "b_a", "b_c"]);
+});
+
+test("the routes are all the shortest ones, each once", () => {
+  const table = fc.integer({ min: 0, max: 7 }).map(String);
+  const link = fc.tuple(table, table).map(([a, b]) => key(a, b));
+  fc.assert(
+    fc.property(fc.array(link, { maxLength: 14 }), (keys) => {
+      const linked = (a: string, b: string) =>
+        keys.some((k) => (k.table === a && k.references.table === b) || (k.table === b && k.references.table === a));
+      let walks = [["0"]];
+      while (walks.length && !walks.some((w) => w.at(-1) === "1")) {
+        walks = walks.flatMap((w) =>
+          [..."01234567"].filter((t) => !w.includes(t) && linked(w.at(-1) as string, t)).map((t) => [...w, t]),
+        );
+      }
+      const expected = walks.filter((w) => w.at(-1) === "1").map(String);
+      const found = findTableRoutes(keys, { table: "0" }, { table: "1" });
+      const listed = Array.from({ length: found?.count ?? 0 }, (_, i) => String(route(keys, "0", "1", i)));
+      assert.deepEqual(listed.sort(), expected.sort());
+    }),
+  );
 });

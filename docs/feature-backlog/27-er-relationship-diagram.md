@@ -66,6 +66,10 @@ Choices from design-canvas round 28 (2026-12-20):
   When the table in view has no keys it opens on the whole schema. The
   find box, or the target icon on a box, moves it to another table of
   the schema.
+- `route to…` shows the shortest route from the selected table to another
+  one, and only the tables on it. Routes as short as each other are
+  stepped through, those through less linked tables first. Closing the
+  route, the slider and the find box go back to the diagram.
 - A box shows the table's name and its key columns. A table in another
   schema is a dashed box.
 - Clicking a table highlights its neighbours; a link beside its name opens
