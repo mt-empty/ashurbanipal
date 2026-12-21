@@ -11,13 +11,6 @@ import { createDiagramFindBox } from "./diagram-find-box.js";
 // for the other table; the diagram then shows only the tables on the way.
 // diagram.ts draws it, and closes it whenever it draws anything else. ----
 
-const openButton = $<HTMLButtonElement>("diagram-route-btn");
-const bar = $("diagram-route");
-const fromLabel = $("diagram-route-from");
-const input = $<HTMLInputElement>("diagram-route-to");
-const stepper = $("diagram-route-stepper");
-const stepText = $("diagram-route-at");
-
 /** What the route needs from the diagram it is shown in. */
 export interface TableRouteHost {
   // The table to start from, or null when none is picked.
@@ -31,78 +24,92 @@ export interface TableRouteHost {
   restore: (from: DiagramTableName) => void;
 }
 
-let host: TableRouteHost | null = null;
-let from: DiagramTableName | null = null;
-let to: DiagramTableName | null = null;
-let routes: TableRoutes | null = null;
-let routeAt = 0;
-
-function showRoute(at: number): void {
-  if (!host || !from || !to || !routes) return;
-  routeAt = at;
-  stepper.hidden = routes.count < 2;
-  stepText.textContent = `route ${at + 1} of ${routes.count}`;
-  const tables = routes.tablesAt(at);
-  const note = `${plural(routes.steps, "step", "steps")}: ${tables.map(fkTarget).join(" – ")}`;
-  host.drawRoute(foreignKeysAlong(host.keys(), tables), from, to, note);
+/** The controls that lead from one table of the schema diagram to another. */
+export interface DiagramTableRoute {
+  /** Sets the tables a route can lead to, and closes one that is open. None takes the button away. */
+  setTables: (tables: readonly DiagramTableName[]) => void;
+  /** Puts the route's controls away, leaving what is drawn as it is. Says whether that is a route. */
+  close: () => boolean;
+  /** The table the open route starts at, or null when none is open. */
+  start: () => DiagramTableName | null;
 }
 
-const box = createDiagramFindBox(input, $("diagram-route-count"), (t) => {
-  if (!host || !from) return;
-  const wasShown = to !== null;
-  to = t;
-  stepper.hidden = true;
-  if (!t) {
-    if (wasShown) host.restore(from);
-    return;
-  }
-  routes = findTableRoutes(host.keys(), from, t);
-  if (routes) showRoute(0);
-  else if (isSameDiagramTable(from, t)) host.showMessage("The route starts at this table. Find another one.");
-  else host.showMessage(`No foreign keys lead from ${fkTarget(from)} to ${fkTarget(t)}.`);
-});
+/** Makes the route controls of a schema diagram, which draws the routes through `host`. */
+export function createDiagramTableRoute(host: TableRouteHost): DiagramTableRoute {
+  const openButton = $<HTMLButtonElement>("diagram-route-btn");
+  const bar = $("diagram-route");
+  const input = $<HTMLInputElement>("diagram-route-to");
+  const stepper = $("diagram-route-stepper");
 
-/** Puts the route's controls away, leaving what is drawn as it is. Says whether that is a route. */
-export function closeTableRoute(): boolean {
-  const wasShown = to !== null;
-  from = to = routes = null;
-  bar.hidden = true;
-  stepper.hidden = true;
-  openButton.hidden = false;
-  box.clear();
-  return wasShown;
+  let from: DiagramTableName | null = null;
+  let to: DiagramTableName | null = null;
+  let routes: TableRoutes | null = null;
+  let routeAt = 0;
+
+  const showRoute = (at: number): void => {
+    if (!from || !to || !routes) return;
+    routeAt = at;
+    stepper.hidden = routes.count < 2;
+    $("diagram-route-at").textContent = `route ${at + 1} of ${routes.count}`;
+    const tables = routes.tablesAt(at);
+    const note = `${plural(routes.steps, "step", "steps")}: ${tables.map(fkTarget).join(" – ")}`;
+    host.drawRoute(foreignKeysAlong(host.keys(), tables), from, to, note);
+  };
+
+  const box = createDiagramFindBox(input, $("diagram-route-count"), (t) => {
+    if (!from) return;
+    const wasShown = to !== null;
+    to = t;
+    stepper.hidden = true;
+    if (!t) {
+      if (wasShown) host.restore(from);
+      return;
+    }
+    routes = findTableRoutes(host.keys(), from, t);
+    if (routes) showRoute(0);
+    else if (isSameDiagramTable(from, t)) host.showMessage("The route starts at this table. Find another one.");
+    else host.showMessage(`No foreign keys lead from ${fkTarget(from)} to ${fkTarget(t)}.`);
+  });
+
+  const close = (): boolean => {
+    const wasShown = to !== null;
+    from = to = routes = null;
+    bar.hidden = true;
+    stepper.hidden = true;
+    openButton.hidden = false;
+    box.clear();
+    return wasShown;
+  };
+
+  openButton.onclick = () => {
+    from = host.start();
+    if (!from) {
+      host.showNote("Click the table the route starts at, then press “route to…”.");
+      return;
+    }
+    $("diagram-route-from").textContent = `route from ${fkTarget(from)} to`;
+    openButton.hidden = true;
+    bar.hidden = false;
+    input.focus();
+  };
+  const stepRoute = (by: 1 | -1): void => {
+    if (routes) showRoute(stepIndex(routeAt, routes.count, by));
+  };
+  $("diagram-route-prev").onclick = () => stepRoute(-1);
+  $("diagram-route-next").onclick = () => stepRoute(1);
+  $("diagram-route-close").onclick = () => {
+    const start = from;
+    if (close() && start) host.restore(start);
+    openButton.focus();
+  };
+
+  return {
+    setTables: (tables) => {
+      close();
+      openButton.disabled = tables.length === 0;
+      box.setTables(tables);
+    },
+    close,
+    start: () => from,
+  };
 }
-
-/** The table the open route starts at, or null when none is open. */
-export const tableRouteStart = (): DiagramTableName | null => from;
-
-/** Sets the diagram that routes are shown in and the tables they can lead to; null takes the button away. */
-export function setTableRouteHost(next: TableRouteHost | null, tables: readonly DiagramTableName[]): void {
-  closeTableRoute();
-  host = next;
-  openButton.disabled = next === null;
-  box.setTables(tables);
-}
-
-openButton.onclick = () => {
-  from = host?.start() ?? null;
-  if (!from) {
-    host?.showNote("Click the table the route starts at, then press “route to…”.");
-    return;
-  }
-  fromLabel.textContent = `route from ${fkTarget(from)} to`;
-  openButton.hidden = true;
-  bar.hidden = false;
-  input.focus();
-};
-
-const stepRoute = (by: 1 | -1): void => {
-  if (routes) showRoute(stepIndex(routeAt, routes.count, by));
-};
-$("diagram-route-prev").onclick = () => stepRoute(-1);
-$("diagram-route-next").onclick = () => stepRoute(1);
-$("diagram-route-close").onclick = () => {
-  const start = from;
-  if (closeTableRoute() && start) host?.restore(start);
-  openButton.focus();
-};

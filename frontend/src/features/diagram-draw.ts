@@ -1,12 +1,11 @@
 import { $, el } from "../core/dom.js";
 import { tableNameInView } from "../core/state.js";
-import { viewParams } from "../core/url.js";
+import { viewHref } from "../core/url.js";
 import { fkTarget } from "../lib/column-key.js";
 import type { DiagramGraph, DiagramTable, DiagramTableName } from "../lib/diagram-graph.js";
 import { type DiagramBoxSize, type DiagramLayout, layOutDiagram } from "../lib/diagram-layout.js";
 import { isSameDiagramTable } from "../lib/diagram-reach.js";
 import { foreignKeyPaths } from "../lib/diagram-route.js";
-import { viewUrl } from "../lib/view-fragment.js";
 
 // ---- schema diagram: draws the graph. Boxes are HTML, so each has a real
 // button and link; the lines between them are one SVG underneath. ----
@@ -46,10 +45,8 @@ function measureBox(table: HTMLElement): MeasuredBox {
 
 /** The link that opens a diagram table's rows in a new tab. */
 export function newTabLink(t: DiagramTableName): HTMLAnchorElement {
-  const params = viewParams({ kind: "table", table: t.table });
-  if (t.schema !== undefined) params.set("schema", t.schema);
   const a = el("a", "dg-open", "↗");
-  a.href = viewUrl(location.pathname, location.search, params.toString());
+  a.href = viewHref({ kind: "table", table: t.table }, t.schema);
   a.target = "_blank";
   a.rel = "noopener";
   a.title = "open in a new tab";
@@ -122,6 +119,31 @@ function drawArrowHeads(): SVGDefsElement {
   return defs;
 }
 
+// The whole schema's graph is drawn again each time the slider or a route goes back
+// to it, and laying out thousands of tables takes most of a second.
+const layouts = new WeakMap<DiagramGraph, { sizes: string; layout: DiagramLayout }>();
+
+function layOutMeasured(graph: DiagramGraph, measured: readonly MeasuredBox[]): DiagramLayout {
+  const sizes = JSON.stringify(measured);
+  const known = layouts.get(graph);
+  if (known?.sizes === sizes) return known.layout;
+  const middle = (table: number, rows: readonly number[]): number => {
+    const heights = rows.map((r) => measured[table].rows[r]);
+    return (Math.min(...heights) + Math.max(...heights)) / 2;
+  };
+  const layout = layOutDiagram(
+    measured,
+    graph.foreignKeys.map((k) => ({
+      from: k.from,
+      to: k.to,
+      fromY: middle(k.from, k.fromRows),
+      toY: middle(k.to, k.toRows),
+    })),
+  );
+  layouts.set(graph, { sizes, layout });
+  return layout;
+}
+
 /** Lays out and draws a schema diagram's graph, in the open dialog: the layout needs the size of each box on the page. */
 export function drawDiagram(graph: DiagramGraph, centre: DiagramCentre | null): DrawnDiagram {
   const tables = graph.tables.map((t) => drawTable(t, centre));
@@ -133,17 +155,7 @@ export function drawDiagram(graph: DiagramGraph, centre: DiagramCentre | null): 
   $("diagram-scroll").replaceChildren(frame);
 
   const measured = tables.map(measureBox);
-  const rowsOf = (table: number, rows: readonly number[]): number[] => rows.map((r) => measured[table].rows[r]);
-  const middle = (rows: readonly number[]): number => (Math.min(...rows) + Math.max(...rows)) / 2;
-  const layout = layOutDiagram(
-    measured,
-    graph.foreignKeys.map((k) => ({
-      from: k.from,
-      to: k.to,
-      fromY: middle(rowsOf(k.from, k.fromRows)),
-      toY: middle(rowsOf(k.to, k.toRows)),
-    })),
-  );
+  const layout = layOutMeasured(graph, measured);
   const { width, height, boxes, routes } = layout;
 
   const size = { width: `${width}px`, height: `${height}px` };
@@ -155,7 +167,7 @@ export function drawDiagram(graph: DiagramGraph, centre: DiagramCentre | null): 
   });
   const links = graph.foreignKeys.map((k, i) => {
     const heights = (table: number, rows: readonly number[]): number[] =>
-      rowsOf(table, rows).map((y) => boxes[table].y + y);
+      rows.map((r) => boxes[table].y + measured[table].rows[r]);
     const { line, brackets } = foreignKeyPaths(
       routes[i],
       k.from === k.to,

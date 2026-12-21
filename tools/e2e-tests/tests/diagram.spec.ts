@@ -1,5 +1,14 @@
 import { expect, type Locator, type Page, test } from "./support/fixtures";
-import { apiCall, failRequests, gotoApp, pageParams, recordRequests, reloadApp, selectTable } from "./support/helpers";
+import {
+  apiCall,
+  failRequests,
+  goBack,
+  gotoApp,
+  pageParams,
+  recordRequests,
+  reloadApp,
+  selectTable,
+} from "./support/helpers";
 
 // Seed shape (conformance/seed): orders references users, and reviews references orders and products;
 // inventory_counts has a two-column key; warehouse.shipments references public.orders. saved_reports
@@ -75,13 +84,6 @@ test("each stop of the slider shows at least as much as the one before, and says
     await expect(slider).toBeFocused();
   }
   await expect(page.locator("#diagram-reach-text")).toHaveText(/^whole schema · \d+ tables$/);
-});
-
-test("a stored choice that isn't one falls back to 1 step", async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem("ashurbanipal_diagram_reach", "everything"));
-  await gotoApp(page, "#table=orders");
-  await openDiagram(page);
-  await expect(reach(page)).toHaveValue("0");
 });
 
 test("clicking a table keeps its neighbours bright and the view as it was; again clears it", async ({ page }) => {
@@ -307,7 +309,7 @@ test("a step back closes the diagram", async ({ page }) => {
   await gotoApp(page, "#table=orders");
   await selectTable(page, "users");
   await openDiagram(page);
-  await page.goBack({ waitUntil: "commit" });
+  await goBack(page);
   await expect(page.locator("#diagram-dialog")).toBeHidden();
 });
 

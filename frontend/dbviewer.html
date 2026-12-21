@@ -952,9 +952,7 @@ button.refby-entry:disabled { opacity: .5; cursor: not-allowed; }
 #diagram-columns { box-sizing: border-box; width: 17rem; height: 100%; overflow: auto; padding: .5rem var(--gap-lg); font-size: .8rem; }
 #diagram-columns h3 { margin: 0 1.5rem 0 0; font-size: .8rem; overflow-wrap: anywhere; }
 #diagram-columns p { margin: .1rem 0 .4rem; color: var(--text-muted); }
-#diagram-columns ul { margin: 0; padding: 0; list-style: none; }
 #diagram-columns li { display: flex; gap: .3rem; padding: .25rem 0; border-top: 1px solid var(--border); }
-#diagram-columns .key-icon { flex: none; width: 1.4em; margin: 0; }
 .dg-col-text { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; gap: 0 .5rem; min-width: 0; }
 .dg-col-name { font-family: var(--font-mono); overflow-wrap: anywhere; }
 .dg-col-text code.col-type { max-width: 100%; box-sizing: border-box; margin: 0 0 0 auto; }
@@ -1010,7 +1008,7 @@ button.dg-name:focus-visible::after { outline: var(--focus-ring); outline-offset
 #diagram-unlinked { flex: none; border-top: 1px solid var(--border); font-size: .8rem; }
 #diagram-unlinked summary { padding: .45rem var(--gap-lg); cursor: pointer; }
 #diagram-unlinked summary:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
-#diagram-unlinked ul { display: flex; flex-wrap: wrap; gap: .4rem; max-height: 30dvh; overflow: auto; margin: 0; padding: .2rem var(--gap-lg) .7rem; list-style: none; }
+#diagram-unlinked ul { display: flex; flex-wrap: wrap; gap: .4rem; max-height: 30dvh; overflow: auto; padding: .2rem var(--gap-lg) .7rem; }
 #diagram-unlinked li { display: flex; align-items: center; border: 1px solid var(--border-strong); border-radius: 5px; background: var(--surface); }
 #diagram-unlinked li.current { border-color: CanvasText; box-shadow: inset 0 0 0 1px CanvasText; }
 #diagram-unlinked li.selected { outline: 2px solid var(--mod-hint); }
@@ -1068,7 +1066,7 @@ button.dg-name:focus-visible::after { outline: var(--focus-ring); outline-offset
 #filter-suggest .sg-note { align-self: baseline; margin-left: auto; padding-left: 1.25rem;
           font-family: var(--font-mono); font-size: .75rem; }
 /* A fixed slot, empty on columns without a key, so the names line up too. */
-#filter-suggest .key-icon, #columns-pop .key-icon { flex: none; width: 1.5em; margin-right: 0; }
+#filter-suggest .key-icon, #columns-pop .key-icon, #diagram-columns .key-icon { flex: none; width: 1.5em; margin-right: 0; }
 #filter-suggest button:hover, #filter-suggest button.active { background: var(--hover); }
 @media (forced-colors: active) {
   :is(#filter-suggest, #join-sql-suggest) button.active { forced-color-adjust: none; background: Highlight; color: HighlightText; }
@@ -1134,16 +1132,15 @@ thead tr.bands + tr th { top: var(--band-h); }
 #join-dialog .dialog-head { padding: 1rem 1.5rem .25rem; border-bottom: none; }
 #join-dialog .dialog-head h2 { font-size: 1rem; }
 /* Radio buttons drawn as one switch: each input lies unseen over its label. */
-/* Radio buttons drawn as one control: the join dialog's Form/SQL, the diagram's reach. */
-.segmented { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 8px; }
-.segmented label { position: relative; padding: .3rem .85rem; border-radius: 7px; font-size: .75rem; }
-.segmented input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
-.segmented label:has(:checked) { background: var(--chip-active-bg); color: var(--chip-active-fg); }
-.segmented label:has(:focus-visible) { outline: var(--focus-ring); outline-offset: 2px; }
-.segmented label:has(:disabled) { color: var(--text-muted); opacity: .6; }
-.segmented input:disabled { cursor: not-allowed; }
+#join-modes { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 8px; }
+#join-modes label { position: relative; padding: .3rem .85rem; border-radius: 7px; font-size: .75rem; }
+#join-modes input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+#join-modes label:has(:checked) { background: var(--chip-active-bg); color: var(--chip-active-fg); }
+#join-modes label:has(:focus-visible) { outline: var(--focus-ring); outline-offset: 2px; }
+#join-modes label:has(:disabled) { color: var(--text-muted); opacity: .6; }
+#join-modes input:disabled { cursor: not-allowed; }
 @media (forced-colors: active) {
-  .segmented label:has(:checked) { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  #join-modes label:has(:checked) { forced-color-adjust: none; background: Highlight; color: HighlightText; }
 }
 #join-body { overflow: auto; flex: 1; min-height: 0; padding: 0 1.5rem; }
 .jlab { margin: 1rem 0 .4rem; font-size: .6875rem; letter-spacing: .04em; text-transform: uppercase;
@@ -1422,7 +1419,7 @@ thead tr.bands + tr th { top: var(--band-h); }
   <div class="dialog-head">
     <span class="dialog-head-title">
       <h2 id="join-title">Join tables</h2>
-      <span id="join-modes" class="segmented" role="radiogroup" aria-label="how to write the join">
+      <span id="join-modes" role="radiogroup" aria-label="how to write the join">
         <label><input id="join-mode-form" type="radio" name="join-mode" checked>Form</label>
         <label><input id="join-mode-sql" type="radio" name="join-mode">SQL</label>
       </span>
@@ -2137,25 +2134,25 @@ function closestName(name, known) {
   }
   return best;
 }
-function parseFilterDsl(input4, aliases, columns) {
-  return parseFilterText(input4, aliases, columns).ast;
+function parseFilterDsl(input3, aliases, columns) {
+  return parseFilterText(input3, aliases, columns).ast;
 }
-function parseFilterText(input4, aliases, columns) {
+function parseFilterText(input3, aliases, columns) {
   const renames = [];
-  const ast = parseConditions(input4, aliases, columns, renames);
-  let text = input4;
+  const ast = parseConditions(input3, aliases, columns, renames);
+  let text = input3;
   for (const r of renames.reverse()) text = text.slice(0, r.start) + columnText(r.name) + text.slice(r.end);
   return { ast, text };
 }
-function parseConditions(input4, aliases, columns, renames) {
+function parseConditions(input3, aliases, columns, renames) {
   const err = (message, index) => {
-    const position = new TextEncoder().encode(input4.slice(0, index)).length;
+    const position = new TextEncoder().encode(input3.slice(0, index)).length;
     return new FilterDslError(message, position, index);
   };
   let pos = 0;
   const peekAt = (i) => {
-    if (i >= input4.length) return null;
-    const cp = input4.codePointAt(i);
+    if (i >= input3.length) return null;
+    const cp = input3.codePointAt(i);
     return cp === void 0 ? null : String.fromCodePoint(cp);
   };
   const peek = () => peekAt(pos);
@@ -2174,7 +2171,7 @@ function parseConditions(input4, aliases, columns, renames) {
   };
   const matchKeyword = (keyword) => {
     for (let i = 0; i < keyword.length; i++) {
-      const c = input4[pos + i];
+      const c = input3[pos + i];
       if (c === void 0) return false;
       const folded = c >= "a" && c <= "z" ? String.fromCharCode(c.charCodeAt(0) - 32) : c;
       if (folded !== keyword[i]) return false;
@@ -2197,7 +2194,7 @@ function parseConditions(input4, aliases, columns, renames) {
       pos += 1;
       c = peek();
     }
-    return input4.slice(start, pos);
+    return input3.slice(start, pos);
   };
   const parseQuotedName = () => {
     const start = pos;
@@ -2292,7 +2289,7 @@ function parseConditions(input4, aliases, columns, renames) {
     }
     if (c !== null && c >= "0" && c <= "9") {
       while (/^[0-9]$/.test(peek() ?? "")) pos += 1;
-      const index = Number(input4.slice(start, pos));
+      const index = Number(input3.slice(start, pos));
       if (index > PATH_MAX_INDEX) throw err(`an index is at most ${PATH_MAX_INDEX}`, start);
       return index;
     }
@@ -2300,7 +2297,7 @@ function parseConditions(input4, aliases, columns, renames) {
     return parseName();
   };
   const spacesError = (before, at2, stepAt) => {
-    const step = /^(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|'(?:[^']|'')*')/.exec(input4.slice(stepAt));
+    const step = /^(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|'(?:[^']|'')*')/.exec(input3.slice(stepAt));
     return err(`remove the spaces around ->${step ? `: write ${before}->${step[0]}` : ""}`, at2);
   };
   const parseColumn = () => {
@@ -2309,23 +2306,23 @@ function parseConditions(input4, aliases, columns, renames) {
     const path = [];
     for (; ; ) {
       const arrowStart = pos;
-      const arrow = arrowAt(input4, pos);
+      const arrow = arrowAt(input3, pos);
       if (arrow === 0) {
         skipWsOptional();
-        const spaced = pos > arrowStart ? arrowAt(input4, pos) : 0;
+        const spaced = pos > arrowStart ? arrowAt(input3, pos) : 0;
         if (spaced > 0) {
           const at2 = pos;
           pos += spaced;
           skipWsOptional();
-          throw spacesError(input4.slice(columnStart, arrowStart), at2, pos);
+          throw spacesError(input3.slice(columnStart, arrowStart), at2, pos);
         }
         pos = arrowStart;
-        if (peek() === "[" || input4.startsWith("#>", pos)) throw err("write a JSON path with ->", pos);
+        if (peek() === "[" || input3.startsWith("#>", pos)) throw err("write a JSON path with ->", pos);
         break;
       }
       pos += arrow;
       skipWsOptional();
-      if (pos > arrowStart + arrow) throw spacesError(input4.slice(columnStart, arrowStart), pos, pos);
+      if (pos > arrowStart + arrow) throw spacesError(input3.slice(columnStart, arrowStart), pos, pos);
       if (path.length === PATH_MAX_STEPS) throw err(`a path has at most ${PATH_MAX_STEPS} steps`, pos);
       path.push(parsePathStep());
     }
@@ -2339,15 +2336,15 @@ function parseConditions(input4, aliases, columns, renames) {
       pos += c.length;
       c = peek();
     }
-    const value = input4.slice(start, pos);
+    const value = input3.slice(start, pos);
     if (value === "") throw err(c === "(" ? "a value can't be in parentheses" : "expected value", start);
     if (BARE_VALUE_RE.test(value)) return value;
     if (RESERVED_WORD_RE.test(value))
       throw err(`bare ${value} is always a keyword here; quote it to use as a value`, start);
     if (/^NULL$/i.test(value)) throw err(nullMessage, start);
     if (value.startsWith('"')) {
-      const close = input4.indexOf('"', start + 1);
-      const text = close < 0 ? value.slice(1) : input4.slice(start + 1, close);
+      const close = input3.indexOf('"', start + 1);
+      const text = close < 0 ? value.slice(1) : input3.slice(start + 1, close);
       throw err(`text takes single quotes: '${text.replace(/'/g, "''")}'`, start);
     }
     throw err(`put text in single quotes: '${value}'`, start);
@@ -2356,7 +2353,7 @@ function parseConditions(input4, aliases, columns, renames) {
     const c = peek();
     if (c === '"') return true;
     if (c === null || !/^[a-zA-Z_]$/.test(c)) return false;
-    const word = /^[A-Za-z_][A-Za-z0-9_]*/.exec(input4.slice(pos))?.[0] ?? "";
+    const word = /^[A-Za-z_][A-Za-z0-9_]*/.exec(input3.slice(pos))?.[0] ?? "";
     return !BARE_VALUE_RE.test(word) && !RESERVED_WORD_RE.test(word) && !/^NULL$/i.test(word);
   };
   const parseOperand = (op) => {
@@ -2372,7 +2369,7 @@ function parseConditions(input4, aliases, columns, renames) {
         join = aliases.indexOf(first.name);
         if (join < 0) throw err(`unknown table alias ${first.name}`, start);
       }
-      if (arrowAt(input4, pos) > 0) throw err("a column comparison takes no JSON path", pos);
+      if (arrowAt(input3, pos) > 0) throw err("a column comparison takes no JSON path", pos);
       const next = peek();
       if (next === null || isWs(next) || next === ")") {
         const column = resolveColumn(part, join, true);
@@ -2408,9 +2405,9 @@ function parseConditions(input4, aliases, columns, renames) {
     if (consumeKeyword("ILIKE")) return "ILIKE";
     if (consumeKeyword("LIKE")) return "LIKE";
     for (const [typo, fix] of OPERATOR_TYPOS)
-      if (input4.startsWith(typo, pos)) throw err(`write ${fix}, not ${typo}`, start);
+      if (input3.startsWith(typo, pos)) throw err(`write ${fix}, not ${typo}`, start);
     for (const sym of [">=", "<=", "<>", "!=", ">", "<", "="]) {
-      if (input4.startsWith(sym, pos)) {
+      if (input3.startsWith(sym, pos)) {
         pos += sym.length;
         return sym === "<>" ? "!=" : sym;
       }
@@ -2483,7 +2480,7 @@ function parseConditions(input4, aliases, columns, renames) {
       pendingLogic = null;
       pos += 1;
       skipWsOptional();
-      if (pos >= input4.length) throw err("( is not closed", pos);
+      if (pos >= input3.length) throw err("( is not closed", pos);
       if (peek() === ")") throw err("empty parentheses: a group needs a condition", pos);
       continue;
     }
@@ -2521,20 +2518,20 @@ function parseConditions(input4, aliases, columns, renames) {
       closedGroup = true;
       skipWsOptional();
     }
-    if (pos >= input4.length) {
+    if (pos >= input3.length) {
       if (open2.length > 0) throw err("( is not closed", pos);
       break;
     }
     const logicStart = pos;
-    const symbolic = input4.startsWith("&&", pos) ? "AND" : input4.startsWith("||", pos) ? "OR" : null;
-    if (symbolic) throw err(`write ${symbolic}, not ${input4.slice(pos, pos + 2)}`, logicStart);
+    const symbolic = input3.startsWith("&&", pos) ? "AND" : input3.startsWith("||", pos) ? "OR" : null;
+    if (symbolic) throw err(`write ${symbolic}, not ${input3.slice(pos, pos + 2)}`, logicStart);
     if (pos === gapStart && !closedGroup) throw err("expected whitespace", pos);
     if (consumeKeyword("AND")) pendingLogic = "AND";
     else if (consumeKeyword("OR")) pendingLogic = "OR";
     else throw err("expected AND or OR", logicStart);
     const afterLogic = pos;
     skipWsOptional();
-    if (pos >= input4.length || peek() === ")") throw err(`a condition is missing after ${pendingLogic}`, logicStart);
+    if (pos >= input3.length || peek() === ")") throw err(`a condition is missing after ${pendingLogic}`, logicStart);
     if (pos === afterLogic && peek() !== "(") throw err("expected whitespace", pos);
   }
   return items;
@@ -2552,9 +2549,9 @@ function filterLeaves(items) {
   walk(items, false);
   return leaves;
 }
-function tryParseFilterDsl(input4, aliases) {
+function tryParseFilterDsl(input3, aliases) {
   try {
-    return parseFilterDsl(input4, aliases);
+    return parseFilterDsl(input3, aliases);
   } catch {
     return null;
   }
@@ -2607,9 +2604,9 @@ function columnText(name) {
 function filterClauses(pairs) {
   return pairs.map((p) => filterClause(columnText(p.column), "=", p.value)).join(" AND ");
 }
-function filterDslErrorAt(input4, aliases, columns) {
+function filterDslErrorAt(input3, aliases, columns) {
   try {
-    parseFilterDsl(input4, aliases, columns);
+    parseFilterDsl(input3, aliases, columns);
     return null;
   } catch (e) {
     if (!(e instanceof FilterDslError)) return null;
@@ -2810,8 +2807,9 @@ function formatCellValue(col, raw) {
   return out;
 }
 var numberFormat = new Intl.NumberFormat("en");
+var formatCount = (n) => numberFormat.format(n);
 function plural(n, one, many) {
-  return `${numberFormat.format(n)} ${n === 1 ? one : many}`;
+  return `${formatCount(n)} ${n === 1 ? one : many}`;
 }
 
 // src/lib/join-def.ts
@@ -3978,8 +3976,10 @@ function viewParams(view) {
   if (view?.kind === "join") params.set("join", view.text);
   return params;
 }
-function viewHref(view) {
-  return viewUrl(location.pathname, location.search, viewParams(view).toString());
+function viewHref(view, schema) {
+  const params = viewParams(view);
+  if (schema !== void 0) params.set("schema", schema);
+  return viewUrl(location.pathname, location.search, params.toString());
 }
 function sourceQuery() {
   const { source } = state.scope;
@@ -4117,7 +4117,7 @@ function updateJoinChrome() {
   $("structure-btn").hidden = join;
 }
 function buildEmptyJoin(onLeft) {
-  const box3 = el("div", "empty-join");
+  const box2 = el("div", "empty-join");
   const title = el("p");
   title.textContent = "No rows match this join.";
   const why = el("p", "muted-note", "An inner join drops rows without a match. A left join keeps them.");
@@ -4126,8 +4126,8 @@ function buildEmptyJoin(onLeft) {
   btn2.className = "btn";
   btn2.textContent = "Switch to left join";
   btn2.onclick = onLeft;
-  box3.append(title, why, btn2);
-  return box3;
+  box2.append(title, why, btn2);
+  return box2;
 }
 
 // src/features/copy-menu.ts
@@ -5053,7 +5053,7 @@ function joinCompletionAt(text) {
   const head = text.slice(0, text.length - partial.length);
   const declared = [];
   let state2 = "start";
-  let from2 = false;
+  let from = false;
   let table2 = "";
   let pending = null;
   let afterEq = false;
@@ -5071,7 +5071,7 @@ function joinCompletionAt(text) {
       if (upper === "FROM" || upper === "JOIN") {
         flush();
         state2 = "table";
-        from2 = upper === "FROM";
+        from = upper === "FROM";
       } else if (upper === "ON" || upper === "AND") {
         flush();
         state2 = "colref";
@@ -5117,7 +5117,7 @@ function joinCompletionAt(text) {
   else if (state2 === "colref") expect = "qualifier";
   else if (state2 === "after-table" && partial !== "") {
     expect = "keyword";
-    keywords = from2 ? joinWords : ["ON"];
+    keywords = from ? joinWords : ["ON"];
   } else if (state2 === "after-colref" && partial !== "") {
     expect = "keyword";
     keywords = ["AND", ...joinWords];
@@ -5193,9 +5193,9 @@ function unjoinableReason(column) {
 function pairNote(column, other) {
   return other === void 0 ? unjoinableReason(column) : joinMismatch(column, other)?.note ?? null;
 }
-function refersTo(c, from2, to2) {
+function refersTo(c, from, to) {
   const r = c.references;
-  return r !== void 0 && r.table === to2.table && (r.schema ?? from2.schema) === to2.schema && from2.source === to2.source;
+  return r !== void 0 && r.table === to.table && (r.schema ?? from.schema) === to.schema && from.source === to.source;
 }
 function findForeignKey(earlier, table2, own2) {
   for (const [at2, e] of earlier.entries()) {
@@ -5209,37 +5209,37 @@ function findForeignKey(earlier, table2, own2) {
 
 // src/lib/fuzzy.ts
 var BOUNDARY = /[_\-. ]/;
-function fits(rest, t, from2) {
+function fits(rest, t, from) {
   for (const ch of rest) {
-    const at2 = t.indexOf(ch, from2);
+    const at2 = t.indexOf(ch, from);
     if (at2 < 0) return false;
-    from2 = at2 + 1;
+    from = at2 + 1;
   }
   return true;
 }
-function place(t, ch, from2, rest) {
-  if (t[from2] === ch) return from2;
-  for (let i = from2; i < t.length; i++) {
+function place(t, ch, from, rest) {
+  if (t[from] === ch) return from;
+  for (let i = from; i < t.length; i++) {
     if (t[i] === ch && (i === 0 || BOUNDARY.test(t[i - 1])) && fits(rest, t, i + 1)) return i;
   }
-  return t.indexOf(ch, from2);
+  return t.indexOf(ch, from);
 }
 function fuzzyScore(query, text) {
   const q = query.toLowerCase();
   const t = text.toLowerCase();
   if (q === "") return 0;
   let score = 0;
-  let from2 = 0;
+  let from = 0;
   let prev = -2;
   for (const [k, ch] of [...q].entries()) {
-    const at2 = place(t, ch, from2, q.slice(k + 1));
+    const at2 = place(t, ch, from, q.slice(k + 1));
     if (at2 < 0) return null;
     if (at2 === 0) score += 8;
     else if (BOUNDARY.test(t[at2 - 1])) score += 6;
     if (at2 === prev + 1) score += 4;
     score += 1;
     prev = at2;
-    from2 = at2 + 1;
+    from = at2 + 1;
   }
   return score * 100 - t.length;
 }
@@ -5271,8 +5271,8 @@ function returnFocusOnClose(pop3, opener) {
     if (e.newState !== "closed" || !hadFocus) return;
     const at2 = document.activeElement;
     if (at2 !== document.body && !pop3.contains(at2)) return;
-    const to2 = opener();
-    if (to2) to2.focus({ preventScroll: true });
+    const to = opener();
+    if (to) to.focus({ preventScroll: true });
     else focusTable({ preventScroll: true });
   });
 }
@@ -5355,16 +5355,16 @@ function open(button2, opts) {
   button2.style.anchorName = "--dd-anchor";
   const list2 = $("dd-pop-list");
   list2.setAttribute("aria-label", opts.ariaLabel);
-  const box3 = search();
-  box3.hidden = !opts.searchable;
-  box3.value = "";
-  box3.setAttribute("aria-label", `search: ${opts.ariaLabel}`);
+  const box2 = search();
+  box2.hidden = !opts.searchable;
+  box2.value = "";
+  box2.setAttribute("aria-label", `search: ${opts.ariaLabel}`);
   rows = optionsOf(opts);
   renderRows("");
   pop2().showPopover();
   const start = list2.querySelector('[aria-selected="true"]') ?? pickable()[0];
   start?.scrollIntoView({ block: "nearest" });
-  if (opts.searchable) box3.focus();
+  if (opts.searchable) box2.focus();
   else start?.focus();
 }
 function createDropdown(opts) {
@@ -5373,10 +5373,10 @@ function createDropdown(opts) {
   button2.className = `dd${opts.mono ? " mono" : ""}${opts.invalid ? " bad" : ""}`;
   button2.setAttribute("aria-label", opts.ariaLabel);
   button2.setAttribute("aria-haspopup", "listbox");
-  const picked = typeof opts.options === "function" ? void 0 : opts.options.find((o) => o.value === opts.value);
-  const text = opts.display ?? picked?.label ?? opts.placeholder;
+  const picked2 = typeof opts.options === "function" ? void 0 : opts.options.find((o) => o.value === opts.value);
+  const text = opts.display ?? picked2?.label ?? opts.placeholder;
   button2.textContent = `${text} \u25BE`;
-  if (!picked && opts.display === void 0) button2.classList.add("empty");
+  if (!picked2 && opts.display === void 0) button2.classList.add("empty");
   button2.onclick = () => open(button2, opts);
   built.set(button2, opts);
   return button2;
@@ -5390,9 +5390,9 @@ search().addEventListener("keydown", (e) => {
   pickable()[0]?.click();
 });
 pop2().addEventListener("keydown", (e) => {
-  const box3 = search();
-  if (!box3.hidden && e.target !== box3 && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-    box3.focus();
+  const box2 = search();
+  if (!box2.hidden && e.target !== box2 && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    box2.focus();
     return;
   }
   if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -5400,8 +5400,8 @@ pop2().addEventListener("keydown", (e) => {
   if (rows3.length === 0) return;
   e.preventDefault();
   const at2 = rows3.indexOf(document.activeElement);
-  if (e.key === "ArrowUp" && at2 === 0 && !box3.hidden) {
-    box3.focus();
+  if (e.key === "ArrowUp" && at2 === 0 && !box2.hidden) {
+    box2.focus();
     return;
   }
   rows3[stepIndex(at2, rows3.length, e.key === "ArrowDown" ? 1 : -1)].focus();
@@ -5418,10 +5418,18 @@ function fkTarget(ref) {
 function refTarget(ref) {
   return `${fkTarget(ref)}.${ref.column}`;
 }
+function compositeKeyOf(keys2) {
+  const byColumn = /* @__PURE__ */ new Map();
+  for (const key3 of keys2) {
+    if (key3.columns.length < 2) continue;
+    for (const { from } of key3.columns) if (!byColumn.has(from)) byColumn.set(from, key3);
+  }
+  return byColumn;
+}
 function compositeLabel(fk) {
-  const from2 = fk.columns.map((c) => c.from).join(", ");
-  const to2 = fk.columns.map((c) => c.to).join(", ");
-  return `part of foreign key (${from2}) \u2192 ${fkTarget(fk)}(${to2})`;
+  const from = fk.columns.map((c) => c.from).join(", ");
+  const to = fk.columns.map((c) => c.to).join(", ");
+  return `part of foreign key (${from}) \u2192 ${fkTarget(fk)}(${to})`;
 }
 function keyDescription(col, compositeFk) {
   const composite = compositeFk && compositeLabel(compositeFk);
@@ -5532,11 +5540,11 @@ var fit = new ResizeObserver(fitPanel);
 fit.observe(main);
 fit.observe(masthead);
 function revealInPanel(entry) {
-  const box3 = panel.getBoundingClientRect();
-  const bottom = Math.min(box3.bottom, main.getBoundingClientRect().bottom);
+  const box2 = panel.getBoundingClientRect();
+  const bottom = Math.min(box2.bottom, main.getBoundingClientRect().bottom);
   const r = entry.getBoundingClientRect();
   if (r.bottom > bottom) panel.scrollTop += r.bottom - bottom;
-  else if (r.top < box3.top) panel.scrollTop -= box3.top - r.top;
+  else if (r.top < box2.top) panel.scrollTop -= box2.top - r.top;
 }
 
 // src/features/table-list-keys.ts
@@ -5551,11 +5559,11 @@ function syncTabStop(focused2 = document.activeElement) {
   if (stop2) stop2.tabIndex = 0;
 }
 function focusEntry(entry) {
-  const to2 = entry ?? list.querySelector('[tabindex="0"]');
-  if (!to2) return;
+  const to = entry ?? list.querySelector('[tabindex="0"]');
+  if (!to) return;
   const inPanel = tablesPanelOpen();
-  to2.focus({ preventScroll: inPanel });
-  if (inPanel) revealInPanel(to2);
+  to.focus({ preventScroll: inPanel });
+  if (inPanel) revealInPanel(to);
 }
 function destination(e, shown6, at2) {
   if (e.key.length === 1) {
@@ -5576,10 +5584,10 @@ list.addEventListener("keydown", (e) => {
   const shown6 = entries();
   const at2 = shown6.indexOf(e.target);
   if (at2 < 0) return;
-  const to2 = destination(e, shown6, at2);
-  if (!to2) return;
+  const to = destination(e, shown6, at2);
+  if (!to) return;
   e.preventDefault();
-  focusEntry(to2);
+  focusEntry(to);
 });
 list.addEventListener("focusin", (e) => syncTabStop(e.target));
 list.addEventListener("focusout", (e) => syncTabStop(e.relatedTarget));
@@ -5851,9 +5859,9 @@ function section(label2, rows3, emptyText) {
   return wrap4;
 }
 function fkRow(fk) {
-  const from2 = fk.columns.map((c) => c.from).join(", ");
-  const to2 = fk.columns.map((c) => c.to).join(", ");
-  return row(`${fk.name}  ${from2} \u2192 ${fkTarget(fk)}(${to2})`, `ON DELETE ${fk.on_delete}  ON UPDATE ${fk.on_update}`);
+  const from = fk.columns.map((c) => c.from).join(", ");
+  const to = fk.columns.map((c) => c.to).join(", ");
+  return row(`${fk.name}  ${from} \u2192 ${fkTarget(fk)}(${to})`, `ON DELETE ${fk.on_delete}  ON UPDATE ${fk.on_update}`);
 }
 function renderStructure(data) {
   const { primary_key: pk, unique, foreign_keys, check } = data.constraints;
@@ -5885,6 +5893,7 @@ function renderStructure(data) {
 function tableStructure(ref) {
   return cache.get(refKey(ref), () => api(`/tables/structure?${tableParams(ref)}`));
 }
+var cachedStructure = (ref) => cache.peek(refKey(ref));
 function openStructure() {
   const table2 = tableInView();
   if (table2 === null) return;
@@ -6457,17 +6466,17 @@ function mountJoinForm(root4, onChange) {
     return [schemas, el("span", "jmuted", "."), table2];
   };
   const aliasInput = (value, label2, set) => {
-    const input4 = el("input", "j-alias");
-    input4.value = value;
-    input4.placeholder = "alias";
-    input4.spellcheck = false;
-    input4.autocomplete = "off";
-    input4.setAttribute("aria-label", label2);
-    input4.oninput = () => {
-      set(input4.value);
+    const input3 = el("input", "j-alias");
+    input3.value = value;
+    input3.placeholder = "alias";
+    input3.spellcheck = false;
+    input3.autocomplete = "off";
+    input3.setAttribute("aria-label", label2);
+    input3.oninput = () => {
+      set(input3.value);
       onChange();
     };
-    return input4;
+    return input3;
   };
   function pairParts(join, pos, pair, k) {
     const first = k === 0;
@@ -6536,7 +6545,7 @@ function mountJoinForm(root4, onChange) {
   }
   function joinRow(join, i) {
     const pos = i + 1;
-    const box3 = el("div", "j-row");
+    const box2 = el("div", "j-row");
     const head = el("div", "j-line");
     head.append(
       createDropdown({
@@ -6558,7 +6567,7 @@ function mountJoinForm(root4, onChange) {
         join.alias = v;
       })
     );
-    box3.appendChild(head);
+    box2.appendChild(head);
     if (join.table !== "") {
       join.on.forEach((pair, k) => {
         const parts = pairParts(join, pos, pair, k);
@@ -6566,7 +6575,7 @@ function mountJoinForm(root4, onChange) {
         else {
           const line = el("div", "j-line");
           line.append(...parts);
-          box3.appendChild(line);
+          box2.appendChild(line);
         }
       });
       const first = join.on[0];
@@ -6599,9 +6608,9 @@ function mountJoinForm(root4, onChange) {
         );
         hint.append(el("span", "jmuted", `up to ${JOIN_MAX_PAIRS}`));
       }
-      box3.appendChild(hint);
+      box2.appendChild(hint);
       const bad = join.on.map((p) => mismatch(pos, p)).find((m) => m !== null);
-      if (bad) box3.appendChild(el("p", "j-bad", bad.message));
+      if (bad) box2.appendChild(el("p", "j-bad", bad.message));
     }
     head.appendChild(
       textButton("\u2715", "j-rm", `remove join ${pos}`, () => {
@@ -6609,11 +6618,11 @@ function mountJoinForm(root4, onChange) {
         changed();
       })
     );
-    return box3;
+    return box2;
   }
   function columnCards() {
     let total = 0;
-    let picked = 0;
+    let picked2 = 0;
     const cards = [];
     for (let pos = 0; pos <= draft.joins.length; pos++) {
       const cols = columnsAt(pos);
@@ -6621,7 +6630,7 @@ function mountJoinForm(root4, onChange) {
       const chosen = draft.columns[pos];
       const count2 = chosen === null ? cols.length : chosen.length;
       total += cols.length;
-      picked += count2;
+      picked2 += count2;
       const card = el("div", "j-card");
       const h = el("h3");
       const title = el("span", "j-card-name", nameAt(pos));
@@ -6640,18 +6649,18 @@ function mountJoinForm(root4, onChange) {
       const boxes = [];
       for (const c of cols) {
         const label2 = el("label");
-        const box3 = el("input");
-        box3.type = "checkbox";
-        box3.checked = chosen === null || chosen.includes(c.name);
-        box3.dataset.col = c.name;
-        box3.setAttribute("aria-label", `${nameAt(pos)}.${c.name}`);
-        box3.onchange = () => {
+        const box2 = el("input");
+        box2.type = "checkbox";
+        box2.checked = chosen === null || chosen.includes(c.name);
+        box2.dataset.col = c.name;
+        box2.setAttribute("aria-label", `${nameAt(pos)}.${c.name}`);
+        box2.onchange = () => {
           const names = boxes.filter((b) => b.checked).map((b) => b.dataset.col);
           draft.columns[pos] = names.length === cols.length ? null : names;
           changed();
         };
-        boxes.push(box3);
-        label2.append(box3, c.name);
+        boxes.push(box2);
+        label2.append(box2, c.name);
         card.appendChild(label2);
       }
       cards.push(card);
@@ -6660,7 +6669,7 @@ function mountJoinForm(root4, onChange) {
     const wrap4 = el("div");
     const grid = el("div", "j-cols");
     grid.append(...cards);
-    wrap4.append(el("div", "jlab", `Columns \xB7 ${picked} of ${total}`), grid);
+    wrap4.append(el("div", "jlab", `Columns \xB7 ${picked2} of ${total}`), grid);
     return wrap4;
   }
   function render9() {
@@ -6727,7 +6736,7 @@ var MAX_SAVED_PER_SCOPE = 30;
 var MAX_SAVED_NAME = 60;
 var MAX_SAVED_TEXT = 32768;
 var isPlainObject2 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
-var dict = (from2) => Object.assign(/* @__PURE__ */ Object.create(null), from2);
+var dict = (from) => Object.assign(/* @__PURE__ */ Object.create(null), from);
 var own = (o, key3) => o && Object.hasOwn(o, key3) ? o[key3] : void 0;
 function sanitizeEntries(raw) {
   if (!Array.isArray(raw)) return [];
@@ -6926,7 +6935,7 @@ function copyButton(raw) {
 
 // src/features/suggest-list.ts
 function createSuggestList(opts) {
-  const { input: input4, popup, list: list2, idPrefix } = opts;
+  const { input: input3, popup, list: list2, idPrefix } = opts;
   let matches = [];
   let index = -1;
   let head = "";
@@ -6937,8 +6946,8 @@ function createSuggestList(opts) {
     matches = [];
     index = -1;
     head = "";
-    input4.setAttribute("aria-expanded", "false");
-    input4.removeAttribute("aria-activedescendant");
+    input3.setAttribute("aria-expanded", "false");
+    input3.removeAttribute("aria-activedescendant");
     popup.hidden = true;
   };
   const accept = (i) => {
@@ -6975,10 +6984,10 @@ function createSuggestList(opts) {
       })
     );
     list2.children[index]?.scrollIntoView({ block: "nearest" });
-    if (index >= 0) input4.setAttribute("aria-activedescendant", `${idPrefix}-${index}`);
-    else input4.removeAttribute("aria-activedescendant");
+    if (index >= 0) input3.setAttribute("aria-activedescendant", `${idPrefix}-${index}`);
+    else input3.removeAttribute("aria-activedescendant");
   };
-  const field = input4;
+  const field = input3;
   field.addEventListener("keydown", (e) => {
     if (matches.length === 0 || isComposing(e)) return;
     const count2 = matches.length;
@@ -7014,7 +7023,7 @@ function createSuggestList(opts) {
     close();
   });
   document.addEventListener("pointerdown", (e) => {
-    if (matches.length > 0 && !input4.contains(e.target) && !popup.contains(e.target)) close();
+    if (matches.length > 0 && !input3.contains(e.target) && !popup.contains(e.target)) close();
   });
   return {
     show(next, nextHead, heading) {
@@ -7028,7 +7037,7 @@ function createSuggestList(opts) {
       render9();
       popup.hidden = false;
       opts.place?.();
-      input4.setAttribute("aria-expanded", "true");
+      input3.setAttribute("aria-expanded", "true");
     },
     close,
     token: () => token
@@ -7054,10 +7063,10 @@ function draftText(draft) {
       `${j.type === "left" ? "LEFT" : "INNER"} JOIN ${ref(j.table, j.alias)} ON ${on.join(" AND ")}`.trimEnd()
     );
   });
-  const picked = draft.columns.flatMap(
+  const picked2 = draft.columns.flatMap(
     (c, pos) => c === null ? [`${nameAt(pos)}.*`] : c.map((col) => `${nameAt(pos)}.${quoteJoinName(col)}`)
   );
-  const select = draft.columns.some((c) => c !== null) && picked.length > 0 ? `SELECT ${picked.join(", ")}` : "SELECT *";
+  const select = draft.columns.some((c) => c !== null) && picked2.length > 0 ? `SELECT ${picked2.join(", ")}` : "SELECT *";
   return [select, ...lines].join("\n");
 }
 function errorSpan(text, tokens, index, code) {
@@ -7110,9 +7119,9 @@ function mountJoinSql(onChange) {
     const result2 = text.trim() ? parse() : null;
     const error = result2 && "error" in result2 && result2.error.index < text.trimEnd().length ? result2.error : null;
     const tokens = tokenizeJoinText(text);
-    const [from2, to2] = error ? errorSpan(text, tokens, error.index, error.code) : [-1, -1];
+    const [from, to] = error ? errorSpan(text, tokens, error.index, error.code) : [-1, -1];
     const shown6 = tokens.map((t) => t.kind === "punct" ? { ...t, kind: "op" } : t);
-    hlText.replaceChildren(...tokenSpans(text, shown6, (t) => t.kind !== "space" && t.start >= from2 && t.start < to2));
+    hlText.replaceChildren(...tokenSpans(text, shown6, (t) => t.kind !== "space" && t.start >= from && t.start < to));
     hlText.append("\n");
   }
   attachOverlayHighlight(field, render9);
@@ -7488,7 +7497,7 @@ function buildDiagramGraph(tableNames, keys2) {
 
 // src/lib/diagram-reach.ts
 var DIAGRAM_REACHES = [1, 2, 3, 4, "all"];
-var parseDiagramReach = (stored2) => DIAGRAM_REACHES.find((reach) => String(reach) === stored2) ?? 1;
+var parseDiagramReach = (stored2) => DIAGRAM_REACHES.find((reach2) => String(reach2) === stored2) ?? 1;
 var isSameDiagramTable = (a, b) => a.table === b.table && a.schema === b.schema;
 var nameKey = (t) => JSON.stringify([t.schema ?? null, t.table]);
 function foreignKeysAround(keys2, centre2, steps) {
@@ -7496,9 +7505,9 @@ function foreignKeysAround(keys2, centre2, steps) {
   let reached = /* @__PURE__ */ new Set([nameKey(centre2)]);
   for (let step = 0; step < steps; step++) {
     const next = new Set(reached);
-    for (const [from2, to2] of ends) {
-      if (reached.has(from2)) next.add(to2);
-      if (reached.has(to2)) next.add(from2);
+    for (const [from, to] of ends) {
+      if (reached.has(from)) next.add(to);
+      if (reached.has(to)) next.add(from);
     }
     reached = next;
   }
@@ -7509,9 +7518,9 @@ function countTableLinks(keys2, table2, drawn2) {
   const references = /* @__PURE__ */ new Set();
   const referencedBy = /* @__PURE__ */ new Set();
   for (const k of keys2) {
-    const [from2, to2] = [nameKey(k), nameKey(k.references)];
-    if (from2 === name) references.add(to2);
-    if (to2 === name) referencedBy.add(from2);
+    const [from, to] = [nameKey(k), nameKey(k.references)];
+    if (from === name) references.add(to);
+    if (to === name) referencedBy.add(from);
   }
   const toItself = references.delete(name);
   referencedBy.delete(name);
@@ -7519,7 +7528,7 @@ function countTableLinks(keys2, table2, drawn2) {
   const hidden = [.../* @__PURE__ */ new Set([...references, ...referencedBy])].filter((other) => !drawnNames.has(other)).length;
   return { references: references.size, referencedBy: referencedBy.size, hidden, toItself };
 }
-function findTableRoutes(keys2, from2, to2) {
+function findTableRoutes(keys2, from, to) {
   const tables = /* @__PURE__ */ new Map();
   const linked = /* @__PURE__ */ new Map();
   const link = (a, b) => {
@@ -7529,21 +7538,20 @@ function findTableRoutes(keys2, from2, to2) {
     linked.set(name, others.add(nameKey(b)));
   };
   for (const k of keys2) {
-    const holder = { table: k.table, ...k.schema === void 0 ? {} : { schema: k.schema } };
-    link(holder, k.references);
-    link(k.references, holder);
+    link(k, k.references);
+    link(k.references, k);
   }
   const linksOf = (name) => linked.get(name) ?? /* @__PURE__ */ new Set();
-  const start = nameKey(from2);
-  const end = nameKey(to2);
+  const start = nameKey(from);
+  const end = nameKey(to);
   const steps = /* @__PURE__ */ new Map([[start, 0]]);
-  const routes2 = /* @__PURE__ */ new Map([[start, 1]]);
+  const routes = /* @__PURE__ */ new Map([[start, 1]]);
   const stepsTo = (name) => steps.get(name) ?? Number.POSITIVE_INFINITY;
-  const routesTo = (name) => routes2.get(name) ?? 0;
+  const routesTo = (name) => routes.get(name) ?? 0;
   for (const name of steps.keys()) {
     for (const next of linksOf(name)) {
       if (!steps.has(next)) steps.set(next, stepsTo(name) + 1);
-      if (stepsTo(next) === stepsTo(name) + 1) routes2.set(next, routesTo(next) + routesTo(name));
+      if (stepsTo(next) === stepsTo(name) + 1) routes.set(next, routesTo(next) + routesTo(name));
     }
   }
   if (start === end || !steps.has(end)) return null;
@@ -7580,39 +7588,27 @@ var ASK_DELAY_MS = 150;
 var table = null;
 var schemaKeys = [];
 var askTimer = 0;
-var panelToken = 0;
 function compositeKeys(owner, structure) {
   const ref = refFor(owner);
-  const keys2 = [
-    ...schemaKeys.filter((k) => isSameDiagramTable(k, owner)).map((k) => ({ target: refFor(k.references), columns: k.columns })),
-    ...(structure?.constraints.foreign_keys ?? []).map((k) => ({
-      target: near(ref, k.schema, k.table),
-      columns: k.columns
-    }))
-  ];
-  const byColumn = /* @__PURE__ */ new Map();
-  for (const key3 of keys2) {
-    if (key3.columns.length < 2) continue;
-    for (const { from: from2 } of key3.columns) if (!byColumn.has(from2)) byColumn.set(from2, key3);
-  }
-  return byColumn;
+  const declared = structure?.constraints.foreign_keys ?? [];
+  return compositeKeyOf([
+    ...schemaKeys.filter((k) => isSameDiagramTable(k, owner)).map(({ references, columns }) => ({ ...references, columns })),
+    ...declared.map((k) => ({ ...nameInView(near(ref, k.schema, k.table)), columns: k.columns }))
+  ]);
 }
 function nameInView({ schema, table: table2 }) {
   return schema === null || schema === scopeRef().schema ? { table: table2 } : { table: table2, schema };
 }
 function columnRow(owner, col, composite) {
+  const references = col.references && {
+    ...nameInView(near(refFor(owner), col.references.schema, col.references.table)),
+    column: col.references.column
+  };
+  const target = references ? refTarget(references) : composite && `${fkTarget(composite)} (${composite.columns.map((c) => c.to).join(", ")})`;
   const text = el("div", "dg-col-text");
   text.append(el("span", "dg-col-name", col.name), typeChip(col));
-  let key3 = keyDescription(col, composite && { ...nameInView(composite.target), columns: composite.columns });
-  if (col.references) {
-    const { schema, table: table2, column } = col.references;
-    const references = { ...nameInView(near(refFor(owner), schema, table2)), column };
-    key3 = keyDescription({ ...col, references });
-    text.append(el("span", "dg-col-ref", `\u2192\xA0${refTarget(references)}`));
-  } else if (composite) {
-    const to2 = composite.columns.map((c) => c.to).join(", ");
-    text.append(el("span", "dg-col-ref", `\u2192\xA0${fkTarget(nameInView(composite.target))} (${to2})`));
-  }
+  if (target) text.append(el("span", "dg-col-ref", `\u2192\xA0${target}`));
+  const key3 = keyDescription(references ? { ...col, references } : col, composite);
   const li = el("li");
   li.append(keyIcon(key3), text);
   if (key3) li.title = key3.label;
@@ -7622,31 +7618,30 @@ function fillPanel(...content) {
   const heading = el("h3", "", table ? fkTarget(table) : "columns");
   panel2.replaceChildren(heading, ...content);
 }
-function showColumns(owner, columns, structure = null) {
+function showColumns(owner, columns, structure) {
   const composites = compositeKeys(owner, structure);
   const list2 = el("ul");
   list2.append(...columns.map((c) => columnRow(owner, c, composites.get(c.name))));
   fillPanel(el("p", "", plural(columns.length, "column", "columns")), list2);
 }
 async function askColumns(owner) {
-  const token = ++panelToken;
   const ref = refFor(owner);
-  const structure = tableStructure(ref).catch((e) => {
+  const isStale = () => owner !== table;
+  const asked2 = tableStructure(ref).catch((e) => {
     console.warn("ashurbanipal: the diagram could not read a table's composite keys", e);
-    return null;
   });
   try {
-    const columns = await tableColumns(ref);
-    if (token !== panelToken) return;
-    showColumns(owner, columns);
-    const read2 = await structure;
-    if (read2 && token === panelToken) showColumns(owner, columns, read2);
+    const known = cachedColumns(ref);
+    const columns = known ?? await tableColumns(ref);
+    if (isStale()) return;
+    if (!known) showColumns(owner, columns);
+    const structure = await asked2;
+    if (structure && !isStale()) showColumns(owner, columns, structure);
   } catch (e) {
-    if (token === panelToken) fillPanel(el("p", "", e.message));
+    if (!isStale()) fillPanel(el("p", "", e.message));
   }
 }
 function refreshPanel() {
-  panelToken++;
   clearTimeout(askTimer);
   if (panel2.hidden) return;
   panel2.scrollTop = 0;
@@ -7655,32 +7650,32 @@ function refreshPanel() {
     fillPanel(el("p", "", "Click a table to see its columns."));
     return;
   }
-  const known = cachedColumns(refFor(owner));
-  if (known) showColumns(owner, known);
+  const ref = refFor(owner);
+  const columns = cachedColumns(ref);
+  const structure = cachedStructure(ref);
+  if (columns) showColumns(owner, columns, structure);
   else fillPanel(el("p", "", "loading\u2026"));
-  askTimer = window.setTimeout(() => askColumns(owner), ASK_DELAY_MS);
+  if (!columns || !structure) askTimer = window.setTimeout(() => askColumns(owner), ASK_DELAY_MS);
 }
-function showDiagramColumns(next, keys2) {
-  schemaKeys = keys2;
+function showDiagramColumns(next) {
   if (next && table && isSameDiagramTable(next, table)) return;
   table = next;
   refreshPanel();
 }
-function clearDiagramColumns() {
-  table = null;
-  refreshPanel();
+function setDiagramColumnKeys(keys2) {
+  schemaKeys = keys2;
 }
 function setPanelShown(shown6) {
   panel2.hidden = !shown6;
   const label2 = shown6 ? "Hide the columns" : "Show the columns";
   toggle2.setAttribute("aria-label", label2);
   toggle2.title = label2;
-  refreshPanel();
 }
 toggle2.onclick = () => {
   const shown6 = panel2.hidden !== false;
   writeStored(COLUMNS_KEY, shown6 ? null : "hidden");
   setPanelShown(shown6);
+  refreshPanel();
 };
 setPanelShown(readStored(COLUMNS_KEY) !== "hidden");
 
@@ -7890,15 +7885,15 @@ function layOutGroup(members, sizes, links, linkIndexes) {
     between.map((i) => links[i])
   );
   const place2 = new Map(order.map((m, i) => [m, i]));
-  const isForwards = ({ from: from2, to: to2 }) => place2.get(from2) < place2.get(to2);
+  const isForwards = ({ from, to }) => place2.get(from) < place2.get(to);
   const pairs = between.map((i) => {
     const link = links[i];
     return isForwards(link) ? [link.from, link.to] : [link.to, link.from];
   });
   const levelOf = assignLevels(order, pairs);
   const levels = Array.from({ length: Math.max(...levelOf.values()) + 1 }, () => []);
-  const addVertex = (level, box3, height) => {
-    const v = { box: box3, level, order: 0, wanted: 0, height, y: 0, left: [], right: [] };
+  const addVertex = (level, box2, height) => {
+    const v = { box: box2, level, order: 0, wanted: 0, height, y: 0, left: [], right: [] };
     levels[level].push(v);
     return v;
   };
@@ -7932,7 +7927,7 @@ function layOutGroup(members, sizes, links, linkIndexes) {
   const boxes = new Map(
     members.map((m) => [m, { ...columns[vertex(m).level], y: vertex(m).y - top, height: sizes[m].height }])
   );
-  const routes2 = /* @__PURE__ */ new Map();
+  const routes = /* @__PURE__ */ new Map();
   const ends = (v, offset) => {
     const c = columns[v.level];
     const y = v.y - top + offset;
@@ -7943,14 +7938,14 @@ function layOutGroup(members, sizes, links, linkIndexes) {
   };
   between.forEach((linkIndex, i) => {
     const route = paths[i].flatMap((p) => ends(p.v, p.offset)).slice(1, -1);
-    routes2.set(linkIndex, isForwards(links[linkIndex]) ? route : route.reverse());
+    routes.set(linkIndex, isForwards(links[linkIndex]) ? route : route.reverse());
   });
   for (const i of linkIndexes) {
-    const { from: from2, to: to2, fromY, toY } = links[i];
-    if (from2 === to2) routes2.set(i, [ends(vertex(from2), fromY)[1], ends(vertex(to2), toY)[1]]);
+    const { from, to, fromY, toY } = links[i];
+    if (from === to) routes.set(i, [ends(vertex(from), fromY)[1], ends(vertex(to), toY)[1]]);
   }
   const bottom = Math.max(...levels.flat().map((v) => v.y + v.height));
-  return { width: x, height: bottom - top, boxes, routes: routes2 };
+  return { width: x, height: bottom - top, boxes, routes };
 }
 function layOutDiagram(sizes, links) {
   const memberGroups = connectedGroups(sizes.length, links);
@@ -7963,7 +7958,7 @@ function layOutDiagram(sizes, links) {
   const area = groups.reduce((sum, g) => sum + (g.width + GROUP_GAP) * (g.height + GROUP_GAP), 0);
   const rowWidth = Math.max(Math.sqrt(area * ASPECT), ...groups.map((g) => g.width));
   const boxes = new Array(sizes.length);
-  const routes2 = new Array(links.length);
+  const routes = new Array(links.length);
   let [x, y, rowHeight, width] = [0, 0, 0, 0];
   for (const g of groups.sort((a, b) => b.height - a.height || b.boxes.size - a.boxes.size)) {
     if (x > 0 && x + g.width > rowWidth) {
@@ -7972,12 +7967,12 @@ function layOutDiagram(sizes, links) {
     }
     const [dx, dy] = [MARGIN + x, MARGIN + y];
     for (const [i, b] of g.boxes) boxes[i] = { ...b, x: b.x + dx, y: b.y + dy };
-    for (const [i, r] of g.routes) routes2[i] = r.map((p) => ({ x: p.x + dx, y: p.y + dy }));
+    for (const [i, r] of g.routes) routes[i] = r.map((p) => ({ x: p.x + dx, y: p.y + dy }));
     x += g.width + GROUP_GAP;
     rowHeight = Math.max(rowHeight, g.height);
     width = Math.max(width, x - GROUP_GAP);
   }
-  return { width: width + 2 * MARGIN, height: y + rowHeight + 2 * MARGIN, boxes, routes: routes2 };
+  return { width: width + 2 * MARGIN, height: y + rowHeight + 2 * MARGIN, boxes, routes };
 }
 
 // src/lib/diagram-route.ts
@@ -8004,8 +7999,8 @@ function linkPath(route, isLoop, loopReach = LOOP_REACH) {
   return d;
 }
 function bracketPath(x, out, rows3) {
-  const bar3 = `M${at({ x: x + out, y: Math.min(...rows3) })}V${Math.max(...rows3).toFixed(1)}`;
-  return rows3.map((y) => `M${at({ x, y })}h${out}`).join("") + bar3;
+  const bar2 = `M${at({ x: x + out, y: Math.min(...rows3) })}V${Math.max(...rows3).toFixed(1)}`;
+  return rows3.map((y) => `M${at({ x, y })}h${out}`).join("") + bar2;
 }
 function foreignKeyPaths(route, isLoop, fromRows, toRows) {
   if (fromRows.length < 2) return { line: linkPath(route, isLoop), brackets: "" };
@@ -8026,18 +8021,16 @@ function svgEl(tag, attrs = {}) {
   return e;
 }
 function measureBox(table2) {
-  const box3 = table2.getBoundingClientRect();
+  const box2 = table2.getBoundingClientRect();
   const rows3 = [...table2.querySelectorAll(".dg-column")].map((c) => {
     const row3 = c.getBoundingClientRect();
-    return (row3.top + row3.bottom) / 2 - box3.top;
+    return (row3.top + row3.bottom) / 2 - box2.top;
   });
-  return { width: Math.ceil(box3.width), height: box3.height, rows: rows3 };
+  return { width: Math.ceil(box2.width), height: box2.height, rows: rows3 };
 }
 function newTabLink(t) {
-  const params = viewParams({ kind: "table", table: t.table });
-  if (t.schema !== void 0) params.set("schema", t.schema);
   const a = el("a", "dg-open", "\u2197");
-  a.href = viewUrl(location.pathname, location.search, params.toString());
+  a.href = viewHref({ kind: "table", table: t.table }, t.schema);
   a.target = "_blank";
   a.rel = "noopener";
   a.title = "open in a new tab";
@@ -8096,6 +8089,27 @@ function drawArrowHeads() {
   }
   return defs;
 }
+var layouts = /* @__PURE__ */ new WeakMap();
+function layOutMeasured(graph, measured) {
+  const sizes = JSON.stringify(measured);
+  const known = layouts.get(graph);
+  if (known?.sizes === sizes) return known.layout;
+  const middle = (table2, rows3) => {
+    const heights = rows3.map((r) => measured[table2].rows[r]);
+    return (Math.min(...heights) + Math.max(...heights)) / 2;
+  };
+  const layout = layOutDiagram(
+    measured,
+    graph.foreignKeys.map((k) => ({
+      from: k.from,
+      to: k.to,
+      fromY: middle(k.from, k.fromRows),
+      toY: middle(k.to, k.toRows)
+    }))
+  );
+  layouts.set(graph, { sizes, layout });
+  return layout;
+}
 function drawDiagram(graph, centre2) {
   const tables = graph.tables.map((t) => drawTable(t, centre2));
   const svg = svgEl("svg", { "aria-hidden": "true" });
@@ -8105,18 +8119,8 @@ function drawDiagram(graph, centre2) {
   frame.append(stage);
   $("diagram-scroll").replaceChildren(frame);
   const measured = tables.map(measureBox);
-  const rowsOf = (table2, rows3) => rows3.map((r) => measured[table2].rows[r]);
-  const middle = (rows3) => (Math.min(...rows3) + Math.max(...rows3)) / 2;
-  const layout = layOutDiagram(
-    measured,
-    graph.foreignKeys.map((k) => ({
-      from: k.from,
-      to: k.to,
-      fromY: middle(rowsOf(k.from, k.fromRows)),
-      toY: middle(rowsOf(k.to, k.toRows))
-    }))
-  );
-  const { width, height, boxes, routes: routes2 } = layout;
+  const layout = layOutMeasured(graph, measured);
+  const { width, height, boxes, routes } = layout;
   const size = { width: `${width}px`, height: `${height}px` };
   Object.assign(stage.style, size);
   Object.assign(svg.style, size);
@@ -8125,9 +8129,9 @@ function drawDiagram(graph, centre2) {
     Object.assign(t.style, { left: `${x}px`, top: `${y}px`, width: `${width2}px` });
   });
   const links = graph.foreignKeys.map((k, i) => {
-    const heights = (table2, rows3) => rowsOf(table2, rows3).map((y) => boxes[table2].y + y);
+    const heights = (table2, rows3) => rows3.map((r) => boxes[table2].y + measured[table2].rows[r]);
     const { line, brackets } = foreignKeyPaths(
-      routes2[i],
+      routes[i],
       k.from === k.to,
       heights(k.from, k.fromRows),
       heights(k.to, k.toRows)
@@ -8165,13 +8169,13 @@ function boxTowardsArrow(boxes, at2, key3) {
   if (!direction) return -1;
   const [dx, dy] = direction;
   const centre2 = (b) => ({ x: b.x + b.width / 2, y: b.y + b.height / 2 });
-  const from2 = centre2(boxes[at2]);
+  const from = centre2(boxes[at2]);
   let nearest = -1;
   let least = Number.POSITIVE_INFINITY;
   boxes.forEach((b, i) => {
-    const to2 = centre2(b);
-    const ahead = (to2.x - from2.x) * dx + (to2.y - from2.y) * dy;
-    const aside = Math.abs((to2.x - from2.x) * dy) + Math.abs((to2.y - from2.y) * dx);
+    const to = centre2(b);
+    const ahead = (to.x - from.x) * dx + (to.y - from.y) * dy;
+    const aside = Math.abs((to.x - from.x) * dy) + Math.abs((to.y - from.y) * dx);
     if (i === at2 || ahead <= 0 || dy !== 0 && aside > ahead) return;
     const distance = ahead + 2 * aside;
     if (distance < least) [least, nearest] = [distance, i];
@@ -8180,21 +8184,21 @@ function boxTowardsArrow(boxes, at2, key3) {
 }
 
 // src/features/diagram-find-box.ts
-function createDiagramFindBox(input4, count2, goTo) {
+function createDiagramFindBox(input3, count2, goTo) {
   let findable = [];
   let matches = [];
   let matchAt = 0;
   const goToMatch = (at2) => {
     matchAt = at2;
-    count2.textContent = input4.value.trim() === "" ? "" : matches.length ? `${at2 + 1} of ${matches.length}` : "no match";
+    count2.textContent = input3.value.trim() === "" ? "" : matches.length ? `${at2 + 1} of ${matches.length}` : "no match";
     goTo(findable[matches[at2]] ?? null);
   };
   const search2 = () => {
-    matches = findDiagramTables(findable, input4.value);
+    matches = findDiagramTables(findable, input3.value);
     goToMatch(0);
   };
-  input4.oninput = search2;
-  input4.onkeydown = (e) => {
+  input3.oninput = search2;
+  input3.onkeydown = (e) => {
     if (e.key !== "Enter" || isComposing(e)) return;
     e.preventDefault();
     if (matches.length) goToMatch(stepIndex(matchAt, matches.length, e.shiftKey ? -1 : 1));
@@ -8207,10 +8211,10 @@ function createDiagramFindBox(input4, count2, goTo) {
     setTables: (tables) => {
       findable = tables;
       forget();
-      if (tables.length && input4.value.trim() !== "") search2();
+      if (tables.length && input3.value.trim() !== "") search2();
     },
     clear: () => {
-      input4.value = "";
+      input3.value = "";
       forget();
     }
   };
@@ -8242,16 +8246,16 @@ function zoomTo(wanted, atX = scroller.clientWidth / 2, atY = scroller.clientHei
   if (!drawing) return;
   const { frame, stage, layout } = drawing;
   const before = frame.getBoundingClientRect();
-  const box3 = scroller.getBoundingClientRect();
-  const pointX = (box3.left + atX - before.left) / zoom;
-  const pointY = (box3.top + atY - before.top) / zoom;
+  const box2 = scroller.getBoundingClientRect();
+  const pointX = (box2.left + atX - before.left) / zoom;
+  const pointY = (box2.top + atY - before.top) / zoom;
   zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, wanted));
   frame.style.width = `${layout.width * zoom}px`;
   frame.style.height = `${layout.height * zoom}px`;
   stage.style.transform = `scale(${zoom})`;
   const after = frame.getBoundingClientRect();
-  scroller.scrollLeft += after.left + pointX * zoom - (box3.left + atX);
-  scroller.scrollTop += after.top + pointY * zoom - (box3.top + atY);
+  scroller.scrollLeft += after.left + pointX * zoom - (box2.left + atX);
+  scroller.scrollTop += after.top + pointY * zoom - (box2.top + atY);
   disableEnds(zoomOut, zoomIn, { atStart: zoom <= ZOOM_MIN, atEnd: zoom >= ZOOM_MAX });
 }
 function fitZoom() {
@@ -8269,10 +8273,10 @@ function setZoomedDiagram(next) {
 function zoomBy(factor) {
   const table2 = scroller.querySelector(".dg-table.selected");
   if (table2) {
-    const box3 = scroller.getBoundingClientRect();
+    const box2 = scroller.getBoundingClientRect();
     const at2 = table2.getBoundingClientRect();
-    const x = (at2.left + at2.right) / 2 - box3.left;
-    const y = (at2.top + at2.bottom) / 2 - box3.top;
+    const x = (at2.left + at2.right) / 2 - box2.left;
+    const y = (at2.top + at2.bottom) / 2 - box2.top;
     if (x >= 0 && x <= scroller.clientWidth && y >= 0 && y <= scroller.clientHeight) {
       zoomTo(zoom * factor, x, y);
       table2.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -8281,15 +8285,15 @@ function zoomBy(factor) {
   }
   zoomTo(zoom * factor);
 }
-function centreDiagramOn(box3) {
+function centreDiagramOn(box2) {
   scroller.scrollTo(
-    (box3.x + box3.width / 2) * zoom - scroller.clientWidth / 2,
-    (box3.y + box3.height / 2) * zoom - scroller.clientHeight / 2
+    (box2.x + box2.width / 2) * zoom - scroller.clientWidth / 2,
+    (box2.y + box2.height / 2) * zoom - scroller.clientHeight / 2
   );
 }
-function showFoundDiagramBox(box3) {
+function showFoundDiagramBox(box2) {
   if (zoom < FOUND_ZOOM_MIN) zoomTo(FOUND_ZOOM_MIN);
-  centreDiagramOn(box3);
+  centreDiagramOn(box2);
 }
 zoomOut.onclick = () => zoomBy(1 / ZOOM_STEP);
 zoomIn.onclick = () => zoomBy(ZOOM_STEP);
@@ -8299,8 +8303,8 @@ scroller.addEventListener(
   (e) => {
     if (!e.ctrlKey && !hasModKey(e)) return;
     e.preventDefault();
-    const box3 = scroller.getBoundingClientRect();
-    zoomTo(zoom * Math.exp(-e.deltaY * 4e-3), e.clientX - box3.left, e.clientY - box3.top);
+    const box2 = scroller.getBoundingClientRect();
+    zoomTo(zoom * Math.exp(-e.deltaY * 4e-3), e.clientX - box2.left, e.clientY - box2.top);
   },
   { passive: false }
 );
@@ -8309,8 +8313,8 @@ var dragged = false;
 scroller.onpointerdown = (e) => {
   dragged = false;
   if (e.pointerType === "touch" || e.button !== 0) return;
-  const box3 = scroller.getBoundingClientRect();
-  if (e.clientX - box3.left >= scroller.clientWidth || e.clientY - box3.top >= scroller.clientHeight) return;
+  const box2 = scroller.getBoundingClientRect();
+  if (e.clientX - box2.left >= scroller.clientWidth || e.clientY - box2.top >= scroller.clientHeight) return;
   drag = { x: e.clientX, y: e.clientY, left: scroller.scrollLeft, top: scroller.scrollTop };
 };
 scroller.onpointermove = (e) => {
@@ -8353,8 +8357,14 @@ var scroller2 = $("diagram-scroll");
 var note = $("diagram-note");
 var unlinkedList = $("diagram-unlinked");
 var shown2 = null;
+var main2 = null;
+var picked = null;
 var selected = null;
 var selectionNote = "";
+function setPicked(t) {
+  picked = t;
+  showDiagramColumns(t ?? main2);
+}
 var buttonOf = (table2) => table2.querySelector(".dg-name");
 function showNote(text) {
   note.textContent = text;
@@ -8366,9 +8376,9 @@ function setSelectionNote(text) {
 }
 function foreignKeyText(graph, k) {
   const end = (table2, columns) => `${fkTarget(graph.tables[table2])}(${columns.join(", ")})`;
-  const from2 = k.columns.map((c) => c.from);
-  const to2 = k.columns.map((c) => c.to);
-  return `${end(k.from, from2)} \u2192 ${end(k.to, to2)} \xB7 ${k.constraint}`;
+  const from = k.columns.map((c) => c.from);
+  const to = k.columns.map((c) => c.to);
+  return `${end(k.from, from)} \u2192 ${end(k.to, to)} \xB7 ${k.constraint}`;
 }
 function tableLinksText(t, graph, schemaKeys3) {
   const { references, referencedBy, hidden, toItself } = countTableLinks(schemaKeys3, t, graph.tables);
@@ -8379,7 +8389,7 @@ function tableLinksText(t, graph, schemaKeys3) {
   const known = t.schema === void 0 ? "" : " in this schema";
   return `${fkTarget(t)}: ${parts.join(", ")}${known}${hidden ? ` \xB7 ${hidden} not shown` : ""}`;
 }
-function clearSelection() {
+function unmarkSelection() {
   if (!shown2) return;
   const { stage } = shown2.drawn;
   stage.classList.remove("picking");
@@ -8388,7 +8398,10 @@ function clearSelection() {
   selected?.querySelector("button.dg-name")?.setAttribute("aria-pressed", "false");
   selected = null;
   setSelectionNote(shown2.restingNote);
-  showDiagramColumns(shown2.main, shown2.schemaKeys);
+}
+function clearSelection() {
+  unmarkSelection();
+  setPicked(null);
 }
 function pickOut(keys2) {
   if (!shown2) return;
@@ -8401,7 +8414,7 @@ function pickOut(keys2) {
 }
 function selectTable(index) {
   if (!shown2) return;
-  clearSelection();
+  unmarkSelection();
   const { graph, schemaKeys: schemaKeys3, drawn: drawn2 } = shown2;
   const keys2 = graph.foreignKeys.flatMap((k, i) => k.from === index || k.to === index ? [i] : []);
   pickOut(keys2);
@@ -8410,7 +8423,7 @@ function selectTable(index) {
   buttonOf(selected).setAttribute("aria-pressed", "true");
   setTabStop(index);
   setSelectionNote(tableLinksText(graph.tables[index], graph, schemaKeys3));
-  showDiagramColumns(graph.tables[index], schemaKeys3);
+  setPicked(graph.tables[index]);
 }
 function selectForeignKey(index) {
   if (!shown2) return;
@@ -8425,32 +8438,29 @@ function setTabStop(index) {
   for (const e of tables[index].querySelectorAll(".dg-name, .dg-open, .dg-centre")) e.tabIndex = 0;
 }
 function goToDiagramTable(t) {
-  clearSelection();
-  if (!shown2 || !t) return;
-  const { graph, drawn: drawn2, unlinked } = shown2;
-  const index = graph.tables.findIndex((other) => isSameDiagramTable(other, t));
-  if (index >= 0) {
+  const index = t && shown2 ? shown2.graph.tables.findIndex((other) => isSameDiagramTable(other, t)) : -1;
+  if (shown2 && index >= 0) {
     selectTable(index);
-    showFoundDiagramBox(drawn2.layout.boxes[index]);
+    showFoundDiagramBox(shown2.drawn.layout.boxes[index]);
     return;
   }
-  const entry = graph.unlinked.indexOf(t.table);
-  if (t.schema !== void 0 || entry < 0) return;
-  unlinkedList.open = true;
-  selected = unlinked[entry];
-  selected.classList.add("selected");
-  selected.scrollIntoView({ block: "nearest" });
-  setSelectionNote(`${t.table}: not linked here`);
-  showDiagramColumns(t, shown2.schemaKeys);
+  unmarkSelection();
+  const entry = t && t.schema === void 0 ? shown2?.unlinked[shown2.graph.unlinked.indexOf(t.table)] : void 0;
+  if (t && entry) {
+    unlinkedList.open = true;
+    selected = entry;
+    entry.classList.add("selected");
+    entry.scrollIntoView({ block: "nearest" });
+    setSelectionNote(`${t.table}: not linked here`);
+  }
+  setPicked(entry || !shown2 ? t : null);
 }
 var noteOnDiagram = setSelectionNote;
 var isDiagramTableDrawn = (t) => shown2?.graph.tables.some((other) => isSameDiagramTable(other, t)) ?? false;
-function selectedDiagramTable() {
-  return shown2?.graph.tables[selected ? shown2.drawn.tables.indexOf(selected) : -1] ?? null;
-}
-function selectedFoldedTable() {
-  const table2 = shown2?.graph.unlinked[selected ? shown2.unlinked.indexOf(selected) : -1];
-  return table2 === void 0 ? null : { table: table2 };
+var pickedDiagramTable = () => picked;
+function setMainDiagramTable(t) {
+  main2 = t;
+  setPicked(null);
 }
 var linkUnder = (target) => shown2?.drawn.links.indexOf(target.closest(".dg-link")) ?? -1;
 scroller2.addEventListener("click", (e) => {
@@ -8480,19 +8490,19 @@ scroller2.onkeydown = (e) => {
   const at2 = shown2.drawn.tables.indexOf(e.target.closest(".dg-table"));
   if (at2 < 0 || !e.key.startsWith("Arrow")) return;
   e.preventDefault();
-  const to2 = boxTowardsArrow(shown2.drawn.layout.boxes, at2, e.key);
-  if (to2 < 0) return;
-  setTabStop(to2);
-  buttonOf(shown2.drawn.tables[to2]).focus();
+  const to = boxTowardsArrow(shown2.drawn.layout.boxes, at2, e.key);
+  if (to < 0) return;
+  setTabStop(to);
+  buttonOf(shown2.drawn.tables[to]).focus();
 };
 function setSelectableDiagram(next) {
   shown2 = next;
-  selected = null;
+  selected = picked = null;
   setSelectionNote(next?.restingNote ?? "");
   if (!next) return;
-  const { main: main3 } = next;
-  showDiagramColumns(main3, next.schemaKeys);
-  const at2 = main3 ? next.graph.tables.findIndex((t) => isSameDiagramTable(t, main3)) : -1;
+  setPicked(null);
+  const about = main2;
+  const at2 = about ? next.graph.tables.findIndex((t) => isSameDiagramTable(t, about)) : -1;
   setTabStop(Math.max(0, at2));
   if (at2 >= 0) centreDiagramOn(next.drawn.layout.boxes[at2]);
 }
@@ -8501,77 +8511,78 @@ function focusMainDiagramTable() {
 }
 
 // src/features/diagram-table-route.ts
-var openButton = $("diagram-route-btn");
-var bar2 = $("diagram-route");
-var fromLabel = $("diagram-route-from");
-var input2 = $("diagram-route-to");
-var stepper = $("diagram-route-stepper");
-var stepText = $("diagram-route-at");
-var host = null;
-var from = null;
-var to = null;
-var routes = null;
-var routeAt = 0;
-function showRoute(at2) {
-  if (!host || !from || !to || !routes) return;
-  routeAt = at2;
-  stepper.hidden = routes.count < 2;
-  stepText.textContent = `route ${at2 + 1} of ${routes.count}`;
-  const tables = routes.tablesAt(at2);
-  const note3 = `${plural(routes.steps, "step", "steps")}: ${tables.map(fkTarget).join(" \u2013 ")}`;
-  host.drawRoute(foreignKeysAlong(host.keys(), tables), from, to, note3);
+function createDiagramTableRoute(host) {
+  const openButton = $("diagram-route-btn");
+  const bar2 = $("diagram-route");
+  const input3 = $("diagram-route-to");
+  const stepper = $("diagram-route-stepper");
+  let from = null;
+  let to = null;
+  let routes = null;
+  let routeAt = 0;
+  const showRoute = (at2) => {
+    if (!from || !to || !routes) return;
+    routeAt = at2;
+    stepper.hidden = routes.count < 2;
+    $("diagram-route-at").textContent = `route ${at2 + 1} of ${routes.count}`;
+    const tables = routes.tablesAt(at2);
+    const note3 = `${plural(routes.steps, "step", "steps")}: ${tables.map(fkTarget).join(" \u2013 ")}`;
+    host.drawRoute(foreignKeysAlong(host.keys(), tables), from, to, note3);
+  };
+  const box2 = createDiagramFindBox(input3, $("diagram-route-count"), (t) => {
+    if (!from) return;
+    const wasShown = to !== null;
+    to = t;
+    stepper.hidden = true;
+    if (!t) {
+      if (wasShown) host.restore(from);
+      return;
+    }
+    routes = findTableRoutes(host.keys(), from, t);
+    if (routes) showRoute(0);
+    else if (isSameDiagramTable(from, t)) host.showMessage("The route starts at this table. Find another one.");
+    else host.showMessage(`No foreign keys lead from ${fkTarget(from)} to ${fkTarget(t)}.`);
+  });
+  const close = () => {
+    const wasShown = to !== null;
+    from = to = routes = null;
+    bar2.hidden = true;
+    stepper.hidden = true;
+    openButton.hidden = false;
+    box2.clear();
+    return wasShown;
+  };
+  openButton.onclick = () => {
+    from = host.start();
+    if (!from) {
+      host.showNote("Click the table the route starts at, then press \u201Croute to\u2026\u201D.");
+      return;
+    }
+    $("diagram-route-from").textContent = `route from ${fkTarget(from)} to`;
+    openButton.hidden = true;
+    bar2.hidden = false;
+    input3.focus();
+  };
+  const stepRoute = (by) => {
+    if (routes) showRoute(stepIndex(routeAt, routes.count, by));
+  };
+  $("diagram-route-prev").onclick = () => stepRoute(-1);
+  $("diagram-route-next").onclick = () => stepRoute(1);
+  $("diagram-route-close").onclick = () => {
+    const start = from;
+    if (close() && start) host.restore(start);
+    openButton.focus();
+  };
+  return {
+    setTables: (tables) => {
+      close();
+      openButton.disabled = tables.length === 0;
+      box2.setTables(tables);
+    },
+    close,
+    start: () => from
+  };
 }
-var box = createDiagramFindBox(input2, $("diagram-route-count"), (t) => {
-  if (!host || !from) return;
-  const wasShown = to !== null;
-  to = t;
-  stepper.hidden = true;
-  if (!t) {
-    if (wasShown) host.restore(from);
-    return;
-  }
-  routes = findTableRoutes(host.keys(), from, t);
-  if (routes) showRoute(0);
-  else if (isSameDiagramTable(from, t)) host.showMessage("The route starts at this table. Find another one.");
-  else host.showMessage(`No foreign keys lead from ${fkTarget(from)} to ${fkTarget(t)}.`);
-});
-function closeTableRoute() {
-  const wasShown = to !== null;
-  from = to = routes = null;
-  bar2.hidden = true;
-  stepper.hidden = true;
-  openButton.hidden = false;
-  box.clear();
-  return wasShown;
-}
-var tableRouteStart = () => from;
-function setTableRouteHost(next, tables) {
-  closeTableRoute();
-  host = next;
-  openButton.disabled = next === null;
-  box.setTables(tables);
-}
-openButton.onclick = () => {
-  from = host?.start() ?? null;
-  if (!from) {
-    host?.showNote("Click the table the route starts at, then press \u201Croute to\u2026\u201D.");
-    return;
-  }
-  fromLabel.textContent = `route from ${fkTarget(from)} to`;
-  openButton.hidden = true;
-  bar2.hidden = false;
-  input2.focus();
-};
-var stepRoute = (by) => {
-  if (routes) showRoute(stepIndex(routeAt, routes.count, by));
-};
-$("diagram-route-prev").onclick = () => stepRoute(-1);
-$("diagram-route-next").onclick = () => stepRoute(1);
-$("diagram-route-close").onclick = () => {
-  const start = from;
-  if (closeTableRoute() && start) host?.restore(start);
-  openButton.focus();
-};
 
 // src/features/diagram.ts
 var dialog2 = $("diagram-dialog");
@@ -8595,11 +8606,11 @@ function clearDiagram() {
 }
 function showMessage(text, action) {
   clearDiagram();
-  const box3 = el("div");
-  box3.id = "diagram-message";
-  box3.append(el("p", "", text));
-  if (action) box3.append(action);
-  scroller3.replaceChildren(box3);
+  const box2 = el("div");
+  box2.id = "diagram-message";
+  box2.append(el("p", "", text));
+  if (action) box2.append(action);
+  scroller3.replaceChildren(box2);
 }
 function retryButton(retry) {
   const again2 = el("button", "btn", "try again");
@@ -8627,27 +8638,30 @@ var countTables = ({ graph }) => graph.tables.length + graph.unlinked.length;
 var tableCount = (schema) => plural(countTables(schema), "table", "tables");
 var schemaKeys2 = null;
 var centre = null;
-var wholeShown = false;
-var currentReach = () => DIAGRAM_REACHES[reachSlider.valueAsNumber];
+var reach = DIAGRAM_REACHES[0];
 function showReach(drawnTables) {
-  const reach = currentReach();
   const stop2 = reach === "all" ? "whole schema" : plural(reach, "step", "steps");
   const text = drawnTables === void 0 ? stop2 : `${stop2} \xB7 ${plural(drawnTables, "table", "tables")}`;
   reachText.textContent = text;
   reachSlider.setAttribute("aria-valuetext", text);
 }
-function chooseReach(reach) {
+function chooseReach(next) {
+  reach = next;
   reachSlider.valueAsNumber = DIAGRAM_REACHES.indexOf(reach);
   showReach();
 }
-function renderWholeSchema(schema, reason) {
-  const { graph, keys: keys2 } = schema;
-  const drawn2 = drawDiagram(graph, null);
+function showDiagram({ keys: keys2 }, graph, around, restingNote) {
+  const moveTo = reach === "all" ? void 0 : moveCentre;
+  const drawn2 = drawDiagram(graph, around && { table: around, moveTo });
   const unlinked = fillUnlinked(graph.unlinked);
   setZoomedDiagram(drawn2);
+  setSelectableDiagram({ graph, schemaKeys: keys2, drawn: drawn2, unlinked, restingNote });
+  return drawn2;
+}
+function renderWholeSchema(schema, reason) {
+  const foreignKeys = plural(schema.keys.length, "foreign key", "foreign keys");
+  showDiagram(schema, schema.graph, null, `${reason}${tableCount(schema)}, ${foreignKeys}`);
   showReach(countTables(schema));
-  const restingNote = `${reason}${tableCount(schema)}, ${plural(keys2.length, "foreign key", "foreign keys")}`;
-  setSelectableDiagram({ graph, schemaKeys: keys2, drawn: drawn2, unlinked, restingNote, main: centre });
   if (centre && !isTableInView(centre)) goToDiagramTable(centre);
 }
 function renderAroundCentre(schema, steps) {
@@ -8668,87 +8682,80 @@ function renderAroundCentre(schema, steps) {
     return;
   }
   const graph = buildDiagramGraph([], around);
-  const drawn2 = drawDiagram(graph, { table: centre, moveTo: moveCentre });
-  unlinkedList2.hidden = true;
-  setZoomedDiagram(drawn2);
+  showDiagram(schema, graph, centre, `${graph.tables.length} of ${tableCount(schema)}, around ${fkTarget(centre)}`);
   showReach(graph.tables.length);
-  const restingNote = `${graph.tables.length} of ${tableCount(schema)}, around ${fkTarget(centre)}`;
-  setSelectableDiagram({ graph, schemaKeys: schema.keys, drawn: drawn2, unlinked: [], restingNote, main: centre });
 }
 function renderReach(wholeReason = "") {
   if (!schemaKeys2) return;
-  const reach = currentReach();
-  wholeShown = reach === "all";
-  showDiagramColumns(centre, schemaKeys2.keys);
+  setMainDiagramTable(centre);
   showReach();
   if (schemaKeys2.keys.length === 0) showMessage("No foreign keys to show in this schema.");
   else if (reach === "all") renderWholeSchema(schemaKeys2, wholeReason);
   else renderAroundCentre(schemaKeys2, reach);
 }
-function renderDiagram(wholeReason = "") {
-  closeTableRoute();
-  renderReach(wholeReason);
+function renderDiagram() {
+  tableRoute.close();
+  renderReach();
 }
-var tableRouteHost = {
-  start: () => selectedDiagramTable() ?? selectedFoldedTable() ?? centre,
+var tableRoute = createDiagramTableRoute({
+  start: () => pickedDiagramTable() ?? centre,
   keys: () => schemaKeys2?.keys ?? [],
-  drawRoute: (keys2, from2, to2, restingNote) => {
+  drawRoute: (keys2, from, to, restingNote) => {
     if (!schemaKeys2) return;
+    setMainDiagramTable(from);
     const graph = buildDiagramGraph([], keys2);
-    const moveTo = currentReach() === "all" ? void 0 : moveCentre;
-    const drawn2 = drawDiagram(graph, { table: from2, moveTo });
-    drawn2.tables[graph.tables.findIndex((t) => isSameDiagramTable(t, to2))].classList.add("current");
-    unlinkedList2.hidden = true;
-    setZoomedDiagram(drawn2);
+    const drawn2 = showDiagram(schemaKeys2, graph, from, restingNote);
+    drawn2.tables[graph.tables.findIndex((t) => isSameDiagramTable(t, to))].classList.add("current");
     reachText.textContent = `route \xB7 ${plural(graph.tables.length, "table", "tables")}`;
-    setSelectableDiagram({ graph, schemaKeys: schemaKeys2.keys, drawn: drawn2, unlinked: [], restingNote, main: from2 });
   },
   showMessage: (text) => {
     showMessage(text);
     showReach();
   },
   showNote: noteOnDiagram,
-  restore: (from2) => {
+  restore: (from) => {
     renderReach();
-    if (!centre || !isSameDiagramTable(from2, centre)) goToDiagramTable(from2);
+    if (!centre || !isSameDiagramTable(from, centre)) goToDiagramTable(from);
   }
-};
+});
 function moveCentre(t) {
   centre = t;
   renderDiagram();
   focusMainDiagramTable();
 }
 function goToFoundTable(t) {
-  if (closeTableRoute()) renderReach();
-  if (currentReach() === "all") {
-    goToDiagramTable(t);
-    if (schemaKeys2?.keys.length === 0) showDiagramColumns(t ?? centre, []);
+  const routeWasShown = tableRoute.close();
+  const isElsewhere = t !== null && !(centre && isSameDiagramTable(t, centre));
+  if (reach !== "all" && isElsewhere && t.schema === void 0) {
+    centre = t;
+    renderReach();
     return;
   }
-  if (!t || centre && isSameDiagramTable(t, centre)) {
-    goToDiagramTable(null);
-    return;
+  if (routeWasShown) renderReach();
+  if (reach === "all") goToDiagramTable(t);
+  else if (!isElsewhere) goToDiagramTable(null);
+  else if (isDiagramTableDrawn(t)) goToDiagramTable(t);
+  else {
+    centre = t;
+    renderReach();
   }
-  if (t.schema !== void 0 && isDiagramTableDrawn(t)) {
-    goToDiagramTable(t);
-    return;
-  }
-  centre = t;
-  renderDiagram();
 }
 var findBox = createDiagramFindBox(find, $("diagram-find-count"), goToFoundTable);
 function renderOpening({ keys: keys2 }) {
   const isLinked = centre !== null && foreignKeysAround(keys2, centre, 1).length > 0;
-  if (currentReach() === "all" || isLinked || keys2.length === 0) {
-    renderDiagram();
+  if (reach === "all" || isLinked || keys2.length === 0) {
+    renderReach();
     return;
   }
   chooseReach("all");
-  renderDiagram(centre ? `${fkTarget(centre)} has no foreign keys to show, so this is the whole schema: ` : "");
+  renderReach(centre ? `${fkTarget(centre)} has no foreign keys to show, so this is the whole schema: ` : "");
 }
 reachSlider.oninput = () => {
-  writeStored(REACH_KEY, String(currentReach()));
-  if (wholeShown) centre = selectedDiagramTable() ?? tableRouteStart() ?? centre;
+  const before = reach;
+  reach = DIAGRAM_REACHES[reachSlider.valueAsNumber];
+  writeStored(REACH_KEY, String(reach));
+  const picked2 = pickedDiagramTable();
+  if (before === "all") centre = picked2 && isDiagramTableDrawn(picked2) ? picked2 : tableRoute.start() ?? centre;
   renderDiagram();
 };
 function loadDiagram() {
@@ -8762,11 +8769,12 @@ function loadDiagram() {
     const tables = listedTableNames().filter((name) => kindLabel(listedTableKind(name)) === "");
     const graph = buildDiagramGraph(tables, keys2);
     schemaKeys2 = { graph, keys: keys2 };
+    setDiagramColumnKeys(keys2);
     const table2 = tableNameInView();
     centre = table2 === null ? null : { table: table2 };
     renderOpening(schemaKeys2);
     const names = [...graph.tables, ...graph.unlinked.map((table3) => ({ table: table3 }))];
-    setTableRouteHost(keys2.length ? tableRouteHost : null, names);
+    tableRoute.setTables(keys2.length ? names : []);
     findBox.setTables(names);
   }).catch((e) => {
     if (!isStale()) showMessage(e.message, retryButton(loadDiagram));
@@ -8776,10 +8784,9 @@ function openSchemaDiagram() {
   if (!scopeSettled()) return;
   const { schema } = scopeRef();
   $("diagram-title").textContent = schema ? `diagram \u2014 ${schema}` : "diagram";
-  schemaKeys2 = null;
   findBox.clear();
-  clearDiagramColumns();
   centre = null;
+  setMainDiagramTable(null);
   chooseReach(parseDiagramReach(readStored(REACH_KEY)));
   dialog2.showModal();
   loadDiagram();
@@ -8788,8 +8795,9 @@ $("diagram-btn").onclick = openSchemaDiagram;
 dialog2.addEventListener("close", () => {
   schemaKeys2 = null;
   findBox.setTables([]);
-  setTableRouteHost(null, []);
-  clearDiagramColumns();
+  tableRoute.setTables([]);
+  setMainDiagramTable(null);
+  setDiagramColumnKeys([]);
   clearDiagram();
 });
 window.addEventListener("popstate", () => dialog2.close());
@@ -8964,7 +8972,7 @@ function spanAt(doc, path) {
 
 // src/features/compose-keys.ts
 var root2 = document.documentElement;
-var box2 = $("filter");
+var box = $("filter");
 var mode2 = null;
 function composeModeOf(e) {
   const mod = hasModKey(e);
@@ -8972,10 +8980,10 @@ function composeModeOf(e) {
   return e.shiftKey ? "and" : null;
 }
 function composedText(clauses, clickMode) {
-  return clickMode === null ? clauses.eq : composeFilter(box2.value, clauses, clickMode, joinAliases());
+  return clickMode === null ? clauses.eq : composeFilter(box.value, clauses, clickMode, joinAliases());
 }
 function setMode2(next) {
-  const shown6 = next === "not" || next !== null && box2.value.trim() !== "" ? next : null;
+  const shown6 = next === "not" || next !== null && box.value.trim() !== "" ? next : null;
   if (shown6 === mode2) return;
   mode2 = shown6;
   if (mode2 === null) delete root2.dataset.compose;
@@ -9128,13 +9136,9 @@ function referrerCount(entries2) {
   return new Set(entries2.map((e) => `${e.schema ?? ""}.${e.table}`)).size;
 }
 function buildMeta(structure, entries2) {
-  const compositeFkOf = /* @__PURE__ */ new Map();
+  const compositeFkOf = compositeKeyOf(structure?.constraints.foreign_keys ?? []);
   const uniqueColumns = /* @__PURE__ */ new Set();
   if (structure) {
-    for (const fk of structure.constraints.foreign_keys) {
-      if (fk.columns.length < 2) continue;
-      for (const pair of fk.columns) if (!compositeFkOf.has(pair.from)) compositeFkOf.set(pair.from, fk);
-    }
     const pk = structure.constraints.primary_key?.columns ?? [];
     if (pk.length === 1) uniqueColumns.add(pk[0]);
     for (const u of structure.constraints.unique) if (u.columns.length === 1) uniqueColumns.add(u.columns[0]);
@@ -9321,9 +9325,9 @@ var CARET_MIRROR_PROPS = [
   "textTransform",
   "wordSpacing"
 ];
-function measureCaretX(input4) {
+function measureCaretX(input3) {
   const mirror = el("div");
-  const computed = getComputedStyle(input4);
+  const computed = getComputedStyle(input3);
   Object.assign(mirror.style, {
     position: "absolute",
     visibility: "hidden",
@@ -9334,13 +9338,13 @@ function measureCaretX(input4) {
   const mirrorStyle = mirror.style;
   const computedStyle = computed;
   for (const prop of CARET_MIRROR_PROPS) mirrorStyle[prop] = computedStyle[prop];
-  mirror.textContent = input4.value.slice(0, input4.selectionStart ?? 0);
+  mirror.textContent = input3.value.slice(0, input3.selectionStart ?? 0);
   const marker = el("span");
   marker.textContent = "\u200B";
   mirror.appendChild(marker);
   document.body.appendChild(mirror);
   try {
-    return marker.getBoundingClientRect().left - mirror.getBoundingClientRect().left - input4.scrollLeft;
+    return marker.getBoundingClientRect().left - mirror.getBoundingClientRect().left - input3.scrollLeft;
   } finally {
     mirror.remove();
   }
@@ -9458,12 +9462,12 @@ function suggestPathKeys(ctx) {
 }
 function updateFilterSuggestions() {
   if (prefilling) return;
-  const input4 = filterInput;
-  if (input4.selectionStart !== input4.value.length) {
+  const input3 = filterInput;
+  if (input3.selectionStart !== input3.value.length) {
     suggest.close();
     return;
   }
-  const ctx = completionAt(input4.value);
+  const ctx = completionAt(input3.value);
   suggest.close();
   const plain = (labels) => labels.map((label2) => ({ label: label2, insert: label2 }));
   if (ctx.expect === "column") {
@@ -9507,7 +9511,7 @@ function updateFilterSuggestions() {
     }
     const token = suggest.token();
     commonValuesFor(source.table, source.column).then((values) => {
-      if (token !== suggest.token() || document.activeElement !== input4) return;
+      if (token !== suggest.token() || document.activeElement !== input3) return;
       const rows3 = values.map((value) => ({ label: value, insert: quoteFilterValue(value, col.class) }));
       showFilterSuggestions(ctx, rows3, void 0, columns);
     });
@@ -9515,7 +9519,6 @@ function updateFilterSuggestions() {
 }
 filterInput.oninput = updateFilterSuggestions;
 filterInput.onfocus = updateFilterSuggestions;
-var numberFormat2 = new Intl.NumberFormat("en");
 var cvRequestToken = 0;
 $("cv-pop").addEventListener("toggle", (e) => {
   if (e.newState === "closed") dropValueCounts();
@@ -9597,7 +9600,7 @@ function renderValueCounts(counts2, cv, stale) {
     btn2.classList.toggle("stale", stale);
     const share = counts2.matching_rows > 0 ? v.count / counts2.matching_rows : 0;
     btn2.style.setProperty("--share", `${(share * 100).toFixed(1)}%`);
-    btn2.append(el("span", "cv-freq", `${numberFormat2.format(v.count)} \xB7 ${shareLabel(share, only)}`));
+    btn2.append(el("span", "cv-freq", `${formatCount(v.count)} \xB7 ${shareLabel(share, only)}`));
     if (!btn2.disabled) btn2.title = v.value ?? "null";
     return btn2;
   });
@@ -10004,12 +10007,12 @@ $("siblings-pop").addEventListener("beforetoggle", (e) => {
 });
 
 // src/features/sticky-header.ts
-var main2 = $("main");
+var main3 = $("main");
 var thead = $("thead");
 function update() {
-  main2.classList.toggle("header-stuck", thead.getBoundingClientRect().top < main2.getBoundingClientRect().top - 0.5);
+  main3.classList.toggle("header-stuck", thead.getBoundingClientRect().top < main3.getBoundingClientRect().top - 0.5);
 }
-main2.addEventListener("scroll", update, { passive: true });
+main3.addEventListener("scroll", update, { passive: true });
 window.addEventListener("resize", update);
 update();
 
@@ -10032,21 +10035,21 @@ function opensWithStoredSort() {
 
 // src/features/filter-applied.ts
 var wrap2 = $("filter-wrap");
-var input3 = $("filter");
-var syntaxHelp = input3.title;
+var input2 = $("filter");
+var syntaxHelp = input2.title;
 var shown4 = null;
 function render7() {
   const applied = shown4?.filter.trim() ?? "";
-  const unapplied = shown4 !== null && input3.value.trim() !== applied;
+  const unapplied = shown4 !== null && input2.value.trim() !== applied;
   wrap2.classList.toggle("unapplied", unapplied);
-  input3.title = unapplied ? `not applied: press Enter to apply
+  input2.title = unapplied ? `not applied: press Enter to apply
 showing: ${applied || "all rows, no filter"}` : syntaxHelp;
 }
 function syncFilterApplied(req) {
   shown4 = req;
   render7();
 }
-input3.addEventListener("input", render7);
+input2.addEventListener("input", render7);
 
 // src/lib/json-text.ts
 function recordJson(fields) {
@@ -10383,7 +10386,6 @@ var filterInput2 = $("filter");
 var button = $("count-btn");
 var result = $("count-result");
 var again = $("count-again");
-var numberFormat3 = new Intl.NumberFormat("en");
 var phase = "idle";
 var shown5 = null;
 var key2 = null;
@@ -10455,7 +10457,7 @@ function render8() {
     return;
   }
   const number = document.createElement("b");
-  number.textContent = numberFormat3.format(count);
+  number.textContent = formatCount(count);
   result.replaceChildren(number, ` ${filtered() ? "match" : count === 1 ? "row" : "rows"}`);
   result.title = phase === "stale" ? `counted at ${formatClock(countedAt)}; rows may have changed since` : `counted at ${formatClock(countedAt)}`;
   again.title = "count again";
@@ -10468,9 +10470,7 @@ function spinner2() {
   return el2;
 }
 function announcement(n) {
-  const one = n === 1;
-  if (filtered()) return `${numberFormat3.format(n)} ${one ? "row matches" : "rows match"}`;
-  return `${numberFormat3.format(n)} ${one ? "row" : "rows"}`;
+  return filtered() ? plural(n, "row matches", "rows match") : plural(n, "row", "rows");
 }
 function keepFocus(had) {
   if (!had) return;
@@ -10655,10 +10655,10 @@ function renderEmptyState(columnCount) {
   const emptyRow = el("tr", "empty");
   const td = el("td");
   td.colSpan = columnCount;
-  const box3 = el("div", "empty-box");
+  const box2 = el("div", "empty-box");
   const join = joinInView();
   if (join && state.offset === 0 && state.filter === "" && join.def.joins.some((j) => j.type === "inner")) {
-    box3.appendChild(buildEmptyJoin(switchToLeftJoin));
+    box2.appendChild(buildEmptyJoin(switchToLeftJoin));
   } else {
     const hint = state.offset === 0 ? caseOnlyHint(getAppliedFilterAst()) : null;
     const p = el("p", "empty-text");
@@ -10666,10 +10666,10 @@ function renderEmptyState(columnCount) {
       p.classList.add("empty-hint");
       p.append(el("strong", void 0, "No rows match."), ` ${hint}`);
     } else p.textContent = state.offset > 0 ? "No more rows." : "No rows match this view.";
-    box3.appendChild(p);
-    if (state.offset === 0 && state.filter !== "") box3.appendChild(clearFilterButton());
+    box2.appendChild(p);
+    if (state.offset === 0 && state.filter !== "") box2.appendChild(clearFilterButton());
   }
-  td.appendChild(box3);
+  td.appendChild(box2);
   emptyRow.appendChild(td);
   $("tbody").replaceChildren(emptyRow);
 }
@@ -10857,22 +10857,22 @@ function groupButton(action, label2, names) {
 function buildMenuItem(col, key3) {
   const label2 = el("label");
   label2.dataset.name = col.name;
-  const input4 = el("input");
-  input4.type = "checkbox";
-  input4.onchange = () => setColumnHidden(col.name, !input4.checked);
+  const input3 = el("input");
+  input3.type = "checkbox";
+  input3.onchange = () => setColumnHidden(col.name, !input3.checked);
   const fullName = columnKey(col);
   if (fullName !== displayName(col) || key3)
-    input4.setAttribute("aria-label", key3 ? `${fullName}, ${key3.label}` : fullName);
+    input3.setAttribute("aria-label", key3 ? `${fullName}, ${key3.label}` : fullName);
   const text = el("span", "cols-name", displayName(col));
   text.title = fullName;
   const type = el("span", "cols-type", col.type);
   type.title = col.type;
-  label2.append(input4, keyIcon(key3), text, type, el("span", "cols-sorted"));
+  label2.append(input3, keyIcon(key3), text, type, el("span", "cols-sorted"));
   return label2;
 }
 function buildMenuGroup(group, keys2) {
-  const box3 = el("div", "cols-group");
-  box3.dataset.band = String(group.band);
+  const box2 = el("div", "cols-group");
+  box2.dataset.band = String(group.band);
   const head = el("div", "cols-head");
   const pill = el("span", "cols-pill", group.label);
   pill.title = group.label;
@@ -10883,8 +10883,8 @@ function buildMenuGroup(group, keys2) {
     groupButton("all", group.label, names),
     groupButton("none", group.label, names)
   );
-  box3.append(head, ...group.columns.map((c) => buildMenuItem(c, keys2.get(c.name) ?? null)));
-  return box3;
+  box2.append(head, ...group.columns.map((c) => buildMenuItem(c, keys2.get(c.name) ?? null)));
+  return box2;
 }
 var menuShape = "";
 function renderColumnMenu() {

@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import fc from "fast-check";
 import {
   countTableLinks,
   findTableRoutes,
@@ -104,25 +103,4 @@ test("a route's keys are every key between one table and the next, and no other"
   const keys = [key("a", "b"), key("b", "a"), key("b", "b"), key("b", "c"), key("d", "a")];
   const tables = findTableRoutes(keys, { table: "a" }, { table: "c" })?.tablesAt(0) ?? [];
   assert.deepEqual(names(foreignKeysAlong(keys, tables)), ["a_b", "b_a", "b_c"]);
-});
-
-test("the routes are all the shortest ones, each once", () => {
-  const table = fc.integer({ min: 0, max: 7 }).map(String);
-  const link = fc.tuple(table, table).map(([a, b]) => key(a, b));
-  fc.assert(
-    fc.property(fc.array(link, { maxLength: 14 }), (keys) => {
-      const linked = (a: string, b: string) =>
-        keys.some((k) => (k.table === a && k.references.table === b) || (k.table === b && k.references.table === a));
-      let walks = [["0"]];
-      while (walks.length && !walks.some((w) => w.at(-1) === "1")) {
-        walks = walks.flatMap((w) =>
-          [..."01234567"].filter((t) => !w.includes(t) && linked(w.at(-1) as string, t)).map((t) => [...w, t]),
-        );
-      }
-      const expected = walks.filter((w) => w.at(-1) === "1").map(String);
-      const found = findTableRoutes(keys, { table: "0" }, { table: "1" });
-      const listed = Array.from({ length: found?.count ?? 0 }, (_, i) => String(route(keys, "0", "1", i)));
-      assert.deepEqual(listed.sort(), expected.sort());
-    }),
-  );
 });

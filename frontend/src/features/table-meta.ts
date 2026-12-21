@@ -1,5 +1,5 @@
 import type { Column, ConstraintFk, ReferencedByEntry, StructureResponse, TableRef } from "../core/types.js";
-import { type KeyDescription, keyDescription } from "../lib/column-key.js";
+import { compositeKeyOf, type KeyDescription, keyDescription } from "../lib/column-key.js";
 import { refKey } from "../lib/table-ref.js";
 import { fetchReferencedBy } from "./referenced-by.js";
 import { tableStructure } from "./structure.js";
@@ -33,13 +33,9 @@ function referrerCount(entries: ReferencedByEntry[]): number {
 }
 
 function buildMeta(structure: StructureResponse | null, entries: ReferencedByEntry[] | null): TableMeta {
-  const compositeFkOf = new Map<string, ConstraintFk>();
+  const compositeFkOf = compositeKeyOf(structure?.constraints.foreign_keys ?? []);
   const uniqueColumns = new Set<string>();
   if (structure) {
-    for (const fk of structure.constraints.foreign_keys) {
-      if (fk.columns.length < 2) continue;
-      for (const pair of fk.columns) if (!compositeFkOf.has(pair.from)) compositeFkOf.set(pair.from, fk);
-    }
     const pk = structure.constraints.primary_key?.columns ?? [];
     if (pk.length === 1) uniqueColumns.add(pk[0]);
     for (const u of structure.constraints.unique) if (u.columns.length === 1) uniqueColumns.add(u.columns[0]);

@@ -26,14 +26,22 @@ interface ShownDiagram {
   // The folded tables' entries, in the order of graph.unlinked.
   unlinked: HTMLElement[];
   restingNote: string;
-  // The table the page shows, or the one the diagram is drawn around.
-  main: DiagramTableName | null;
 }
 
 let shown: ShownDiagram | null = null;
+// The table the page shows, or the one the diagram is drawn around.
+let main: DiagramTableName | null = null;
+let picked: DiagramTableName | null = null;
+// The picked table's box, or its entry in the folded list.
 let selected: HTMLElement | null = null;
 // What the note says while the pointer is on no line.
 let selectionNote = "";
+
+// The panel beside the diagram has the picked table's columns, or else the main table's.
+function setPicked(t: DiagramTableName | null): void {
+  picked = t;
+  showDiagramColumns(t ?? main);
+}
 
 const buttonOf = (table: HTMLElement): HTMLButtonElement => table.querySelector(".dg-name") as HTMLButtonElement;
 
@@ -67,7 +75,7 @@ function tableLinksText(t: DiagramTableName, graph: DiagramGraph, schemaKeys: re
   return `${fkTarget(t)}: ${parts.join(", ")}${known}${hidden ? ` · ${hidden} not shown` : ""}`;
 }
 
-function clearSelection(): void {
+function unmarkSelection(): void {
   if (!shown) return;
   const { stage } = shown.drawn;
   stage.classList.remove("picking");
@@ -76,7 +84,11 @@ function clearSelection(): void {
   selected?.querySelector("button.dg-name")?.setAttribute("aria-pressed", "false");
   selected = null;
   setSelectionNote(shown.restingNote);
-  showDiagramColumns(shown.main, shown.schemaKeys);
+}
+
+function clearSelection(): void {
+  unmarkSelection();
+  setPicked(null);
 }
 
 function pickOut(keys: readonly number[]): void {
@@ -91,7 +103,7 @@ function pickOut(keys: readonly number[]): void {
 
 function selectTable(index: number): void {
   if (!shown) return;
-  clearSelection();
+  unmarkSelection();
   const { graph, schemaKeys, drawn } = shown;
   const keys = graph.foreignKeys.flatMap((k, i) => (k.from === index || k.to === index ? [i] : []));
   pickOut(keys);
@@ -100,7 +112,7 @@ function selectTable(index: number): void {
   buttonOf(selected).setAttribute("aria-pressed", "true");
   setTabStop(index);
   setSelectionNote(tableLinksText(graph.tables[index], graph, schemaKeys));
-  showDiagramColumns(graph.tables[index], schemaKeys);
+  setPicked(graph.tables[index]);
 }
 
 function selectForeignKey(index: number): void {
@@ -120,23 +132,23 @@ function setTabStop(index: number): void {
 
 /** Selects a table of the schema diagram and scrolls to it. A folded table's entry is scrolled to in its list. */
 export function goToDiagramTable(t: DiagramTableName | null): void {
-  clearSelection();
-  if (!shown || !t) return;
-  const { graph, drawn, unlinked } = shown;
-  const index = graph.tables.findIndex((other) => isSameDiagramTable(other, t));
-  if (index >= 0) {
+  const index = t && shown ? shown.graph.tables.findIndex((other) => isSameDiagramTable(other, t)) : -1;
+  if (shown && index >= 0) {
     selectTable(index);
-    showFoundDiagramBox(drawn.layout.boxes[index]);
+    showFoundDiagramBox(shown.drawn.layout.boxes[index]);
     return;
   }
-  const entry = graph.unlinked.indexOf(t.table);
-  if (t.schema !== undefined || entry < 0) return;
-  unlinkedList.open = true;
-  selected = unlinked[entry];
-  selected.classList.add("selected");
-  selected.scrollIntoView({ block: "nearest" });
-  setSelectionNote(`${t.table}: not linked here`);
-  showDiagramColumns(t, shown.schemaKeys);
+  unmarkSelection();
+  const entry = t && t.schema === undefined ? shown?.unlinked[shown.graph.unlinked.indexOf(t.table)] : undefined;
+  if (t && entry) {
+    unlinkedList.open = true;
+    selected = entry;
+    entry.classList.add("selected");
+    entry.scrollIntoView({ block: "nearest" });
+    setSelectionNote(`${t.table}: not linked here`);
+  }
+  // A schema with no foreign keys has no diagram, but its tables still have columns to show.
+  setPicked(entry || !shown ? t : null);
 }
 
 /** Says something about the diagram that is drawn, until a table or a line is picked. */
@@ -146,15 +158,13 @@ export const noteOnDiagram = setSelectionNote;
 export const isDiagramTableDrawn = (t: DiagramTableName): boolean =>
   shown?.graph.tables.some((other) => isSameDiagramTable(other, t)) ?? false;
 
-/** The selected table, or null when none is, or only a line or a folded table. */
-export function selectedDiagramTable(): DiagramTableName | null {
-  return shown?.graph.tables[selected ? shown.drawn.tables.indexOf(selected) : -1] ?? null;
-}
+/** The picked table of the schema diagram, one of the folded list included, or null when none is. */
+export const pickedDiagramTable = (): DiagramTableName | null => picked;
 
-/** The selected table of the folded list, or null when none is. */
-export function selectedFoldedTable(): DiagramTableName | null {
-  const table = shown?.graph.unlinked[selected ? shown.unlinked.indexOf(selected) : -1];
-  return table === undefined ? null : { table };
+/** Sets the table the schema diagram is about: the one in view, or the one it is drawn around. Nothing stays picked. */
+export function setMainDiagramTable(t: DiagramTableName | null): void {
+  main = t;
+  setPicked(null);
 }
 
 // ---- the drawing ----
@@ -199,15 +209,15 @@ scroller.onkeydown = (e) => {
   buttonOf(shown.drawn.tables[to]).focus();
 };
 
-/** Takes a newly drawn schema diagram, or null while there is none, with nothing selected in it. */
+/** Takes a newly drawn schema diagram, or null while there is none, with nothing picked in it. The columns panel keeps its table while there is none. */
 export function setSelectableDiagram(next: ShownDiagram | null): void {
   shown = next;
-  selected = null;
+  selected = picked = null;
   setSelectionNote(next?.restingNote ?? "");
   if (!next) return;
-  const { main } = next;
-  showDiagramColumns(main, next.schemaKeys);
-  const at = main ? next.graph.tables.findIndex((t) => isSameDiagramTable(t, main)) : -1;
+  setPicked(null);
+  const about = main;
+  const at = about ? next.graph.tables.findIndex((t) => isSameDiagramTable(t, about)) : -1;
   setTabStop(Math.max(0, at));
   if (at >= 0) centreDiagramOn(next.drawn.layout.boxes[at]);
 }

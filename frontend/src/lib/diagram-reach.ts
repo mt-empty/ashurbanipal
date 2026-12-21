@@ -92,9 +92,8 @@ export function findTableRoutes(
     linked.set(name, others.add(nameKey(b)));
   };
   for (const k of keys) {
-    const holder = { table: k.table, ...(k.schema === undefined ? {} : { schema: k.schema }) };
-    link(holder, k.references);
-    link(k.references, holder);
+    link(k, k.references);
+    link(k.references, k);
   }
   const linksOf = (name: string): Set<string> => linked.get(name) ?? new Set();
 

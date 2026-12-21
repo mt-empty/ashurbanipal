@@ -292,7 +292,10 @@ export function formatCellValue(col: Column, raw: string): Node {
 
 const numberFormat = new Intl.NumberFormat("en");
 
+/** A count as a person reads it: `1,200`. */
+export const formatCount = (n: number): string => numberFormat.format(n);
+
 /** A count with its noun: `1 row`, `1,200 rows`. */
 export function plural(n: number, one: string, many: string): string {
-  return `${numberFormat.format(n)} ${n === 1 ? one : many}`;
+  return `${formatCount(n)} ${n === 1 ? one : many}`;
 }

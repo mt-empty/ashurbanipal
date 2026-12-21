@@ -82,6 +82,9 @@ export function tableStructure(ref: TableRef): Promise<StructureResponse> {
   return cache.get(refKey(ref), () => api<StructureResponse>(`/tables/structure?${tableParams(ref)}`));
 }
 
+/** A table's structure when it has been read already. */
+export const cachedStructure = (ref: TableRef): StructureResponse | undefined => cache.peek(refKey(ref));
+
 export function openStructure(): void {
   const table = tableInView();
   if (table === null) return;

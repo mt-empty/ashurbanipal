@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ConstraintFk } from "../src/core/types.ts";
-import { keyDescription } from "../src/lib/column-key.ts";
+import { compositeKeyOf, keyDescription } from "../src/lib/column-key.ts";
 
 const users = { table: "users", column: "id" };
 const location: ConstraintFk = {
@@ -39,4 +39,17 @@ test("keyDescription labels primary, foreign and composite foreign keys", () => 
     icon: "🔗",
     label: "part of foreign key (warehouse_code, bin_code) → inventory_locations(warehouse_code, bin_code)",
   });
+});
+
+test("compositeKeyOf maps each member of a key of several columns to it, the first key winning", () => {
+  const key = (name: string, ...from: string[]) => ({ name, columns: from.map((c) => ({ from: c, to: c })) });
+  const byColumn = compositeKeyOf([key("one", "a"), key("two", "a", "b"), key("three", "b", "c")]);
+  assert.deepEqual(
+    [...byColumn].map(([column, k]) => [column, k.name]),
+    [
+      ["a", "two"],
+      ["b", "two"],
+      ["c", "three"],
+    ],
+  );
 });
