@@ -91,7 +91,8 @@ function drawTable(t: DiagramTable, centre: DiagramCentre | null): HTMLElement {
   open.tabIndex = -1;
   const head = el("div", "dg-head");
   head.append(name);
-  if (centre && !isCentre) {
+  // Only some of the links of a table in another schema are known here.
+  if (centre && !isCentre && t.schema === undefined) {
     const move = centreButton(t, centre);
     move.tabIndex = -1;
     head.append(move);

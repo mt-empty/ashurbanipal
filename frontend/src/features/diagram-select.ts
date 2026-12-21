@@ -1,11 +1,12 @@
 import { $ } from "../core/dom.js";
+import type { ForeignKeyEntry } from "../core/types.js";
 import { fkTarget } from "../lib/column-key.js";
 import { boxTowardsArrow } from "../lib/diagram-find.js";
 import type { DiagramForeignKey, DiagramGraph, DiagramTableName } from "../lib/diagram-graph.js";
-import { isSameDiagramTable } from "../lib/diagram-reach.js";
+import { countTableLinks, isSameDiagramTable } from "../lib/diagram-reach.js";
 import { plural } from "../lib/format.js";
 import type { DrawnDiagram } from "./diagram-draw.js";
-import { centreDiagramOn } from "./diagram-zoom.js";
+import { centreDiagramOn, showFoundDiagramBox } from "./diagram-zoom.js";
 
 // ---- schema diagram: picking a table or a line out, by click or by
 // keyboard, or a table by the find box. A picked table keeps its neighbours and their lines
@@ -18,6 +19,8 @@ const unlinkedList = $<HTMLDetailsElement>("diagram-unlinked");
 
 interface ShownDiagram {
   graph: DiagramGraph;
+  // All the schema's keys, of which the graph may hold only some.
+  schemaKeys: readonly ForeignKeyEntry[];
   drawn: DrawnDiagram;
   // The folded tables' entries, in the order of graph.unlinked.
   unlinked: HTMLElement[];
@@ -51,6 +54,18 @@ function foreignKeyText(graph: DiagramGraph, k: DiagramForeignKey): string {
   return `${end(k.from, from)} → ${end(k.to, to)} · ${k.constraint}`;
 }
 
+// "payments: references 3 tables, referenced by 1 table · 2 not shown"
+function tableLinksText(t: DiagramTableName, graph: DiagramGraph, schemaKeys: readonly ForeignKeyEntry[]): string {
+  const { references, referencedBy, hidden, toItself } = countTableLinks(schemaKeys, t, graph.tables);
+  const parts: string[] = [];
+  if (references) parts.push(`references ${plural(references, "table", "tables")}`);
+  if (referencedBy) parts.push(`referenced by ${plural(referencedBy, "table", "tables")}`);
+  if (toItself) parts.push("references itself");
+  // A key between two tables outside the schema is not in the list.
+  const known = t.schema === undefined ? "" : " in this schema";
+  return `${fkTarget(t)}: ${parts.join(", ")}${known}${hidden ? ` · ${hidden} not shown` : ""}`;
+}
+
 function clearSelection(): void {
   if (!shown) return;
   const { stage } = shown.drawn;
@@ -75,16 +90,14 @@ function pickOut(keys: readonly number[]): void {
 function selectTable(index: number): void {
   if (!shown) return;
   clearSelection();
-  const { graph, drawn } = shown;
+  const { graph, schemaKeys, drawn } = shown;
   const keys = graph.foreignKeys.flatMap((k, i) => (k.from === index || k.to === index ? [i] : []));
   pickOut(keys);
   selected = drawn.tables[index];
   selected.classList.add("selected");
   buttonOf(selected).setAttribute("aria-pressed", "true");
   setTabStop(index);
-  const neighbours = new Set(keys.flatMap((i) => [graph.foreignKeys[i].from, graph.foreignKeys[i].to]));
-  neighbours.delete(index);
-  setSelectionNote(`${fkTarget(graph.tables[index])}: linked to ${plural(neighbours.size, "table", "tables")}`);
+  setSelectionNote(tableLinksText(graph.tables[index], graph, schemaKeys));
 }
 
 function selectForeignKey(index: number): void {
@@ -110,7 +123,7 @@ export function goToDiagramTable(t: DiagramTableName | null): void {
   const index = graph.tables.findIndex((other) => isSameDiagramTable(other, t));
   if (index >= 0) {
     selectTable(index);
-    centreDiagramOn(drawn.layout.boxes[index]);
+    showFoundDiagramBox(drawn.layout.boxes[index]);
     return;
   }
   const entry = graph.unlinked.indexOf(t.table);
@@ -121,6 +134,10 @@ export function goToDiagramTable(t: DiagramTableName | null): void {
   selected.scrollIntoView({ block: "nearest" });
   setSelectionNote(`${t.table}: not linked here`);
 }
+
+/** Whether the drawn schema diagram has a box for a table. */
+export const isDiagramTableDrawn = (t: DiagramTableName): boolean =>
+  shown?.graph.tables.some((other) => isSameDiagramTable(other, t)) ?? false;
 
 /** The selected table, or null when none is, or only a line or a folded table. */
 export function selectedDiagramTable(): DiagramTableName | null {

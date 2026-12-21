@@ -14,6 +14,7 @@ import { setFindableTables } from "./diagram-find-box.js";
 import {
   focusMainDiagramTable,
   goToDiagramTable,
+  isDiagramTableDrawn,
   selectedDiagramTable,
   setSelectableDiagram,
 } from "./diagram-select.js";
@@ -54,22 +55,24 @@ function clearDiagram(): void {
   scroller.replaceChildren();
 }
 
-function showMessage(text: string, retry?: () => void): void {
+function showMessage(text: string, action?: HTMLElement): void {
   clearDiagram();
   const box = el("div");
   box.id = "diagram-message";
   box.append(el("p", "", text));
-  if (retry) {
-    const again = el("button", "btn", "try again");
-    again.type = "button";
-    again.onclick = () => {
-      // The button is about to go, and would take the focus with it.
-      find.focus();
-      retry();
-    };
-    box.append(again);
-  }
+  if (action) box.append(action);
   scroller.replaceChildren(box);
+}
+
+function retryButton(retry: () => void): HTMLButtonElement {
+  const again = el("button", "btn", "try again");
+  again.type = "button";
+  again.onclick = () => {
+    // The button is about to go, and would take the focus with it.
+    find.focus();
+    retry();
+  };
+  return again;
 }
 
 // The tables no line joins, folded into one line under the diagram. Not "no foreign
@@ -102,15 +105,18 @@ let schemaKeys: SchemaKeys | null = null;
 let centre: DiagramTableName | null = null;
 let wholeShown = false;
 
+const chooseReach = (reach: DiagramReach): void => {
+  qs<HTMLInputElement>(reachChoice, `[value="${reach}"]`).checked = true;
+};
 const currentReach = (): DiagramReach => parseDiagramReach(qs<HTMLInputElement>(reachChoice, ":checked").value);
 
-function renderWholeSchema(schema: SchemaKeys): void {
+function renderWholeSchema(schema: SchemaKeys, reason: string): void {
   const { graph, keys } = schema;
   const drawn = drawDiagram(graph, null);
   const unlinked = fillUnlinked(graph.unlinked);
   setZoomedDiagram(drawn);
-  const restingNote = `${tableCount(schema)}, ${plural(keys.length, "foreign key", "foreign keys")}`;
-  setSelectableDiagram({ graph, drawn, unlinked, restingNote, main: centre });
+  const restingNote = `${reason}${tableCount(schema)}, ${plural(keys.length, "foreign key", "foreign keys")}`;
+  setSelectableDiagram({ graph, schemaKeys: keys, drawn, unlinked, restingNote, main: centre });
   // The table in view has an outline of its own.
   if (centre && !isTableInView(centre)) goToDiagramTable(centre);
 }
@@ -118,6 +124,13 @@ function renderWholeSchema(schema: SchemaKeys): void {
 function renderAroundCentre(schema: SchemaKeys, steps: number): void {
   if (!centre) {
     showMessage("Find a table to start from, or show the whole schema.");
+    return;
+  }
+  if (centre.schema !== undefined) {
+    const open = newTabLink(centre);
+    open.className = "btn";
+    open.textContent = `open ${fkTarget(centre)} ↗`;
+    showMessage(`${fkTarget(centre)} is in another schema. Open it to see everything it is linked to.`, open);
     return;
   }
   const around = foreignKeysAround(schema.keys, centre, steps);
@@ -130,15 +143,16 @@ function renderAroundCentre(schema: SchemaKeys, steps: number): void {
   unlinkedList.hidden = true;
   setZoomedDiagram(drawn);
   const restingNote = `${graph.tables.length} of ${tableCount(schema)}, around ${fkTarget(centre)}`;
-  setSelectableDiagram({ graph, drawn, unlinked: [], restingNote, main: centre });
+  setSelectableDiagram({ graph, schemaKeys: schema.keys, drawn, unlinked: [], restingNote, main: centre });
 }
 
-function renderDiagram(): void {
+// `wholeReason` says why the whole schema shows when nobody asked for it.
+function renderDiagram(wholeReason = ""): void {
   if (!schemaKeys) return;
   const reach = currentReach();
   wholeShown = reach === "all";
   if (schemaKeys.keys.length === 0) showMessage("No foreign keys to show in this schema.");
-  else if (reach === "all") renderWholeSchema(schemaKeys);
+  else if (reach === "all") renderWholeSchema(schemaKeys, wholeReason);
   else renderAroundCentre(schemaKeys, Number(reach));
 }
 
@@ -154,9 +168,28 @@ function goToFoundTable(t: DiagramTableName | null): void {
     goToDiagramTable(t);
     return;
   }
-  if (!t || (centre && isSameDiagramTable(t, centre))) return;
+  if (!t || (centre && isSameDiagramTable(t, centre))) {
+    goToDiagramTable(null);
+    return;
+  }
+  if (t.schema !== undefined && isDiagramTableDrawn(t)) {
+    goToDiagramTable(t);
+    return;
+  }
   centre = t;
   renderDiagram();
+}
+
+// A table with no keys has nothing around it, so the diagram opens on the whole
+// schema. The stored choice stays as it is.
+function renderOpening({ keys }: SchemaKeys): void {
+  const isLinked = centre !== null && foreignKeysAround(keys, centre, 1).length > 0;
+  if (currentReach() === "all" || isLinked || keys.length === 0) {
+    renderDiagram();
+    return;
+  }
+  chooseReach("all");
+  renderDiagram(centre ? `${fkTarget(centre)} has no foreign keys to show, so this is the whole schema: ` : "");
 }
 
 reachChoice.onchange = () => {
@@ -182,11 +215,11 @@ function loadDiagram(): void {
       // Read only now: with no table list yet, the page shows no table.
       const table = tableNameInView();
       centre = table === null ? null : { table };
-      renderDiagram();
+      renderOpening(schemaKeys);
       setFindableTables([...graph.tables, ...graph.unlinked.map((table) => ({ table }))], goToFoundTable);
     })
     .catch((e) => {
-      if (!isStale()) showMessage((e as Error).message, loadDiagram);
+      if (!isStale()) showMessage((e as Error).message, retryButton(loadDiagram));
     });
 }
 
@@ -199,8 +232,7 @@ function openSchemaDiagram(): void {
   schemaKeys = null;
   setFindableTables([], () => {});
   centre = null;
-  const stored = parseDiagramReach(readStored(REACH_KEY));
-  qs<HTMLInputElement>(reachChoice, `[value="${stored}"]`).checked = true;
+  chooseReach(parseDiagramReach(readStored(REACH_KEY)));
   // Shown first: the opening zoom depends on the dialog's size.
   dialog.showModal();
   loadDiagram();

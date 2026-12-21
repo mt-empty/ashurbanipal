@@ -12,6 +12,8 @@ const ZOOM_MAX = 2;
 const ZOOM_STEP = 1.25;
 // A large schema opens at a size its names can be read at, not shrunk to fit.
 const OPENING_ZOOM_MIN = 0.6;
+// The least zoom a table that was searched for is shown at.
+const FOUND_ZOOM_MIN = 0.8;
 // Pointer travel, in px, that makes a press a drag and not a click.
 const DRAG_START = 4;
 
@@ -57,6 +59,24 @@ export function setZoomedDiagram(next: DrawnDiagram | null): void {
   scroller.scrollTo(0, 0);
 }
 
+// Around the selected table while it is on the screen, so that zooming never loses it.
+function zoomBy(factor: number): void {
+  const table = scroller.querySelector(".dg-table.selected");
+  if (table) {
+    const box = scroller.getBoundingClientRect();
+    const at = table.getBoundingClientRect();
+    const x = (at.left + at.right) / 2 - box.left;
+    const y = (at.top + at.bottom) / 2 - box.top;
+    if (x >= 0 && x <= scroller.clientWidth && y >= 0 && y <= scroller.clientHeight) {
+      zoomTo(zoom * factor, x, y);
+      // Near an edge, the table grows past it.
+      table.scrollIntoView({ block: "nearest", inline: "nearest" });
+      return;
+    }
+  }
+  zoomTo(zoom * factor);
+}
+
 /** Scrolls the schema diagram so that `box` is in the middle, or as near as its edges allow. */
 export function centreDiagramOn(box: PlacedDiagramBox): void {
   scroller.scrollTo(
@@ -65,8 +85,14 @@ export function centreDiagramOn(box: PlacedDiagramBox): void {
   );
 }
 
-zoomOut.onclick = () => zoomTo(zoom / ZOOM_STEP);
-zoomIn.onclick = () => zoomTo(zoom * ZOOM_STEP);
+/** Shows a table that was searched for: in the middle, and large enough to read. */
+export function showFoundDiagramBox(box: PlacedDiagramBox): void {
+  if (zoom < FOUND_ZOOM_MIN) zoomTo(FOUND_ZOOM_MIN);
+  centreDiagramOn(box);
+}
+
+zoomOut.onclick = () => zoomBy(1 / ZOOM_STEP);
+zoomIn.onclick = () => zoomBy(ZOOM_STEP);
 zoomFit.onclick = () => zoomTo(fitZoom());
 
 // Not passive: a trackpad pinch arrives as Ctrl + wheel, and would zoom the whole page.

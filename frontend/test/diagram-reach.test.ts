@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { foreignKeysAround, parseDiagramReach } from "../src/lib/diagram-reach.ts";
+import { countTableLinks, foreignKeysAround, parseDiagramReach } from "../src/lib/diagram-reach.ts";
 
 const key = (from: string, to: string) => {
   const end = (name: string) => {
@@ -48,4 +48,24 @@ test("tables of one name in two schemas are two tables", () => {
 
 test("a stored reach that isn't known reads as one step", () => {
   assert.deepEqual([null, "", "3", "1", "2", "all"].map(parseDiagramReach), ["1", "1", "1", "1", "2", "all"]);
+});
+
+test("a table's links are counted over every key, with those not drawn", () => {
+  const payments = { table: "payments" };
+  const drawn = [payments, { table: "orders" }, { table: "users" }];
+  const counts = { references: 2, referencedBy: 1, hidden: 1, toItself: false };
+  assert.deepEqual(countTableLinks(KEYS, payments, drawn), counts);
+  assert.deepEqual(countTableLinks(KEYS, payments, [...drawn, { table: "refunds" }]), { ...counts, hidden: 0 });
+  // A table of that name in another schema is not it.
+  assert.deepEqual(countTableLinks(KEYS, payments, [...drawn, { table: "refunds", schema: "old" }]), counts);
+});
+
+test("a table linked twice or both ways is one table, and itself is none", () => {
+  const keys = [key("a", "b"), key("a", "b"), key("b", "a"), key("a", "a")];
+  assert.deepEqual(countTableLinks(keys, { table: "a" }, [{ table: "a" }]), {
+    references: 1,
+    referencedBy: 1,
+    hidden: 1,
+    toItself: true,
+  });
 });

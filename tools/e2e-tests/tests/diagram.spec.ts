@@ -75,11 +75,80 @@ test("clicking a table keeps its neighbours bright and the view as it was; again
   await expect(users).toHaveClass(/selected/);
   await expect(tableNamed(page, "orders")).toHaveClass(/picked/);
   await expect(users.locator(".dg-name")).toHaveAttribute("aria-pressed", "true");
-  await expect(note(page)).toHaveText(/^users: linked to \d+ tables?$/);
+  await expect(note(page)).toHaveText(/^users: referenced by \d+ tables( · \d+ not shown)?$/);
   expect(page.url()).toBe(before);
 
   await users.locator(".dg-name").click();
   await expect(page.locator(".dg-stage.picking")).toHaveCount(0);
+});
+
+test("a table's note counts the links the diagram leaves out", async ({ page }) => {
+  await gotoApp(page, "#table=orders");
+  await openDiagram(page);
+  // Its key to events is not drawn one step around orders.
+  await tableNamed(page, "payments").locator(".dg-name").click();
+  await expect(note(page)).toHaveText("payments: references 3 tables · 1 not shown");
+  await reach(page, "whole schema").click();
+  await tableNamed(page, "payments").locator(".dg-name").click();
+  await expect(note(page)).toHaveText("payments: references 3 tables");
+});
+
+test("the diagram is never drawn around a table in another schema", async ({ page }) => {
+  await gotoApp(page, "#table=orders");
+  await openDiagram(page);
+  const shipments = tableNamed(page, "warehouse.shipments");
+  await expect(shipments.locator(".dg-open")).toBeVisible();
+  await expect(shipments.locator(".dg-centre")).toHaveCount(0);
+
+  // Found where it is drawn, it is picked out there.
+  const find = page.getByRole("searchbox", { name: "find a table" });
+  await find.fill("warehouse.shipments");
+  await expect(shipments).toHaveClass(/selected/);
+  await expect(note(page)).toHaveText("warehouse.shipments: references 1 table in this schema");
+  await expect(page.locator(".dg-table.current .dg-name")).toHaveText("orders");
+  await find.fill("");
+  await expect(page.locator(".dg-table.selected")).toHaveCount(0);
+
+  await find.fill("warehouse.shipment_events");
+  await expect(page.locator("#diagram-message")).toContainText("warehouse.shipment_events is in another schema");
+  await expect(page.getByRole("link", { name: "open warehouse.shipment_events in a new tab" })).toHaveAttribute(
+    "href",
+    /schema=warehouse/,
+  );
+});
+
+test("opened on a table with no keys, it shows the whole schema and keeps the stored choice", async ({ page }) => {
+  await gotoApp(page, "#table=saved_reports");
+  await openDiagram(page);
+  await expect(page.getByRole("radio", { name: "whole schema" })).toBeChecked();
+  await expect(note(page)).toHaveText(
+    /^saved_reports has no foreign keys to show, so this is the whole schema: \d+ tables, \d+ foreign keys$/,
+  );
+
+  await page.keyboard.press("Escape");
+  await selectTable(page, "orders");
+  await openDiagram(page);
+  await expect(page.getByRole("radio", { name: "1 step" })).toBeChecked();
+});
+
+test("a found table is large enough to read, and stays in view while zooming", async ({ page }) => {
+  await page.setViewportSize({ width: 700, height: 500 });
+  await gotoApp(page, "#table=orders");
+  await openDiagram(page);
+  await reach(page, "whole schema").click();
+  for (let i = 0; i < 8; i++) await page.locator("#diagram-zoom-out").click();
+  const users = tableNamed(page, "users");
+  const height = async () => (await users.locator(".dg-column").first().boundingBox())?.height ?? 0;
+  expect(await height()).toBeLessThan(8);
+
+  await page.getByRole("searchbox", { name: "find a table" }).fill("users");
+  await expect(users).toHaveClass(/selected/);
+  // A column's row is 19px at full size.
+  expect(await height()).toBeGreaterThan(15);
+
+  await page.locator("#diagram-zoom-fit").click();
+  for (let i = 0; i < 6; i++) await page.locator("#diagram-zoom-in").click();
+  await expect(users).toBeInViewport({ ratio: 0.99 });
 });
 
 test("the arrow opens a table in a new tab, in its own schema", async ({ page, context }) => {

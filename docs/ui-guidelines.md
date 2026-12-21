@@ -255,5 +255,6 @@ should block on.
   the dialog. A table's rows open in a new tab, from the link beside its
   name, so the diagram is still there to come back to. The diagram starts at
   the table in view and one step around it, since a whole schema rarely fits
-  a screen. *(Derives from: user control and freedom; recognition rather
+  a screen; a table with no keys opens the whole schema. The note counts the
+  links that are not drawn. *(Derives from: user control and freedom; recognition rather
   than recall.)*

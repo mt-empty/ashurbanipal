@@ -7461,6 +7461,21 @@ function foreignKeysAround(keys2, centre2, steps) {
   }
   return keys2.filter((_, i) => ends[i].every((end) => reached.has(end)));
 }
+function countTableLinks(keys2, table, drawn2) {
+  const name = nameKey(table);
+  const references = /* @__PURE__ */ new Set();
+  const referencedBy = /* @__PURE__ */ new Set();
+  for (const k of keys2) {
+    const [from, to] = [nameKey(k), nameKey(k.references)];
+    if (from === name) references.add(to);
+    if (to === name) referencedBy.add(from);
+  }
+  const toItself = references.delete(name);
+  referencedBy.delete(name);
+  const drawnNames = new Set(drawn2.map(nameKey));
+  const hidden = [.../* @__PURE__ */ new Set([...references, ...referencedBy])].filter((other) => !drawnNames.has(other)).length;
+  return { references: references.size, referencedBy: referencedBy.size, hidden, toItself };
+}
 
 // src/lib/diagram-layout.ts
 var BOX_GAP = 22;
@@ -7847,7 +7862,7 @@ function drawTable(t, centre2) {
   open2.tabIndex = -1;
   const head = el("div", "dg-head");
   head.append(name);
-  if (centre2 && !isCentre) {
+  if (centre2 && !isCentre && t.schema === void 0) {
     const move = centreButton(t, centre2);
     move.tabIndex = -1;
     head.append(move);
@@ -8002,6 +8017,7 @@ var ZOOM_MIN = 0.1;
 var ZOOM_MAX = 2;
 var ZOOM_STEP = 1.25;
 var OPENING_ZOOM_MIN = 0.6;
+var FOUND_ZOOM_MIN = 0.8;
 var DRAG_START = 4;
 var scroller = $("diagram-scroll");
 var zoomOut = $("diagram-zoom-out");
@@ -8037,14 +8053,33 @@ function setZoomedDiagram(next) {
   zoomTo(Math.max(OPENING_ZOOM_MIN, fitZoom()));
   scroller.scrollTo(0, 0);
 }
+function zoomBy(factor) {
+  const table = scroller.querySelector(".dg-table.selected");
+  if (table) {
+    const box2 = scroller.getBoundingClientRect();
+    const at2 = table.getBoundingClientRect();
+    const x = (at2.left + at2.right) / 2 - box2.left;
+    const y = (at2.top + at2.bottom) / 2 - box2.top;
+    if (x >= 0 && x <= scroller.clientWidth && y >= 0 && y <= scroller.clientHeight) {
+      zoomTo(zoom * factor, x, y);
+      table.scrollIntoView({ block: "nearest", inline: "nearest" });
+      return;
+    }
+  }
+  zoomTo(zoom * factor);
+}
 function centreDiagramOn(box2) {
   scroller.scrollTo(
     (box2.x + box2.width / 2) * zoom - scroller.clientWidth / 2,
     (box2.y + box2.height / 2) * zoom - scroller.clientHeight / 2
   );
 }
-zoomOut.onclick = () => zoomTo(zoom / ZOOM_STEP);
-zoomIn.onclick = () => zoomTo(zoom * ZOOM_STEP);
+function showFoundDiagramBox(box2) {
+  if (zoom < FOUND_ZOOM_MIN) zoomTo(FOUND_ZOOM_MIN);
+  centreDiagramOn(box2);
+}
+zoomOut.onclick = () => zoomBy(1 / ZOOM_STEP);
+zoomIn.onclick = () => zoomBy(ZOOM_STEP);
 zoomFit.onclick = () => zoomTo(fitZoom());
 scroller.addEventListener(
   "wheel",
@@ -8122,6 +8157,15 @@ function foreignKeyText(graph, k) {
   const to = k.columns.map((c) => c.to);
   return `${end(k.from, from)} \u2192 ${end(k.to, to)} \xB7 ${k.constraint}`;
 }
+function tableLinksText(t, graph, schemaKeys2) {
+  const { references, referencedBy, hidden, toItself } = countTableLinks(schemaKeys2, t, graph.tables);
+  const parts = [];
+  if (references) parts.push(`references ${plural(references, "table", "tables")}`);
+  if (referencedBy) parts.push(`referenced by ${plural(referencedBy, "table", "tables")}`);
+  if (toItself) parts.push("references itself");
+  const known = t.schema === void 0 ? "" : " in this schema";
+  return `${fkTarget(t)}: ${parts.join(", ")}${known}${hidden ? ` \xB7 ${hidden} not shown` : ""}`;
+}
 function clearSelection() {
   if (!shown2) return;
   const { stage } = shown2.drawn;
@@ -8144,16 +8188,14 @@ function pickOut(keys2) {
 function selectTable(index) {
   if (!shown2) return;
   clearSelection();
-  const { graph, drawn: drawn2 } = shown2;
+  const { graph, schemaKeys: schemaKeys2, drawn: drawn2 } = shown2;
   const keys2 = graph.foreignKeys.flatMap((k, i) => k.from === index || k.to === index ? [i] : []);
   pickOut(keys2);
   selected = drawn2.tables[index];
   selected.classList.add("selected");
   buttonOf(selected).setAttribute("aria-pressed", "true");
   setTabStop(index);
-  const neighbours = new Set(keys2.flatMap((i) => [graph.foreignKeys[i].from, graph.foreignKeys[i].to]));
-  neighbours.delete(index);
-  setSelectionNote(`${fkTarget(graph.tables[index])}: linked to ${plural(neighbours.size, "table", "tables")}`);
+  setSelectionNote(tableLinksText(graph.tables[index], graph, schemaKeys2));
 }
 function selectForeignKey(index) {
   if (!shown2) return;
@@ -8174,7 +8216,7 @@ function goToDiagramTable(t) {
   const index = graph.tables.findIndex((other) => isSameDiagramTable(other, t));
   if (index >= 0) {
     selectTable(index);
-    centreDiagramOn(drawn2.layout.boxes[index]);
+    showFoundDiagramBox(drawn2.layout.boxes[index]);
     return;
   }
   const entry = graph.unlinked.indexOf(t.table);
@@ -8185,6 +8227,7 @@ function goToDiagramTable(t) {
   selected.scrollIntoView({ block: "nearest" });
   setSelectionNote(`${t.table}: not linked here`);
 }
+var isDiagramTableDrawn = (t) => shown2?.graph.tables.some((other) => isSameDiagramTable(other, t)) ?? false;
 function selectedDiagramTable() {
   return shown2?.graph.tables[selected ? shown2.drawn.tables.indexOf(selected) : -1] ?? null;
 }
@@ -8254,21 +8297,22 @@ function clearDiagram() {
   qs(unlinkedList2, "ul").replaceChildren();
   scroller3.replaceChildren();
 }
-function showMessage(text, retry) {
+function showMessage(text, action) {
   clearDiagram();
   const box2 = el("div");
   box2.id = "diagram-message";
   box2.append(el("p", "", text));
-  if (retry) {
-    const again2 = el("button", "btn", "try again");
-    again2.type = "button";
-    again2.onclick = () => {
-      find2.focus();
-      retry();
-    };
-    box2.append(again2);
-  }
+  if (action) box2.append(action);
   scroller3.replaceChildren(box2);
+}
+function retryButton(retry) {
+  const again2 = el("button", "btn", "try again");
+  again2.type = "button";
+  again2.onclick = () => {
+    find2.focus();
+    retry();
+  };
+  return again2;
 }
 function fillUnlinked(names) {
   unlinkedList2.hidden = names.length === 0;
@@ -8287,19 +8331,29 @@ var tableCount = ({ graph }) => plural(graph.tables.length + graph.unlinked.leng
 var schemaKeys = null;
 var centre = null;
 var wholeShown = false;
+var chooseReach = (reach) => {
+  qs(reachChoice, `[value="${reach}"]`).checked = true;
+};
 var currentReach = () => parseDiagramReach(qs(reachChoice, ":checked").value);
-function renderWholeSchema(schema) {
+function renderWholeSchema(schema, reason) {
   const { graph, keys: keys2 } = schema;
   const drawn2 = drawDiagram(graph, null);
   const unlinked = fillUnlinked(graph.unlinked);
   setZoomedDiagram(drawn2);
-  const restingNote = `${tableCount(schema)}, ${plural(keys2.length, "foreign key", "foreign keys")}`;
-  setSelectableDiagram({ graph, drawn: drawn2, unlinked, restingNote, main: centre });
+  const restingNote = `${reason}${tableCount(schema)}, ${plural(keys2.length, "foreign key", "foreign keys")}`;
+  setSelectableDiagram({ graph, schemaKeys: keys2, drawn: drawn2, unlinked, restingNote, main: centre });
   if (centre && !isTableInView(centre)) goToDiagramTable(centre);
 }
 function renderAroundCentre(schema, steps) {
   if (!centre) {
     showMessage("Find a table to start from, or show the whole schema.");
+    return;
+  }
+  if (centre.schema !== void 0) {
+    const open2 = newTabLink(centre);
+    open2.className = "btn";
+    open2.textContent = `open ${fkTarget(centre)} \u2197`;
+    showMessage(`${fkTarget(centre)} is in another schema. Open it to see everything it is linked to.`, open2);
     return;
   }
   const around = foreignKeysAround(schema.keys, centre, steps);
@@ -8312,14 +8366,14 @@ function renderAroundCentre(schema, steps) {
   unlinkedList2.hidden = true;
   setZoomedDiagram(drawn2);
   const restingNote = `${graph.tables.length} of ${tableCount(schema)}, around ${fkTarget(centre)}`;
-  setSelectableDiagram({ graph, drawn: drawn2, unlinked: [], restingNote, main: centre });
+  setSelectableDiagram({ graph, schemaKeys: schema.keys, drawn: drawn2, unlinked: [], restingNote, main: centre });
 }
-function renderDiagram() {
+function renderDiagram(wholeReason = "") {
   if (!schemaKeys) return;
   const reach = currentReach();
   wholeShown = reach === "all";
   if (schemaKeys.keys.length === 0) showMessage("No foreign keys to show in this schema.");
-  else if (reach === "all") renderWholeSchema(schemaKeys);
+  else if (reach === "all") renderWholeSchema(schemaKeys, wholeReason);
   else renderAroundCentre(schemaKeys, Number(reach));
 }
 function moveCentre(t) {
@@ -8332,9 +8386,25 @@ function goToFoundTable(t) {
     goToDiagramTable(t);
     return;
   }
-  if (!t || centre && isSameDiagramTable(t, centre)) return;
+  if (!t || centre && isSameDiagramTable(t, centre)) {
+    goToDiagramTable(null);
+    return;
+  }
+  if (t.schema !== void 0 && isDiagramTableDrawn(t)) {
+    goToDiagramTable(t);
+    return;
+  }
   centre = t;
   renderDiagram();
+}
+function renderOpening({ keys: keys2 }) {
+  const isLinked = centre !== null && foreignKeysAround(keys2, centre, 1).length > 0;
+  if (currentReach() === "all" || isLinked || keys2.length === 0) {
+    renderDiagram();
+    return;
+  }
+  chooseReach("all");
+  renderDiagram(centre ? `${fkTarget(centre)} has no foreign keys to show, so this is the whole schema: ` : "");
 }
 reachChoice.onchange = () => {
   writeStored(REACH_KEY, currentReach());
@@ -8354,10 +8424,10 @@ function loadDiagram() {
     schemaKeys = { graph, keys: keys2 };
     const table = tableNameInView();
     centre = table === null ? null : { table };
-    renderDiagram();
+    renderOpening(schemaKeys);
     setFindableTables([...graph.tables, ...graph.unlinked.map((table2) => ({ table: table2 }))], goToFoundTable);
   }).catch((e) => {
-    if (!isStale()) showMessage(e.message, loadDiagram);
+    if (!isStale()) showMessage(e.message, retryButton(loadDiagram));
   });
 }
 function openSchemaDiagram() {
@@ -8369,8 +8439,7 @@ function openSchemaDiagram() {
   setFindableTables([], () => {
   });
   centre = null;
-  const stored2 = parseDiagramReach(readStored(REACH_KEY));
-  qs(reachChoice, `[value="${stored2}"]`).checked = true;
+  chooseReach(parseDiagramReach(readStored(REACH_KEY)));
   dialog2.showModal();
   loadDiagram();
 }

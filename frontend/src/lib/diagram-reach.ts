@@ -36,3 +36,33 @@ export function foreignKeysAround(
   }
   return keys.filter((_, i) => ends[i].every((end) => reached.has(end)));
 }
+
+/** How many other tables a table's foreign keys link it to. */
+export interface TableLinkCounts {
+  references: number;
+  referencedBy: number;
+  // Linked tables of either kind that are not drawn.
+  hidden: number;
+  toItself: boolean;
+}
+
+/** Counts a table's links over every key, not only the ones the schema diagram draws. */
+export function countTableLinks(
+  keys: readonly ForeignKeyEntry[],
+  table: DiagramTableName,
+  drawn: readonly DiagramTableName[],
+): TableLinkCounts {
+  const name = nameKey(table);
+  const references = new Set<string>();
+  const referencedBy = new Set<string>();
+  for (const k of keys) {
+    const [from, to] = [nameKey(k), nameKey(k.references)];
+    if (from === name) references.add(to);
+    if (to === name) referencedBy.add(from);
+  }
+  const toItself = references.delete(name);
+  referencedBy.delete(name);
+  const drawnNames = new Set(drawn.map(nameKey));
+  const hidden = [...new Set([...references, ...referencedBy])].filter((other) => !drawnNames.has(other)).length;
+  return { references: references.size, referencedBy: referencedBy.size, hidden, toItself };
+}
