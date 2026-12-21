@@ -15,6 +15,7 @@ import {
 import { kindLabel, plural } from "../lib/format.js";
 import { createPromiseCache } from "../lib/promise-cache.js";
 import { scopeQuery } from "../lib/table-ref.js";
+import { clearDiagramColumns, showDiagramColumns } from "./diagram-columns.js";
 import { drawDiagram, isTableInView, newTabLink } from "./diagram-draw.js";
 import { createDiagramFindBox } from "./diagram-find-box.js";
 import {
@@ -23,9 +24,10 @@ import {
   isDiagramTableDrawn,
   noteOnDiagram,
   selectedDiagramTable,
+  selectedFoldedTable,
   setSelectableDiagram,
 } from "./diagram-select.js";
-import { closeTableRoute, setTableRouteHost, type TableRouteHost } from "./diagram-table-route.js";
+import { closeTableRoute, setTableRouteHost, type TableRouteHost, tableRouteStart } from "./diagram-table-route.js";
 import { setZoomedDiagram } from "./diagram-zoom.js";
 import { listedTableKind, listedTableNames, tablesListed } from "./table-chips.js";
 
@@ -33,8 +35,8 @@ import { listedTableKind, listedTableNames, tablesListed } from "./table-chips.j
 // This module fetches the keys and fills the dialog, with the whole schema or
 // what is around one table; diagram-draw.ts draws,
 // diagram-select.ts picks tables out, diagram-find-box.ts searches,
-// diagram-table-route.ts leads from one table to another, and diagram-zoom.ts
-// zooms and pans. ----
+// diagram-table-route.ts leads from one table to another, diagram-columns.ts
+// lists a table's columns, and diagram-zoom.ts zooms and pans. ----
 
 const dialog = $<HTMLDialogElement>("diagram-dialog");
 const find = $<HTMLInputElement>("diagram-find");
@@ -174,6 +176,7 @@ function renderReach(wholeReason = ""): void {
   if (!schemaKeys) return;
   const reach = currentReach();
   wholeShown = reach === "all";
+  showDiagramColumns(centre, schemaKeys.keys);
   showReach();
   if (schemaKeys.keys.length === 0) showMessage("No foreign keys to show in this schema.");
   else if (reach === "all") renderWholeSchema(schemaKeys, wholeReason);
@@ -186,12 +189,14 @@ function renderDiagram(wholeReason = ""): void {
 }
 
 const tableRouteHost: TableRouteHost = {
-  start: () => selectedDiagramTable() ?? centre,
+  start: () => selectedDiagramTable() ?? selectedFoldedTable() ?? centre,
   keys: () => schemaKeys?.keys ?? [],
   drawRoute: (keys, from, to, restingNote) => {
     if (!schemaKeys) return;
     const graph = buildDiagramGraph([], keys);
-    const drawn = drawDiagram(graph, { table: from, moveTo: moveCentre });
+    // At "whole schema", moving there would draw everything, not what is around the table.
+    const moveTo = currentReach() === "all" ? undefined : moveCentre;
+    const drawn = drawDiagram(graph, { table: from, moveTo });
     drawn.tables[graph.tables.findIndex((t) => isSameDiagramTable(t, to))].classList.add("current");
     unlinkedList.hidden = true;
     setZoomedDiagram(drawn);
@@ -220,6 +225,8 @@ function goToFoundTable(t: DiagramTableName | null): void {
   if (closeTableRoute()) renderReach();
   if (currentReach() === "all") {
     goToDiagramTable(t);
+    // With no keys nothing is drawn, so nothing there can be selected.
+    if (schemaKeys?.keys.length === 0) showDiagramColumns(t ?? centre, []);
     return;
   }
   if (!t || (centre && isSameDiagramTable(t, centre))) {
@@ -250,8 +257,8 @@ function renderOpening({ keys }: SchemaKeys): void {
 
 reachSlider.oninput = () => {
   writeStored(REACH_KEY, String(currentReach()));
-  // A table picked out in the whole schema is the one to look around.
-  if (wholeShown) centre = selectedDiagramTable() ?? centre;
+  // A table picked out in the whole schema, or a route from it, is the one to look around.
+  if (wholeShown) centre = selectedDiagramTable() ?? tableRouteStart() ?? centre;
   renderDiagram();
 };
 
@@ -288,6 +295,7 @@ function openSchemaDiagram(): void {
   $("diagram-title").textContent = schema ? `diagram — ${schema}` : "diagram";
   schemaKeys = null;
   findBox.clear();
+  clearDiagramColumns();
   centre = null;
   chooseReach(parseDiagramReach(readStored(REACH_KEY)));
   // Shown first: the opening zoom depends on the dialog's size.
@@ -300,6 +308,7 @@ dialog.addEventListener("close", () => {
   schemaKeys = null;
   findBox.setTables([]);
   setTableRouteHost(null, []);
+  clearDiagramColumns();
   clearDiagram();
 });
 // A history step can change the scope the diagram was drawn for.

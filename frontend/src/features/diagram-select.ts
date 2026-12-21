@@ -5,6 +5,7 @@ import { boxTowardsArrow } from "../lib/diagram-find.js";
 import type { DiagramForeignKey, DiagramGraph, DiagramTableName } from "../lib/diagram-graph.js";
 import { countTableLinks, isSameDiagramTable } from "../lib/diagram-reach.js";
 import { plural } from "../lib/format.js";
+import { showDiagramColumns } from "./diagram-columns.js";
 import type { DrawnDiagram } from "./diagram-draw.js";
 import { centreDiagramOn, showFoundDiagramBox } from "./diagram-zoom.js";
 
@@ -75,6 +76,7 @@ function clearSelection(): void {
   selected?.querySelector("button.dg-name")?.setAttribute("aria-pressed", "false");
   selected = null;
   setSelectionNote(shown.restingNote);
+  showDiagramColumns(shown.main, shown.schemaKeys);
 }
 
 function pickOut(keys: readonly number[]): void {
@@ -98,6 +100,7 @@ function selectTable(index: number): void {
   buttonOf(selected).setAttribute("aria-pressed", "true");
   setTabStop(index);
   setSelectionNote(tableLinksText(graph.tables[index], graph, schemaKeys));
+  showDiagramColumns(graph.tables[index], schemaKeys);
 }
 
 function selectForeignKey(index: number): void {
@@ -133,6 +136,7 @@ export function goToDiagramTable(t: DiagramTableName | null): void {
   selected.classList.add("selected");
   selected.scrollIntoView({ block: "nearest" });
   setSelectionNote(`${t.table}: not linked here`);
+  showDiagramColumns(t, shown.schemaKeys);
 }
 
 /** Says something about the diagram that is drawn, until a table or a line is picked. */
@@ -145,6 +149,12 @@ export const isDiagramTableDrawn = (t: DiagramTableName): boolean =>
 /** The selected table, or null when none is, or only a line or a folded table. */
 export function selectedDiagramTable(): DiagramTableName | null {
   return shown?.graph.tables[selected ? shown.drawn.tables.indexOf(selected) : -1] ?? null;
+}
+
+/** The selected table of the folded list, or null when none is. */
+export function selectedFoldedTable(): DiagramTableName | null {
+  const table = shown?.graph.unlinked[selected ? shown.unlinked.indexOf(selected) : -1];
+  return table === undefined ? null : { table };
 }
 
 // ---- the drawing ----
@@ -196,6 +206,7 @@ export function setSelectableDiagram(next: ShownDiagram | null): void {
   setSelectionNote(next?.restingNote ?? "");
   if (!next) return;
   const { main } = next;
+  showDiagramColumns(main, next.schemaKeys);
   const at = main ? next.graph.tables.findIndex((t) => isSameDiagramTable(t, main)) : -1;
   setTabStop(Math.max(0, at));
   if (at >= 0) centreDiagramOn(next.drawn.layout.boxes[at]);

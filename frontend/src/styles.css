@@ -911,8 +911,32 @@ button.refby-entry:disabled { opacity: .5; cursor: not-allowed; }
 /* One width whatever it says, so nothing beside it moves while the slider does. */
 #diagram-reach-text { min-width: 12.5rem; font-size: .75rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 #diagram-zoom { display: flex; flex: none; gap: .25rem; margin-left: auto; }
+#diagram-body { flex: 1; min-height: 0; display: flex; }
+#diagram-side { position: relative; flex: none; box-sizing: border-box; min-width: 2.25rem; min-height: 2.25rem; border-left: 1px solid var(--border); }
+/* Outside the scrolling list, so it stays in reach; the panel's own corner, also while the panel is hidden. */
+#diagram-columns-btn { position: absolute; z-index: 1; top: .3rem; right: .3rem; display: grid; place-items: center; width: var(--target); height: var(--target);
+                       padding: 0; border: none; border-radius: 6px; background: Canvas; color: var(--text-muted); cursor: pointer; }
+#diagram-columns-btn:hover { background: var(--hover); color: inherit; }
+#diagram-columns-btn:focus-visible { outline: var(--focus-ring); }
+/* A fixed width, so the diagram stays still while tables with short and long columns are looked at. */
+#diagram-columns { box-sizing: border-box; width: 17rem; height: 100%; overflow: auto; padding: .5rem var(--gap-lg); font-size: .8rem; }
+#diagram-columns h3 { margin: 0 1.5rem 0 0; font-size: .8rem; overflow-wrap: anywhere; }
+#diagram-columns p { margin: .1rem 0 .4rem; color: var(--text-muted); }
+#diagram-columns ul { margin: 0; padding: 0; list-style: none; }
+#diagram-columns li { display: flex; gap: .3rem; padding: .25rem 0; border-top: 1px solid var(--border); }
+#diagram-columns .key-icon { flex: none; width: 1.4em; margin: 0; }
+.dg-col-text { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; gap: 0 .5rem; min-width: 0; }
+.dg-col-name { font-family: var(--font-mono); overflow-wrap: anywhere; }
+.dg-col-text code.col-type { max-width: 100%; box-sizing: border-box; margin: 0 0 0 auto; }
+.dg-col-ref { width: 100%; color: var(--text-muted); font-size: .75rem; overflow-wrap: anywhere; }
+@media (max-width: 45rem) {
+  #diagram-body { flex-direction: column; }
+  #diagram-side { border: none; border-top: 1px solid var(--border); }
+  #diagram-side:has(#diagram-columns:not([hidden])) { height: 35%; }
+  #diagram-columns { width: auto; }
+}
 /* safe: a diagram larger than the scroller stays reachable from its top left corner. */
-#diagram-scroll { flex: 1; min-height: 0; overflow: auto; display: grid; place-content: safe center; cursor: grab; outline: none; }
+#diagram-scroll { flex: 1; min-width: 0; min-height: 0; overflow: auto; display: grid; place-content: safe center; cursor: grab; outline: none; }
 #diagram-scroll.dragging { cursor: grabbing; user-select: none; }
 #diagram-scroll.dragging * { cursor: inherit; }
 #diagram-message { display: flex; flex-direction: column; align-items: center; gap: .6rem; color: var(--text-muted); }

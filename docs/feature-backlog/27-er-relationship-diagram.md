@@ -70,6 +70,8 @@ Choices from design-canvas round 28 (2026-12-20):
   one, and only the tables on it. Routes as short as each other are
   stepped through, those through less linked tables first. Closing the
   route, the slider and the find box go back to the diagram.
+- A side panel lists every column of the selected table, or of the one
+  the diagram is drawn around. A button hides it, and that is remembered.
 - A box shows the table's name and its key columns. A table in another
   schema is a dashed box.
 - Clicking a table highlights its neighbours; a link beside its name opens

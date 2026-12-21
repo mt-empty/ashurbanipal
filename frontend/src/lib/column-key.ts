@@ -14,7 +14,9 @@ export function refTarget(ref: { table: string; schema?: string; column: string 
   return `${fkTarget(ref)}.${ref.column}`;
 }
 
-export function compositeLabel(fk: ConstraintFk): string {
+type KeyTarget = Pick<ConstraintFk, "table" | "schema" | "columns">;
+
+export function compositeLabel(fk: KeyTarget): string {
   const from = fk.columns.map((c) => c.from).join(", ");
   const to = fk.columns.map((c) => c.to).join(", ");
   return `part of foreign key (${from}) → ${fkTarget(fk)}(${to})`;
@@ -23,7 +25,7 @@ export function compositeLabel(fk: ConstraintFk): string {
 // A column can be its own table's PK and an FK at once (1:1 detail table
 // shape): key still reports "pk", but references is populated too
 // (spec/protocol.md §5.4.1), so the label surfaces both facts.
-export function keyDescription(col: Column, compositeFk?: ConstraintFk): KeyDescription | null {
+export function keyDescription(col: Column, compositeFk?: KeyTarget): KeyDescription | null {
   const composite = compositeFk && compositeLabel(compositeFk);
   if (col.key === "pk") {
     const also = col.references

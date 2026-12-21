@@ -941,8 +941,32 @@ button.refby-entry:disabled { opacity: .5; cursor: not-allowed; }
 /* One width whatever it says, so nothing beside it moves while the slider does. */
 #diagram-reach-text { min-width: 12.5rem; font-size: .75rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
 #diagram-zoom { display: flex; flex: none; gap: .25rem; margin-left: auto; }
+#diagram-body { flex: 1; min-height: 0; display: flex; }
+#diagram-side { position: relative; flex: none; box-sizing: border-box; min-width: 2.25rem; min-height: 2.25rem; border-left: 1px solid var(--border); }
+/* Outside the scrolling list, so it stays in reach; the panel's own corner, also while the panel is hidden. */
+#diagram-columns-btn { position: absolute; z-index: 1; top: .3rem; right: .3rem; display: grid; place-items: center; width: var(--target); height: var(--target);
+                       padding: 0; border: none; border-radius: 6px; background: Canvas; color: var(--text-muted); cursor: pointer; }
+#diagram-columns-btn:hover { background: var(--hover); color: inherit; }
+#diagram-columns-btn:focus-visible { outline: var(--focus-ring); }
+/* A fixed width, so the diagram stays still while tables with short and long columns are looked at. */
+#diagram-columns { box-sizing: border-box; width: 17rem; height: 100%; overflow: auto; padding: .5rem var(--gap-lg); font-size: .8rem; }
+#diagram-columns h3 { margin: 0 1.5rem 0 0; font-size: .8rem; overflow-wrap: anywhere; }
+#diagram-columns p { margin: .1rem 0 .4rem; color: var(--text-muted); }
+#diagram-columns ul { margin: 0; padding: 0; list-style: none; }
+#diagram-columns li { display: flex; gap: .3rem; padding: .25rem 0; border-top: 1px solid var(--border); }
+#diagram-columns .key-icon { flex: none; width: 1.4em; margin: 0; }
+.dg-col-text { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; gap: 0 .5rem; min-width: 0; }
+.dg-col-name { font-family: var(--font-mono); overflow-wrap: anywhere; }
+.dg-col-text code.col-type { max-width: 100%; box-sizing: border-box; margin: 0 0 0 auto; }
+.dg-col-ref { width: 100%; color: var(--text-muted); font-size: .75rem; overflow-wrap: anywhere; }
+@media (max-width: 45rem) {
+  #diagram-body { flex-direction: column; }
+  #diagram-side { border: none; border-top: 1px solid var(--border); }
+  #diagram-side:has(#diagram-columns:not([hidden])) { height: 35%; }
+  #diagram-columns { width: auto; }
+}
 /* safe: a diagram larger than the scroller stays reachable from its top left corner. */
-#diagram-scroll { flex: 1; min-height: 0; overflow: auto; display: grid; place-content: safe center; cursor: grab; outline: none; }
+#diagram-scroll { flex: 1; min-width: 0; min-height: 0; overflow: auto; display: grid; place-content: safe center; cursor: grab; outline: none; }
 #diagram-scroll.dragging { cursor: grabbing; user-select: none; }
 #diagram-scroll.dragging * { cursor: inherit; }
 #diagram-message { display: flex; flex-direction: column; align-items: center; gap: .6rem; color: var(--text-muted); }
@@ -1383,7 +1407,13 @@ thead tr.bands + tr th { top: var(--band-h); }
     <span id="diagram-route" role="group" aria-label="route between two tables" hidden><label id="diagram-route-from" for="diagram-route-to"></label><input id="diagram-route-to" class="diagram-find" type="search" placeholder="find a table" title="Enter goes to the next match, Shift+Enter to the one before" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="search"><span id="diagram-route-count" class="diagram-find-count" role="status"></span><span id="diagram-route-stepper" hidden><button id="diagram-route-prev" class="btn" type="button" aria-label="previous route">‹</button><span id="diagram-route-at" role="status"></span><button id="diagram-route-next" class="btn" type="button" aria-label="next route">›</button></span><button id="diagram-route-close" class="btn" type="button">close route</button></span>
   </div>
   <!-- Firefox puts a scroller in the Tab order; focusing a table in it already scrolls it. -->
-  <div id="diagram-scroll" role="region" aria-labelledby="diagram-title" tabindex="-1"></div>
+  <div id="diagram-body">
+    <div id="diagram-scroll" role="region" aria-labelledby="diagram-title" tabindex="-1"></div>
+    <div id="diagram-side">
+      <button id="diagram-columns-btn" type="button" aria-controls="diagram-columns"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M10 3v10"/></svg></button>
+      <aside id="diagram-columns" aria-label="columns" tabindex="0"></aside>
+    </div>
+  </div>
   <details id="diagram-unlinked" hidden><summary></summary><ul></ul></details>
 </dialog>
 
@@ -3069,19 +3099,19 @@ function parseJoin(text, options = {}) {
       alias = nameTok("an alias after AS").text;
     } else if (isNameTok(peek())) alias = next().text;
     const schema = schemaTok === null || schemaTok.text === options.scopeSchema ? void 0 : schemaTok.text;
-    const table = schema === void 0 ? { table: t.text, alias } : { schema, table: t.text, alias };
-    const name = effectiveName(table);
+    const table2 = schema === void 0 ? { table: t.text, alias } : { schema, table: t.text, alias };
+    const name = effectiveName(table2);
     const clash = names.get(name);
     if (clash !== void 0) {
       const earlier = tables[clash];
       fail(
         "duplicate-name",
-        alias !== null || earlier.alias !== null ? `the name "${name}" is used twice; each table needs its own alias` : earlier.schema === table.schema ? `table "${t.text}" appears twice; give the second use an alias` : `${qualifiedName(earlier)} and ${qualifiedName(table)} are both called "${name}"; give the second one an alias`,
+        alias !== null || earlier.alias !== null ? `the name "${name}" is used twice; each table needs its own alias` : earlier.schema === table2.schema ? `table "${t.text}" appears twice; give the second use an alias` : `${qualifiedName(earlier)} and ${qualifiedName(table2)} are both called "${name}"; give the second one an alias`,
         first.start
       );
     }
     names.set(name, tables.length);
-    tables.push(table);
+    tables.push(table2);
     known.push(tablesHere ? tablesHere[t.text] ?? null : null);
   };
   const colref = () => {
@@ -3130,8 +3160,8 @@ function parseJoin(text, options = {}) {
     checkColumn(a, first);
     checkColumn(b, second);
     const side = (position, column) => {
-      const { schema, table } = tables[position];
-      return schema === void 0 ? { table, column } : { schema, table, column };
+      const { schema, table: table2 } = tables[position];
+      return schema === void 0 ? { table: table2, column } : { schema, table: table2, column };
     };
     const clash = options.pairCheck?.(side(a, first.column), side(b, second.column));
     if (clash) fail("type-mismatch", clash, second.qualStart);
@@ -3291,11 +3321,11 @@ function isScopeKey(key3, parts) {
 function schemaRef(source, schema) {
   return { source, schema };
 }
-function tableIn(scope2, table) {
-  return { source: scope2.source, schema: scope2.schema, table };
+function tableIn(scope2, table2) {
+  return { source: scope2.source, schema: scope2.schema, table: table2 };
 }
-function near(owner, schema, table) {
-  return tableIn(schema === void 0 ? owner : schemaRef(owner.source, schema), table);
+function near(owner, schema, table2) {
+  return tableIn(schema === void 0 ? owner : schemaRef(owner.source, schema), table2);
 }
 function refKey(ref, ...rest) {
   return JSON.stringify([ref.source, ref.schema, ref.table, ...rest]);
@@ -3429,8 +3459,8 @@ function schemaRefFor(schema) {
 function refFor(t) {
   return near(scopeRef(), t.schema, t.table);
 }
-function refInScope(table) {
-  return tableIn(scopeRef(), table);
+function refInScope(table2) {
+  return tableIn(scopeRef(), table2);
 }
 function manySchemas() {
   return state.schemas.length > 1;
@@ -3465,10 +3495,10 @@ function enterTable(name) {
 function clearJoin(fallback) {
   const join = joinInView();
   if (!join) return;
-  const table = startTable(join) ?? fallback;
-  enterTable(table);
+  const table2 = startTable(join) ?? fallback;
+  enterTable(table2);
   state.offset = 0;
-  applyStoredSort(table);
+  applyStoredSort(table2);
 }
 function restoreJoinFromParams(params) {
   const text = params.get("join") ?? "";
@@ -3503,9 +3533,9 @@ function joinRequest(def) {
   if (current2 && viewKey(current2.view) === viewKey(view)) return { ...current2, view };
   return { view, sort: null, order: "asc", offset: 0, filter: "", ast: [] };
 }
-function storedSortBeforeScope(table) {
+function storedSortBeforeScope(table2) {
   const { source, schema } = state.scope;
-  return source && schema ? state.sortByTable[scopeKey(source, schema, table)] : void 0;
+  return source && schema ? state.sortByTable[scopeKey(source, schema, table2)] : void 0;
 }
 function tableRequest(name) {
   const stored2 = tableEntry(state.sortByTable, name);
@@ -3586,12 +3616,12 @@ function qualifiedTable(ref) {
   const { schema } = ref;
   return schema && (manySchemas() || state.noDefaultSchema) ? `${schema}.${ref.table}` : ref.table;
 }
-function tableEntry(map, table) {
-  const key3 = knownScopeKey(table);
+function tableEntry(map, table2) {
+  const key3 = knownScopeKey(table2);
   return key3 === null ? void 0 : map[key3];
 }
-function setTableEntry(name, table, value) {
-  const key3 = knownScopeKey(table);
+function setTableEntry(name, table2, value) {
+  const key3 = knownScopeKey(table2);
   if (key3 === null) return;
   const map = state[name];
   if (value === void 0) delete map[key3];
@@ -3653,8 +3683,8 @@ function overlay(base, keys2) {
   };
 }
 function adoptMaps(base) {
-  const table = tableNameInView();
-  const open2 = table === null ? null : knownScopeKey(table);
+  const table2 = tableNameInView();
+  const open2 = table2 === null ? null : knownScopeKey(table2);
   const keys2 = open2 === null ? [] : [open2];
   Object.assign(state, overlay(base, { hiddenColumns: keys2, sortByTable: keys2, schemaBySource: [] }));
 }
@@ -3678,11 +3708,11 @@ window.addEventListener("storage", (e) => {
 function persist() {
   const { limit } = state;
   const { source, schema } = state.scope;
-  const table = startTable(state.view);
+  const table2 = startTable(state.view);
   const maps = overlay(storedMapsIn(readStored(UI_KEY)), unwritten);
   const written2 = writeStored(
     UI_KEY,
-    JSON.stringify({ source, schema, table, limit, ...maps }),
+    JSON.stringify({ source, schema, table: table2, limit, ...maps }),
     "ashurbanipal: could not persist view state"
   );
   if (written2) for (const keys2 of Object.values(unwritten)) keys2.clear();
@@ -3731,20 +3761,20 @@ function setSort(sort, order = "asc") {
   rememberSort();
 }
 function rememberSort() {
-  const table = tableNameInView();
-  if (!table) return;
-  setTableEntry("sortByTable", table, state.sort ? { col: state.sort, order: state.order } : void 0);
+  const table2 = tableNameInView();
+  if (!table2) return;
+  setTableEntry("sortByTable", table2, state.sort ? { col: state.sort, order: state.order } : void 0);
   sortRisk.set(false);
   persist();
 }
-function applyStoredSort(table) {
-  const stored2 = table ? tableEntry(state.sortByTable, table) : void 0;
+function applyStoredSort(table2) {
+  const stored2 = table2 ? tableEntry(state.sortByTable, table2) : void 0;
   state.sort = stored2?.col ?? null;
   state.order = stored2?.order ?? "asc";
   sortRisk.set(state.sort !== null);
 }
-function dropStoredSort(table) {
-  if (table) setTableEntry("sortByTable", table, void 0);
+function dropStoredSort(table2) {
+  if (table2) setTableEntry("sortByTable", table2, void 0);
   state.sort = null;
   state.order = "asc";
   sortRisk.set(false);
@@ -3765,8 +3795,8 @@ function dropOneStaleInput(code) {
 var NOT_THE_INPUTS = /* @__PURE__ */ new Set(["query_timeout", "invalid_join", "not_readable", HOST_REFUSED]);
 function dropStaleSort(req, code) {
   if (!req.restoredSort || NOT_THE_INPUTS.has(code ?? "")) return null;
-  const table = startTable(req.view);
-  if (table !== null) setTableEntry("sortByTable", table, void 0);
+  const table2 = startTable(req.view);
+  if (table2 !== null) setTableEntry("sortByTable", table2, void 0);
   persist();
   return { ...req, sort: null, order: "asc", restoredSort: false };
 }
@@ -4271,12 +4301,12 @@ function placeSegments(label2) {
 function joinWith(items, sep, lastSep = sep) {
   return items.flatMap((item, i) => i === 0 ? item : [{ text: i === items.length - 1 ? lastSep : sep }, ...item]);
 }
-function buildFallbackNote(swaps, table, label2) {
+function buildFallbackNote(swaps, table2, label2) {
   const named = ORDER.flatMap((kind) => kind === "filter" ? [] : swaps.filter((s) => s.kind === kind));
   const filterDropped = named.length < swaps.length;
   if (named.length === 0) {
     if (!filterDropped) return [];
-    const target = table ? [{ code: table }, { text: " " }] : [];
+    const target = table2 ? [{ code: table2 }, { text: " " }] : [];
     return [{ text: "Your filter doesn't fit " }, ...target, ...placeSegments(label2), { text: ", so it was removed." }];
   }
   const out = [
@@ -4836,8 +4866,8 @@ attachOverlayHighlight(input, render4);
 
 // src/lib/join-draft.ts
 var emptyPair = () => ({ leftJoin: 0, leftColumn: "", rightColumn: "" });
-function newDraft(table, schema) {
-  const draft = { ...schemaOf({ schema }), table, alias: "", joins: [], columns: [null], order: null };
+function newDraft(table2, schema) {
+  const draft = { ...schemaOf({ schema }), table: table2, alias: "", joins: [], columns: [null], order: null };
   addJoin(draft);
   return draft;
 }
@@ -4927,9 +4957,9 @@ function removeJoin(draft, index) {
     }
   }
 }
-function setTableAt(draft, pos, table, schema) {
+function setTableAt(draft, pos, table2, schema) {
   const target = pos === 0 ? draft : draft.joins[pos - 1];
-  target.table = table;
+  target.table = table2;
   if (schema === void 0) delete target.schema;
   else target.schema = schema;
   const own2 = Math.max(pos, 1) - 1;
@@ -5024,7 +5054,7 @@ function joinCompletionAt(text) {
   const declared = [];
   let state2 = "start";
   let from2 = false;
-  let table = "";
+  let table2 = "";
   let pending = null;
   let afterEq = false;
   let refs = [];
@@ -5054,12 +5084,12 @@ function joinCompletionAt(text) {
       const dot = before[k + 1];
       const name = before[k + 2];
       if (dot && text[dot.start] === "." && name?.kind === "name") {
-        table = unquote(text.slice(name.start, name.end));
-        pending = { name: table, schema: unquote(w), table };
+        table2 = unquote(text.slice(name.start, name.end));
+        pending = { name: table2, schema: unquote(w), table: table2 };
         k += 2;
       } else {
-        table = unquote(w);
-        pending = { name: table, table };
+        table2 = unquote(w);
+        pending = { name: table2, table: table2 };
       }
       state2 = "after-table";
     } else if (t.kind === "name" && (state2 === "after-table" || state2 === "alias")) {
@@ -5167,11 +5197,11 @@ function refersTo(c, from2, to2) {
   const r = c.references;
   return r !== void 0 && r.table === to2.table && (r.schema ?? from2.schema) === to2.schema && from2.source === to2.source;
 }
-function findForeignKey(earlier, table, own2) {
+function findForeignKey(earlier, table2, own2) {
   for (const [at2, e] of earlier.entries()) {
-    const out = e.columns.find((c) => refersTo(c, e.table, table));
+    const out = e.columns.find((c) => refersTo(c, e.table, table2));
     if (out?.references) return { at: at2, leftColumn: out.name, rightColumn: out.references.column };
-    const back = own2.find((c) => refersTo(c, table, e.table));
+    const back = own2.find((c) => refersTo(c, table2, e.table));
     if (back?.references) return { at: at2, leftColumn: back.references.column, rightColumn: back.name };
   }
   return null;
@@ -5856,22 +5886,22 @@ function tableStructure(ref) {
   return cache.get(refKey(ref), () => api(`/tables/structure?${tableParams(ref)}`));
 }
 function openStructure() {
-  const table = tableInView();
-  if (table === null) return;
+  const table2 = tableInView();
+  if (table2 === null) return;
   const token = ++requestToken;
-  $("structure-title").textContent = `structure \u2014 ${qualifiedTable(table)}`;
+  $("structure-title").textContent = `structure \u2014 ${qualifiedTable(table2)}`;
   $("structure-dialog").showModal();
-  if (listedTableKind(table.table) === "view") {
-    $("structure-body").replaceChildren(msg(`${table.table} is a view: it has no indexes or constraints.`));
+  if (listedTableKind(table2.table) === "view") {
+    $("structure-body").replaceChildren(msg(`${table2.table} is a view: it has no indexes or constraints.`));
     return;
   }
-  const hit = cache.peek(refKey(table));
+  const hit = cache.peek(refKey(table2));
   if (hit) {
     renderStructure(hit);
     return;
   }
   $("structure-body").replaceChildren(msg("loading\u2026"));
-  tableStructure(table).then((data) => {
+  tableStructure(table2).then((data) => {
     if (token === requestToken) renderStructure(data);
   }).catch((e) => {
     if (token === requestToken) $("structure-body").replaceChildren(msg(e.message));
@@ -5902,18 +5932,18 @@ function clearJoinCatalog() {
 function catalogVersion() {
   return version;
 }
-function seedColumns(table, columns) {
-  const key3 = refKey(table);
+function seedColumns(table2, columns) {
+  const key3 = refKey(table2);
   if (resolved.has(key3)) return;
   resolved.set(key3, columns);
   version++;
   cache2.set(key3, Promise.resolve(columns));
 }
-function tableColumns(table) {
-  const key3 = refKey(table);
+function tableColumns(table2) {
+  const key3 = refKey(table2);
   let columns = cache2.get(key3);
   if (!columns) {
-    const params = tableParams(table, { limit: "1", offset: "0" });
+    const params = tableParams(table2, { limit: "1", offset: "0" });
     const started = generation;
     const asked2 = api(`/tables/data?${params}`).then((d) => {
       if (started === generation) {
@@ -5931,8 +5961,8 @@ function tableColumns(table) {
   }
   return columns;
 }
-function cachedColumns(table) {
-  return resolved.get(refKey(table));
+function cachedColumns(table2) {
+  return resolved.get(refKey(table2));
 }
 function knownCatalog() {
   return Object.fromEntries(
@@ -5984,12 +6014,12 @@ function knownSchemas(own2) {
   };
   return Object.fromEntries(state.schemas.map((s) => [s, catalogOf(s)]));
 }
-function indexedColumns(table) {
-  const key3 = refKey(table);
+function indexedColumns(table2) {
+  const key3 = refKey(table2);
   let found = indexes.get(key3);
   if (!found) {
     const asked2 = generation;
-    found = tableStructure(table).then(
+    found = tableStructure(table2).then(
       (s) => new Set(s.indexes.map((i) => i.columns[0])),
       () => /* @__PURE__ */ new Set()
     ).then((set) => {
@@ -6000,8 +6030,8 @@ function indexedColumns(table) {
   }
   return found;
 }
-function readIndexedColumns(table) {
-  return indexesRead.get(refKey(table));
+function readIndexedColumns(table2) {
+  return indexesRead.get(refKey(table2));
 }
 async function joinWire(def) {
   const names = /* @__PURE__ */ new Map();
@@ -6149,9 +6179,9 @@ function openTableUnfiltered(target) {
   openTable(target, "", [], `${target.table} isn't a table of schema ${target.schema}`);
 }
 function openTable(target, clause, ast, missing) {
-  const { table, schema } = target;
+  const { table: table2, schema } = target;
   const req = {
-    ...tableRequest(table),
+    ...tableRequest(table2),
     sort: null,
     order: "asc",
     restoredSort: false,
@@ -6163,7 +6193,7 @@ function openTable(target, clause, ast, missing) {
     return;
   }
   supersedeLoads();
-  enterTable(table);
+  enterTable(table2);
   state.sort = null;
   state.offset = 0;
   clearFilter();
@@ -6278,17 +6308,17 @@ function renderList(container, target, entries2, row3, dismiss) {
 function renderReferencedBy(container, row3, dismiss) {
   const token = (renderTokens.get(container) ?? 0) + 1;
   renderTokens.set(container, token);
-  const table = tableInView();
-  if (table === null) return;
-  const hit = peekReferencedBy(table);
+  const table2 = tableInView();
+  if (table2 === null) return;
+  const hit = peekReferencedBy(table2);
   if (hit) {
-    renderList(container, table, hit, row3, dismiss);
+    renderList(container, table2, hit, row3, dismiss);
     return;
   }
   container.replaceChildren(msg2("loading\u2026"));
-  fetchReferencedBy(table).then((entries2) => {
+  fetchReferencedBy(table2).then((entries2) => {
     if (renderTokens.get(container) !== token) return;
-    renderList(container, table, entries2, row3, dismiss);
+    renderList(container, table2, entries2, row3, dismiss);
   }).catch((e) => {
     if (renderTokens.get(container) !== token) return;
     container.replaceChildren(msg2(e.message));
@@ -6365,8 +6395,8 @@ function mountJoinForm(root4, onChange) {
     renderKeepingFocus(fromMenu ? lastDropdownLabel() : focusedLabel());
     onChange();
   };
-  const pickTable = (pos, table) => {
-    const at2 = setTableAt(draft, pos, table, slot(pos).schema);
+  const pickTable = (pos, table2) => {
+    const at2 = setTableAt(draft, pos, table2, slot(pos).schema);
     const join = draft.joins[at2];
     if (join && join.table !== "") join.on = [foreignKey(at2 + 1) ?? emptyPair()];
     changed(true);
@@ -6398,7 +6428,7 @@ function mountJoinForm(root4, onChange) {
     const listed2 = t.schema === void 0 || state.schemas.includes(t.schema) ? state.schemas : [...state.schemas, t.schema];
     const schema = t.schema ?? scope2;
     listTables(t.schema);
-    const table = createDropdown({
+    const table2 = createDropdown({
       ariaLabel: `${name} table`,
       options: () => tableOptions(t.schema, pos),
       value: t.table,
@@ -6410,7 +6440,7 @@ function mountJoinForm(root4, onChange) {
         if (v !== t.table) pickTable(pos, v);
       }
     });
-    if (!manySchemas() && t.schema === void 0) return [table];
+    if (!manySchemas() && t.schema === void 0) return [table2];
     const schemas = createDropdown({
       ariaLabel: `${name} schema`,
       options: listed2.map((s) => ({ value: s, label: s, note: s === scope2 ? "this schema" : void 0 })),
@@ -6424,7 +6454,7 @@ function mountJoinForm(root4, onChange) {
         changed(true);
       }
     });
-    return [schemas, el("span", "jmuted", "."), table];
+    return [schemas, el("span", "jmuted", "."), table2];
   };
   const aliasInput = (value, label2, set) => {
     const input4 = el("input", "j-alias");
@@ -7009,7 +7039,7 @@ function createSuggestList(opts) {
 function draftText(draft) {
   const done = draftToDef(draft);
   if ("def" in done) return printJoin(done.def);
-  const ref = (table, alias) => alias.trim() ? `${quoteJoinName(table)} ${quoteJoinName(alias.trim())}` : quoteJoinName(table);
+  const ref = (table2, alias) => alias.trim() ? `${quoteJoinName(table2)} ${quoteJoinName(alias.trim())}` : quoteJoinName(table2);
   const lines = [`FROM ${draft.table ? ref(draft.table, draft.alias) : ""}`.trimEnd()];
   const nameAt = (pos) => {
     const t = pos === 0 ? { table: draft.table, alias: draft.alias } : draft.joins[pos - 1];
@@ -7045,11 +7075,11 @@ function errorSpan(text, tokens, index, code) {
   const qualified2 = textOf(next) === "." && next.start === word.end && after?.start === next.end && (after.kind === "name" || after.kind === "keyword");
   return [index, qualified2 ? after.end : word.end];
 }
-function aliasFor(table, taken) {
-  const initials = table.split("_").filter(Boolean).map((w) => w[0]).join("").toLowerCase().replace(/[^a-z0-9_]/g, "");
+function aliasFor(table2, taken) {
+  const initials = table2.split("_").filter(Boolean).map((w) => w[0]).join("").toLowerCase().replace(/[^a-z0-9_]/g, "");
   const base = /^[a-z_]/.test(initials) ? initials : `t${initials}`;
   let alias = base;
-  for (let n = 2; taken.has(alias) || alias === table || quoteJoinName(alias) !== alias; n++) alias = `${base}${n}`;
+  for (let n = 2; taken.has(alias) || alias === table2 || quoteJoinName(alias) !== alias; n++) alias = `${base}${n}`;
   return alias;
 }
 function mountJoinSql(onChange) {
@@ -7119,12 +7149,12 @@ function mountJoinSql(onChange) {
     return d && refFor(d);
   };
   async function columnRows(ctx) {
-    const table = tableOf(ctx, ctx.qualifier);
-    if (!table) return [];
-    const columns = await tableColumns(table);
-    const indexed = readIndexedColumns(table);
+    const table2 = tableOf(ctx, ctx.qualifier);
+    if (!table2) return [];
+    const columns = await tableColumns(table2);
+    const indexed = readIndexedColumns(table2);
     if (!indexed)
-      void indexedColumns(table).then(() => {
+      void indexedColumns(table2).then(() => {
         if (document.activeElement === field) void update2();
       });
     const otherTable = ctx.otherSide ? tableOf(ctx, ctx.otherSide.qualifier) : void 0;
@@ -7142,28 +7172,28 @@ function mountJoinSql(onChange) {
     });
   }
   function foreignKeyClause(ctx, earlier, taken, ref) {
-    const { table } = ref;
+    const { table: table2 } = ref;
     const fk = findForeignKey(earlier, ref, cachedColumns(ref) ?? []);
     if (!fk) return void 0;
-    const alias = aliasFor(table, taken);
+    const alias = aliasFor(table2, taken);
     const left = quoteJoinName(ctx.declared[fk.at].name);
-    return `${quoteJoinName(table)} ${alias} ON ${left}.${quoteJoinName(fk.leftColumn)} = ${alias}.${quoteJoinName(fk.rightColumn)}`;
+    return `${quoteJoinName(table2)} ${alias} ON ${left}.${quoteJoinName(fk.leftColumn)} = ${alias}.${quoteJoinName(fk.rightColumn)}`;
   }
   function tableRows(ctx, candidates, schema) {
     const own2 = (s) => s ?? state.scope.schema;
     const used = new Set(ctx.declared.filter((d) => own2(d.schema) === own2(schema)).map((d) => d.table));
     const taken = new Set(ctx.declared.map((d) => d.name));
-    const earlier = ctx.declared.map(refFor).map((table) => ({ table, columns: cachedColumns(table) ?? [] }));
+    const earlier = ctx.declared.map(refFor).map((table2) => ({ table: table2, columns: cachedColumns(table2) ?? [] }));
     const withKey = [];
     const rest = [];
-    for (const { name: table, count: count2 } of candidates) {
-      const clause = used.has(table) ? void 0 : foreignKeyClause(ctx, earlier, taken, refFor({ schema, table }));
+    for (const { name: table2, count: count2 } of candidates) {
+      const clause = used.has(table2) ? void 0 : foreignKeyClause(ctx, earlier, taken, refFor({ schema, table: table2 }));
       if (clause) withKey.push({ label: clause, insert: `${clause} `, tag: "foreign key" });
       else
         rest.push({
-          label: table,
-          insert: `${quoteJoinName(table)} `,
-          note: used.has(table) ? "already used \xB7 add as alias" : count2
+          label: table2,
+          insert: `${quoteJoinName(table2)} `,
+          note: used.has(table2) ? "already used \xB7 add as alias" : count2
         });
     }
     return [...withKey, ...rest];
@@ -7419,13 +7449,13 @@ $("join-edit-btn").onclick = () => openJoinDialog();
 function buildDiagramGraph(tableNames, keys2) {
   const tables = [];
   const indexOf = /* @__PURE__ */ new Map();
-  const tableIndex = (table, schema) => {
-    const key3 = JSON.stringify([schema ?? null, table]);
+  const tableIndex = (table2, schema) => {
+    const key3 = JSON.stringify([schema ?? null, table2]);
     let i = indexOf.get(key3);
     if (i === void 0) {
       i = tables.length;
       indexOf.set(key3, i);
-      tables.push({ table, ...schema === void 0 ? {} : { schema }, columns: [] });
+      tables.push({ table: table2, ...schema === void 0 ? {} : { schema }, columns: [] });
     }
     return i;
   };
@@ -7474,8 +7504,8 @@ function foreignKeysAround(keys2, centre2, steps) {
   }
   return keys2.filter((_, i) => ends[i].every((end) => reached.has(end)));
 }
-function countTableLinks(keys2, table, drawn2) {
-  const name = nameKey(table);
+function countTableLinks(keys2, table2, drawn2) {
+  const name = nameKey(table2);
   const references = /* @__PURE__ */ new Set();
   const referencedBy = /* @__PURE__ */ new Set();
   for (const k of keys2) {
@@ -7541,6 +7571,118 @@ function foreignKeysAlong(keys2, route) {
     return a !== void 0 && b !== void 0 && Math.abs(a - b) === 1;
   });
 }
+
+// src/features/diagram-columns.ts
+var panel2 = $("diagram-columns");
+var toggle2 = $("diagram-columns-btn");
+var COLUMNS_KEY = "ashurbanipal_diagram_columns";
+var ASK_DELAY_MS = 150;
+var table = null;
+var schemaKeys = [];
+var askTimer = 0;
+var panelToken = 0;
+function compositeKeys(owner, structure) {
+  const ref = refFor(owner);
+  const keys2 = [
+    ...schemaKeys.filter((k) => isSameDiagramTable(k, owner)).map((k) => ({ target: refFor(k.references), columns: k.columns })),
+    ...(structure?.constraints.foreign_keys ?? []).map((k) => ({
+      target: near(ref, k.schema, k.table),
+      columns: k.columns
+    }))
+  ];
+  const byColumn = /* @__PURE__ */ new Map();
+  for (const key3 of keys2) {
+    if (key3.columns.length < 2) continue;
+    for (const { from: from2 } of key3.columns) if (!byColumn.has(from2)) byColumn.set(from2, key3);
+  }
+  return byColumn;
+}
+function nameInView({ schema, table: table2 }) {
+  return schema === null || schema === scopeRef().schema ? { table: table2 } : { table: table2, schema };
+}
+function columnRow(owner, col, composite) {
+  const text = el("div", "dg-col-text");
+  text.append(el("span", "dg-col-name", col.name), typeChip(col));
+  let key3 = keyDescription(col, composite && { ...nameInView(composite.target), columns: composite.columns });
+  if (col.references) {
+    const { schema, table: table2, column } = col.references;
+    const references = { ...nameInView(near(refFor(owner), schema, table2)), column };
+    key3 = keyDescription({ ...col, references });
+    text.append(el("span", "dg-col-ref", `\u2192\xA0${refTarget(references)}`));
+  } else if (composite) {
+    const to2 = composite.columns.map((c) => c.to).join(", ");
+    text.append(el("span", "dg-col-ref", `\u2192\xA0${fkTarget(nameInView(composite.target))} (${to2})`));
+  }
+  const li = el("li");
+  li.append(keyIcon(key3), text);
+  if (key3) li.title = key3.label;
+  return li;
+}
+function fillPanel(...content) {
+  const heading = el("h3", "", table ? fkTarget(table) : "columns");
+  panel2.replaceChildren(heading, ...content);
+}
+function showColumns(owner, columns, structure = null) {
+  const composites = compositeKeys(owner, structure);
+  const list2 = el("ul");
+  list2.append(...columns.map((c) => columnRow(owner, c, composites.get(c.name))));
+  fillPanel(el("p", "", plural(columns.length, "column", "columns")), list2);
+}
+async function askColumns(owner) {
+  const token = ++panelToken;
+  const ref = refFor(owner);
+  const structure = tableStructure(ref).catch((e) => {
+    console.warn("ashurbanipal: the diagram could not read a table's composite keys", e);
+    return null;
+  });
+  try {
+    const columns = await tableColumns(ref);
+    if (token !== panelToken) return;
+    showColumns(owner, columns);
+    const read2 = await structure;
+    if (read2 && token === panelToken) showColumns(owner, columns, read2);
+  } catch (e) {
+    if (token === panelToken) fillPanel(el("p", "", e.message));
+  }
+}
+function refreshPanel() {
+  panelToken++;
+  clearTimeout(askTimer);
+  if (panel2.hidden) return;
+  panel2.scrollTop = 0;
+  const owner = table;
+  if (!owner) {
+    fillPanel(el("p", "", "Click a table to see its columns."));
+    return;
+  }
+  const known = cachedColumns(refFor(owner));
+  if (known) showColumns(owner, known);
+  else fillPanel(el("p", "", "loading\u2026"));
+  askTimer = window.setTimeout(() => askColumns(owner), ASK_DELAY_MS);
+}
+function showDiagramColumns(next, keys2) {
+  schemaKeys = keys2;
+  if (next && table && isSameDiagramTable(next, table)) return;
+  table = next;
+  refreshPanel();
+}
+function clearDiagramColumns() {
+  table = null;
+  refreshPanel();
+}
+function setPanelShown(shown6) {
+  panel2.hidden = !shown6;
+  const label2 = shown6 ? "Hide the columns" : "Show the columns";
+  toggle2.setAttribute("aria-label", label2);
+  toggle2.title = label2;
+  refreshPanel();
+}
+toggle2.onclick = () => {
+  const shown6 = panel2.hidden !== false;
+  writeStored(COLUMNS_KEY, shown6 ? null : "hidden");
+  setPanelShown(shown6);
+};
+setPanelShown(readStored(COLUMNS_KEY) !== "hidden");
 
 // src/lib/diagram-layout.ts
 var BOX_GAP = 22;
@@ -7883,9 +8025,9 @@ function svgEl(tag, attrs = {}) {
   for (const [name, value] of Object.entries(attrs)) e.setAttribute(name, String(value));
   return e;
 }
-function measureBox(table) {
-  const box3 = table.getBoundingClientRect();
-  const rows3 = [...table.querySelectorAll(".dg-column")].map((c) => {
+function measureBox(table2) {
+  const box3 = table2.getBoundingClientRect();
+  const rows3 = [...table2.querySelectorAll(".dg-column")].map((c) => {
     const row3 = c.getBoundingClientRect();
     return (row3.top + row3.bottom) / 2 - box3.top;
   });
@@ -7903,7 +8045,7 @@ function newTabLink(t) {
   return a;
 }
 var isTableInView = (t) => t.schema === void 0 && t.table === tableNameInView();
-function centreButton(t, centre2) {
+function centreButton(t, moveTo) {
   const b = el("button", "dg-centre");
   b.type = "button";
   b.title = "show what is around this table";
@@ -7911,7 +8053,7 @@ function centreButton(t, centre2) {
   const icon = svgEl("svg", { width: 14, height: 14, viewBox: "0 0 14 14", "aria-hidden": "true" });
   icon.append(svgEl("circle", { cx: 7, cy: 7, r: 3.6 }), svgEl("path", { d: "M7 1v4M7 9v4M1 7h4M9 7h4" }));
   b.append(icon);
-  b.onclick = () => centre2.moveTo(t);
+  b.onclick = () => moveTo(t);
   return b;
 }
 function drawTable(t, centre2) {
@@ -7927,8 +8069,8 @@ function drawTable(t, centre2) {
   open2.tabIndex = -1;
   const head = el("div", "dg-head");
   head.append(name);
-  if (centre2 && !isCentre && t.schema === void 0) {
-    const move = centreButton(t, centre2);
+  if (centre2?.moveTo && !isCentre && t.schema === void 0) {
+    const move = centreButton(t, centre2.moveTo);
     move.tabIndex = -1;
     head.append(move);
   }
@@ -7963,7 +8105,7 @@ function drawDiagram(graph, centre2) {
   frame.append(stage);
   $("diagram-scroll").replaceChildren(frame);
   const measured = tables.map(measureBox);
-  const rowsOf = (table, rows3) => rows3.map((r) => measured[table].rows[r]);
+  const rowsOf = (table2, rows3) => rows3.map((r) => measured[table2].rows[r]);
   const middle = (rows3) => (Math.min(...rows3) + Math.max(...rows3)) / 2;
   const layout = layOutDiagram(
     measured,
@@ -7983,7 +8125,7 @@ function drawDiagram(graph, centre2) {
     Object.assign(t.style, { left: `${x}px`, top: `${y}px`, width: `${width2}px` });
   });
   const links = graph.foreignKeys.map((k, i) => {
-    const heights = (table, rows3) => rowsOf(table, rows3).map((y) => boxes[table].y + y);
+    const heights = (table2, rows3) => rowsOf(table2, rows3).map((y) => boxes[table2].y + y);
     const { line, brackets } = foreignKeyPaths(
       routes2[i],
       k.from === k.to,
@@ -8007,8 +8149,8 @@ function findDiagramTables(tables, query) {
     if (names.includes(wanted)) return 0;
     return names.some((n) => n.startsWith(wanted)) ? 1 : 2;
   };
-  return tables.map(({ schema, table }, i) => {
-    const names = schema === void 0 ? [table] : [`${schema}.${table}`, table];
+  return tables.map(({ schema, table: table2 }, i) => {
+    const names = schema === void 0 ? [table2] : [`${schema}.${table2}`, table2];
     return { i, names: names.map((n) => n.toLowerCase()) };
   }).filter((t) => t.names[0].includes(wanted)).sort((a, b) => rank(a.names) - rank(b.names) || a.i - b.i).map((t) => t.i);
 }
@@ -8125,15 +8267,15 @@ function setZoomedDiagram(next) {
   scroller.scrollTo(0, 0);
 }
 function zoomBy(factor) {
-  const table = scroller.querySelector(".dg-table.selected");
-  if (table) {
+  const table2 = scroller.querySelector(".dg-table.selected");
+  if (table2) {
     const box3 = scroller.getBoundingClientRect();
-    const at2 = table.getBoundingClientRect();
+    const at2 = table2.getBoundingClientRect();
     const x = (at2.left + at2.right) / 2 - box3.left;
     const y = (at2.top + at2.bottom) / 2 - box3.top;
     if (x >= 0 && x <= scroller.clientWidth && y >= 0 && y <= scroller.clientHeight) {
       zoomTo(zoom * factor, x, y);
-      table.scrollIntoView({ block: "nearest", inline: "nearest" });
+      table2.scrollIntoView({ block: "nearest", inline: "nearest" });
       return;
     }
   }
@@ -8213,7 +8355,7 @@ var unlinkedList = $("diagram-unlinked");
 var shown2 = null;
 var selected = null;
 var selectionNote = "";
-var buttonOf = (table) => table.querySelector(".dg-name");
+var buttonOf = (table2) => table2.querySelector(".dg-name");
 function showNote(text) {
   note.textContent = text;
   note.title = text;
@@ -8223,13 +8365,13 @@ function setSelectionNote(text) {
   showNote(text);
 }
 function foreignKeyText(graph, k) {
-  const end = (table, columns) => `${fkTarget(graph.tables[table])}(${columns.join(", ")})`;
+  const end = (table2, columns) => `${fkTarget(graph.tables[table2])}(${columns.join(", ")})`;
   const from2 = k.columns.map((c) => c.from);
   const to2 = k.columns.map((c) => c.to);
   return `${end(k.from, from2)} \u2192 ${end(k.to, to2)} \xB7 ${k.constraint}`;
 }
-function tableLinksText(t, graph, schemaKeys2) {
-  const { references, referencedBy, hidden, toItself } = countTableLinks(schemaKeys2, t, graph.tables);
+function tableLinksText(t, graph, schemaKeys3) {
+  const { references, referencedBy, hidden, toItself } = countTableLinks(schemaKeys3, t, graph.tables);
   const parts = [];
   if (references) parts.push(`references ${plural(references, "table", "tables")}`);
   if (referencedBy) parts.push(`referenced by ${plural(referencedBy, "table", "tables")}`);
@@ -8246,6 +8388,7 @@ function clearSelection() {
   selected?.querySelector("button.dg-name")?.setAttribute("aria-pressed", "false");
   selected = null;
   setSelectionNote(shown2.restingNote);
+  showDiagramColumns(shown2.main, shown2.schemaKeys);
 }
 function pickOut(keys2) {
   if (!shown2) return;
@@ -8259,14 +8402,15 @@ function pickOut(keys2) {
 function selectTable(index) {
   if (!shown2) return;
   clearSelection();
-  const { graph, schemaKeys: schemaKeys2, drawn: drawn2 } = shown2;
+  const { graph, schemaKeys: schemaKeys3, drawn: drawn2 } = shown2;
   const keys2 = graph.foreignKeys.flatMap((k, i) => k.from === index || k.to === index ? [i] : []);
   pickOut(keys2);
   selected = drawn2.tables[index];
   selected.classList.add("selected");
   buttonOf(selected).setAttribute("aria-pressed", "true");
   setTabStop(index);
-  setSelectionNote(tableLinksText(graph.tables[index], graph, schemaKeys2));
+  setSelectionNote(tableLinksText(graph.tables[index], graph, schemaKeys3));
+  showDiagramColumns(graph.tables[index], schemaKeys3);
 }
 function selectForeignKey(index) {
   if (!shown2) return;
@@ -8297,20 +8441,25 @@ function goToDiagramTable(t) {
   selected.classList.add("selected");
   selected.scrollIntoView({ block: "nearest" });
   setSelectionNote(`${t.table}: not linked here`);
+  showDiagramColumns(t, shown2.schemaKeys);
 }
 var noteOnDiagram = setSelectionNote;
 var isDiagramTableDrawn = (t) => shown2?.graph.tables.some((other) => isSameDiagramTable(other, t)) ?? false;
 function selectedDiagramTable() {
   return shown2?.graph.tables[selected ? shown2.drawn.tables.indexOf(selected) : -1] ?? null;
 }
+function selectedFoldedTable() {
+  const table2 = shown2?.graph.unlinked[selected ? shown2.unlinked.indexOf(selected) : -1];
+  return table2 === void 0 ? null : { table: table2 };
+}
 var linkUnder = (target) => shown2?.drawn.links.indexOf(target.closest(".dg-link")) ?? -1;
 scroller2.addEventListener("click", (e) => {
   if (!shown2) return;
   const target = e.target;
   if (target.closest(".dg-open, .dg-centre")) return;
-  const table = shown2.drawn.tables.indexOf(target.closest(".dg-table"));
+  const table2 = shown2.drawn.tables.indexOf(target.closest(".dg-table"));
   const link = linkUnder(target);
-  if (table >= 0 && shown2.drawn.tables[table] !== selected) selectTable(table);
+  if (table2 >= 0 && shown2.drawn.tables[table2] !== selected) selectTable(table2);
   else if (link >= 0) selectForeignKey(link);
   else clearSelection();
 });
@@ -8342,6 +8491,7 @@ function setSelectableDiagram(next) {
   setSelectionNote(next?.restingNote ?? "");
   if (!next) return;
   const { main: main3 } = next;
+  showDiagramColumns(main3, next.schemaKeys);
   const at2 = main3 ? next.graph.tables.findIndex((t) => isSameDiagramTable(t, main3)) : -1;
   setTabStop(Math.max(0, at2));
   if (at2 >= 0) centreDiagramOn(next.drawn.layout.boxes[at2]);
@@ -8394,6 +8544,7 @@ function closeTableRoute() {
   box.clear();
   return wasShown;
 }
+var tableRouteStart = () => from;
 function setTableRouteHost(next, tables) {
   closeTableRoute();
   host = next;
@@ -8463,10 +8614,10 @@ function fillUnlinked(names) {
   unlinkedList2.hidden = names.length === 0;
   unlinkedList2.open = false;
   qs(unlinkedList2, "summary").textContent = `${plural(names.length, "table", "tables")} not linked here`;
-  const entries2 = names.map((table) => {
+  const entries2 = names.map((table2) => {
     const li = el("li");
-    li.classList.toggle("current", isTableInView({ table }));
-    li.append(el("span", "dg-name", table), newTabLink({ table }));
+    li.classList.toggle("current", isTableInView({ table: table2 }));
+    li.append(el("span", "dg-name", table2), newTabLink({ table: table2 }));
     return li;
   });
   qs(unlinkedList2, "ul").replaceChildren(...entries2);
@@ -8474,7 +8625,7 @@ function fillUnlinked(names) {
 }
 var countTables = ({ graph }) => graph.tables.length + graph.unlinked.length;
 var tableCount = (schema) => plural(countTables(schema), "table", "tables");
-var schemaKeys = null;
+var schemaKeys2 = null;
 var centre = null;
 var wholeShown = false;
 var currentReach = () => DIAGRAM_REACHES[reachSlider.valueAsNumber];
@@ -8525,30 +8676,32 @@ function renderAroundCentre(schema, steps) {
   setSelectableDiagram({ graph, schemaKeys: schema.keys, drawn: drawn2, unlinked: [], restingNote, main: centre });
 }
 function renderReach(wholeReason = "") {
-  if (!schemaKeys) return;
+  if (!schemaKeys2) return;
   const reach = currentReach();
   wholeShown = reach === "all";
+  showDiagramColumns(centre, schemaKeys2.keys);
   showReach();
-  if (schemaKeys.keys.length === 0) showMessage("No foreign keys to show in this schema.");
-  else if (reach === "all") renderWholeSchema(schemaKeys, wholeReason);
-  else renderAroundCentre(schemaKeys, reach);
+  if (schemaKeys2.keys.length === 0) showMessage("No foreign keys to show in this schema.");
+  else if (reach === "all") renderWholeSchema(schemaKeys2, wholeReason);
+  else renderAroundCentre(schemaKeys2, reach);
 }
 function renderDiagram(wholeReason = "") {
   closeTableRoute();
   renderReach(wholeReason);
 }
 var tableRouteHost = {
-  start: () => selectedDiagramTable() ?? centre,
-  keys: () => schemaKeys?.keys ?? [],
+  start: () => selectedDiagramTable() ?? selectedFoldedTable() ?? centre,
+  keys: () => schemaKeys2?.keys ?? [],
   drawRoute: (keys2, from2, to2, restingNote) => {
-    if (!schemaKeys) return;
+    if (!schemaKeys2) return;
     const graph = buildDiagramGraph([], keys2);
-    const drawn2 = drawDiagram(graph, { table: from2, moveTo: moveCentre });
+    const moveTo = currentReach() === "all" ? void 0 : moveCentre;
+    const drawn2 = drawDiagram(graph, { table: from2, moveTo });
     drawn2.tables[graph.tables.findIndex((t) => isSameDiagramTable(t, to2))].classList.add("current");
     unlinkedList2.hidden = true;
     setZoomedDiagram(drawn2);
     reachText.textContent = `route \xB7 ${plural(graph.tables.length, "table", "tables")}`;
-    setSelectableDiagram({ graph, schemaKeys: schemaKeys.keys, drawn: drawn2, unlinked: [], restingNote, main: from2 });
+    setSelectableDiagram({ graph, schemaKeys: schemaKeys2.keys, drawn: drawn2, unlinked: [], restingNote, main: from2 });
   },
   showMessage: (text) => {
     showMessage(text);
@@ -8569,6 +8722,7 @@ function goToFoundTable(t) {
   if (closeTableRoute()) renderReach();
   if (currentReach() === "all") {
     goToDiagramTable(t);
+    if (schemaKeys2?.keys.length === 0) showDiagramColumns(t ?? centre, []);
     return;
   }
   if (!t || centre && isSameDiagramTable(t, centre)) {
@@ -8594,7 +8748,7 @@ function renderOpening({ keys: keys2 }) {
 }
 reachSlider.oninput = () => {
   writeStored(REACH_KEY, String(currentReach()));
-  if (wholeShown) centre = selectedDiagramTable() ?? centre;
+  if (wholeShown) centre = selectedDiagramTable() ?? tableRouteStart() ?? centre;
   renderDiagram();
 };
 function loadDiagram() {
@@ -8607,11 +8761,11 @@ function loadDiagram() {
     if (isStale()) return;
     const tables = listedTableNames().filter((name) => kindLabel(listedTableKind(name)) === "");
     const graph = buildDiagramGraph(tables, keys2);
-    schemaKeys = { graph, keys: keys2 };
-    const table = tableNameInView();
-    centre = table === null ? null : { table };
-    renderOpening(schemaKeys);
-    const names = [...graph.tables, ...graph.unlinked.map((table2) => ({ table: table2 }))];
+    schemaKeys2 = { graph, keys: keys2 };
+    const table2 = tableNameInView();
+    centre = table2 === null ? null : { table: table2 };
+    renderOpening(schemaKeys2);
+    const names = [...graph.tables, ...graph.unlinked.map((table3) => ({ table: table3 }))];
     setTableRouteHost(keys2.length ? tableRouteHost : null, names);
     findBox.setTables(names);
   }).catch((e) => {
@@ -8622,8 +8776,9 @@ function openSchemaDiagram() {
   if (!scopeSettled()) return;
   const { schema } = scopeRef();
   $("diagram-title").textContent = schema ? `diagram \u2014 ${schema}` : "diagram";
-  schemaKeys = null;
+  schemaKeys2 = null;
   findBox.clear();
+  clearDiagramColumns();
   centre = null;
   chooseReach(parseDiagramReach(readStored(REACH_KEY)));
   dialog2.showModal();
@@ -8631,9 +8786,10 @@ function openSchemaDiagram() {
 }
 $("diagram-btn").onclick = openSchemaDiagram;
 dialog2.addEventListener("close", () => {
-  schemaKeys = null;
+  schemaKeys2 = null;
   findBox.setTables([]);
   setTableRouteHost(null, []);
+  clearDiagramColumns();
   clearDiagram();
 });
 window.addEventListener("popstate", () => dialog2.close());
@@ -9217,11 +9373,11 @@ function clearCommonValueCache() {
   commonValueCache.clear();
 }
 function commonValueSource(col) {
-  const table = columnTable(col);
+  const table2 = columnTable(col);
   const column = col.join === void 0 ? col.name : col.column;
-  return table === null || column === void 0 ? null : { table, column };
+  return table2 === null || column === void 0 ? null : { table: table2, column };
 }
-function commonValuesButton(table, column, filterName2, label2, join, cls) {
+function commonValuesButton(table2, column, filterName2, label2, join, cls) {
   const btn2 = el("button");
   btn2.type = "button";
   btn2.className = "common-values-btn";
@@ -9229,7 +9385,7 @@ function commonValuesButton(table, column, filterName2, label2, join, cls) {
   btn2.textContent = "\u25BE";
   btn2.onclick = (e) => {
     e.stopPropagation();
-    showCommonValues(btn2, e.detail === 0, { table, column, filterName: filterName2, label: label2, join, cls });
+    showCommonValues(btn2, e.detail === 0, { table: table2, column, filterName: filterName2, label: label2, join, cls });
   };
   btn2.onkeydown = (e) => {
     if (e.key !== "ArrowDown" || anchorOf($("cv-pop")) !== btn2 || !$("cv-pop").matches(":popover-open")) return;
@@ -9238,15 +9394,15 @@ function commonValuesButton(table, column, filterName2, label2, join, cls) {
   };
   return btn2;
 }
-async function fetchCommonValues(table, column) {
-  const params = tableParams(table, { column });
+async function fetchCommonValues(table2, column) {
+  const params = tableParams(table2, { column });
   return (await api(`/tables/common-values?${params}`)).values;
 }
-function commonValuesFor(table, column) {
-  const key3 = refKey(table, column);
+function commonValuesFor(table2, column) {
+  const key3 = refKey(table2, column);
   let values = commonValueCache.get(key3);
   if (!values) {
-    values = fetchCommonValues(table, column).then((rows3) => rows3.map((v) => v.value)).catch((e) => {
+    values = fetchCommonValues(table2, column).then((rows3) => rows3.map((v) => v.value)).catch((e) => {
       console.warn("ashurbanipal: common values for suggestions failed", e);
       return [];
     });
@@ -10174,8 +10330,8 @@ function recordAsJson(columns, row3) {
     })
   );
 }
-function recordAsInsert(table, columns, row3) {
-  const target = qualifiedTable(table);
+function recordAsInsert(table2, columns, row3) {
+  const target = qualifiedTable(table2);
   const cols = columns.map((c) => c.name).join(", ");
   const vals = columns.map((c) => sqlLiteral(c, row3[c.name])).join(", ");
   return `INSERT INTO ${target} (${cols})
@@ -10187,17 +10343,17 @@ function sqlLiteral(col, raw) {
   return `'${raw.replace(/'/g, "''")}'`;
 }
 function openRecordView(columns, rows3, index, def) {
-  const table = tableInView();
-  $("record-referenced-by-wrap").hidden = table === null;
+  const table2 = tableInView();
+  $("record-referenced-by-wrap").hidden = table2 === null;
   const copyInsertBtn = $("record-copy-insert");
-  copyInsertBtn.hidden = table === null;
+  copyInsertBtn.hidden = table2 === null;
   const copyRowBtn = $("record-copy-row");
   const prev = $("record-prev");
   const next = $("record-next");
   const view = viewKey(state.view);
   const ctx = {
     def,
-    meta: tableMeta(table),
+    meta: tableMeta(table2),
     act: (run) => () => {
       dialog3().close();
       if (viewKey(state.view) === view) run();
@@ -10210,9 +10366,9 @@ function openRecordView(columns, rows3, index, def) {
     disableEnds(prev, next, { atStart: i === 0, atEnd: i === rows3.length - 1 });
     prev.onclick = () => show(i - 1);
     next.onclick = () => show(i + 1);
-    if (table !== null) {
+    if (table2 !== null) {
       renderReferencedBy($("record-referenced-by"), row3, () => dialog3().close());
-      copyInsertBtn.onclick = () => copyText(recordAsInsert(table, columns, row3), copyInsertBtn);
+      copyInsertBtn.onclick = () => copyText(recordAsInsert(table2, columns, row3), copyInsertBtn);
     }
     copyRowBtn.onclick = () => copyText(recordAsJson(columns, row3), copyRowBtn);
   };
@@ -10530,10 +10686,10 @@ function showCellPop(e, text, col, row3) {
   $("cell-pop").showPopover({ source: cell });
 }
 function rowLabel(row3) {
-  const table = tableInView();
-  if (!table) return "";
+  const table2 = tableInView();
+  if (!table2) return "";
   const pk = columnsInView2.filter((c) => c.key === "pk");
-  return pk.length === 1 ? `${table.table} \xB7 row ${row3[pk[0].name] ?? ""}` : table.table;
+  return pk.length === 1 ? `${table2.table} \xB7 row ${row3[pk[0].name] ?? ""}` : table2.table;
 }
 function washedJson(col, raw) {
   const spans = raw.trim() === raw ? matchSpans(col, raw) : [];
@@ -10864,7 +11020,7 @@ function dataPath(view, params) {
 }
 async function fetchViewData(req) {
   const { view, sort, order } = req;
-  const table = startTable(view);
+  const table2 = startTable(view);
   const params = dataParams(req, scopeRef());
   const target = view.kind === "join" && sort ? splitColumnKey(sort, view.def) : void 0;
   if (target) {
@@ -10877,11 +11033,11 @@ async function fetchViewData(req) {
     slowTimer = setTimeout(() => setSlow(true), LOADING_DELAY_MS);
   }
   const releaseBusy = holdBusy();
-  if (table !== null) setTableChipLoading(table, true);
+  if (table2 !== null) setTableChipLoading(table2, true);
   try {
     return await api(await dataPath(view, params));
   } finally {
-    if (table !== null) setTableChipLoading(table, false);
+    if (table2 !== null) setTableChipLoading(table2, false);
     releaseBusy();
     if (--inFlightFetches === 0) {
       clearTimeout(slowTimer);
@@ -11060,7 +11216,7 @@ async function runLoad({
 // src/features/theme.ts
 var THEME_KEY = "ashurbanipal_theme";
 var root3 = document.documentElement;
-var toggle2 = $("theme-toggle");
+var toggle3 = $("theme-toggle");
 var systemDark = matchMedia("(prefers-color-scheme: dark)");
 var systemTheme = () => systemDark.matches ? "dark" : "light";
 function currentTheme() {
@@ -11068,14 +11224,14 @@ function currentTheme() {
   return chosen === "light" || chosen === "dark" ? chosen : systemTheme();
 }
 function syncToggle() {
-  toggle2.setAttribute("aria-pressed", String(currentTheme() === "dark"));
+  toggle3.setAttribute("aria-pressed", String(currentTheme() === "dark"));
 }
 function applyChoice(choice) {
   if (choice === "light" || choice === "dark") root3.dataset.theme = choice;
   else delete root3.dataset.theme;
   syncToggle();
 }
-toggle2.onclick = () => {
+toggle3.onclick = () => {
   const next = currentTheme() === "dark" ? "light" : "dark";
   const choice = next === systemTheme() ? null : next;
   applyChoice(choice);

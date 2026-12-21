@@ -179,7 +179,13 @@
     <span id="diagram-route" role="group" aria-label="route between two tables" hidden><label id="diagram-route-from" for="diagram-route-to"></label><input id="diagram-route-to" class="diagram-find" type="search" placeholder="find a table" title="Enter goes to the next match, Shift+Enter to the one before" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="search"><span id="diagram-route-count" class="diagram-find-count" role="status"></span><span id="diagram-route-stepper" hidden><button id="diagram-route-prev" class="btn" type="button" aria-label="previous route">‹</button><span id="diagram-route-at" role="status"></span><button id="diagram-route-next" class="btn" type="button" aria-label="next route">›</button></span><button id="diagram-route-close" class="btn" type="button">close route</button></span>
   </div>
   <!-- Firefox puts a scroller in the Tab order; focusing a table in it already scrolls it. -->
-  <div id="diagram-scroll" role="region" aria-labelledby="diagram-title" tabindex="-1"></div>
+  <div id="diagram-body">
+    <div id="diagram-scroll" role="region" aria-labelledby="diagram-title" tabindex="-1"></div>
+    <div id="diagram-side">
+      <button id="diagram-columns-btn" type="button" aria-controls="diagram-columns"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M10 3v10"/></svg></button>
+      <aside id="diagram-columns" aria-label="columns" tabindex="0"></aside>
+    </div>
+  </div>
   <details id="diagram-unlinked" hidden><summary></summary><ul></ul></details>
 </dialog>
 

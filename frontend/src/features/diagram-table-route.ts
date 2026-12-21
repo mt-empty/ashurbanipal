@@ -73,6 +73,9 @@ export function closeTableRoute(): boolean {
   return wasShown;
 }
 
+/** The table the open route starts at, or null when none is open. */
+export const tableRouteStart = (): DiagramTableName | null => from;
+
 /** Sets the diagram that routes are shown in and the tables they can lead to; null takes the button away. */
 export function setTableRouteHost(next: TableRouteHost | null, tables: readonly DiagramTableName[]): void {
   closeTableRoute();

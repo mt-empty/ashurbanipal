@@ -60,13 +60,13 @@ export function newTabLink(t: DiagramTableName): HTMLAnchorElement {
 /** Whether a diagram table is the one the page shows. */
 export const isTableInView = (t: DiagramTableName): boolean => t.schema === undefined && t.table === tableNameInView();
 
-/** What a schema diagram is drawn around. `moveTo` redraws it around another table. */
+/** What a schema diagram is drawn around. `moveTo` redraws it around another table; without it no box has a target icon. */
 export interface DiagramCentre {
   table: DiagramTableName;
-  moveTo: (t: DiagramTableName) => void;
+  moveTo?: (t: DiagramTableName) => void;
 }
 
-function centreButton(t: DiagramTableName, centre: DiagramCentre): HTMLButtonElement {
+function centreButton(t: DiagramTableName, moveTo: (t: DiagramTableName) => void): HTMLButtonElement {
   const b = el("button", "dg-centre");
   b.type = "button";
   b.title = "show what is around this table";
@@ -74,7 +74,7 @@ function centreButton(t: DiagramTableName, centre: DiagramCentre): HTMLButtonEle
   const icon = svgEl("svg", { width: 14, height: 14, viewBox: "0 0 14 14", "aria-hidden": "true" });
   icon.append(svgEl("circle", { cx: 7, cy: 7, r: 3.6 }), svgEl("path", { d: "M7 1v4M7 9v4M1 7h4M9 7h4" }));
   b.append(icon);
-  b.onclick = () => centre.moveTo(t);
+  b.onclick = () => moveTo(t);
   return b;
 }
 
@@ -92,8 +92,8 @@ function drawTable(t: DiagramTable, centre: DiagramCentre | null): HTMLElement {
   const head = el("div", "dg-head");
   head.append(name);
   // Only some of the links of a table in another schema are known here.
-  if (centre && !isCentre && t.schema === undefined) {
-    const move = centreButton(t, centre);
+  if (centre?.moveTo && !isCentre && t.schema === undefined) {
+    const move = centreButton(t, centre.moveTo);
     move.tabIndex = -1;
     head.append(move);
   }
