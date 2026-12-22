@@ -61,18 +61,18 @@ jobs:
           # This job resolves only compile and test dependencies. Saving that would
           # claim the key _spring-build-test.yml needs for its complete cache.
           cache-read-only: true
-      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
           queries: security-extended
           config-file: ./.github/codeql/codeql-config.yml
       - if: matrix.build-mode == 'autobuild'
-        uses: github/codeql-action/autobuild@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/autobuild@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
       # --no-daemon + clean so the CodeQL tracer sees every compile.
       - if: matrix.language == 'java-kotlin'
         working-directory: implementations/spring-boot-starter
         run: ./gradlew clean testClasses --no-daemon
-      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: /language:${{ matrix.language }}
