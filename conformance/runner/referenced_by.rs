@@ -7,7 +7,7 @@ use crate::assert::{assert_exact, assert_status};
 use crate::backend::{Backend, SchemaModel};
 use crate::common::TestServer;
 
-pub async fn referenced_by(srv: &TestServer, table: &str) -> Vec<serde_json::Value> {
+async fn referenced_by(srv: &TestServer, table: &str) -> Vec<serde_json::Value> {
     let body: serde_json::Value = srv
         .client()
         .get(srv.url("/api/tables/referenced-by"))

@@ -282,18 +282,16 @@ export function concatColumns<C>(last: { columns: C[] }, item: { columns: C[] })
   last.columns.push(...item.columns);
 }
 
-/** Merges single-pair foreign key rows into one entry per (schema, table, constraint). */
-export function groupForeignKeyRows(rows: ForeignKey[]): ForeignKey[] {
+/**
+ * Merges single-pair foreign key rows, of `referencedBy` or `foreignKeys`,
+ * into one entry per (schema, table, constraint).
+ */
+export function groupForeignKeyRows<K extends ReferencedByEntry | ForeignKey>(rows: K[]): K[] {
   return mergeRuns(
     rows,
     (a, b) => a.table === b.table && a.schema === b.schema && a.constraint === b.constraint,
     concatColumns,
   );
-}
-
-/** A key as the table it references sees it. */
-export function toReferrer({ references, ...referrer }: ForeignKey): ReferencedByEntry {
-  return referrer;
 }
 
 /** A foreign key end's `schema` property, absent when it is the resolved schema. */

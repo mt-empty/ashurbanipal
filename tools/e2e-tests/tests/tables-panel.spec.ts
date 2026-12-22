@@ -81,10 +81,12 @@ test("a stored choice wins at any width, and a bad one falls back to the width's
 });
 
 for (const mode of ["open", "hidden"]) {
-  test(`Tab reaches the toggle, then the table in view (${mode})`, async ({ page }) => {
+  test(`Tab reaches the diagram button, the toggle, then the table in view (${mode})`, async ({ page }) => {
     if (mode === "hidden") await hideTablesPanel(page);
     await gotoApp(page, "#table=orders");
     await page.locator("#theme-toggle").focus();
+    await page.keyboard.press("Tab");
+    await expect(page.locator("#diagram-btn")).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(toggle(page)).toBeFocused();
     await page.keyboard.press("Tab");

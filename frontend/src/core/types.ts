@@ -160,6 +160,12 @@ export interface ReferencedByEntry {
   columns: ColumnPair[];
 }
 
+// GET /foreign-keys: one entry per foreign key with an end in the schema, for
+// the schema diagram. Each `schema` is present only when that end is in another one.
+export interface ForeignKeyEntry extends ReferencedByEntry {
+  references: { table: string; schema?: string };
+}
+
 /** `kind` is a string, not a union: an unknown value must read as a table (spec/protocol.md §5.2). */
 export interface TableListEntry {
   name: string;

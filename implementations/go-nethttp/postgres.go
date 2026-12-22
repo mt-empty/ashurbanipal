@@ -660,9 +660,11 @@ func pgForeignKeys(rows []pgConstraintRow, schema string) []pgForeignKey {
 		}
 		fk := ConstraintFK{
 			Name: r.name, Table: r.refTable.String,
-			Schema:   otherSchema(r.refSchema.String, schema),
 			Columns:  []ColumnPair{pair},
 			OnDelete: fkActionPG(r.onDelete), OnUpdate: fkActionPG(r.onUpdate),
+		}
+		if r.refSchema.String != schema {
+			fk.Schema = r.refSchema.String
 		}
 		out = append(out, pgForeignKey{fk, r})
 	}
@@ -1322,17 +1324,18 @@ func (c *PostgresSource) ReferencedBy(ctx context.Context, schema *string, table
 	}
 	defer rows.Close()
 
-	var mapped []ForeignKey
+	var mapped []ReferencedByEntry
 	for rows.Next() {
-		key := ForeignKey{References: ForeignKeyTarget{Table: table}}
-		var fromSchema string
-		var pair ColumnPair
-		if err := rows.Scan(&fromSchema, &key.Table, &key.Constraint, &pair.From, &pair.To); err != nil {
+		var refSchema, refTable, constraint, fromCol, toCol string
+		if err := rows.Scan(&refSchema, &refTable, &constraint, &fromCol, &toCol); err != nil {
 			return nil, err
 		}
-		key.Schema = otherSchema(fromSchema, realSchema)
-		key.Columns = []ColumnPair{pair}
-		mapped = append(mapped, key)
+		mapped = append(mapped, ReferencedByEntry{
+			Table:      refTable,
+			Schema:     otherSchema(refSchema, realSchema),
+			Constraint: constraint,
+			Columns:    []ColumnPair{{From: fromCol, To: toCol}},
+		})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1341,7 +1344,7 @@ func (c *PostgresSource) ReferencedBy(ctx context.Context, schema *string, table
 		return nil, err
 	}
 
-	return referrersOf(groupForeignKeys(mapped)), nil
+	return groupReferencedBy(mapped), nil
 }
 
 // ForeignKeys serves GET /api/foreign-keys (spec/protocol.md §5.14).

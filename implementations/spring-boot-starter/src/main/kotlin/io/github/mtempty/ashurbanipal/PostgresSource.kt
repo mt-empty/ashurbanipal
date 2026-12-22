@@ -805,17 +805,16 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
                 "where con.confrelid = ? and $VISIBLE_FOREIGN_KEY_SQL " +
                 "order by rn.nspname, rc.relname, con.conname, k.n",
             RowMapper { rs, _ ->
-                ForeignKey(
+                ReferencedByEntry(
                     table = rs.getString("relname"),
                     schema = rs.getString("nspname").takeIf { it != realSchema },
                     constraint = rs.getString("conname"),
-                    references = ForeignKeyTarget(table),
                     columns = listOf(ColumnPair(rs.getString("from_col"), rs.getString("to_col"))),
                 )
             },
             targetOid,
         )
-        return groupForeignKeys(rows).map(ForeignKey::toReferrer)
+        return groupReferencedBy(rows)
     }
 
     override fun foreignKeys(schema: String?): List<ForeignKey> =

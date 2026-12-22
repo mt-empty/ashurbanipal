@@ -187,7 +187,7 @@ ul#tables { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: .375rem 
 /* Table names are monospace, so bold keeps their width; a join label is not,
    so its chip keeps the regular weight and the chips after it never shift. */
 #tables li:not(.join-chip) :is(a, button).active .chip-name { font-weight: 600; }
-#tables li :is(a, button):focus-visible, #tables-more:focus-visible, #tables-panel-toggle:focus-visible {
+#tables li :is(a, button):focus-visible, #tables-more:focus-visible, #tables-panel-toggle:focus-visible, #diagram-btn:focus-visible {
   outline: var(--focus-ring); outline-offset: 1px; }
 /* min-width:0 plus the cap lets one very long name ellipsize instead of
    widening the row; the full name is in `title` (see loadTables()). */
@@ -679,14 +679,15 @@ dialog dl dd:hover + .record-acts, dialog dl .record-acts:focus-within { opacity
 dialog dl .record-acts:hover { opacity: 1; }
 .record-nav { display: flex; align-items: center; gap: .4rem; margin-left: auto; margin-right: .5rem;
               font-size: .8rem; color: var(--text-muted); }
-/* On a phone the row buttons take a line of their own, so the close button stays in the corner. */
+/* On a phone these buttons take a line of their own, so the close button stays in the corner. */
 @media (max-width: 30rem) {
-  .dialog-head:has(.record-nav) { flex-wrap: wrap; }
-  .record-nav { order: 1; width: 100%; }
+  .dialog-head:has(.record-nav, #diagram-zoom) { flex-wrap: wrap; }
+  .dialog-head:has(#diagram-zoom) .dialog-head-title { flex: 1; }
+  :is(.record-nav, #diagram-zoom) { order: 1; width: 100%; }
 }
 /* .dialog-head button resets the border, so it comes back here. */
-.dialog-head .record-nav .btn { border: 1px solid var(--border); border-radius: 4px; padding: .1rem .45rem;
-                                font-size: .8rem; color: CanvasText; }
+.dialog-head :is(.record-nav, #diagram-zoom) .btn { border: 1px solid var(--border); border-radius: 4px; padding: .1rem .45rem;
+                                                    font-size: .8rem; color: CanvasText; }
 /* Lives in the dialog header, so it stays visible regardless of hover —
    a standalone action, not a per-field affordance. */
 .dialog-head-title { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; min-width: 0; }
@@ -887,6 +888,75 @@ button.refby-entry:disabled { opacity: .5; cursor: not-allowed; }
 .structure-row { padding: .3rem .5rem; overflow-wrap: anywhere; }
 .structure-row-detail { opacity: .7; font-size: .9em; }
 
+/* ==== Schema diagram ==== */
+#diagram-btn { flex: none; min-height: var(--target); padding: 0 .45rem; border-radius: 6px; font-size: .75rem; }
+[data-tables-panel="open"] #diagram-btn { margin-left: auto; }
+#diagram-dialog { width: 96vw; max-width: none; height: 94dvh; max-height: none; overflow: hidden; }
+#diagram-dialog[open] { display: flex; flex-direction: column; }
+#diagram-find { box-sizing: border-box; width: 14rem; min-height: var(--target); padding: .2rem .5rem; border: none; border-radius: 6px;
+                background: var(--surface); color: inherit; font: .8rem var(--font-mono); }
+#diagram-find:focus-visible { outline: var(--focus-ring); }
+#diagram-find-count { color: var(--text-muted); font-size: .75rem; font-variant-numeric: tabular-nums; }
+/* One height whatever it says: pointing at a line changes the text, and must not move the line. */
+#diagram-note { flex: none; box-sizing: content-box; height: 1.4em; padding: .3rem var(--gap-lg); line-height: 1.4; color: var(--text-muted); font-size: .8rem;
+                overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+@media (max-width: 30rem) { #diagram-note { height: 2.8em; white-space: normal; overflow-wrap: anywhere; } }
+#diagram-reach { width: 8rem; min-height: var(--target); margin: 0; accent-color: CanvasText; cursor: pointer; }
+#diagram-reach:focus-visible { outline: var(--focus-ring); border-radius: 6px; }
+/* One width whatever it says, so nothing beside it moves while the slider does. */
+#diagram-reach-text { min-width: 12.5rem; font-size: .75rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#diagram-zoom { display: flex; flex: none; gap: .25rem; margin-left: auto; }
+/* safe: a diagram larger than the scroller stays reachable from its top left corner. */
+#diagram-scroll { flex: 1; min-height: 0; overflow: auto; display: grid; place-content: safe center; cursor: grab; outline: none; }
+#diagram-scroll.dragging { cursor: grabbing; user-select: none; }
+#diagram-scroll.dragging * { cursor: inherit; }
+#diagram-message { display: flex; flex-direction: column; align-items: center; gap: .6rem; color: var(--text-muted); }
+/* The frame has the zoomed size, for the scroller; the stage inside it is drawn at full size and scaled. */
+.dg-frame { overflow: hidden; }
+.dg-stage { position: relative; transform-origin: 0 0; }
+.dg-stage > svg { position: absolute; inset: 0; pointer-events: none; }
+/* The layout measures each box on the page, so these rules alone decide its size. */
+.dg-table { position: absolute; box-sizing: border-box; width: max-content; min-width: 96px; padding-bottom: 5px; border-radius: 5px; background: var(--surface);
+            box-shadow: inset 0 0 0 1px var(--rule-strong); }
+.dg-head { display: flex; align-items: center; box-sizing: border-box; height: 26px; border-bottom: 1px solid var(--border); }
+.dg-name { flex: 1; min-width: 0; padding: 0 4px 0 9px; border: none; background: none; color: inherit; text-align: left; cursor: pointer;
+           font: inherit; font-size: 13px; font-weight: 600; white-space: nowrap; outline: none; }
+/* The whole box takes the click. */
+button.dg-name::after { content: ""; position: absolute; inset: 0; border-radius: 5px; }
+.dg-open, .dg-centre { position: relative; z-index: 1; flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 5px;
+           color: var(--text-muted); text-decoration: none; font-size: 13px; }
+.dg-centre { padding: 0; border: none; background: none; cursor: pointer; }
+.dg-centre svg { fill: none; stroke: currentColor; stroke-width: 1.3; }
+:is(.dg-open, .dg-centre):hover { background: var(--hover); color: CanvasText; }
+:is(.dg-open, .dg-centre):focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
+.dg-column { height: 19px; padding: 0 9px; font: 12px/19px var(--font-mono); color: var(--text-muted); white-space: nowrap; }
+.dg-table.outside { background: Canvas; box-shadow: none; border: 1px dashed var(--text-muted); }
+.dg-table.outside .dg-name { font-weight: 400; color: var(--text-muted); }
+.dg-table.current { box-shadow: inset 0 0 0 2.5px CanvasText; }
+.dg-table.selected { outline: 3px solid var(--mod-hint); }
+button.dg-name:focus-visible::after { outline: var(--focus-ring); outline-offset: 2px; }
+.dg-link { fill: none; stroke: var(--text-muted); stroke-width: 1.2; }
+.dg-line { marker-end: url(#dg-arrow); }
+.dg-link-hit { stroke: transparent; stroke-width: 11; pointer-events: stroke; cursor: pointer; }
+#dg-arrow path { fill: var(--text-muted); }
+#dg-arrow-picked path { fill: var(--mod-hint); }
+#dg-arrow-faded path { fill: var(--dg-faded); }
+#diagram-scroll { --dg-faded: color-mix(in srgb, var(--text-muted) 20%, transparent); }
+.picking .dg-table:not(.picked) { opacity: .2; }
+/* A colour, not opacity: Chromium draws some of several hundred faded groups too dark. */
+.picking .dg-link:not(.picked, .pointed) { stroke: var(--dg-faded); }
+.picking .dg-link:not(.picked, .pointed) .dg-line { marker-end: url(#dg-arrow-faded); }
+.dg-link:is(.picked, .pointed) { stroke: var(--mod-hint); stroke-width: 2; }
+.dg-link:is(.picked, .pointed) .dg-line { marker-end: url(#dg-arrow-picked); }
+#diagram-unlinked { flex: none; border-top: 1px solid var(--border); font-size: .8rem; }
+#diagram-unlinked summary { padding: .45rem var(--gap-lg); cursor: pointer; }
+#diagram-unlinked summary:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
+#diagram-unlinked ul { display: flex; flex-wrap: wrap; gap: .4rem; max-height: 30dvh; overflow: auto; margin: 0; padding: .2rem var(--gap-lg) .7rem; list-style: none; }
+#diagram-unlinked li { display: flex; align-items: center; border: 1px solid var(--border-strong); border-radius: 5px; background: var(--surface); }
+#diagram-unlinked li.current { border-color: CanvasText; box-shadow: inset 0 0 0 1px CanvasText; }
+#diagram-unlinked li.selected { outline: 2px solid var(--mod-hint); }
+#diagram-unlinked .dg-name { cursor: auto; }
+
 /* Same shape as #cv-pop, but the anchor is a single static button
    rather than one per header, so anchor-name is set once in CSS.
    max-content: shrink-to-fit would squeeze it into the room right of the
@@ -1005,15 +1075,16 @@ thead tr.bands + tr th { top: var(--band-h); }
 #join-dialog .dialog-head { padding: 1rem 1.5rem .25rem; border-bottom: none; }
 #join-dialog .dialog-head h2 { font-size: 1rem; }
 /* Radio buttons drawn as one switch: each input lies unseen over its label. */
-#join-modes { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 8px; }
-#join-modes label { position: relative; padding: .3rem .85rem; border-radius: 7px; font-size: .75rem; }
-#join-modes input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
-#join-modes label:has(:checked) { background: var(--chip-active-bg); color: var(--chip-active-fg); }
-#join-modes label:has(:focus-visible) { outline: var(--focus-ring); outline-offset: 2px; }
-#join-modes label:has(:disabled) { color: var(--text-muted); opacity: .6; }
-#join-modes input:disabled { cursor: not-allowed; }
+/* Radio buttons drawn as one control: the join dialog's Form/SQL, the diagram's reach. */
+.segmented { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 8px; }
+.segmented label { position: relative; padding: .3rem .85rem; border-radius: 7px; font-size: .75rem; }
+.segmented input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.segmented label:has(:checked) { background: var(--chip-active-bg); color: var(--chip-active-fg); }
+.segmented label:has(:focus-visible) { outline: var(--focus-ring); outline-offset: 2px; }
+.segmented label:has(:disabled) { color: var(--text-muted); opacity: .6; }
+.segmented input:disabled { cursor: not-allowed; }
 @media (forced-colors: active) {
-  #join-modes label:has(:checked) { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .segmented label:has(:checked) { forced-color-adjust: none; background: Highlight; color: HighlightText; }
 }
 #join-body { overflow: auto; flex: 1; min-height: 0; padding: 0 1.5rem; }
 .jlab { margin: 1rem 0 .4rem; font-size: .6875rem; letter-spacing: .04em; text-transform: uppercase;

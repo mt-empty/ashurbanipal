@@ -24,7 +24,7 @@ import {
   quoteFilterValue,
 } from "../lib/filter-dsl.js";
 import { type Completion, completionAt, expectsValue, nameOf, optionsFor, stepOf } from "../lib/filter-tokens.js";
-import { shareLabel } from "../lib/format.js";
+import { plural, shareLabel } from "../lib/format.js";
 import { compareMismatch, truncateType } from "../lib/join-types.js";
 import { type Doc, keysAt, valuesAt } from "../lib/json-doc.js";
 import { stepIndex } from "../lib/list-keys.js";
@@ -445,7 +445,6 @@ interface CvColumn {
 }
 
 const numberFormat = new Intl.NumberFormat("en");
-const plural = (n: number, one: string, many: string) => `${numberFormat.format(n)} ${n === 1 ? one : many}`;
 
 let cvRequestToken = 0;
 

@@ -24,9 +24,10 @@ export function syncGridLock(): void {
   tableEl.inert = locked;
   tableEl.toggleAttribute("data-stale", locked);
   // The note buttons sit outside the table but act on the grid's columns and sort.
-  // The table list and the join builder name tables in the scope, so they wait for its lists.
+  // The table list, the diagram and the join builder name tables in the scope, so they wait for its lists.
   const settling = !scopeSettled();
   $("tables").inert = settling;
+  $<HTMLButtonElement>("diagram-btn").disabled = settling;
   $<HTMLButtonElement>("join-btn").disabled = settling;
   $<HTMLButtonElement>("join-edit-btn").disabled = settling;
   for (const id of ["columns-btn", "structure-btn", "sort-note-show", "sort-note-clear", "all-hidden-show"]) {

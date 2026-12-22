@@ -259,18 +259,6 @@ pub struct ForeignKey {
     pub columns: Vec<ColumnPair>,
 }
 
-/// A key as the table it references sees it.
-impl From<ForeignKey> for ReferencedBy {
-    fn from(key: ForeignKey) -> Self {
-        Self {
-            table: key.table,
-            schema: key.schema,
-            constraint: key.constraint,
-            columns: key.columns,
-        }
-    }
-}
-
 /// One index on a table (`spec/protocol.md` §5.10). `columns` are key
 /// columns in index order; an expression entry is its expression text.
 #[derive(Debug, Serialize)]
@@ -760,9 +748,12 @@ pub(crate) fn merge_runs<T>(
     out
 }
 
-/// Merges single-`ColumnPair` `ForeignKey` rows into one entry per
-/// `(schema, table, constraint)`.
-pub(crate) fn group_foreign_keys(rows: impl IntoIterator<Item = ForeignKey>) -> Vec<ForeignKey> {
+/// Merges single-`ColumnPair` `ReferencedBy` rows into one entry per
+/// `(schema, table, constraint)`. Each backend maps its own row shape (and
+/// applies any allow-list filter) before calling this.
+pub(crate) fn group_referenced_by(
+    rows: impl IntoIterator<Item = ReferencedBy>,
+) -> Vec<ReferencedBy> {
     merge_runs(
         rows,
         |a, b| a.table == b.table && a.schema == b.schema && a.constraint == b.constraint,
@@ -770,9 +761,14 @@ pub(crate) fn group_foreign_keys(rows: impl IntoIterator<Item = ForeignKey>) -> 
     )
 }
 
-/// `name`, when it is not the resolved schema.
-pub(crate) fn other_schema(name: String, resolved: &str) -> Option<String> {
-    (name != resolved).then_some(name)
+/// Merges single-`ColumnPair` `ForeignKey` rows into one entry per
+/// `(schema, table, constraint)`, as [`group_referenced_by`] does.
+pub(crate) fn group_foreign_keys(rows: impl IntoIterator<Item = ForeignKey>) -> Vec<ForeignKey> {
+    merge_runs(
+        rows,
+        |a, b| a.table == b.table && a.schema == b.schema && a.constraint == b.constraint,
+        |a, b| a.columns.extend(b.columns),
+    )
 }
 
 #[cfg(test)]

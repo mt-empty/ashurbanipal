@@ -57,7 +57,6 @@ import {
   schemaListing,
   type TableData,
   type TableInfo,
-  toReferrer,
   type ValueCountRow,
   type ValueCounts,
   valueCountsFromRows,
@@ -357,9 +356,13 @@ async function uniqueKeys(db: Database, table: string): Promise<UniqueKey[]> {
 //
 // cross join fixes the order: SQLite's planner otherwise scans every table
 // pair, which takes seconds on a few thousand tables.
-async function foreignKeysOf(db: Database, target: string | null, timeoutMs: number): Promise<ForeignKey[]> {
-  const rows = await bounded(db, timeoutMs, () =>
-    dbAll<{ table: string; id: number; ref_table: string; from: string; to: string }>(
+function foreignKeyRows(
+  db: Database,
+  target: string | null,
+  timeoutMs: number,
+): Promise<{ table: string; id: number; ref_table: string; from: string; to: string }[]> {
+  return bounded(db, timeoutMs, () =>
+    dbAll(
       db,
       `select m.name as "table", fkl.id, t.name as ref_table, fkl."from",
               coalesce(c.name, fkl."to", 'rowid') as "to"
@@ -375,14 +378,6 @@ async function foreignKeysOf(db: Database, target: string | null, timeoutMs: num
        order by m.name, fkl.id, fkl.seq`,
       [target, target],
     ),
-  );
-  return groupForeignKeyRows(
-    rows.map((r) => ({
-      table: r.table,
-      constraint: `fk_${r.id}`,
-      references: { table: r.ref_table },
-      columns: [{ from: r.from, to: r.to }],
-    })),
   );
 }
 
@@ -572,12 +567,23 @@ export class SqliteSource implements DbSource {
   async referencedBy(schema: string | undefined, table: string, timeoutMs: number): Promise<ReferencedByEntry[]> {
     checkSchema(schema);
     requireExact(await allowedTables(this.db, timeoutMs), table, "table");
-    return (await foreignKeysOf(this.db, table, timeoutMs)).map(toReferrer);
+    const rows = await foreignKeyRows(this.db, table, timeoutMs);
+    return groupForeignKeyRows(
+      rows.map((r) => ({ table: r.table, constraint: `fk_${r.id}`, columns: [{ from: r.from, to: r.to }] })),
+    );
   }
 
   async foreignKeys(schema: string | undefined, timeoutMs: number): Promise<ForeignKey[]> {
     checkSchema(schema);
-    return foreignKeysOf(this.db, null, timeoutMs);
+    const rows = await foreignKeyRows(this.db, null, timeoutMs);
+    return groupForeignKeyRows(
+      rows.map((r) => ({
+        table: r.table,
+        constraint: `fk_${r.id}`,
+        references: { table: r.ref_table },
+        columns: [{ from: r.from, to: r.to }],
+      })),
+    );
   }
 
   async structure(schema: string | undefined, table: string, timeoutMs: number): Promise<Structure> {

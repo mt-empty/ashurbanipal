@@ -60,7 +60,6 @@ import {
   schemaListing,
   type TableData,
   type TableInfo,
-  toReferrer,
   type ValueCountRow,
   type ValueCounts,
   valueCountsFromRows,
@@ -844,19 +843,19 @@ export class MySqlSource implements DbSource {
     });
   }
 
-  // Each foreign key with an end in `schema`, or only those to `target` in it.
-  // The other end may be in any database.
+  // Each foreign key with an end in `schema`, or only those to `target` in it,
+  // one row per column pair. The other end may be in any database.
   //
   // key_column_usage names a referenced table even to a role with no privilege
   // on it, so both ends must also be in information_schema.tables, which hides
   // such a table.
-  private async foreignKeysInTx(
+  private async foreignKeyRowsInTx(
     conn: PoolConnection,
     variant: Variant,
     schema: string,
     target: string | undefined,
     timeoutMs: number,
-  ): Promise<ForeignKey[]> {
+  ): Promise<ForeignKeyRow[]> {
     // Not referential_constraints, whose referenced-name column MariaDB nulls
     // for a role lacking privilege on the referenced table.
     const filter =
@@ -900,19 +899,10 @@ export class MySqlSource implements DbSource {
     );
     // Compared again here: the catalog's collation can fold case, and `App`
     // and `app` can be two databases.
-    const inScope = respelled.filter((r) =>
+    return respelled.filter((r) =>
       target === undefined
         ? r.from_schema === schema || r.to_schema === schema
         : r.to_schema === schema && r.to_table === target,
-    );
-    return groupForeignKeyRows(
-      inScope.map((r) => ({
-        table: r.from_table,
-        ...otherSchema(r.from_schema, schema),
-        constraint: r.constraint_label,
-        references: { table: r.to_table, ...otherSchema(r.to_schema, schema) },
-        columns: [{ from: r.from_column, to: r.to_column }],
-      })),
     );
   }
 
@@ -920,14 +910,31 @@ export class MySqlSource implements DbSource {
     return this.withTx(timeoutMs, async (conn, variant) => {
       const realSchema = await this.resolveSchemaInTx(conn, variant, schema, timeoutMs);
       requireExact(await this.allowedTablesInTx(conn, variant, realSchema, timeoutMs), table, "table");
-      return (await this.foreignKeysInTx(conn, variant, realSchema, table, timeoutMs)).map(toReferrer);
+      const rows = await this.foreignKeyRowsInTx(conn, variant, realSchema, table, timeoutMs);
+      return groupForeignKeyRows(
+        rows.map((r) => ({
+          table: r.from_table,
+          ...otherSchema(r.from_schema, realSchema),
+          constraint: r.constraint_label,
+          columns: [{ from: r.from_column, to: r.to_column }],
+        })),
+      );
     });
   }
 
   async foreignKeys(schema: string | undefined, timeoutMs: number): Promise<ForeignKey[]> {
     return this.withTx(timeoutMs, async (conn, variant) => {
       const realSchema = await this.resolveSchemaInTx(conn, variant, schema, timeoutMs);
-      return this.foreignKeysInTx(conn, variant, realSchema, undefined, timeoutMs);
+      const rows = await this.foreignKeyRowsInTx(conn, variant, realSchema, undefined, timeoutMs);
+      return groupForeignKeyRows(
+        rows.map((r) => ({
+          table: r.from_table,
+          ...otherSchema(r.from_schema, realSchema),
+          constraint: r.constraint_label,
+          references: { table: r.to_table, ...otherSchema(r.to_schema, realSchema) },
+          columns: [{ from: r.from_column, to: r.to_column }],
+        })),
+      );
     });
   }
 
@@ -1023,7 +1030,7 @@ export class MySqlSource implements DbSource {
       const foreignKeys = fkRows.map((r) => ({
         name: r.constraint_name as string,
         table: r.ref_table as string,
-        ...otherSchema(r.ref_schema as string, realSchema),
+        ...(r.ref_schema === realSchema ? {} : { schema: r.ref_schema as string }),
         columns: [{ from: r.column_name as string, to: r.ref_column as string }],
         on_delete: (r.delete_rule as string).toUpperCase(),
         on_update: (r.update_rule as string).toUpperCase(),
