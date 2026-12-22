@@ -3,7 +3,7 @@ import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
 import java.security.MessageDigest
 
 plugins {
-    kotlin("jvm") version "2.4.21"
+    kotlin("jvm") version "2.5.0"
     kotlin("plugin.spring") version "2.4.21"
     `maven-publish`
     signing
@@ -99,7 +99,7 @@ dependencies {
     // spring-webmvc above: a host opting into ashurbanipal.backend=sqlite
     // already needs this driver on its own runtime classpath to build a
     // working SQLite DataSource in the first place.
-    compileOnly("org.xerial:sqlite-jdbc:3.54.1.0")
+    compileOnly("org.xerial:sqlite-jdbc:3.55.0.0")
 
     // Test-only: a host app's web stack, JDBC driver, and JSON-Kotlin glue
     // to actually boot the starter against a live database.
@@ -116,7 +116,7 @@ dependencies {
     // Cargo features being opt-in, not always-linked).
     testImplementation("com.mysql:mysql-connector-j:26.10.0")
     testImplementation("org.mariadb.jdbc:mariadb-java-client:4.0.0")
-    testImplementation("org.xerial:sqlite-jdbc:3.54.1.0")
+    testImplementation("org.xerial:sqlite-jdbc:3.55.0.0")
     // Gradle's own test worker bundles an older junit-platform-launcher than
     // Spring Boot's BOM-managed junit-jupiter needs; without this explicit
     // version-aligned one, test discovery fails with an
