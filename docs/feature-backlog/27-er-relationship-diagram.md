@@ -1,6 +1,6 @@
 # ER / relationship diagram for the current schema
 
-> **Status:** OPEN · **Priority:** P3 · **Area:** spec, ports, conformance, frontend, docs, e2e
+> **Status:** PARTIAL · **Priority:** P3 · **Area:** frontend, docs, e2e · **Ref:** the route (§3.2) is in every port; the page (§3.3) is open
 
 ## 1. The ask
 
@@ -29,7 +29,7 @@ Mermaid text is no shortcut: it still needs a bundled renderer.
 
 ## 3. Backend: reuse first, one new route later
 
-### 3.1 Phase 1: neighbourhood view, no new route
+### 3.1 Not done: a neighbourhood view with no new route
 
 For one table, two existing routes give every edge one step away:
 §5.10's `foreign_keys` (outgoing, composite included) and §5.9 (incoming).
@@ -42,66 +42,36 @@ Gap: on MariaDB with a `SELECT`-only role, §5.10 returns no foreign keys
 (§5 below). Outgoing edges can come from §5.4.1's `references` instead,
 single-column keys only, until story 76 C7 is fixed.
 
-### 3.2 Phase 2: schema-wide edge route
+### 3.2 One route for the whole schema
 
-Needed only for a whole-schema diagram, where one request per table is too
-many. `GET {mount}/api/schema/graph`? returning the edges in one catalog
-query per backend, bounded by the catalog timeout (§6).
+Decided 2026-12-20: the whole schema from the start, in one request.
+`GET {mount}/api/foreign-keys` (`spec/protocol.md` §5.14) returns every
+foreign key with an end in the resolved schema; mechanisms and gaps are in
+`docs/adapter-decisions.md` §5.14.
 
-Build it from §5.9's query, not §5.10's. Each backend's `referenced_by`
-already scans every foreign key and narrows to one target with a single
-filter: Postgres `con.confrelid = $1`, SQLite `fkl."table" = ?`, MySQL
-`referenced_table_name = ?`. Dropping that filter gives every edge while
-keeping what §5.9 already solves:
-
-- the privilege gate on the referencing table;
-- Postgres `conparentid = 0`, one edge per key, not one per partition;
-- the composite `{from, to}` pairing;
-- MySQL/MariaDB reading `key_column_usage` alone, which a `SELECT`-only
-  MariaDB role can see.
-
-A schema-wide §5.10 (`table` optional) is not a drop-in source: it does
-not filter by privilege, each Postgres partition repeats its inherited
-keys, and MariaDB hides its foreign keys from a `SELECT`-only role.
-[[63-find-a-column-across-tables]]'s `/api/columns` is a search capped at
-200 matches, so the graph cannot share its read either.
-
-Challenges:
-
-- **Gate both ends.** §5.9 checks its one target up front. Here every
-  edge's referenced table needs the same check: Postgres
-  `has_table_privilege` and relkind on `confrelid`; MySQL and SQLite an
-  intersection with §5.2's list.
-- **Cross-schema differs by engine.** Postgres can report other schemas,
-  since `has_table_privilege` works across them. MySQL/MariaDB stays in
-  one database because it has no privilege predicate (as §5.9 does).
-  SQLite has no schemas. Record the gap in `docs/adapter-decisions.md`.
-- **Catalog speed.** Postgres reads `pg_catalog`. MySQL 8 reads an
-  indexed data dictionary. MariaDB's `information_schema` with no table
-  filter can be slow on a large catalog; test one before relying on it.
-  SQLite walks every table's `pragma_foreign_key_list` in memory, as
-  §5.9 already does.
-- **Response size.** Edges alone are about 100 bytes each, so even 5,000
-  keys stay under 1 MB. Columns or primary keys on nodes add more, and no
-  route gives primary keys schema-wide today.
-- **One transaction.** Schema resolution, the table list and the edge
-  query share one connection, as every catalog route already does.
-- **Partitions.** `conparentid = 0` drops the copied keys, but partitions
-  are still separate §5.2 entries.
-- **Breadth.** `spec/protocol.md`, `spec/openapi.yaml`, a `DbSource`
-  method on three Rust backends plus `Source`, both Rust adapters, Go,
-  Node, Flask, Spring, conformance cases (composite, cross-schema,
-  partitioned, view, no FKs) and adapter notes. The demo gets it through
-  the Node port. The query is the small part.
+- It is §5.9's query without its one-target filter, not §5.10's, which is
+  not gated by privilege, repeats a partitioned table's keys on each
+  partition, and is empty for a `SELECT`-only MariaDB role (§5 below).
+- MySQL/MariaDB lists keys between databases too, in §5.9 as well, when its
+  catalog shows the role both tables.
 
 ### 3.3 Frontend
 
-- A new view, SVG render, pan and zoom. Node → grid reuses
-  `openTableUnfiltered` in `frontend/src/features/view-history.ts`.
-- Where the view opens from (the table side panel, the header) needs a
-  design-canvas round before it is built.
-- Views and materialized views never take part in a foreign key (§5.9).
-- A schema with no FKs shows a clear "no relationships" state.
+Choices from design-canvas round 28 (2026-12-20):
+
+- A `diagram` button in the table list opens a dialog with a find box.
+- It shows what is 1 step or 2 steps from one table, or the whole schema. It
+  starts at 1 step around the table in view; the last choice is kept in
+  `localStorage`, one for every schema and mount. The find box, or the
+  target icon on a box, moves it to another table.
+- A box shows the table's name and its key columns. A table in another
+  schema is a dashed box.
+- Clicking a table highlights its neighbours; a link beside its name opens
+  it in a new tab.
+- A composite key is one line with a bracket over its columns at each end.
+- Tables no line joins, partitions included, fold into one line. Views are
+  not listed: they never take part in a foreign key.
+- A schema with no foreign keys says so.
 
 ## 4. Other tools (checked 2026-12-14)
 
@@ -129,23 +99,3 @@ and holds every key's columns and referenced table. §5.10 joins it to
 inner join drops every foreign key, not only the actions. A diagram needs
 no actions, so it reads `key_column_usage` alone. Fixing §5.10 is story
 76 C7.
-
-## 6. Open questions
-
-- **Scale:** a 200-table schema needs filtering or focus-on-neighbours,
-  not a wall of nodes. Scope the first version to "tables within N FK hops
-  of the selected one"? A whole-schema response for 2,000 tables is large,
-  and a cap could sit on the server or the client. All three tools in §4
-  offer a one-table view.
-- **Columns on nodes,** or table names only until zoomed? Wide tables make
-  tall boxes and a sparse layout. Columns need each table's column list;
-  key-only boxes need primary keys, which no schema-wide route reports.
-- **Cross-schema edges:** §5.9 already reports cross-schema referrers, and
-  joins can span schemas ([[44-cross-schema-joins]]). In scope, or one
-  schema only at first? Cross-schema means qualified labels, a schema
-  switch on node click, and Postgres-only edges (§3.2).
-- **Composite FKs:** one edge per constraint, as §5.10 reports them? The
-  open part is the label: which column pairs with which. The grid side is
-  [[49-composite-foreign-keys-in-the-grid]].
-- **Partitions:** show each partition as a node, or fold them into their
-  partitioned table? Fifty partitions are fifty nodes.

@@ -409,11 +409,11 @@ func (c *MySQLSource) keyMetadataInTx(ctx context.Context, tx queryer, variant m
 		}
 		first := members[0]
 		if first.refSchema.Valid && first.refTable.Valid && first.refColumn.Valid {
-			ref := ColumnRef{Table: first.refTable.String, Column: first.refColumn.String}
-			if first.refSchema.String != schema {
-				ref.Schema = first.refSchema.String
+			fkColumns[first.column] = ColumnRef{
+				Table:  first.refTable.String,
+				Column: first.refColumn.String,
+				Schema: otherSchema(first.refSchema.String, schema),
 			}
-			fkColumns[first.column] = ref
 		}
 	}
 	return pkColumns, fkColumns, nil
@@ -1047,6 +1047,149 @@ func (c *MySQLSource) CommonValues(ctx context.Context, schema *string, table, c
 	return []CommonValueEntry{}, nil
 }
 
+// mysqlForeignKeyRow is one column pair of a foreign key, each end with the
+// database it is in.
+type mysqlForeignKeyRow struct {
+	fromSchema, fromTable, constraint, toSchema, toTable string
+	pair                                                 ColumnPair
+}
+
+// mysqlListedTables is the tables information_schema.tables shows, by database
+// and name.
+//
+// With lower_case_table_names = 2 (macOS) names ignore case, and InnoDB can
+// give a key's tables in lower case, so there they are looked up by
+// lower-cased name.
+type mysqlListedTables struct {
+	foldsCase bool
+	byName    map[[2]string][2]string
+}
+
+func (l *mysqlListedTables) key(schema, table string) [2]string {
+	if l.foldsCase {
+		return [2]string{strings.ToLower(schema), strings.ToLower(table)}
+	}
+	return [2]string{schema, table}
+}
+
+func (l *mysqlListedTables) add(schema, table string) {
+	l.byName[l.key(schema, table)] = [2]string{schema, table}
+}
+
+// respell gives a key's table its listed spelling; false when it isn't listed.
+func (l *mysqlListedTables) respell(schema, table *string) bool {
+	listed, ok := l.byName[l.key(*schema, *table)]
+	if ok {
+		*schema, *table = listed[0], listed[1]
+	}
+	return ok
+}
+
+// listedTablesAmong reads the tables, not views, of the databases the keys name.
+func (c *MySQLSource) listedTablesAmong(ctx context.Context, tx queryer, variant mysqlVariant, keys []mysqlForeignKeyRow) (*mysqlListedTables, error) {
+	seen := map[string]bool{}
+	var schemas []any
+	for _, k := range keys {
+		for _, schema := range []string{k.fromSchema, k.toSchema} {
+			if !seen[schema] {
+				seen[schema] = true
+				schemas = append(schemas, schema)
+			}
+		}
+	}
+	rows, err := tx.QueryContext(ctx, timedSelect(variant, c.timeoutSec,
+		`table_schema, table_name, @@lower_case_table_names = 2 from information_schema.tables
+		 where table_schema in (?`+strings.Repeat(", ?", len(schemas)-1)+`)
+		   and `+mysqlListedTableTypeSQL+` and table_type <> 'VIEW'`), schemas...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	listed := &mysqlListedTables{byName: map[[2]string][2]string{}}
+	for rows.Next() {
+		var schema, table string
+		if err := rows.Scan(&schema, &table, &listed.foldsCase); err != nil {
+			return nil, err
+		}
+		listed.add(schema, table)
+	}
+	return listed, rows.Err()
+}
+
+// foreignKeysInTx lists each foreign key with an end in schema, or only
+// those to target in it. The other end may be in any database.
+//
+// key_column_usage names a referenced table even to a role with no privilege
+// on it, so both ends must also be in information_schema.tables, which hides
+// such a table.
+func (c *MySQLSource) foreignKeysInTx(ctx context.Context, tx queryer, variant mysqlVariant, schema string, target *string) ([]ForeignKey, error) {
+	ctx, cancel := c.bounded(ctx)
+	defer cancel()
+
+	// Not referential_constraints, whose referenced-name column MariaDB nulls
+	// for a role lacking privilege on the referenced table.
+	filter, args := `kcu.referenced_table_schema is not null
+		   and (kcu.referenced_table_schema = ? or kcu.table_schema = ?)`, []any{schema, schema}
+	if target != nil {
+		filter, args = `kcu.referenced_table_schema = ? and kcu.referenced_table_name = ?`, []any{schema, *target}
+	}
+	rows, err := tx.QueryContext(ctx, timedSelect(variant, c.timeoutSec,
+		`kcu.table_schema, kcu.table_name, kcu.constraint_name,
+		        kcu.referenced_table_schema, kcu.referenced_table_name,
+		        kcu.column_name, kcu.referenced_column_name
+		 from information_schema.key_column_usage kcu
+		 where `+filter+`
+		 order by cast(kcu.table_schema as binary), cast(kcu.table_name as binary),
+		          kcu.constraint_name, kcu.ordinal_position`), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var keys []mysqlForeignKeyRow
+	for rows.Next() {
+		var k mysqlForeignKeyRow
+		if err := rows.Scan(&k.fromSchema, &k.fromTable, &k.constraint, &k.toSchema, &k.toTable, &k.pair.From, &k.pair.To); err != nil {
+			return nil, err
+		}
+		keys = append(keys, k)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(keys) == 0 {
+		return []ForeignKey{}, nil
+	}
+
+	// Views stay out: a key made with foreign_key_checks off can name one, or
+	// a table that doesn't exist.
+	listed, err := c.listedTablesAmong(ctx, tx, variant, keys)
+	if err != nil {
+		return nil, err
+	}
+	var visible []ForeignKey
+	for _, k := range keys {
+		if !listed.respell(&k.fromSchema, &k.fromTable) || !listed.respell(&k.toSchema, &k.toTable) {
+			continue
+		}
+		// Compared again here: the catalog's collation can fold case, and App
+		// and app can be two databases.
+		inScope := k.fromSchema == schema || k.toSchema == schema
+		if target != nil {
+			inScope = k.toSchema == schema && k.toTable == *target
+		}
+		if inScope {
+			visible = append(visible, ForeignKey{
+				Table:      k.fromTable,
+				Schema:     otherSchema(k.fromSchema, schema),
+				Constraint: k.constraint,
+				References: ForeignKeyTarget{Table: k.toTable, Schema: otherSchema(k.toSchema, schema)},
+				Columns:    []ColumnPair{k.pair},
+			})
+		}
+	}
+	return groupForeignKeys(visible), nil
+}
+
 // ReferencedBy serves GET /api/tables/referenced-by (spec/protocol.md §5.9).
 func (c *MySQLSource) ReferencedBy(ctx context.Context, schema *string, table string) ([]ReferencedByEntry, error) {
 	variant, err := c.variantOf(ctx)
@@ -1067,62 +1210,45 @@ func (c *MySQLSource) ReferencedBy(ctx context.Context, schema *string, table st
 	if err != nil {
 		return nil, err
 	}
-	// One membership structure, shared by the target-table check and the
-	// referrer post-filter below — MySQL/MariaDB have no cross-schema
-	// privilege predicate (docs/adapter-decisions.md §5.9).
-	allowedSet := make(map[string]bool, len(allowed))
-	for _, t := range allowed {
-		allowedSet[t] = true
-	}
-	if !allowedSet[table] {
-		return nil, &NotAllowedError{Kind: NotAllowedTable, What: fmt.Sprintf("table %q", table)}
-	}
-
-	qctx, cancel := c.bounded(ctx)
-	defer cancel()
-
-	// table_schema = ? keeps referrers to the resolved database — MySQL /
-	// MariaDB have no cross-schema privilege predicate
-	// (docs/adapter-decisions.md §5.9). Read key_column_usage, not
-	// referential_constraints, whose referenced-name column MariaDB nulls
-	// for a role lacking privilege on the referenced table.
-	rows, err := tx.QueryContext(qctx, timedSelect(variant, c.timeoutSec,
-		`kcu.table_name, kcu.constraint_name, kcu.column_name, kcu.referenced_column_name
-		 from information_schema.key_column_usage kcu
-		 where kcu.referenced_table_schema = ? and kcu.referenced_table_name = ?
-		   and kcu.table_schema = ?
-		 order by kcu.table_name, kcu.constraint_name, kcu.ordinal_position`),
-		realSchema, table, realSchema)
-	if err != nil {
+	if _, err := requireExact(allowed, table, NotAllowedTable); err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	var mapped []ReferencedByEntry
-	for rows.Next() {
-		var refTable, constraint, fromCol, toCol string
-		if err := rows.Scan(&refTable, &constraint, &fromCol, &toCol); err != nil {
-			return nil, err
-		}
-		// Keep the referrer set inside the same allow-list every other
-		// route on this backend serves from.
-		if !allowedSet[refTable] {
-			continue
-		}
-		mapped = append(mapped, ReferencedByEntry{
-			Table:      refTable,
-			Constraint: constraint,
-			Columns:    []ColumnPair{{From: fromCol, To: toCol}},
-		})
-	}
-	if err := rows.Err(); err != nil {
+	keys, err := c.foreignKeysInTx(ctx, tx, variant, realSchema, &table)
+	if err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 
-	return groupReferencedBy(mapped), nil
+	return referrersOf(keys), nil
+}
+
+// ForeignKeys serves GET /api/foreign-keys (spec/protocol.md §5.14).
+func (c *MySQLSource) ForeignKeys(ctx context.Context, schema *string) ([]ForeignKey, error) {
+	variant, err := c.variantOf(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := c.pinnedTx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	realSchema, err := c.resolveSchemaInTx(ctx, tx, variant, schema)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := c.foreignKeysInTx(ctx, tx, variant, realSchema, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+
+	return keys, nil
 }
 
 // Structure serves GET /api/tables/structure (spec/protocol.md §5.10).
@@ -1254,11 +1380,9 @@ func (c *MySQLSource) Structure(ctx context.Context, schema *string, table strin
 		}
 		fk := ConstraintFK{
 			Name: name, Table: refTable,
+			Schema:   otherSchema(refSchema, realSchema),
 			Columns:  []ColumnPair{{From: from, To: to}},
 			OnDelete: strings.ToUpper(del), OnUpdate: strings.ToUpper(upd),
-		}
-		if refSchema != realSchema {
-			fk.Schema = refSchema
 		}
 		out.Constraints.ForeignKeys = append(out.Constraints.ForeignKeys, fk)
 	}

@@ -59,6 +59,15 @@ export interface ReferencedByEntry {
   columns: ColumnPair[];
 }
 
+/** One foreign key with at least one end in the resolved schema (`spec/protocol.md` §5.14): an edge of the schema diagram. Either `schema` is set only when it differs from the resolved one. */
+export interface ForeignKey {
+  table: string;
+  schema?: string;
+  constraint: string;
+  references: { table: string; schema?: string };
+  columns: ColumnPair[];
+}
+
 /** One index of a table (`spec/protocol.md` §5.10); `columns` are the key columns in index order, an expression entry being its expression text. */
 export interface IndexInfo {
   name: string;
@@ -148,6 +157,8 @@ export interface DbSource {
   ): Promise<CommonValueEntry[]>;
   /** Incoming FK references: every FK constraint elsewhere in the source whose target is `table` (`spec/protocol.md` §5.9). */
   referencedBy(schema: string | undefined, table: string, timeoutMs: number): Promise<ReferencedByEntry[]>;
+  /** Every foreign key with an end in `schema` (`spec/protocol.md` §5.14). */
+  foreignKeys(schema: string | undefined, timeoutMs: number): Promise<ForeignKey[]>;
   /** Indexes and constraints of `table` (`spec/protocol.md` §5.10). */
   structure(schema: string | undefined, table: string, timeoutMs: number): Promise<Structure>;
   /** Rows from the tables a join names (`spec/protocol.md` §5.11). */
@@ -271,15 +282,23 @@ export function concatColumns<C>(last: { columns: C[] }, item: { columns: C[] })
   last.columns.push(...item.columns);
 }
 
-// Merges single-pair ReferencedByEntry rows into one entry per
-// (schema, table, constraint). Each backend maps its own row shape (and
-// applies any allow-list filter) before calling this.
-export function groupReferencedBy(rows: ReferencedByEntry[]): ReferencedByEntry[] {
+/** Merges single-pair foreign key rows into one entry per (schema, table, constraint). */
+export function groupForeignKeyRows(rows: ForeignKey[]): ForeignKey[] {
   return mergeRuns(
     rows,
     (a, b) => a.table === b.table && a.schema === b.schema && a.constraint === b.constraint,
     concatColumns,
   );
+}
+
+/** A key as the table it references sees it. */
+export function toReferrer({ references, ...referrer }: ForeignKey): ReferencedByEntry {
+  return referrer;
+}
+
+/** A foreign key end's `schema` property, absent when it is the resolved schema. */
+export function otherSchema(name: string, resolved: string): { schema?: string } {
+  return name === resolved ? {} : { schema: name };
 }
 
 // Every SELECTed column is already cast to a text representation in the

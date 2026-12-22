@@ -660,11 +660,9 @@ func pgForeignKeys(rows []pgConstraintRow, schema string) []pgForeignKey {
 		}
 		fk := ConstraintFK{
 			Name: r.name, Table: r.refTable.String,
+			Schema:   otherSchema(r.refSchema.String, schema),
 			Columns:  []ColumnPair{pair},
 			OnDelete: fkActionPG(r.onDelete), OnUpdate: fkActionPG(r.onUpdate),
-		}
-		if r.refSchema.String != schema {
-			fk.Schema = r.refSchema.String
 		}
 		out = append(out, pgForeignKey{fk, r})
 	}
@@ -1272,6 +1270,22 @@ func (c *PostgresSource) CommonValues(ctx context.Context, schema *string, table
 	return entries, nil
 }
 
+// foreignKeyPairsSQL gives one row per column pair: referencing table rc in
+// schema rn, its column fa, and the referenced column ta.
+const foreignKeyPairsSQL = `
+		 from pg_constraint con
+		 join pg_class rc on rc.oid = con.conrelid
+		 join pg_namespace rn on rn.oid = rc.relnamespace
+		 join lateral unnest(con.conkey, con.confkey) with ordinality
+		      as k(from_attnum, to_attnum, n) on true
+		 join pg_attribute fa on fa.attrelid = con.conrelid and fa.attnum = k.from_attnum
+		 join pg_attribute ta on ta.attrelid = con.confrelid and ta.attnum = k.to_attnum`
+
+// visibleForeignKeySQL keeps each foreign key of a table the role can read,
+// once: conparentid = 0 leaves out the copy Postgres makes for every partition.
+const visibleForeignKeySQL = `con.contype = 'f' and con.conparentid = 0 and rc.relkind in ('r', 'p')
+		   and has_table_privilege(rc.oid, 'SELECT') and has_schema_privilege(rc.relnamespace, 'USAGE')`
+
 // ReferencedBy serves GET /api/tables/referenced-by (spec/protocol.md §5.9).
 func (c *PostgresSource) ReferencedBy(ctx context.Context, schema *string, table string) ([]ReferencedByEntry, error) {
 	tx, err := c.beginRead(ctx)
@@ -1298,47 +1312,27 @@ func (c *PostgresSource) ReferencedBy(ctx context.Context, schema *string, table
 	// (docs/adapter-decisions.md §5.9). has_table_privilege is the
 	// per-referrer read gate and works across schemas, so cross-schema
 	// referrers are reported and gated without a separate allow-list pass.
-	// conparentid = 0 excludes a partitioned referrer's per-partition
-	// constraint copies (Postgres clones the parent's FK onto each
-	// partition) — without it, one logical FK fans out into one entry per
-	// partition plus the parent. Only ordinary and partitioned tables can
-	// hold a foreign key.
 	rows, err := tx.QueryContext(qctx,
-		`select rn.nspname, rc.relname, con.conname, fa.attname as from_col, ta.attname as to_col
-		 from pg_constraint con
-		 join pg_class rc on rc.oid = con.conrelid
-		 join pg_namespace rn on rn.oid = rc.relnamespace
-		 join lateral unnest(con.conkey, con.confkey) with ordinality
-		      as k(from_attnum, to_attnum, n) on true
-		 join pg_attribute fa on fa.attrelid = con.conrelid and fa.attnum = k.from_attnum
-		 join pg_attribute ta on ta.attrelid = con.confrelid and ta.attnum = k.to_attnum
-		 where con.contype = 'f'
-		   and con.conparentid = 0
-		   and con.confrelid = $1
-		   and rc.relkind in ('r', 'p')
-		   and has_table_privilege(con.conrelid, 'SELECT')
-		   and has_schema_privilege(rc.relnamespace, 'USAGE')
+		`select rn.nspname, rc.relname, con.conname, fa.attname as from_col, ta.attname as to_col`+
+			foreignKeyPairsSQL+`
+		 where con.confrelid = $1 and `+visibleForeignKeySQL+`
 		 order by rn.nspname, rc.relname, con.conname, k.n`, targetOID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	var mapped []ReferencedByEntry
+	var mapped []ForeignKey
 	for rows.Next() {
-		var refSchema, refTable, constraint, fromCol, toCol string
-		if err := rows.Scan(&refSchema, &refTable, &constraint, &fromCol, &toCol); err != nil {
+		key := ForeignKey{References: ForeignKeyTarget{Table: table}}
+		var fromSchema string
+		var pair ColumnPair
+		if err := rows.Scan(&fromSchema, &key.Table, &key.Constraint, &pair.From, &pair.To); err != nil {
 			return nil, err
 		}
-		entry := ReferencedByEntry{
-			Table:      refTable,
-			Constraint: constraint,
-			Columns:    []ColumnPair{{From: fromCol, To: toCol}},
-		}
-		if refSchema != realSchema {
-			entry.Schema = refSchema
-		}
-		mapped = append(mapped, entry)
+		key.Schema = otherSchema(fromSchema, realSchema)
+		key.Columns = []ColumnPair{pair}
+		mapped = append(mapped, key)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1347,7 +1341,61 @@ func (c *PostgresSource) ReferencedBy(ctx context.Context, schema *string, table
 		return nil, err
 	}
 
-	return groupReferencedBy(mapped), nil
+	return referrersOf(groupForeignKeys(mapped)), nil
+}
+
+// ForeignKeys serves GET /api/foreign-keys (spec/protocol.md §5.14).
+func (c *PostgresSource) ForeignKeys(ctx context.Context, schema *string) ([]ForeignKey, error) {
+	tx, err := c.beginRead(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	realSchema, err := c.resolveSchema(ctx, tx, schema)
+	if err != nil {
+		return nil, err
+	}
+
+	qctx, cancel := c.bounded(ctx)
+	defer cancel()
+
+	// Both ends pass ListTables' read gate, so the diagram never shows a table
+	// the role can't open.
+	rows, err := tx.QueryContext(qctx,
+		`select rn.nspname, rc.relname, con.conname, tn.nspname, tc.relname, fa.attname, ta.attname`+
+			foreignKeyPairsSQL+`
+		 join pg_class tc on tc.oid = con.confrelid
+		 join pg_namespace tn on tn.oid = tc.relnamespace
+		 where (rn.nspname = $1 or tn.nspname = $1) and `+visibleForeignKeySQL+`
+		   and has_table_privilege(tc.oid, 'SELECT') and has_schema_privilege(tc.relnamespace, 'USAGE')
+		 order by rn.nspname, rc.relname, con.conname, k.n`, realSchema)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var mapped []ForeignKey
+	for rows.Next() {
+		var key ForeignKey
+		var fromSchema, toSchema string
+		var pair ColumnPair
+		if err := rows.Scan(&fromSchema, &key.Table, &key.Constraint, &toSchema, &key.References.Table, &pair.From, &pair.To); err != nil {
+			return nil, err
+		}
+		key.Schema = otherSchema(fromSchema, realSchema)
+		key.References.Schema = otherSchema(toSchema, realSchema)
+		key.Columns = []ColumnPair{pair}
+		mapped = append(mapped, key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+
+	return groupForeignKeys(mapped), nil
 }
 
 // fkActionPG maps pg_constraint.confdeltype/confupdtype to the fixed

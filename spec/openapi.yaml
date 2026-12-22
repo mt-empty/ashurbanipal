@@ -31,7 +31,7 @@ paths:
           description: >
             Live allow-list for the `source` param on /schemas, /tables,
             /table-counts, /tables/data, /tables/common-values,
-            /tables/referenced-by, and /tables/structure
+            /tables/referenced-by, /tables/structure, and /foreign-keys
             (spec/protocol.md §5.8). Exactly one
             entry for a single-source deployment.
           headers:
@@ -57,7 +57,7 @@ paths:
           description: >
             Live allow-list for the `schema` param on /tables,
             /table-counts, /tables/data, /tables/common-values,
-            /tables/referenced-by, and /tables/structure
+            /tables/referenced-by, /tables/structure, and /foreign-keys
             (spec/protocol.md §5.7).
           headers:
             x-ashurbanipal-protocol:
@@ -768,6 +768,32 @@ paths:
         "500":
           $ref: "#/components/responses/ServerError"
 
+  /foreign-keys:
+    get:
+      operationId: listForeignKeys
+      summary: Every foreign key with an end in the resolved schema.
+      parameters:
+        - $ref: "#/components/parameters/Source"
+        - $ref: "#/components/parameters/Schema"
+      responses:
+        "200":
+          description: >
+            One entry per foreign-key constraint (spec/protocol.md §5.14);
+            `foreign_keys` is [] when the schema has none (not an error).
+          headers:
+            x-ashurbanipal-protocol:
+              $ref: "#/components/headers/ProtocolVersion"
+            X-Content-Type-Options:
+              $ref: "#/components/headers/NoSniff"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ForeignKeysResponse"
+        "400":
+          $ref: "#/components/responses/ClientError"
+        "500":
+          $ref: "#/components/responses/ServerError"
+
   /siblings:
     get:
       operationId: siblings
@@ -1179,6 +1205,54 @@ components:
         to:
           type: string
           description: Referenced column on the target table.
+
+    ForeignKeysResponse:
+      type: object
+      required: [foreign_keys]
+      properties:
+        foreign_keys:
+          type: array
+          description: >
+            One object per foreign-key constraint with at least one end in
+            the resolved schema (spec/protocol.md §5.14). SHOULD be ordered
+            by (schema, table, constraint).
+          items:
+            type: object
+            required: [table, constraint, references, columns]
+            properties:
+              table:
+                type: string
+                description: The referencing table (holds the FK). Bare name.
+              schema:
+                type: string
+                description: >
+                  The referencing table's schema; present only when it
+                  differs from the resolved schema.
+              constraint:
+                type: string
+                description: >
+                  As in ReferencedByResponse; (schema, table, constraint) is
+                  unique within one response.
+              references:
+                type: object
+                required: [table]
+                properties:
+                  table:
+                    type: string
+                    description: The referenced table. Bare name.
+                  schema:
+                    type: string
+                    description: >
+                      The referenced table's schema; present only when it
+                      differs from the resolved schema.
+              columns:
+                type: array
+                minItems: 1
+                description: >
+                  Column pairing, one entry per column in the constraint, in
+                  the constraint's own order.
+                items:
+                  $ref: "#/components/schemas/ColumnPair"
 
     StructureResponse:
       type: object

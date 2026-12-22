@@ -205,6 +205,38 @@ internal fun mysqlColumnClass(dataType: String, columnType: String): ColumnClass
         else -> ColumnClass.OTHER
     }
 
+internal data class TableName(val schema: String, val table: String)
+
+/** One column pair of a foreign key. */
+internal data class ForeignKeyRow(
+    val from: TableName,
+    val constraint: String,
+    val to: TableName,
+    val columns: ColumnPair,
+)
+
+/**
+ * The [rows] whose two tables are both in [listed], each with its listed
+ * spelling.
+ *
+ * [foldsCase] is `lower_case_table_names = 2` (macOS): names ignore case, and
+ * InnoDB can give a key's tables in lower case, so they are looked up by
+ * lower-cased name.
+ */
+internal fun respellForeignKeyRows(
+    rows: List<ForeignKeyRow>,
+    listed: List<TableName>,
+    foldsCase: Boolean,
+): List<ForeignKeyRow> {
+    fun key(name: TableName) = if (foldsCase) TableName(name.schema.lowercase(), name.table.lowercase()) else name
+    val byName = listed.associateBy(::key)
+    return rows.mapNotNull { row ->
+        val from = byName[key(row.from)] ?: return@mapNotNull null
+        val to = byName[key(row.to)] ?: return@mapNotNull null
+        row.copy(from = from, to = to)
+    }
+}
+
 /** MySQL/MariaDB [DbSource] (`spec/protocol.md` §5). */
 class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
     private val queryTimeoutSecs = effectiveQueryTimeoutSecs(queryTimeoutSecs)
@@ -623,43 +655,91 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
         emptyList()
     }
 
-    override fun referencedBy(schema: String?, table: String): List<ReferencedByEntry> = inReadOnlyTransaction {
-        val variant = variant()
-        val realSchema = resolveSchema(variant, schema)
-        // One allow-list read, shared by the target-table check and the
-        // referrer post-filter below — MySQL/MariaDB have no cross-schema
-        // has_table_privilege gate (docs/adapter-decisions.md §5.9).
-        val allowed = allowedTables(variant, realSchema).toSet()
-        if (table !in allowed) throw NotAllowedException("not allowed: table $table", NotAllowedKind.TABLE)
-
-        // Read key_column_usage, not referential_constraints, whose
-        // referenced-name column MariaDB nulls for a role lacking privilege on
-        // the referenced table. table_schema = ? keeps referrers to the
-        // resolved database.
+    /**
+     * Each foreign key with an end in [schema], or only those to [target] in
+     * it. The other end may be in any database.
+     *
+     * `key_column_usage` names a referenced table even to a role with no
+     * privilege on it, so both ends must also be in
+     * `information_schema.tables`, which hides such a table.
+     */
+    private fun foreignKeys(variant: Variant, schema: String, target: String?): List<ForeignKey> {
+        // Not referential_constraints, whose referenced-name column MariaDB
+        // nulls for a role lacking privilege on the referenced table.
+        val filter = if (target == null) {
+            "kcu.referenced_table_schema is not null and (kcu.referenced_table_schema = ? or kcu.table_schema = ?) "
+        } else {
+            "kcu.referenced_table_schema = ? and kcu.referenced_table_name = ? "
+        }
         val rows = query(
             dataSource,
             timedSelect(
                 variant,
                 queryTimeoutSecs,
-                "kcu.table_name, kcu.constraint_name, kcu.column_name, kcu.referenced_column_name " +
-                    "from information_schema.key_column_usage kcu " +
-                    "where kcu.referenced_table_schema = ? and kcu.referenced_table_name = ? " +
-                    "  and kcu.table_schema = ? " +
-                    "order by kcu.table_name, kcu.constraint_name, kcu.ordinal_position",
+                "kcu.table_schema, kcu.table_name, kcu.constraint_name, " +
+                    "kcu.referenced_table_schema, kcu.referenced_table_name, " +
+                    "kcu.column_name, kcu.referenced_column_name " +
+                    "from information_schema.key_column_usage kcu where $filter" +
+                    "order by cast(kcu.table_schema as binary), cast(kcu.table_name as binary), " +
+                    "kcu.constraint_name, kcu.ordinal_position",
             ),
-            listOf(realSchema, table, realSchema),
+            listOf(schema, target ?: schema),
         ) { rs ->
-            ReferencedByEntry(
-                table = rs.getString(1),
-                schema = null,
-                constraint = rs.getString(2),
-                columns = listOf(ColumnPair(rs.getString(3), rs.getString(4))),
+            ForeignKeyRow(
+                from = TableName(rs.getString(1), rs.getString(2)),
+                constraint = rs.getString(3),
+                to = TableName(rs.getString(4), rs.getString(5)),
+                columns = ColumnPair(rs.getString(6), rs.getString(7)),
             )
         }
+        if (rows.isEmpty()) return emptyList()
 
-        // Keep the referrer set inside the same allow-list every other route
-        // on this backend serves from.
-        groupReferencedBy(rows.filter { it.table in allowed })
+        // Views stay out: a key made with foreign_key_checks off can name one,
+        // or a table that doesn't exist.
+        val schemas = rows.flatMap { listOf(it.from.schema, it.to.schema) }.distinct()
+        var foldsCase = false
+        val listed = query(
+            dataSource,
+            timedSelect(
+                variant,
+                queryTimeoutSecs,
+                "table_schema, table_name, @@lower_case_table_names = 2 from information_schema.tables " +
+                    "where table_schema in (${schemas.joinToString { "?" }}) " +
+                    "and $LISTED_TABLE_TYPE_SQL and table_type <> 'VIEW'",
+            ),
+            schemas,
+        ) { rs ->
+            foldsCase = rs.getBoolean(3)
+            TableName(rs.getString(1), rs.getString(2))
+        }
+        // Compared again here: the catalog's collation can fold case, and
+        // `App` and `app` can be two databases.
+        val inScope = respellForeignKeyRows(rows, listed, foldsCase).filter {
+            if (target == null) it.from.schema == schema || it.to.schema == schema else it.to == TableName(schema, target)
+        }
+        return groupForeignKeys(
+            inScope.map { row ->
+                ForeignKey(
+                    table = row.from.table,
+                    schema = row.from.schema.takeIf { it != schema },
+                    constraint = row.constraint,
+                    references = ForeignKeyTarget(row.to.table, row.to.schema.takeIf { it != schema }),
+                    columns = listOf(row.columns),
+                )
+            },
+        )
+    }
+
+    override fun referencedBy(schema: String?, table: String): List<ReferencedByEntry> = inReadOnlyTransaction {
+        val variant = variant()
+        val realSchema = resolveSchema(variant, schema)
+        val realTable = requireTable(variant, realSchema, table)
+        foreignKeys(variant, realSchema, realTable).map(ForeignKey::toReferrer)
+    }
+
+    override fun foreignKeys(schema: String?): List<ForeignKey> = inReadOnlyTransaction {
+        val variant = variant()
+        foreignKeys(variant, resolveSchema(variant, schema), null)
     }
 
     override fun structure(schema: String?, table: String): Structure = inReadOnlyTransaction {

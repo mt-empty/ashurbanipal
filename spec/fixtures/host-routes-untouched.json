@@ -15,6 +15,7 @@
     "/api/tables/join/count",
     "/api/tables/value-counts",
     "/api/tables/join/value-counts",
+    "/api/foreign-keys",
     "/api/siblings"
   ],
   "host_routes": [

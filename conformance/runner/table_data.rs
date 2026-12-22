@@ -909,7 +909,7 @@ async fn columns_report_the_engines_full_type() {
 /// (but none of `parted`'s partitions) and no other table in that schema.
 /// Otherwise the caller skips; with `CONFORMANCE_EXPECT_READONLY_PROBE` set it
 /// fails instead.
-async fn connected_as_readonly_role(srv: &TestServer, test: &str) -> bool {
+pub async fn connected_as_readonly_role(srv: &TestServer, test: &str) -> bool {
     let tables: Value = srv
         .client()
         .get(srv.url("/api/tables"))

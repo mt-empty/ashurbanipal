@@ -29,7 +29,7 @@ type NamedSource struct {
 	Source DbSource
 }
 
-// viewerAPIPaths are the fourteen API routes, relative to the mount
+// viewerAPIPaths are the fifteen API routes, relative to the mount
 // (spec/protocol.md §3).
 var viewerAPIPaths = []string{
 	"/api/sources",
@@ -45,6 +45,7 @@ var viewerAPIPaths = []string{
 	"/api/tables/join/count",
 	"/api/tables/value-counts",
 	"/api/tables/join/value-counts",
+	"/api/foreign-keys",
 	"/api/siblings",
 }
 
@@ -107,6 +108,7 @@ func Router(cfg Config, sources []NamedSource) http.Handler {
 	mux.Handle("GET "+base+"/api/tables/join/count", withAPIHeaders(tableJoinCountHandler(sources)))
 	mux.Handle("GET "+base+"/api/tables/value-counts", withAPIHeaders(valueCountsHandler(sources)))
 	mux.Handle("GET "+base+"/api/tables/join/value-counts", withAPIHeaders(joinValueCountsHandler(sources)))
+	mux.Handle("GET "+base+"/api/foreign-keys", withAPIHeaders(foreignKeysHandler(sources)))
 	mux.Handle("GET "+base+"/api/siblings", withAPIHeaders(siblingsHandler(client, cfg.siblingsView())))
 	return withHostCheck(newHostAllowList(cfg.AllowedHosts), mux)
 }
@@ -709,6 +711,25 @@ func referencedByHandler(sources []NamedSource) http.HandlerFunc {
 		writeJSON(w, struct {
 			ReferencedBy []ReferencedByEntry `json:"referenced_by"`
 		}{entries})
+	}
+}
+
+func foreignKeysHandler(sources []NamedSource) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		c, err := resolveSource(sources, querySource(q))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		keys, err := c.ForeignKeys(r.Context(), querySchema(q))
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, struct {
+			ForeignKeys []ForeignKey `json:"foreign_keys"`
+		}{keys})
 	}
 }
 

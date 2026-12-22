@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 )
@@ -722,6 +721,54 @@ func (c *SQLiteSource) CommonValues(ctx context.Context, schema *string, table, 
 	return []CommonValueEntry{}, nil
 }
 
+// foreignKeysOn lists one row per column pair of every foreign key between
+// two listed tables, or only of those to target.
+//
+// The pragma gives the target's table and column as the DDL wrote them, in any
+// case, so both are matched to the catalog without case and reported in its
+// spelling. A key to a view or a missing table has no match and is left out.
+//
+// "REFERENCES parent" with no column list means the parent's primary key, and
+// the pragma reports "to" as NULL for it. pk is a column's 1-indexed position
+// in that key, matching the 0-indexed fkl.seq. 'rowid' covers a parent with no
+// declared primary key.
+//
+// cross join fixes the order: SQLite's planner otherwise scans every table
+// pair, which takes seconds on a few thousand tables.
+func foreignKeysOn(ctx context.Context, q queryer, target *string) ([]ForeignKey, error) {
+	rows, err := q.QueryContext(ctx,
+		`select m.name, fkl.id, t.name, fkl."from", coalesce(c.name, fkl."to", 'rowid')
+		 from sqlite_master m
+		 cross join pragma_foreign_key_list(m.name) fkl
+		 cross join sqlite_master t on t.name = fkl."table" collate nocase
+		 left join pragma_table_xinfo(t.name) c
+		   on case when fkl."to" is null then c.pk = fkl.seq + 1
+		           else c.name = fkl."to" collate nocase end
+		 where m.type = 'table' and m.name not like 'sqlite\_%' escape '\'
+		   and t.type = 'table' and t.name not like 'sqlite\_%' escape '\'
+		   and (? is null or t.name = ?)
+		 order by m.name, fkl.id, fkl.seq`, target, target)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var keys []ForeignKey
+	for rows.Next() {
+		var key ForeignKey
+		var id int64
+		var pair ColumnPair
+		if err := rows.Scan(&key.Table, &id, &key.References.Table, &pair.From, &pair.To); err != nil {
+			return nil, err
+		}
+		// SQLite FKs are unnamed; fk_<id> is a per-table-stable synthetic
+		// label (spec/protocol.md §5.9 permits this).
+		key.Constraint = fmt.Sprintf("fk_%d", id)
+		key.Columns = []ColumnPair{pair}
+		keys = append(keys, key)
+	}
+	return groupForeignKeys(keys), rows.Err()
+}
+
 // ReferencedBy serves GET /api/tables/referenced-by (spec/protocol.md §5.9).
 func (c *SQLiteSource) ReferencedBy(ctx context.Context, schema *string, table string) ([]ReferencedByEntry, error) {
 	if err := checkSchema(schema); err != nil {
@@ -735,74 +782,35 @@ func (c *SQLiteSource) ReferencedBy(ctx context.Context, schema *string, table s
 		return nil, err
 	}
 	defer conn.Close()
-	listed, err := c.listedTablesOn(ctx, conn)
+	allowed, err := c.allowedTablesOn(ctx, conn)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := requireExact(tableNames(listed), table, NotAllowedTable); err != nil {
+	if _, err := requireExact(allowed, table, NotAllowedTable); err != nil {
 		return nil, err
-	}
-	// SQLite accepts REFERENCES some_view in DDL, but no row can satisfy it,
-	// so a view has no referrers (spec/protocol.md §5.9).
-	if slices.ContainsFunc(listed, func(t TableInfo) bool { return t.Name == table && t.Kind == KindView }) {
-		return []ReferencedByEntry{}, nil
 	}
 
 	qctx, cancel := c.bounded(ctx)
 	defer cancel()
-
-	// No reverse-FK index and no information_schema: walk every table's
-	// pragma_foreign_key_list (the schema is parsed in memory on open). The
-	// TVF argument m.name is a column reference — not spliced; fkl."table"
-	// is bound. COLLATE NOCASE because the pragma returns the referenced
-	// name as written in the DDL, which SQLite resolves case-insensitively.
-	// The sqlite_master predicate here keeps a subset of allowedTables(), so
-	// every referrer is already allow-listed.
-	//
-	// "REFERENCES parent" with no parenthesised column list is valid DDL
-	// meaning "parent's own primary key", and for that form the pragma
-	// reports "to" as NULL rather than filling in the PK name. ppk resolves
-	// it: pragma_table_info(table)'s pk column is the 1-indexed position of
-	// a column within the parent's primary key, matching fkl.seq's
-	// 0-indexed position within the FK's column list — SQLite requires an
-	// omitted column list to align position-for-position with the parent
-	// PK, so this pairing holds for composite keys too. The 'rowid'
-	// fallback covers a parent with no declared primary key, where
-	// SQLite's parent key is the implicit rowid.
-	rows, err := conn.QueryContext(qctx,
-		`select m.name, fkl.id, fkl."from", coalesce(fkl."to", ppk.name, 'rowid')
-		 from sqlite_master m
-		 join pragma_foreign_key_list(m.name) fkl
-		 left join pragma_table_info(?) ppk on ppk.pk = fkl.seq + 1
-		 where m.type = 'table'
-		   and m.name not like 'sqlite\_%' escape '\'
-		   and fkl."table" = ? collate nocase
-		 order by m.name, fkl.id, fkl.seq`, table, table)
+	keys, err := foreignKeysOn(qctx, conn, &table)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	return referrersOf(keys), nil
+}
 
-	var mapped []ReferencedByEntry
-	for rows.Next() {
-		var refTable, fromCol, toCol string
-		var fkID int64
-		if err := rows.Scan(&refTable, &fkID, &fromCol, &toCol); err != nil {
-			return nil, err
-		}
-		// SQLite FKs are unnamed; fk_<id> is a per-table-stable synthetic
-		// label (spec/protocol.md §5.9 permits this).
-		mapped = append(mapped, ReferencedByEntry{
-			Table:      refTable,
-			Constraint: fmt.Sprintf("fk_%d", fkID),
-			Columns:    []ColumnPair{{From: fromCol, To: toCol}},
-		})
-	}
-	if err := rows.Err(); err != nil {
+// ForeignKeys serves GET /api/foreign-keys (spec/protocol.md §5.14).
+func (c *SQLiteSource) ForeignKeys(ctx context.Context, schema *string) ([]ForeignKey, error) {
+	if err := checkSchema(schema); err != nil {
 		return nil, err
 	}
-
-	return groupReferencedBy(mapped), nil
+	qctx, cancel := c.bounded(ctx)
+	defer cancel()
+	keys, err := foreignKeysOn(qctx, c.db, nil)
+	if err != nil {
+		return nil, err
+	}
+	return keys, nil
 }
 
 // partialIndexPredicate returns the text after a CREATE INDEX statement's

@@ -25,7 +25,7 @@ interpreted as described in RFC 2119.
   UI and API (see §3).
 - **Resolved source** — which registered `DbSource` one operation targets,
   for implementations that register more than one (§5.8). Every route
-  that takes a `source` parameter (§5.2–§5.5, §5.7, §5.9–§5.13) resolves it the same
+  that takes a `source` parameter (§5.2–§5.5, §5.7, §5.9–§5.14) resolves it the same
   way:
   - **Absent** — resolves to the first-registered source, which §5.8
     reports as `default`.
@@ -42,7 +42,7 @@ interpreted as described in RFC 2119.
 - **Resolved schema** — the namespace of tables one operation browses,
   within that operation's resolved source, for engines that have a
   schema concept above a single database. Every route that takes a
-  `schema` parameter (§5.2–§5.5, §5.9–§5.13) resolves it the same way:
+  `schema` parameter (§5.2–§5.5, §5.9–§5.14) resolves it the same way:
   - **Absent** — resolves to the connection's own default (on Postgres:
     `current_schema()`), which §5.7 reports as `default`. When the
     connection has no default (§5.7's `default` is `null`), the request
@@ -97,9 +97,9 @@ interpreted as described in RFC 2119.
   - **500** — server error: `database_error`, or `query_timeout` (§6).
     A `database_error` `title` MUST NOT carry the engine's error text or
     any SQL; implementations SHOULD log that detail server-side instead.
-- Every API response (§5.2–§5.13), success or error, MUST carry the
+- Every API response (§5.2–§5.14), success or error, MUST carry the
   protocol version header (§7).
-- Every API response (§5.2–§5.13), success or error, MUST carry
+- Every API response (§5.2–§5.14), success or error, MUST carry
   `X-Content-Type-Options: nosniff`, so a browser never renders request
   text echoed in a body (a rejected table name in `title`, say) as HTML.
 
@@ -797,7 +797,7 @@ Response:
 ### 5.7 `GET {mount}/api/schemas`
 
 Lists the schema names selectable as the `schema` parameter on §5.2–§5.5
-and §5.9–§5.11, for the resolved source (§1).
+and §5.9–§5.14, for the resolved source (§1).
 
 | Param    | Required | Rules                                             |
 |----------|----------|----------------------------------------------------|
@@ -826,8 +826,8 @@ Response:
   namespace) — this route lists browsable schemas, not every namespace
   the engine happens to expose.
 - SHOULD exclude any schema the connected role cannot access, so nothing
-  offered here would be rejected by §5.2–§5.5's, §5.9's, §5.10's, or §5.11's schema check for
-  lack of privilege.
+  offered here would be rejected by §5.2–§5.5's or §5.9–§5.14's schema
+  check for lack of privilege.
 - Engines with no schema concept above a single database (e.g. SQLite)
   MUST return exactly one entry — see `docs/adapter-decisions.md`.
 - Schemas SHOULD be returned in a stable order, e.g. by name; collation
@@ -836,7 +836,7 @@ Response:
 ### 5.8 `GET {mount}/api/sources`
 
 Lists the source names selectable as the `source` parameter on
-§5.2–§5.5, §5.7, and §5.9–§5.11. This is the live allow-list §1's "present" case
+§5.2–§5.5, §5.7, and §5.9–§5.14. This is the live allow-list §1's "present" case
 validates against.
 
 Response:
@@ -948,8 +948,8 @@ Response:
   entry offered here is not then rejected by §5.4's `table` check on
   drill-in. An engine with no scalar privilege predicate (see
   `docs/adapter-decisions.md`) MAY instead defer that check to drill-in,
-  and MAY omit cross-schema referrers it cannot privilege-check, reporting
-  only references from within the resolved schema.
+  but MUST leave out a table its own catalog listing hides from the role,
+  in whichever schema it is.
 - No row counts. This route reports the relationships only. A client that
   wants the referencing rows issues a §5.4 request against an entry's
   `table` (and `schema`), filtered on the `from` columns; the count comes
@@ -1366,6 +1366,65 @@ side is the `null` group. `matching_rows` equals §5.12.2's `count`.
 - See `docs/adapter-decisions.md` for per-engine tie-order and round-trip
   gaps.
 
+### 5.14 `GET {mount}/api/foreign-keys`
+
+Lists the foreign keys of the resolved schema in one response, for a
+diagram of its tables. Catalog-only: like §5.2/§5.3 it reads schema
+catalogs, never table data.
+
+| Param    | Required | Rules                                                        |
+|----------|----------|------------------------------------------------------------|
+| `source` | no       | See §1's resolution rules; unrecognized value → 400.        |
+| `schema` | no       | See §1's resolution rules; unrecognized value → 400.        |
+
+Response:
+
+```json
+{
+  "foreign_keys": [
+    { "table": "inventory_counts",
+      "constraint": "inventory_counts_warehouse_code_bin_code_fkey",
+      "references": { "table": "inventory_locations" },
+      "columns": [{ "from": "warehouse_code", "to": "warehouse_code" },
+                  { "from": "bin_code", "to": "bin_code" }] },
+    { "table": "orders",
+      "constraint": "orders_user_id_fkey",
+      "references": { "table": "users" },
+      "columns": [{ "from": "user_id", "to": "id" }] },
+    { "table": "shipment_events", "schema": "warehouse",
+      "constraint": "shipment_events_handled_by_user_id_fkey",
+      "references": { "table": "users" },
+      "columns": [{ "from": "handled_by_user_id", "to": "id" }] }
+  ]
+}
+```
+
+- One entry per foreign-key constraint with at least one end in the
+  resolved schema, a table's key to itself included. `foreign_keys` MUST
+  be `[]` when there are none, never an error.
+- `table` and `schema` name the referencing table, the one that holds the
+  key; `references.table` and `references.schema` name the referenced one.
+  Each `schema` is present only when that end is outside the resolved
+  schema, and MUST be omitted otherwise, so at most one of the two is
+  present.
+- `constraint` and `columns` are as in §5.9, and an entry here carries the
+  same values there. `(schema, table, constraint)` is unique within one
+  response.
+- Both ends are tables of kind `table` (§5.2). A key whose target is a
+  view, or does not exist, MUST be left out; SQLite accepts both in DDL,
+  and MySQL/MariaDB with `foreign_key_checks` off.
+- Table and column names MUST be spelled as §5.2 and §5.4.1 report them,
+  even where the engine keeps the key's own spelling (SQLite), so a client
+  can match an entry's tables by name.
+- A foreign key on or to a Postgres partitioned table is one entry naming
+  the partitioned table, not one per partition.
+- SHOULD restrict the list to keys whose two tables the connected role can
+  `SELECT`, as §5.9 does for the referencing one, and with §5.9's rule for
+  an engine with no scalar privilege predicate.
+- Entries SHOULD be returned in a stable order, e.g. by `(schema, table,
+  constraint)`; the collation is unspecified. A SHOULD, not a MUST, same as
+  §5.2.
+
 ## 6. Server invariants
 
 These hold across all routes:
@@ -1420,7 +1479,7 @@ These hold across all routes:
 
 ## 7. Protocol version
 
-- Every API response (§5.2–§5.13) MUST carry the header
+- Every API response (§5.2–§5.14) MUST carry the header
   `x-ashurbanipal-protocol: 1`.
 - **The one client**: the only client is the UI each port serves (§5.1),
   which ships with every server release. A page opened before a server
@@ -1449,7 +1508,8 @@ These hold across all routes:
   count routes are the eighth: wholly new routes. §5.13's two value-count
   routes are the ninth, for the same reason. The §5.4.2 filter group is
   the tenth: every filter valid before it keeps its meaning. The §5.4.2
-  `value_column` is the eleventh, for the same reason.
+  `value_column` is the eleventh, for the same reason. §5.14
+  (`/api/foreign-keys`) is the twelfth: a wholly new route.
   The §2 change from plain-text error bodies to problem+json *is* a
   serialization change, and would bump the version under the rule above —
   but it landed before any external consumer existed, so this document

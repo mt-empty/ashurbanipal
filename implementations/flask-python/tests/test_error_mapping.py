@@ -50,6 +50,9 @@ class _FailingSource(DbSource):
     def referenced_by(self, schema, table):
         raise self._exc
 
+    def foreign_keys(self, schema):
+        raise self._exc
+
     def structure(self, schema, table):
         raise self._exc
 

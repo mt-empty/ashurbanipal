@@ -64,6 +64,8 @@ from . import (
     DbSource,
     Engine,
     FilterParseError,
+    ForeignKey,
+    ForeignKeyTarget,
     IndexInfo,
     NotAllowed,
     NotAllowedKind,
@@ -80,9 +82,10 @@ from . import (
     ValueCountsOpts,
     column_key,
     concat_columns,
-    group_referenced_by,
+    group_foreign_key_rows,
     merge_runs,
     one_row,
+    other_schema,
     pick_schema,
     quote_ident,
     same_name,
@@ -364,6 +367,20 @@ def key_part_usable(primary: bool, partial: bool, is_column: bool, not_null: boo
     and in its column's own collation, so the key is unique under the order by."""
     return is_column and not partial and (primary or (not_null and own_collation))
 
+
+# One row per column pair: referencing table rc in schema rn, its column fa,
+# and the referenced column ta.
+_FOREIGN_KEY_PAIRS_SQL = """from pg_constraint con
+join pg_class rc on rc.oid = con.conrelid
+join pg_namespace rn on rn.oid = rc.relnamespace
+join lateral unnest(con.conkey, con.confkey) with ordinality as k(from_attnum, to_attnum, n) on true
+join pg_attribute fa on fa.attrelid = con.conrelid and fa.attnum = k.from_attnum
+join pg_attribute ta on ta.attrelid = con.confrelid and ta.attnum = k.to_attnum"""
+
+# Each foreign key of a table the role can read, once: conparentid = 0 leaves
+# out the copy Postgres makes for every partition.
+_VISIBLE_FOREIGN_KEY_SQL = """con.contype = 'f' and con.conparentid = 0 and rc.relkind in ('r', 'p')
+  and has_table_privilege(rc.oid, 'SELECT') and has_schema_privilege(rc.relnamespace, 'USAGE')"""
 
 # Each primary key, unique, foreign key and check constraint of the table %s:
 # one row per key column, paired with the referenced column for a foreign key,
@@ -961,41 +978,57 @@ class PgSource(DbSource):
             # large catalog (docs/adapter-decisions.md §5.9).
             # has_table_privilege is the per-referrer read gate and works
             # across schemas, so cross-schema referrers are reported and
-            # gated without a separate allow-list pass. conparentid = 0
-            # excludes a partitioned referrer's per-partition constraint
-            # copies (Postgres clones the parent's FK onto each partition)
-            # — without it, one logical FK fans out into one entry per
-            # partition plus the parent. Only ordinary and partitioned tables
-            # can hold a foreign key.
+            # gated without a separate allow-list pass.
             cur.execute(
-                "select rn.nspname, rc.relname, con.conname, fa.attname, ta.attname "
-                "from pg_constraint con "
-                "join pg_class rc on rc.oid = con.conrelid "
-                "join pg_namespace rn on rn.oid = rc.relnamespace "
-                "join lateral unnest(con.conkey, con.confkey) with ordinality "
-                "     as k(from_attnum, to_attnum, n) on true "
-                "join pg_attribute fa on fa.attrelid = con.conrelid and fa.attnum = k.from_attnum "
-                "join pg_attribute ta on ta.attrelid = con.confrelid and ta.attnum = k.to_attnum "
-                "where con.contype = 'f' "
-                "  and con.conparentid = 0 "
-                "  and con.confrelid = %s "
-                "  and rc.relkind in ('r', 'p') "
-                "  and has_table_privilege(con.conrelid, 'SELECT') "
-                "  and has_schema_privilege(rc.relnamespace, 'USAGE') "
+                f"select rn.nspname, rc.relname, con.conname, fa.attname, ta.attname {_FOREIGN_KEY_PAIRS_SQL} "
+                f"where con.confrelid = %s and {_VISIBLE_FOREIGN_KEY_SQL} "
                 "order by rn.nspname, rc.relname, con.conname, k.n",
                 (target_oid,),
             )
             rows = list(cur.fetchall())
 
-        return group_referenced_by(
+        keys = group_foreign_key_rows(
             [
-                ReferencedBy(
-                    table=ref_table,
+                ForeignKey(
+                    table=from_table,
+                    schema=other_schema(from_schema, resolved_schema),
                     constraint=constraint,
+                    references=ForeignKeyTarget(table),
                     columns=[ColumnPair(from_=from_col, to=to_col)],
-                    schema=ref_schema if ref_schema != resolved_schema else None,
                 )
-                for ref_schema, ref_table, constraint, from_col, to_col in rows
+                for from_schema, from_table, constraint, from_col, to_col in rows
+            ]
+        )
+        return [key.as_referrer() for key in keys]
+
+    @wrap_driver_errors(psycopg.Error)
+    def foreign_keys(self, schema: str | None) -> list[ForeignKey]:
+        with self._cursor(CATALOG_TIMEOUT_SECS) as cur:
+            resolved_schema = self._resolve_schema(cur, schema)
+            # Both ends pass list_tables' read gate, so the diagram never
+            # shows a table the role can't open.
+            cur.execute(
+                "select rn.nspname, rc.relname, con.conname, tn.nspname, tc.relname, fa.attname, ta.attname "
+                f"{_FOREIGN_KEY_PAIRS_SQL} "
+                "join pg_class tc on tc.oid = con.confrelid "
+                "join pg_namespace tn on tn.oid = tc.relnamespace "
+                f"where (rn.nspname = %s or tn.nspname = %s) and {_VISIBLE_FOREIGN_KEY_SQL} "
+                "  and has_table_privilege(tc.oid, 'SELECT') and has_schema_privilege(tc.relnamespace, 'USAGE') "
+                "order by rn.nspname, rc.relname, con.conname, k.n",
+                (resolved_schema, resolved_schema),
+            )
+            rows = list(cur.fetchall())
+
+        return group_foreign_key_rows(
+            [
+                ForeignKey(
+                    table=from_table,
+                    schema=other_schema(from_schema, resolved_schema),
+                    constraint=constraint,
+                    references=ForeignKeyTarget(to_table, other_schema(to_schema, resolved_schema)),
+                    columns=[ColumnPair(from_=from_col, to=to_col)],
+                )
+                for from_schema, from_table, constraint, to_schema, to_table, from_col, to_col in rows
             ]
         )
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 import re
 from collections.abc import Iterator
-from typing import TYPE_CHECKING, Any, assert_never
+from typing import TYPE_CHECKING, Any, NamedTuple, assert_never
 from urllib.parse import urlsplit
 
 import pymysql
@@ -62,6 +62,8 @@ from . import (
     DbSource,
     Engine,
     FilterParseError,
+    ForeignKey,
+    ForeignKeyTarget,
     IndexInfo,
     NotAllowed,
     NotAllowedKind,
@@ -76,9 +78,10 @@ from . import (
     ValueCountsOpts,
     column_key,
     concat_columns,
-    group_referenced_by,
+    group_foreign_key_rows,
     merge_runs,
     one_row,
+    other_schema,
     pick_schema,
     same_name,
     wrap_driver_errors,
@@ -340,6 +343,42 @@ def column_class(data_type: str, column_type: str) -> ColumnClass:
     return OTHER
 
 
+class ForeignKeyRow(NamedTuple):
+    """One column pair of a foreign key, each end with the database it is in."""
+
+    from_schema: str
+    from_table: str
+    constraint: str
+    to_schema: str
+    to_table: str
+    from_column: str
+    to_column: str
+
+
+def respell_foreign_key_rows(
+    rows: list[ForeignKeyRow], listed: list[tuple[str, str]], folds_case: bool
+) -> list[ForeignKeyRow]:
+    """The rows whose two tables are both in `listed`, (database, table)
+    pairs, each with its listed spelling.
+
+    `folds_case` is `lower_case_table_names = 2` (macOS): names ignore case,
+    and InnoDB can give a key's tables in lower case, so they are looked up by
+    lower-cased name.
+    """
+
+    def key(schema: str, table: str) -> tuple[str, str]:
+        return (schema.lower(), table.lower()) if folds_case else (schema, table)
+
+    by_name = {key(*t): t for t in listed}
+    out = []
+    for r in rows:
+        from_ = by_name.get(key(r.from_schema, r.from_table))
+        to = by_name.get(key(r.to_schema, r.to_table))
+        if from_ and to:
+            out.append(r._replace(from_schema=from_[0], from_table=from_[1], to_schema=to[0], to_table=to[1]))
+    return out
+
+
 class MySqlSource(DbSource):
     engine: Engine = "mysql"
 
@@ -476,7 +515,7 @@ class MySqlSource(DbSource):
             if ref_schema is None or ref_table is None or ref_column is None:
                 continue
             fk_columns[column_name] = ColumnRef(
-                table=ref_table, column=ref_column, schema=(ref_schema if ref_schema != schema else None)
+                table=ref_table, column=ref_column, schema=other_schema(ref_schema, schema)
             )
         return pk_columns, fk_columns
 
@@ -792,52 +831,95 @@ class MySqlSource(DbSource):
             # MySQL has no portable common-value statistics (`spec/protocol.md` §5.5).
             return []
 
+    def _foreign_keys(
+        self, cur: Cursor, variant: str, schema: str, target: str | None, timeout_secs: int
+    ) -> list[ForeignKey]:
+        """Each foreign key with an end in `schema`, or only those to `target`
+        in it. The other end may be in any database.
+
+        key_column_usage names a referenced table even to a role with no
+        privilege on it, so both ends must also be in
+        information_schema.tables, which hides such a table.
+        """
+        # Not referential_constraints, whose referenced-name column MariaDB
+        # nulls for a role lacking privilege on the referenced table.
+        if target is None:
+            where = (
+                "kcu.referenced_table_schema is not null "
+                "and (kcu.referenced_table_schema = %s or kcu.table_schema = %s)"
+            )
+        else:
+            where = "kcu.referenced_table_schema = %s and kcu.referenced_table_name = %s"
+        cur.execute(
+            _timed_select(
+                variant,
+                timeout_secs,
+                "kcu.table_schema, kcu.table_name, kcu.constraint_name, "
+                "kcu.referenced_table_schema, kcu.referenced_table_name, "
+                "kcu.column_name, kcu.referenced_column_name "
+                f"from information_schema.key_column_usage kcu where {where} "
+                "order by cast(kcu.table_schema as binary), cast(kcu.table_name as binary), "
+                "kcu.constraint_name, kcu.ordinal_position",
+            ),
+            (schema, schema if target is None else target),
+        )
+        rows = [ForeignKeyRow(*row) for row in cur.fetchall()]
+        if not rows:
+            return []
+
+        # Views stay out: a key made with foreign_key_checks off can name one,
+        # or a table that doesn't exist.
+        schemas = list(dict.fromkeys(s for r in rows for s in (r.from_schema, r.to_schema)))
+        cur.execute(
+            _timed_select(
+                variant,
+                timeout_secs,
+                "table_schema, table_name, @@lower_case_table_names = 2 from information_schema.tables "
+                f"where table_schema in ({', '.join(['%s'] * len(schemas))}) "
+                f"and {_LISTED_TABLE_TYPE_SQL} and table_type <> 'VIEW'",
+            ),
+            schemas,
+        )
+        tables = cur.fetchall()
+        folds_case = bool(tables) and tables[0][2] == 1
+        rows = respell_foreign_key_rows(rows, [(s, t) for s, t, _ in tables], folds_case)
+        # Compared again here: the catalog's collation can fold case, and `App`
+        # and `app` can be two databases.
+        if target is None:
+            rows = [r for r in rows if schema in (r.from_schema, r.to_schema)]
+        else:
+            rows = [r for r in rows if (r.to_schema, r.to_table) == (schema, target)]
+        return group_foreign_key_rows(
+            [
+                ForeignKey(
+                    table=r.from_table,
+                    schema=other_schema(r.from_schema, schema),
+                    constraint=r.constraint,
+                    references=ForeignKeyTarget(r.to_table, other_schema(r.to_schema, schema)),
+                    columns=[ColumnPair(from_=r.from_column, to=r.to_column)],
+                )
+                for r in rows
+            ]
+        )
+
     @wrap_driver_errors(pymysql.Error)
     def referenced_by(self, schema: str | None, table: str) -> list[ReferencedBy]:
         with self._operation() as conn:
             variant = self._variant_of(conn)
             with conn.cursor() as cur:
                 resolved_schema = self._resolve_schema(cur, variant, schema, CATALOG_TIMEOUT_SECS)
-                # One allow-list read, shared by the target-table check and
-                # the referrer post-filter — MySQL/MariaDB have no
-                # cross-schema has_table_privilege gate
-                # (docs/adapter-decisions.md §5.9).
-                allowed = set(self._allowed_tables(cur, variant, resolved_schema, CATALOG_TIMEOUT_SECS))
-                if table not in allowed:
+                if table not in self._allowed_tables(cur, variant, resolved_schema, CATALOG_TIMEOUT_SECS):
                     raise NotAllowed(f"table {table!r}", kind=NotAllowedKind.TABLE)
+                keys = self._foreign_keys(cur, variant, resolved_schema, table, CATALOG_TIMEOUT_SECS)
+        return [key.as_referrer() for key in keys]
 
-                # Read key_column_usage, not referential_constraints, whose
-                # referenced-name column MariaDB nulls for a role lacking
-                # privilege on the referenced table. table_schema = %s keeps
-                # referrers to the resolved database.
-                cur.execute(
-                    _timed_select(
-                        variant,
-                        CATALOG_TIMEOUT_SECS,
-                        "kcu.table_name, kcu.constraint_name, kcu.column_name, kcu.referenced_column_name "
-                        "from information_schema.key_column_usage kcu "
-                        "where kcu.referenced_table_schema = %s and kcu.referenced_table_name = %s "
-                        "  and kcu.table_schema = %s "
-                        "order by kcu.table_name, kcu.constraint_name, kcu.ordinal_position",
-                    ),
-                    (resolved_schema, table, resolved_schema),
-                )
-                rows = cur.fetchall()
-
-        # Keep the referrer set inside the same allow-list every other
-        # route on this backend serves from.
-        return group_referenced_by(
-            [
-                ReferencedBy(
-                    table=ref_table,
-                    constraint=constraint,
-                    columns=[ColumnPair(from_=from_col, to=to_col)],
-                    schema=None,
-                )
-                for ref_table, constraint, from_col, to_col in rows
-                if ref_table in allowed
-            ]
-        )
+    @wrap_driver_errors(pymysql.Error)
+    def foreign_keys(self, schema: str | None) -> list[ForeignKey]:
+        with self._operation() as conn:
+            variant = self._variant_of(conn)
+            with conn.cursor() as cur:
+                resolved_schema = self._resolve_schema(cur, variant, schema, CATALOG_TIMEOUT_SECS)
+                return self._foreign_keys(cur, variant, resolved_schema, None, CATALOG_TIMEOUT_SECS)
 
     @wrap_driver_errors(pymysql.Error)
     def structure(self, schema: str | None, table: str) -> Structure:
@@ -929,7 +1011,7 @@ class MySqlSource(DbSource):
                     ConstraintFk(
                         name=name,
                         table=ref_table,
-                        schema=ref_schema if ref_schema != resolved_schema else None,
+                        schema=other_schema(ref_schema, resolved_schema),
                         columns=[ColumnPair(from_=from_col, to=to_col)],
                         on_delete=delete_rule.upper(),
                         on_update=update_rule.upper(),

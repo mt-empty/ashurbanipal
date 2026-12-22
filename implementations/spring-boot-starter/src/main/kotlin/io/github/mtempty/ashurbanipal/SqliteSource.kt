@@ -374,57 +374,60 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
         return emptyList()
     }
 
+    /**
+     * One single-pair [ForeignKey] per column pair of every foreign key between
+     * two listed tables, or only of those to [target].
+     *
+     * The pragma gives the target's table and column as the DDL wrote them, in
+     * any case, so both are matched to the catalog without case and reported in
+     * its spelling. A key to a view or a missing table has no match and is left
+     * out.
+     *
+     * "REFERENCES parent" with no column list means the parent's primary key,
+     * and the pragma reports "to" as NULL for it. pk is a column's 1-indexed
+     * position in that key, matching the 0-indexed fkl.seq. 'rowid' covers a
+     * parent with no declared primary key.
+     *
+     * cross join fixes the order: SQLite's planner otherwise scans every table
+     * pair, which takes seconds on a few thousand tables.
+     */
+    private fun foreignKeysOn(conn: Connection, target: String?): List<ForeignKey> {
+        val rows = query(
+            conn,
+            "select m.name, fkl.id, t.name, fkl.\"from\", coalesce(c.name, fkl.\"to\", 'rowid') " +
+                "from sqlite_master m " +
+                "cross join pragma_foreign_key_list(m.name) fkl " +
+                "cross join sqlite_master t on t.name = fkl.\"table\" collate nocase " +
+                "left join pragma_table_xinfo(t.name) c " +
+                "  on case when fkl.\"to\" is null then c.pk = fkl.seq + 1 " +
+                "          else c.name = fkl.\"to\" collate nocase end " +
+                "where m.type = 'table' and m.name not like 'sqlite\\_%' escape '\\' " +
+                "  and t.type = 'table' and t.name not like 'sqlite\\_%' escape '\\' " +
+                "  and (? is null or t.name = ?) " +
+                "order by m.name, fkl.id, fkl.seq",
+            listOf(target, target),
+        ) { rs ->
+            ForeignKey(
+                table = rs.getString(1),
+                // SQLite FKs are unnamed; fk_<id> is a per-table-stable synthetic
+                // label (spec/protocol.md §5.9 permits this).
+                constraint = "fk_" + rs.getLong(2),
+                references = ForeignKeyTarget(rs.getString(3)),
+                columns = listOf(ColumnPair(rs.getString(4), rs.getString(5))),
+            )
+        }
+        return groupForeignKeys(rows)
+    }
+
     override fun referencedBy(schema: String?, table: String): List<ReferencedByEntry> {
         checkSchema(schema)
+        val keys = bounded(queryTimeoutSecs) { conn -> foreignKeysOn(conn, requireTableOn(conn, table)) }
+        return keys.map(ForeignKey::toReferrer)
+    }
 
-        // No reverse-FK index and no information_schema: walk every table's
-        // pragma_foreign_key_list (the schema is parsed in memory on open).
-        // The TVF argument is a column reference — not spliced; fkl."table" is
-        // bound. COLLATE NOCASE because the pragma returns the referenced name
-        // as written in the DDL, which SQLite itself resolves case-insensitively.
-        //
-        // "REFERENCES parent" with no parenthesised column list is valid DDL
-        // meaning "parent's own primary key", and for that form the pragma
-        // reports "to" as NULL rather than filling in the PK name. ppk
-        // resolves it: pragma_table_info(table)'s pk column is the
-        // 1-indexed position of a column within the parent's primary key,
-        // matching fkl.seq's 0-indexed position within the FK's column list
-        // — SQLite requires an omitted column list to align
-        // position-for-position with the parent PK, so this pairing holds
-        // for composite keys too. The 'rowid' fallback covers a parent with
-        // no declared primary key, where SQLite's parent key is the
-        // implicit rowid.
-        val rows = bounded(queryTimeoutSecs) { conn ->
-            val listed = listedTablesOn(conn)
-            requireExact(listed.map { it.name }, table, NotAllowedKind.TABLE)
-            // SQLite accepts REFERENCES some_view in DDL, but no row can satisfy
-            // it, so a view has no referrers (spec/protocol.md §5.9).
-            if (listed.any { it.name == table && it.kind == TableKind.VIEW }) return@bounded emptyList()
-            query(
-                conn,
-                "select m.name, fkl.id, fkl.\"from\", coalesce(fkl.\"to\", ppk.name, 'rowid') " +
-                    "from sqlite_master m " +
-                    "join pragma_foreign_key_list(m.name) fkl " +
-                    "left join pragma_table_info(?) ppk on ppk.pk = fkl.seq + 1 " +
-                    "where m.type = 'table' " +
-                    "  and m.name not like 'sqlite\\_%' escape '\\' " +
-                    "  and fkl.\"table\" = ? collate nocase " +
-                    "order by m.name, fkl.id, fkl.seq",
-                listOf(table, table),
-            ) { rs ->
-                // SQLite FKs are unnamed; fk_<id> is a per-table-stable
-                // synthetic label (spec/protocol.md §5.9 permits this). The
-                // sqlite_master predicate here keeps a subset of
-                // allowedTables(), so every referrer is already allow-listed.
-                ReferencedByEntry(
-                    table = rs.getString(1),
-                    schema = null,
-                    constraint = "fk_" + rs.getLong(2),
-                    columns = listOf(ColumnPair(rs.getString(3), rs.getString(4))),
-                )
-            }
-        }
-        return groupReferencedBy(rows)
+    override fun foreignKeys(schema: String?): List<ForeignKey> {
+        checkSchema(schema)
+        return bounded(queryTimeoutSecs) { conn -> foreignKeysOn(conn, null) }
     }
 
     override fun structure(schema: String?, table: String): Structure {

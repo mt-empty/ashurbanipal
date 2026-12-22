@@ -290,6 +290,26 @@ function buildApiReference() {
       },
       {
         method: "GET",
+        path: `${base}/foreign-keys`,
+        summary:
+          "Every foreign key with at least one end in the resolved schema, in one response. One entry per constraint: `table` holds the key, `references.table` is its target, and `columns` pairs `{from, to}`; a composite FK has more than one pair. `schema` and `references.schema` are present only when that end is in another schema. `constraint` may be engine-synthesized (SQLite). Returns `[]` when the schema has no foreign keys.",
+        params: [
+          { name: "source", required: false, notes: "same as GET /schemas" },
+          { name: "schema", required: false, notes: "same as GET /tables" },
+        ],
+        example_response: {
+          foreign_keys: [
+            {
+              table: "orders",
+              constraint: "orders_user_id_fkey",
+              references: { table: "users" },
+              columns: [{ from: "user_id", to: "id" }],
+            },
+          ],
+        },
+      },
+      {
+        method: "GET",
         path: `${base}/siblings`,
         summary: "Other related services configured for this instance, with live health status where checked.",
         params: [],

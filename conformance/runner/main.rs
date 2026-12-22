@@ -11,6 +11,7 @@ mod common_values;
 mod count;
 mod engine_types;
 mod filter_dsl;
+mod foreign_keys;
 mod host_allow_list;
 mod html_and_siblings;
 mod join;

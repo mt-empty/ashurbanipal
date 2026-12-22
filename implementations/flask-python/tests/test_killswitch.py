@@ -27,6 +27,7 @@ ALL_MOUNT_PATHS = [
     "/__ashurbanipal/api/tables/join/count",
     "/__ashurbanipal/api/tables/value-counts",
     "/__ashurbanipal/api/tables/join/value-counts",
+    "/__ashurbanipal/api/foreign-keys",
     "/__ashurbanipal/api/siblings",
 ]
 
@@ -55,6 +56,9 @@ class _UnusedSource(DbSource):
         raise NotImplementedError
 
     def referenced_by(self, schema, table):
+        raise NotImplementedError
+
+    def foreign_keys(self, schema):
         raise NotImplementedError
 
     def structure(self, schema, table):

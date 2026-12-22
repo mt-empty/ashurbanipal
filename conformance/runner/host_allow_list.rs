@@ -29,6 +29,7 @@ const ROUTES: &[&str] = &[
     "/api/tables/join/count",
     "/api/tables/value-counts?table=users&column=id",
     "/api/tables/join/value-counts",
+    "/api/foreign-keys",
     "/api/siblings",
 ];
 

@@ -58,6 +58,8 @@ from . import (
     CountOpts,
     DbSource,
     Engine,
+    ForeignKey,
+    ForeignKeyTarget,
     IndexInfo,
     NotAllowed,
     NotAllowedKind,
@@ -72,7 +74,7 @@ from . import (
     ValueCountsOpts,
     column_key,
     concat_columns,
-    group_referenced_by,
+    group_foreign_key_rows,
     merge_runs,
     one_row,
     quote_ident,
@@ -232,6 +234,51 @@ def _bound(conn: sqlite3.Connection, timeout_secs: int) -> Iterator[None]:
         yield
     finally:
         conn.set_progress_handler(None, 0)
+
+
+def _foreign_keys(cur: sqlite3.Cursor, target: str | None) -> list[ForeignKey]:
+    """Every foreign key between two listed tables, or only those to `target`.
+    SQLite FKs are unnamed: the pragma's id makes the per-table label fk_<id>
+    (spec/protocol.md §5.9 permits this).
+
+    The pragma gives the target's table and column as the DDL wrote them, in
+    any case, so both are matched to the catalog without case and reported in
+    its spelling. A key to a view or a missing table has no match and is left
+    out.
+
+    "REFERENCES parent" with no column list means the parent's primary key, and
+    the pragma reports "to" as NULL for it. pk is a column's 1-indexed position
+    in that key, matching the 0-indexed fkl.seq. 'rowid' covers a parent with
+    no declared primary key.
+
+    cross join fixes the order: SQLite's planner otherwise scans every table
+    pair, which takes seconds on a few thousand tables.
+    """
+    cur.execute(
+        'select m.name, fkl.id, t.name, fkl."from", coalesce(c.name, fkl."to", \'rowid\') '
+        "from sqlite_master m "
+        "cross join pragma_foreign_key_list(m.name) fkl "
+        'cross join sqlite_master t on t.name = fkl."table" collate nocase '
+        "left join pragma_table_xinfo(t.name) c "
+        '  on case when fkl."to" is null then c.pk = fkl.seq + 1 '
+        '          else c.name = fkl."to" collate nocase end '
+        "where m.type = 'table' and m.name not like 'sqlite\\_%' escape '\\' "
+        "  and t.type = 'table' and t.name not like 'sqlite\\_%' escape '\\' "
+        "  and (? is null or t.name = ?) "
+        "order by m.name, fkl.id, fkl.seq",
+        (target, target),
+    )
+    return group_foreign_key_rows(
+        [
+            ForeignKey(
+                table=from_table,
+                constraint=f"fk_{fk_id}",
+                references=ForeignKeyTarget(to_table),
+                columns=[ColumnPair(from_=from_col, to=to_col)],
+            )
+            for from_table, fk_id, to_table, from_col, to_col in cur.fetchall()
+        ]
+    )
 
 
 class SqliteSource(DbSource):
@@ -515,62 +562,16 @@ class SqliteSource(DbSource):
     def referenced_by(self, schema: str | None, table: str) -> list[ReferencedBy]:
         _check_schema(schema)
         with self._cursor(CATALOG_TIMEOUT_SECS) as cur:
-            kind = next((t.kind for t in self._listed_tables(cur) if t.name == table), None)
-            if kind is None:
+            if table not in self._allowed_tables(cur):
                 raise NotAllowed(f"table {table!r}", kind=NotAllowedKind.TABLE)
-            # SQLite accepts REFERENCES some_view in DDL, but no row can satisfy
-            # it, so a view has no referrers (spec/protocol.md §5.9).
-            if kind == TableKind.VIEW:
-                return []
+            keys = _foreign_keys(cur, table)
+        return [key.as_referrer() for key in keys]
 
-            # No reverse-FK index and no information_schema: walk every
-            # table's pragma_foreign_key_list (the schema is parsed in
-            # memory on open). The TVF argument m.name is a column
-            # reference — not spliced; fkl."table" is bound. COLLATE
-            # NOCASE because the pragma returns the referenced name as
-            # written in the DDL, which SQLite resolves
-            # case-insensitively. The sqlite_master predicate here keeps
-            # a subset of _allowed_tables, so every referrer is already
-            # allow-listed.
-            #
-            # "REFERENCES parent" with no parenthesised column list is
-            # valid DDL meaning "parent's own primary key", and for that
-            # form the pragma reports "to" as NULL rather than filling
-            # in the PK name. ppk resolves it: pragma_table_info(table)'s
-            # pk column is the 1-indexed position of a column within the
-            # parent's primary key, matching fkl.seq's 0-indexed
-            # position within the FK's column list — SQLite requires an
-            # omitted column list to align position-for-position with
-            # the parent PK, so this pairing holds for composite keys
-            # too. The 'rowid' fallback covers a parent with no declared
-            # primary key, where SQLite's parent key is the implicit
-            # rowid.
-            cur.execute(
-                'select m.name, fkl.id, fkl."from", coalesce(fkl."to", ppk.name, \'rowid\') '
-                "from sqlite_master m "
-                "join pragma_foreign_key_list(m.name) fkl "
-                "left join pragma_table_info(?) ppk on ppk.pk = fkl.seq + 1 "
-                "where m.type = 'table' "
-                "  and m.name not like 'sqlite\\_%' escape '\\' "
-                '  and fkl."table" = ? collate nocase '
-                "order by m.name, fkl.id, fkl.seq",
-                (table, table),
-            )
-            rows = cur.fetchall()
-
-        # SQLite FKs are unnamed; fk_<id> is a per-table-stable synthetic
-        # label (spec/protocol.md §5.9 permits this).
-        return group_referenced_by(
-            [
-                ReferencedBy(
-                    table=ref_table,
-                    constraint=f"fk_{fk_id}",
-                    columns=[ColumnPair(from_=from_col, to=to_col)],
-                    schema=None,
-                )
-                for ref_table, fk_id, from_col, to_col in rows
-            ]
-        )
+    @wrap_driver_errors(sqlite3.Error)
+    def foreign_keys(self, schema: str | None) -> list[ForeignKey]:
+        _check_schema(schema)
+        with self._cursor(CATALOG_TIMEOUT_SECS) as cur:
+            return _foreign_keys(cur, None)
 
     @wrap_driver_errors(sqlite3.Error)
     def structure(self, schema: str | None, table: str) -> Structure:

@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::Limits;
 use crate::db::{
-    default_source, CountOpts, DbError, DbSource, Engine, QueryOpts, ReferencedBy, SchemaListing,
-    TableInfo, ValueCountsOpts,
+    default_source, CountOpts, DbError, DbSource, Engine, ForeignKey, QueryOpts, ReferencedBy,
+    SchemaListing, TableInfo, ValueCountsOpts,
 };
 use crate::filter;
 use crate::join::{JoinOpts, JoinSpec};
@@ -136,6 +136,12 @@ impl From<i64> for RowCountResponse {
 #[derive(Debug, Serialize)]
 pub struct ReferencedByResponse {
     pub referenced_by: Vec<ReferencedBy>,
+}
+
+/// `GET /api/foreign-keys`: the schema diagram's edges.
+#[derive(Debug, Serialize)]
+pub struct ForeignKeysResponse {
+    pub foreign_keys: Vec<ForeignKey>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -6,9 +6,7 @@
 //! only genuine engine gaps branch through `Backend`.
 
 use crate::assert::{assert_exact, assert_status};
-use crate::backend::{
-    Backend, CheckConstraints, CrossSchemaReferrers, ExpressionIndexes, PartialIndexes,
-};
+use crate::backend::{Backend, CheckConstraints, ExpressionIndexes, PartialIndexes, SchemaModel};
 use crate::common::TestServer;
 use serde_json::{json, Value};
 
@@ -312,15 +310,12 @@ async fn check_constraints_are_reported_where_introspectable() {
 }
 
 /// P5.10-CROSS-SCHEMA: an FK into another schema carries the referenced
-/// table's `schema`. Postgres only: SQLite has one schema, and MySQL's
-/// cross-database FKs in the seed are not asserted here yet.
+/// table's `schema`. SQLite has one schema and self-skips.
 #[tokio::test]
 async fn cross_schema_foreign_keys_carry_the_referenced_schema() {
     let srv = TestServer::spawn().await;
-    if let CrossSchemaReferrers::ScopedToResolvedSchema =
-        Backend::current().cross_schema_referrers()
-    {
-        eprintln!("structure: skipping cross-schema check — asserted on Postgres only");
+    if let SchemaModel::Single = Backend::current().schema_model() {
+        eprintln!("structure: skipping cross-schema check — this backend has one schema");
         return;
     }
     let body: Value = srv
@@ -337,7 +332,7 @@ async fn cross_schema_foreign_keys_carry_the_referenced_schema() {
     assert_exact(e["table"].clone(), json!("orders"), "cross-schema FK table");
     assert_exact(
         e["schema"].clone(),
-        json!("public"),
+        json!(Backend::current().default_schema()),
         "cross-schema FK schema",
     );
 }

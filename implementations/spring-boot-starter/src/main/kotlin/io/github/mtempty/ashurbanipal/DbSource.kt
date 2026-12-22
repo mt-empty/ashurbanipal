@@ -123,6 +123,24 @@ data class ReferencedByEntry(
     val columns: List<ColumnPair>,
 )
 
+/** The referenced end of a [ForeignKey]; `schema` is set only when it differs from the resolved one. */
+data class ForeignKeyTarget(
+    val table: String,
+    @JsonInclude(JsonInclude.Include.NON_NULL) val schema: String? = null,
+)
+
+/** One foreign key with at least one end in the resolved schema (`spec/protocol.md` §5.14): an edge of the schema diagram. `schema` is the referencing table's, set only when it differs from the resolved one. */
+data class ForeignKey(
+    val table: String,
+    @JsonInclude(JsonInclude.Include.NON_NULL) val schema: String? = null,
+    val constraint: String,
+    val references: ForeignKeyTarget,
+    val columns: List<ColumnPair>,
+) {
+    /** The key as the table it references sees it. */
+    internal fun toReferrer() = ReferencedByEntry(table, schema, constraint, columns)
+}
+
 /**
  * Merges each item into the run before it while `sameRun(previous, item)` holds;
  * [merge] then folds the whole run into one entry per index or constraint.
@@ -142,12 +160,8 @@ internal fun <T> mergeRuns(items: List<T>, sameRun: (T, T) -> Boolean, merge: (L
     return out
 }
 
-/**
- * Merges single-pair [ReferencedByEntry] rows into one entry per
- * (schema, table, constraint). Each source maps its own row shape (and
- * applies any allow-list filter) before calling this.
- */
-internal fun groupReferencedBy(rows: List<ReferencedByEntry>): List<ReferencedByEntry> =
+/** Merges single-pair [ForeignKey] rows into one entry per (schema, table, constraint). */
+internal fun groupForeignKeys(rows: List<ForeignKey>): List<ForeignKey> =
     mergeRuns(
         rows,
         { a, b -> a.table == b.table && a.schema == b.schema && a.constraint == b.constraint },
@@ -223,6 +237,9 @@ interface DbSource {
 
     /** Incoming FK references: every FK constraint elsewhere in the source whose target is `table` (`spec/protocol.md` §5.9). */
     fun referencedBy(schema: String?, table: String): List<ReferencedByEntry>
+
+    /** Every foreign key with an end in `schema` (`spec/protocol.md` §5.14). */
+    fun foreignKeys(schema: String?): List<ForeignKey>
 
     /** Indexes and constraints of `table` (`spec/protocol.md` §5.10). */
     fun structure(schema: String?, table: String): Structure

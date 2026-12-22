@@ -237,6 +237,40 @@ pub struct ReferencedBy {
     pub columns: Vec<ColumnPair>,
 }
 
+/// The referenced end of a [`ForeignKey`]. `schema` is set only when it
+/// differs from the resolved one.
+#[derive(Debug, Serialize)]
+pub struct ForeignKeyTarget {
+    pub table: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
+}
+
+/// One foreign key with at least one end in the resolved schema: an edge of
+/// the schema diagram. `schema` is the referencing table's, set only when it
+/// differs from the resolved one.
+#[derive(Debug, Serialize)]
+pub struct ForeignKey {
+    pub table: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
+    pub constraint: String,
+    pub references: ForeignKeyTarget,
+    pub columns: Vec<ColumnPair>,
+}
+
+/// A key as the table it references sees it.
+impl From<ForeignKey> for ReferencedBy {
+    fn from(key: ForeignKey) -> Self {
+        Self {
+            table: key.table,
+            schema: key.schema,
+            constraint: key.constraint,
+            columns: key.columns,
+        }
+    }
+}
+
 /// One index on a table (`spec/protocol.md` §5.10). `columns` are key
 /// columns in index order; an expression entry is its expression text.
 #[derive(Debug, Serialize)]
@@ -529,6 +563,12 @@ pub trait DbSource: Send + Sync + 'static {
         schema: Option<&str>,
         table: &str,
     ) -> impl std::future::Future<Output = Result<Vec<ReferencedBy>, DbError>> + Send;
+    /// Every foreign key with at least one end in the schema
+    /// (`spec/protocol.md` §5.14).
+    fn foreign_keys(
+        &self,
+        schema: Option<&str>,
+    ) -> impl std::future::Future<Output = Result<Vec<ForeignKey>, DbError>> + Send;
     /// Rows from the tables a [`JoinSpec`] names (`spec/protocol.md` §5.11).
     fn query_join(
         &self,
@@ -720,17 +760,19 @@ pub(crate) fn merge_runs<T>(
     out
 }
 
-/// Merges single-`ColumnPair` `ReferencedBy` rows into one entry per
-/// `(schema, table, constraint)`. Each backend maps its own row shape (and
-/// applies any allow-list filter) before calling this.
-pub(crate) fn group_referenced_by(
-    rows: impl IntoIterator<Item = ReferencedBy>,
-) -> Vec<ReferencedBy> {
+/// Merges single-`ColumnPair` `ForeignKey` rows into one entry per
+/// `(schema, table, constraint)`.
+pub(crate) fn group_foreign_keys(rows: impl IntoIterator<Item = ForeignKey>) -> Vec<ForeignKey> {
     merge_runs(
         rows,
         |a, b| a.table == b.table && a.schema == b.schema && a.constraint == b.constraint,
         |a, b| a.columns.extend(b.columns),
     )
+}
+
+/// `name`, when it is not the resolved schema.
+pub(crate) fn other_schema(name: String, resolved: &str) -> Option<String> {
+    (name != resolved).then_some(name)
 }
 
 #[cfg(test)]

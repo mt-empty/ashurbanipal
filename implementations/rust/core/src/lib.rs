@@ -22,9 +22,10 @@ pub use db::PgPoolSource;
 pub use db::SqliteSource;
 pub use db::{
     default_source, resolve_source, ColumnInfo, ColumnPair, ConstraintCheck, ConstraintFk,
-    ConstraintPk, ConstraintUnique, Constraints, CountOpts, DbError, DbSource, Engine, IndexInfo,
-    NotAllowedDetail, NotAllowedKind, ProblemDetails, QueryOpts, ReferencedBy, SchemaListing,
-    Source, Structure, TableData, TableInfo, TableKind, ValueCount, ValueCounts, ValueCountsOpts,
+    ConstraintPk, ConstraintUnique, Constraints, CountOpts, DbError, DbSource, Engine, ForeignKey,
+    ForeignKeyTarget, IndexInfo, NotAllowedDetail, NotAllowedKind, ProblemDetails, QueryOpts,
+    ReferencedBy, SchemaListing, Source, Structure, TableData, TableInfo, TableKind, ValueCount,
+    ValueCounts, ValueCountsOpts,
 };
 pub use filter::{Condition, FilterError, FilterGroup, FilterItem, FilterOp, FilterValue, Logic};
 pub use host_allow_list::HostAllowList;
