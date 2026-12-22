@@ -1,7 +1,7 @@
 import { ApiError, api } from "../core/api.js";
 import { $, reportError, setStatus } from "../core/dom.js";
 import { type ShownRequest, scopeSettled, viewKey } from "../core/state.js";
-import { formatClock } from "../lib/format.js";
+import { formatClock, formatCount, plural } from "../lib/format.js";
 import { scopeParams } from "../lib/table-ref.js";
 import { joinWire } from "./join-catalog.js";
 
@@ -16,8 +16,6 @@ const filterInput = $<HTMLInputElement>("filter");
 const button = $<HTMLButtonElement>("count-btn");
 const result = $("count-result");
 const again = $<HTMLButtonElement>("count-again");
-
-const numberFormat = new Intl.NumberFormat("en");
 
 let phase: Phase = "idle";
 let shown: ShownRequest | null = null;
@@ -103,7 +101,7 @@ function render(): void {
     return;
   }
   const number = document.createElement("b");
-  number.textContent = numberFormat.format(count);
+  number.textContent = formatCount(count);
   result.replaceChildren(number, ` ${filtered() ? "match" : count === 1 ? "row" : "rows"}`);
   result.title =
     phase === "stale"
@@ -121,9 +119,7 @@ function spinner(): HTMLElement {
 }
 
 function announcement(n: number): string {
-  const one = n === 1;
-  if (filtered()) return `${numberFormat.format(n)} ${one ? "row matches" : "rows match"}`;
-  return `${numberFormat.format(n)} ${one ? "row" : "rows"}`;
+  return filtered() ? plural(n, "row matches", "rows match") : plural(n, "row", "rows");
 }
 
 // Focus follows whichever control the new phase shows, so a keyboard user is not dropped to <body>.

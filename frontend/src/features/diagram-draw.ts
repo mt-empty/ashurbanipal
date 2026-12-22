@@ -1,12 +1,11 @@
 import { $, el } from "../core/dom.js";
 import { tableNameInView } from "../core/state.js";
-import { viewParams } from "../core/url.js";
+import { viewHref } from "../core/url.js";
 import { fkTarget } from "../lib/column-key.js";
 import type { DiagramGraph, DiagramTable, DiagramTableName } from "../lib/diagram-graph.js";
 import { type DiagramBoxSize, type DiagramLayout, layOutDiagram } from "../lib/diagram-layout.js";
 import { isSameDiagramTable } from "../lib/diagram-reach.js";
 import { foreignKeyPaths } from "../lib/diagram-route.js";
-import { viewUrl } from "../lib/view-fragment.js";
 
 // ---- schema diagram: draws the graph. Boxes are HTML, so each has a real
 // button and link; the lines between them are one SVG underneath. ----
@@ -46,10 +45,8 @@ function measureBox(table: HTMLElement): MeasuredBox {
 
 /** The link that opens a diagram table's rows in a new tab. */
 export function newTabLink(t: DiagramTableName): HTMLAnchorElement {
-  const params = viewParams({ kind: "table", table: t.table });
-  if (t.schema !== undefined) params.set("schema", t.schema);
   const a = el("a", "dg-open", "↗");
-  a.href = viewUrl(location.pathname, location.search, params.toString());
+  a.href = viewHref({ kind: "table", table: t.table }, t.schema);
   a.target = "_blank";
   a.rel = "noopener";
   a.title = "open in a new tab";
@@ -60,13 +57,13 @@ export function newTabLink(t: DiagramTableName): HTMLAnchorElement {
 /** Whether a diagram table is the one the page shows. */
 export const isTableInView = (t: DiagramTableName): boolean => t.schema === undefined && t.table === tableNameInView();
 
-/** What a schema diagram is drawn around. `moveTo` redraws it around another table. */
+/** What a schema diagram is drawn around. `moveTo` redraws it around another table; without it no box has a target icon. */
 export interface DiagramCentre {
   table: DiagramTableName;
-  moveTo: (t: DiagramTableName) => void;
+  moveTo?: (t: DiagramTableName) => void;
 }
 
-function centreButton(t: DiagramTableName, centre: DiagramCentre): HTMLButtonElement {
+function centreButton(t: DiagramTableName, moveTo: (t: DiagramTableName) => void): HTMLButtonElement {
   const b = el("button", "dg-centre");
   b.type = "button";
   b.title = "show what is around this table";
@@ -74,7 +71,7 @@ function centreButton(t: DiagramTableName, centre: DiagramCentre): HTMLButtonEle
   const icon = svgEl("svg", { width: 14, height: 14, viewBox: "0 0 14 14", "aria-hidden": "true" });
   icon.append(svgEl("circle", { cx: 7, cy: 7, r: 3.6 }), svgEl("path", { d: "M7 1v4M7 9v4M1 7h4M9 7h4" }));
   b.append(icon);
-  b.onclick = () => centre.moveTo(t);
+  b.onclick = () => moveTo(t);
   return b;
 }
 
@@ -92,8 +89,8 @@ function drawTable(t: DiagramTable, centre: DiagramCentre | null): HTMLElement {
   const head = el("div", "dg-head");
   head.append(name);
   // Only some of the links of a table in another schema are known here.
-  if (centre && !isCentre && t.schema === undefined) {
-    const move = centreButton(t, centre);
+  if (centre?.moveTo && !isCentre && t.schema === undefined) {
+    const move = centreButton(t, centre.moveTo);
     move.tabIndex = -1;
     head.append(move);
   }
@@ -122,6 +119,31 @@ function drawArrowHeads(): SVGDefsElement {
   return defs;
 }
 
+// The whole schema's graph is drawn again each time the slider or a route goes back
+// to it, and laying out thousands of tables takes most of a second.
+const layouts = new WeakMap<DiagramGraph, { sizes: string; layout: DiagramLayout }>();
+
+function layOutMeasured(graph: DiagramGraph, measured: readonly MeasuredBox[]): DiagramLayout {
+  const sizes = JSON.stringify(measured);
+  const known = layouts.get(graph);
+  if (known?.sizes === sizes) return known.layout;
+  const middle = (table: number, rows: readonly number[]): number => {
+    const heights = rows.map((r) => measured[table].rows[r]);
+    return (Math.min(...heights) + Math.max(...heights)) / 2;
+  };
+  const layout = layOutDiagram(
+    measured,
+    graph.foreignKeys.map((k) => ({
+      from: k.from,
+      to: k.to,
+      fromY: middle(k.from, k.fromRows),
+      toY: middle(k.to, k.toRows),
+    })),
+  );
+  layouts.set(graph, { sizes, layout });
+  return layout;
+}
+
 /** Lays out and draws a schema diagram's graph, in the open dialog: the layout needs the size of each box on the page. */
 export function drawDiagram(graph: DiagramGraph, centre: DiagramCentre | null): DrawnDiagram {
   const tables = graph.tables.map((t) => drawTable(t, centre));
@@ -133,17 +155,7 @@ export function drawDiagram(graph: DiagramGraph, centre: DiagramCentre | null): 
   $("diagram-scroll").replaceChildren(frame);
 
   const measured = tables.map(measureBox);
-  const rowsOf = (table: number, rows: readonly number[]): number[] => rows.map((r) => measured[table].rows[r]);
-  const middle = (rows: readonly number[]): number => (Math.min(...rows) + Math.max(...rows)) / 2;
-  const layout = layOutDiagram(
-    measured,
-    graph.foreignKeys.map((k) => ({
-      from: k.from,
-      to: k.to,
-      fromY: middle(rowsOf(k.from, k.fromRows)),
-      toY: middle(rowsOf(k.to, k.toRows)),
-    })),
-  );
+  const layout = layOutMeasured(graph, measured);
   const { width, height, boxes, routes } = layout;
 
   const size = { width: `${width}px`, height: `${height}px` };
@@ -155,7 +167,7 @@ export function drawDiagram(graph: DiagramGraph, centre: DiagramCentre | null): 
   });
   const links = graph.foreignKeys.map((k, i) => {
     const heights = (table: number, rows: readonly number[]): number[] =>
-      rowsOf(table, rows).map((y) => boxes[table].y + y);
+      rows.map((r) => boxes[table].y + measured[table].rows[r]);
     const { line, brackets } = foreignKeyPaths(
       routes[i],
       k.from === k.to,

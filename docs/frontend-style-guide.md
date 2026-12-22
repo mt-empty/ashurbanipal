@@ -34,7 +34,9 @@ src/
                api-reference, theme, value-dialog, mod-hints,
                join-dialog / join-form / join-sql / join-view / join-saved /
                join-catalog, dropdown (the join builder), suggest-list, overlay-highlight, popover-focus,
-               diagram (opens and fills the dialog) / diagram-draw / diagram-select / diagram-find-box / diagram-zoom
+               diagram (opens and fills the dialog) / diagram-draw / diagram-select / diagram-find-box /
+               diagram-table-route (between two tables) /
+               diagram-columns (the side panel) / diagram-zoom
   core/        api, app-name, dom, platform, types, state (+ store, url), url-intent, perf-marks
   lib/         column-key, filter-dsl, filter-tokens, fuzzy, join-dsl, join-def, join-draft,
                join-tokens, join-types, join-saved, json-tree, list-keys, format, row-diff,
@@ -287,6 +289,7 @@ any of them lacks may add a nicety, never something the page depends on.
   | `ashurbanipal_tables_panel` | shared | side panel or chips | `features/tables-panel.ts`, read early by `index.html` |
   | `ashurbanipal_tables_expanded` | shared | chip list expanded | `features/table-chips.ts` |
   | `ashurbanipal_diagram_reach` | shared | how much the schema diagram shows: 1 to 4 steps or the whole schema | `features/diagram.ts` |
+  | `ashurbanipal_diagram_columns` | shared | the schema diagram's columns panel, only while hidden | `features/diagram-columns.ts` |
 
   `RETIRED_KEYS` in `core/storage.ts` lists the old keys that are deleted on load.
 

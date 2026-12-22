@@ -169,13 +169,23 @@
 
 <dialog id="diagram-dialog" closedby="any" aria-labelledby="diagram-title">
   <div class="dialog-head">
-    <span class="dialog-head-title"><h2 id="diagram-title">diagram</h2><input id="diagram-find" type="search" aria-label="find a table" placeholder="find a table" title="Enter goes to the next match, Shift+Enter to the one before" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="search"><span id="diagram-find-count" role="status"></span><input id="diagram-reach" type="range" min="0" max="4" value="0" list="diagram-reach-stops" aria-label="how much to show" title="how many foreign keys away from the table to show, up to the whole schema"><datalist id="diagram-reach-stops"><option value="0"></option><option value="1"></option><option value="2"></option><option value="3"></option><option value="4"></option></datalist><span id="diagram-reach-text"></span></span>
+    <span class="dialog-head-title"><h2 id="diagram-title">diagram</h2><input id="diagram-find" class="diagram-find" type="search" aria-label="find a table" placeholder="find a table" title="Enter goes to the next match, Shift+Enter to the one before" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="search"><span id="diagram-find-count" class="diagram-find-count" role="status"></span><input id="diagram-reach" type="range" min="0" max="4" value="0" list="diagram-reach-stops" aria-label="how much to show" title="how many foreign keys away from the table to show, up to the whole schema"><datalist id="diagram-reach-stops"><option value="0"></option><option value="1"></option><option value="2"></option><option value="3"></option><option value="4"></option></datalist><span id="diagram-reach-text"></span></span>
     <span id="diagram-zoom" role="group" aria-label="zoom"><button id="diagram-zoom-out" class="btn" type="button" aria-label="zoom out">−</button><button id="diagram-zoom-in" class="btn" type="button" aria-label="zoom in">+</button><button id="diagram-zoom-fit" class="btn" type="button">fit</button></span>
     <form method="dialog"><button type="submit" aria-label="close">✕</button></form>
   </div>
-  <output id="diagram-note"></output>
+  <div id="diagram-status">
+    <output id="diagram-note"></output>
+    <button id="diagram-route-btn" class="btn" type="button" disabled title="show how this table is linked to another one">route to…</button>
+    <span id="diagram-route" role="group" aria-label="route between two tables" hidden><label id="diagram-route-from" for="diagram-route-to"></label><input id="diagram-route-to" class="diagram-find" type="search" placeholder="find a table" title="Enter goes to the next match, Shift+Enter to the one before" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="search"><span id="diagram-route-count" class="diagram-find-count" role="status"></span><span id="diagram-route-stepper" hidden><button id="diagram-route-prev" class="btn" type="button" aria-label="previous route">‹</button><span id="diagram-route-at" role="status"></span><button id="diagram-route-next" class="btn" type="button" aria-label="next route">›</button></span><button id="diagram-route-close" class="btn" type="button">close route</button></span>
+  </div>
   <!-- Firefox puts a scroller in the Tab order; focusing a table in it already scrolls it. -->
-  <div id="diagram-scroll" role="region" aria-labelledby="diagram-title" tabindex="-1"></div>
+  <div id="diagram-body">
+    <div id="diagram-scroll" role="region" aria-labelledby="diagram-title" tabindex="-1"></div>
+    <div id="diagram-side">
+      <button id="diagram-columns-btn" type="button" aria-controls="diagram-columns"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M10 3v10"/></svg></button>
+      <aside id="diagram-columns" aria-label="columns" tabindex="0"></aside>
+    </div>
+  </div>
   <details id="diagram-unlinked" hidden><summary></summary><ul></ul></details>
 </dialog>
 
@@ -184,7 +194,7 @@
   <div class="dialog-head">
     <span class="dialog-head-title">
       <h2 id="join-title">Join tables</h2>
-      <span id="join-modes" class="segmented" role="radiogroup" aria-label="how to write the join">
+      <span id="join-modes" role="radiogroup" aria-label="how to write the join">
         <label><input id="join-mode-form" type="radio" name="join-mode" checked>Form</label>
         <label><input id="join-mode-sql" type="radio" name="join-mode">SQL</label>
       </span>

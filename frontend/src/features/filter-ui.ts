@@ -24,7 +24,7 @@ import {
   quoteFilterValue,
 } from "../lib/filter-dsl.js";
 import { type Completion, completionAt, expectsValue, nameOf, optionsFor, stepOf } from "../lib/filter-tokens.js";
-import { plural, shareLabel } from "../lib/format.js";
+import { formatCount, plural, shareLabel } from "../lib/format.js";
 import { compareMismatch, truncateType } from "../lib/join-types.js";
 import { type Doc, keysAt, valuesAt } from "../lib/json-doc.js";
 import { stepIndex } from "../lib/list-keys.js";
@@ -444,8 +444,6 @@ interface CvColumn {
   cls: ColumnClass;
 }
 
-const numberFormat = new Intl.NumberFormat("en");
-
 let cvRequestToken = 0;
 
 $("cv-pop").addEventListener("toggle", (e) => {
@@ -552,7 +550,7 @@ function renderValueCounts(counts: ValueCounts, cv: CvColumn, stale: boolean): v
     btn.classList.toggle("stale", stale);
     const share = counts.matching_rows > 0 ? v.count / counts.matching_rows : 0;
     btn.style.setProperty("--share", `${(share * 100).toFixed(1)}%`);
-    btn.append(el("span", "cv-freq", `${numberFormat.format(v.count)} · ${shareLabel(share, only)}`));
+    btn.append(el("span", "cv-freq", `${formatCount(v.count)} · ${shareLabel(share, only)}`));
     if (!btn.disabled) btn.title = v.value ?? "null";
     return btn;
   });

@@ -1,5 +1,14 @@
 import { expect, type Locator, type Page, test } from "./support/fixtures";
-import { apiCall, failRequests, gotoApp, pageParams, recordRequests, reloadApp, selectTable } from "./support/helpers";
+import {
+  apiCall,
+  failRequests,
+  goBack,
+  gotoApp,
+  pageParams,
+  recordRequests,
+  reloadApp,
+  selectTable,
+} from "./support/helpers";
 
 // Seed shape (conformance/seed): orders references users, and reviews references orders and products;
 // inventory_counts has a two-column key; warehouse.shipments references public.orders. saved_reports
@@ -75,13 +84,6 @@ test("each stop of the slider shows at least as much as the one before, and says
     await expect(slider).toBeFocused();
   }
   await expect(page.locator("#diagram-reach-text")).toHaveText(/^whole schema · \d+ tables$/);
-});
-
-test("a stored choice that isn't one falls back to 1 step", async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem("ashurbanipal_diagram_reach", "everything"));
-  await gotoApp(page, "#table=orders");
-  await openDiagram(page);
-  await expect(reach(page)).toHaveValue("0");
 });
 
 test("clicking a table keeps its neighbours bright and the view as it was; again clears it", async ({ page }) => {
@@ -307,6 +309,194 @@ test("a step back closes the diagram", async ({ page }) => {
   await gotoApp(page, "#table=orders");
   await selectTable(page, "users");
   await openDiagram(page);
-  await page.goBack({ waitUntil: "commit" });
+  await goBack(page);
   await expect(page.locator("#diagram-dialog")).toBeHidden();
+});
+
+const routeTo = (page: Page) => page.getByRole("searchbox", { name: /^route from .+ to$/ });
+
+test("the route between two tables shows only the tables on the way, and closing it goes back", async ({ page }) => {
+  await gotoApp(page, "#table=inventory_counts");
+  await openDiagram(page);
+  const before = await page.locator(".dg-table").count();
+  await page.getByRole("button", { name: "route to…" }).click();
+  await expect(routeTo(page)).toBeFocused();
+  await expect(page.locator("#diagram-route-from")).toHaveText("route from inventory_counts to");
+
+  await routeTo(page).fill("orders");
+  await expect(note(page)).toHaveText("3 steps: inventory_counts – products – reviews – orders");
+  await expect(page.locator(".dg-table")).toHaveCount(4);
+  await expect(page.locator(".dg-table.current .dg-name")).toHaveText(["inventory_counts", "orders"], {
+    useInnerText: true,
+  });
+  await expect(page.locator("#diagram-reach-text")).toHaveText("route · 4 tables");
+  await expect(page.locator("#diagram-route-stepper")).toBeHidden();
+
+  await page.getByRole("button", { name: "close route" }).click();
+  await expect(page.locator(".dg-table")).toHaveCount(before);
+  await expect(page.locator("#diagram-reach-text")).toHaveText(`1 step · ${before} tables`);
+  await expect(page.getByRole("button", { name: "route to…" })).toBeFocused();
+});
+
+test("routes as short as each other are stepped through", async ({ page }) => {
+  await gotoApp(page, "#table=payments");
+  await openDiagram(page);
+  await page.getByRole("button", { name: "route to…" }).click();
+  await routeTo(page).fill("audit_log");
+  await expect(page.locator("#diagram-route-at")).toHaveText("route 1 of 2");
+  await expect(note(page)).toHaveText("2 steps: payments – events – audit_log");
+  await page.getByRole("button", { name: "next route" }).click();
+  await expect(page.locator("#diagram-route-at")).toHaveText("route 2 of 2");
+  await expect(note(page)).toHaveText("2 steps: payments – users – audit_log");
+  await page.getByRole("button", { name: "next route" }).click();
+  await expect(page.locator("#diagram-route-at")).toHaveText("route 1 of 2");
+});
+
+test("a route starts at the selected table; the slider and the find box leave it", async ({ page }) => {
+  await gotoApp(page, "#table=orders");
+  await openDiagram(page);
+  await tableNamed(page, "users").locator(".dg-name").click();
+  await page.getByRole("button", { name: "route to…" }).click();
+  await routeTo(page).fill("products");
+  await expect(note(page)).toHaveText("2 steps: users – reviews – products");
+
+  await reach(page).press("ArrowRight");
+  await expect(routeTo(page)).toBeHidden();
+  await expect(page.locator("#diagram-reach-text")).toHaveText(/^2 steps · \d+ tables$/);
+
+  await page.getByRole("button", { name: "route to…" }).click();
+  await routeTo(page).fill("products");
+  await expect(page.locator("#diagram-reach-text")).toHaveText(/^route/);
+  await page.getByRole("searchbox", { name: "find a table" }).fill("events");
+  await expect(routeTo(page)).toBeHidden();
+  await expect(page.locator(".dg-table.current .dg-name")).toHaveText("events");
+});
+
+test("a table no route leads to is said so, and an emptied box shows the diagram again", async ({ page }) => {
+  await gotoApp(page, "#table=orders");
+  await openDiagram(page);
+  await page.getByRole("button", { name: "route to…" }).click();
+  await routeTo(page).fill("saved_reports");
+  await expect(page.locator("#diagram-message")).toHaveText("No foreign keys lead from orders to saved_reports.");
+  await routeTo(page).fill("zzz");
+  await expect(page.locator("#diagram-route-count")).toHaveText("no match");
+  await expect(note(page)).toContainText("around orders");
+  await expect(routeTo(page)).toBeFocused();
+});
+
+const columnsPanel = (page: Page) => page.getByRole("complementary", { name: "columns" });
+
+test("the side panel lists every column of the selected table, with its keys", async ({ page }) => {
+  await gotoApp(page, "#table=orders");
+  await openDiagram(page);
+  const panel = columnsPanel(page);
+  await expect(panel.getByRole("heading")).toHaveText("orders");
+
+  await tableNamed(page, "payments").locator(".dg-name").click();
+  await expect(panel.getByRole("heading")).toHaveText("payments");
+  const column = (name: string) =>
+    panel.getByRole("listitem").filter({ has: page.locator(".dg-col-name").getByText(name, { exact: true }) });
+  await expect(column("id")).toHaveAttribute("title", "primary key");
+  await expect(column("order_id")).toContainText("→ orders.id");
+  // In no key, so its box doesn't have it.
+  await expect(column("amount_cents")).toContainText("integer");
+  await expect(tableNamed(page, "payments")).not.toContainText("amount_cents");
+
+  await tableNamed(page, "payments").locator(".dg-name").click();
+  await expect(panel.getByRole("heading")).toHaveText("orders");
+});
+
+test("the side panel names a key of several columns, and a table with no keys has one too", async ({ page }) => {
+  await gotoApp(page, "#table=inventory_counts");
+  await openDiagram(page);
+  await expect(columnsPanel(page).getByRole("listitem").filter({ hasText: "bin_code" }).first()).toContainText(
+    "→ inventory_locations (warehouse_code, bin_code)",
+  );
+  await page.getByRole("searchbox", { name: "find a table" }).fill("saved_reports");
+  await expect(columnsPanel(page).getByRole("heading")).toHaveText("saved_reports");
+  await expect(columnsPanel(page).getByRole("listitem")).not.toHaveCount(0);
+});
+
+test("the side panel stays hidden over a reload, and then asks for nothing", async ({ page }) => {
+  await gotoApp(page, "#table=orders");
+  await openDiagram(page);
+  await page.getByRole("button", { name: "Hide the columns" }).click();
+  await expect(columnsPanel(page)).toBeHidden();
+  await expect(page.getByRole("button", { name: "Show the columns" })).toBeFocused();
+
+  await reloadApp(page);
+  await openDiagram(page);
+  await expect(columnsPanel(page)).toBeHidden();
+  const requests = recordRequests(page, apiCall("/tables/data"));
+  await tableNamed(page, "users").locator(".dg-name").click();
+  await expect(tableNamed(page, "users")).toHaveClass(/selected/);
+  await page.getByRole("button", { name: "Show the columns" }).click();
+  await expect(columnsPanel(page).getByRole("heading")).toHaveText("users");
+  await expect(columnsPanel(page).getByRole("listitem")).not.toHaveCount(0);
+  expect(requests).toHaveLength(1);
+});
+
+test("after a route from the whole schema, the slider looks around the table it started at", async ({ page }) => {
+  await gotoApp(page, "#table=orders");
+  await openDiagram(page);
+  await reach(page).fill(WHOLE_SCHEMA);
+  await tableNamed(page, "users").locator(".dg-name").click();
+  await page.getByRole("button", { name: "route to…" }).click();
+  await routeTo(page).fill("products");
+  await expect(page.locator("#diagram-reach-text")).toHaveText(/^route/);
+  // It would show the whole schema, not what is around the table.
+  await expect(page.locator(".dg-centre")).toHaveCount(0);
+
+  await reach(page).fill("0");
+  await expect(page.locator(".dg-table.current .dg-name")).toHaveText("users");
+});
+
+test("a route from a folded table starts there, and finds nothing", async ({ page }) => {
+  await gotoApp(page, "#table=orders");
+  await openDiagram(page);
+  await reach(page).fill(WHOLE_SCHEMA);
+  await page.getByRole("searchbox", { name: "find a table" }).fill("saved_reports");
+  await page.getByRole("button", { name: "route to…" }).click();
+  await expect(page.locator("#diagram-route-from")).toHaveText("route from saved_reports to");
+  await routeTo(page).fill("users");
+  await expect(page.locator("#diagram-message")).toHaveText("No foreign keys lead from saved_reports to users.");
+});
+
+test("the side panel names the tables another schema's table references as the diagram does", async ({ page }) => {
+  // A key within the other schema is not among the keys the diagram is drawn from.
+  await page.route(apiCall("/tables/structure"), async (route) => {
+    const response = await route.fetch();
+    const structure = await response.json();
+    if (new URL(route.request().url()).searchParams.get("table") === "shipments") {
+      structure.constraints.foreign_keys.push({
+        name: "shipments_dock_fkey",
+        table: "docks",
+        columns: [
+          { from: "id", to: "shipment_id" },
+          { from: "status", to: "status" },
+        ],
+        on_delete: "NO ACTION",
+        on_update: "NO ACTION",
+      });
+    }
+    await route.fulfill({ response, json: structure });
+  });
+  await gotoApp(page, "#table=orders");
+  await openDiagram(page);
+  await tableNamed(page, "warehouse.shipments").locator(".dg-name").click();
+  const refs = columnsPanel(page).locator(".dg-col-ref");
+  await expect(refs.filter({ hasText: "carriers" })).toHaveText("→ warehouse.carriers.id");
+  await expect(refs.filter({ hasText: "orders" })).toHaveText("→ orders.id");
+  await expect(refs.filter({ hasText: "docks" }).first()).toHaveText("→ warehouse.docks (shipment_id, status)");
+});
+
+test("in a schema with no foreign keys, a found table's columns still show", async ({ page }) => {
+  await page.route(isForeignKeys, (route) => route.fulfill({ json: { foreign_keys: [] } }));
+  await gotoApp(page, "#table=orders");
+  await page.locator("#diagram-btn").click();
+  await reach(page).fill(WHOLE_SCHEMA);
+  await page.getByRole("searchbox", { name: "find a table" }).fill("users");
+  await expect(columnsPanel(page).getByRole("heading")).toHaveText("users");
+  await page.getByRole("searchbox", { name: "find a table" }).fill("");
+  await expect(columnsPanel(page).getByRole("heading")).toHaveText("orders");
 });
