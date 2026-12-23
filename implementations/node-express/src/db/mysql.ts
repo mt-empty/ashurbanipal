@@ -333,6 +333,7 @@ export class MySqlSource implements DbSource {
   readonly engine = "mysql";
   private variantPromise: Promise<Variant> | undefined;
 
+  /** Browses the databases `pool`'s user can read. MySQL or MariaDB is detected on first use. */
   constructor(private readonly pool: Pool) {}
 
   // Cache whether SELECT VERSION() contains MariaDB (`spec/protocol.md` §6).
