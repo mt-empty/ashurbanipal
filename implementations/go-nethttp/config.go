@@ -12,7 +12,7 @@ type Limits struct {
 	// Default 50.
 	DefaultPageSize int
 	// MaxPageSize is the most rows a page can have; a larger limit is lowered
-	// to it. Default 100.
+	// to it. Default 100, which a value below 1 also means.
 	MaxPageSize int
 	// QueryTimeoutSecs is how long one query may run. Default 5. Router doesn't
 	// apply it: pass it to each source's constructor.

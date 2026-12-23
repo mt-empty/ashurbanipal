@@ -108,11 +108,6 @@ func TestSQLiteListTablesAndQueryTableRoundTrip(t *testing.T) {
 	if idKey != KeyPK {
 		t.Errorf("users.id key = %q, want pk", idKey)
 	}
-	for _, row := range data.Rows {
-		for _, v := range row {
-			_ = v // every value is *string or nil by construction (map[string]*string)
-		}
-	}
 }
 
 func TestSQLiteForeignKeyColumnReportsKeyAndReferences(t *testing.T) {

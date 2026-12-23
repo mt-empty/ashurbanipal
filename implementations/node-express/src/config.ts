@@ -4,7 +4,7 @@
 export interface Limits {
   /** Rows per page when the request gives no `limit`. Default 50. */
   defaultPageSize?: number;
-  /** The most rows a page can have; a larger `limit` is lowered to it. Default 100. */
+  /** The most rows a page can have; a larger `limit` is lowered to it. Default 100; below 1 means the default. */
   maxPageSize?: number;
   /** How long one query may run, in seconds. Default 5; below 1 means the default. */
   queryTimeoutSecs?: number;

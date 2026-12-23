@@ -13,6 +13,7 @@ class Limits:
     # Rows per page when the request gives no `limit`.
     default_page_size: int = 50
     # The most rows a page can have; a larger `limit` is lowered to it.
+    # Below 1 means the default.
     max_page_size: int = 100
     # How long one query may run; below 1 means the default.
     query_timeout_secs: int = 5

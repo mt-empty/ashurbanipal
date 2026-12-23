@@ -96,7 +96,7 @@ class AshurbanipalProperties(
 data class Limits(
     /** Rows per page when the request gives no `limit`. */
     val defaultPageSize: Int = 50,
-    /** The most rows a page can have; a larger `limit` is lowered to it. */
+    /** The most rows a page can have; a larger `limit` is lowered to it. Below 1 means the default. */
     val maxPageSize: Int = 100,
     /** How long one query may run; below 1 means the default. */
     val queryTimeoutSecs: Int = DEFAULT_QUERY_TIMEOUT_SECS,
