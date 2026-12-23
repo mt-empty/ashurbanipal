@@ -114,9 +114,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         sources.push(("local".to_string(), second_sqlite_source(&path).await?));
     }
     let ashurbanipal = ashurbanipal_axum::router(config, sources);
-    // MOUNT_PREFIX (e.g. "/svc") simulates a reverse proxy that serves the
-    // host under a path prefix, to exercise the frontend's mount-point
-    // agnosticism; unset means the plain one-line merge as before.
+    // MOUNT_PREFIX (e.g. "/svc") serves the host under a path prefix, as behind a reverse proxy, to
+    // exercise the frontend's mount-point agnosticism.
     let ashurbanipal = match &mount_prefix {
         Some(prefix) => Router::new().nest(prefix, ashurbanipal),
         None => ashurbanipal,

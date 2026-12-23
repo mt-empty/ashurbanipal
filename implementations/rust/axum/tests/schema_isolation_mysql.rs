@@ -1,20 +1,6 @@
-//! MySQL analog of `schema_isolation.rs`. Unlike SQLite (single-schema
-//! model, this file has no equivalent there), MySQL's schema/database
-//! model is architecturally like Postgres's — so it needs the same three
-//! regressions covered, adapted to MySQL's mechanisms:
-//! - drift simulation via `after_connect` issuing `USE {database}`
-//!   (MySQL's analog of `SET search_path`, since MySQL resolves unqualified
-//!   table names against the connection's default database, not a
-//!   searchable list);
-//! - `information_schema.SCHEMATA`-based `list_schemas`/rejection;
-//! - cross-schema FK reporting — MySQL's `KEY_COLUMN_USAGE` carries
-//!   `REFERENCED_TABLE_SCHEMA` directly on each row, so the specific
-//!   `ccu.table_schema`-vs-`ccu.constraint_schema` bug class the Postgres
-//!   version guards against can't recur the same way here; this test is a
-//!   positive assertion, not a regression for a known MySQL bug.
-//!
-//! Requires `MYSQL_TEST_URL` (see `.devcontainer/docker-compose.yml`); CI
-//! runs it via `mise run rust:backends`.
+//! MySQL analog of `schema_isolation.rs`: schema resolution must not drift across pooled
+//! connections (drift simulated with `USE {database}` in `after_connect`), plus schema
+//! listing/rejection and cross-schema FK reporting. Needs `MYSQL_TEST_URL` (mise: `rust:backends`).
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -255,12 +241,7 @@ async fn explicit_schema_selects_that_schema_and_rejects_unknown_ones() {
     );
 }
 
-/// Positive assertion, not a regression test for a known bug (unlike the
-/// Postgres version): MySQL's `information_schema.KEY_COLUMN_USAGE` carries
-/// `REFERENCED_TABLE_SCHEMA`/`REFERENCED_TABLE_NAME`/`REFERENCED_COLUMN_NAME`
-/// directly on each row, so there's no separate join to a
-/// `constraint_column_usage`-equivalent table where a wrong-schema-column
-/// bug could hide.
+/// A FK into another database keeps its `references`, naming that database.
 #[tokio::test]
 async fn cross_schema_foreign_key_reports_schema_qualified_reference() {
     let test_url = std::env::var("MYSQL_TEST_URL")
@@ -336,8 +317,7 @@ async fn cross_schema_foreign_key_reports_schema_qualified_reference() {
         "cross-schema reference must carry the referenced table's schema"
     );
 
-    // A same-schema FK on the same table must keep behaving exactly as
-    // before: no `schema` field at all, not `Some(<own schema>)`.
+    // A same-schema FK has no `schema` field, not `Some(<own schema>)`.
     let same_schema_id = data
         .columns
         .iter()

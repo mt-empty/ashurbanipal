@@ -1,14 +1,5 @@
-//! Router-level coverage for multi-source dispatch (spec/protocol.md §1,
-//! §5.8). `resolve_source` itself is unit-tested in `ashurbanipal-core`, and
-//! `conformance/runner/sources.rs` only ever registers one source (see its
-//! "Known gaps" note in `COVERAGE.md`) — this file is the only place two
-//! real sources actually get routed through the live axum `Router`, proving
-//! the wiring, not just the resolution logic in isolation.
-//!
-//! Each "source" is a distinct connection pool pinned (via `after_connect`)
-//! to its own schema, the same stand-in-for-a-second-database trick
-//! `schema_isolation.rs` uses — a real second Postgres instance isn't
-//! available in this environment (PORTING.md).
+//! Router-level coverage for multi-source dispatch (spec/protocol.md §1, §5.8). Each source is a
+//! pool pinned (via `after_connect`) to its own schema, standing in for a second database.
 
 use ashurbanipal_axum::{router, Config, PgPoolSource};
 use axum::body::{to_bytes, Body};

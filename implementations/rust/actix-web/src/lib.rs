@@ -1,8 +1,6 @@
-//! Ashurbanipal — Actix-web adapter. Framework-agnostic config, `DbSource`
-//! backends, and the filter DSL live in the `ashurbanipal` core crate and
-//! are re-exported here unchanged; this crate only adds the Actix-web
-//! router/handler layer. See `ashurbanipal-axum` for the reference (Axum)
-//! adapter and `docs/design.md` for the full design.
+//! Ashurbanipal — Actix-web adapter. Config, `DbSource` backends and filter validation are
+//! re-exported from the `ashurbanipal` core crate; this crate adds the Actix-web routes. See
+//! `docs/design.md`.
 //!
 //! ```no_run
 //! # async fn example(pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {

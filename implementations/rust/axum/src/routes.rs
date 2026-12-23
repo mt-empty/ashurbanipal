@@ -173,15 +173,8 @@ impl IntoResponse for ApiError {
     }
 }
 
-/// Wraps `axum::extract::Query` so a malformed query string — a missing
-/// required field, a duplicate key, a value the target type can't parse —
-/// surfaces through this crate's own `application/problem+json` path
-/// instead of axum's default plain-text extractor rejection.
-/// `spec/protocol.md` §2 requires every error response use problem+json,
-/// and this rejection happens inside axum's own request-dispatch layer
-/// (unlike the pre-dispatch, server-level rejections `PORTING.md`'s
-/// "Request-boundary rejections" section carves out), so it's this crate's
-/// to fix, not an accepted per-port gap.
+/// `axum::extract::Query` whose rejections are `application/problem+json`, as `spec/protocol.md` §2
+/// requires, not axum's plain text.
 struct Query<T>(T);
 
 impl<T, S> FromRequestParts<S> for Query<T>
@@ -381,9 +374,6 @@ mod tests {
         ForeignKey, JoinOpts, JoinSpec, QueryOpts, ReferencedBy, SchemaListing, TableInfo,
     };
 
-    // resolve_source itself now lives in ashurbanipal-core (see its own
-    // tests there) — only the router()-specific behavior below is
-    // axum-adapter-specific and stays here.
     /// Each `N` is a distinct type, so one router can hold two of them. Only
     /// `list_tables` answers, with one table named after the stub.
     struct StubSource<const N: u8>(&'static str);

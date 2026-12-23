@@ -636,16 +636,6 @@ impl PgPoolSource {
     }
 }
 
-/// Maps residual SELECT-denied errors and SQLSTATE 55000
-/// (`docs/adapter-decisions.md` §5.2/§5.3) to `NotAllowed(NotReadable)`, a
-/// canceled statement (SQLSTATE 57014 — the timeout set by `bounded_tx`
-/// firing) to `QueryTimeout`, and a filter value Postgres's text encoding
-/// or a typed comparison's cast rejects (a bad-value SQLSTATE, only when values
-/// were bound) to `FilterParse` — all → a defined
-/// `spec/protocol.md` §2 code, never a raw 500 (`docs/adapter-decisions.md`
-/// §5.4.2 has the cross-backend filter-value rationale). When the request
-/// sorts, an "undefined function" error (SQLSTATE 42883) is the sort column's
-/// type having no ordering operator (`json`, `xml`, geometric types).
 /// Runs a `count(*)` statement on `tx`, binding `values` in order.
 async fn fetch_count(
     tx: &mut Transaction<'_, Postgres>,
@@ -692,6 +682,11 @@ async fn fetch_value_counts(
     ValueCounts::from_rows(&rows)
 }
 
+/// Maps a driver error to a `spec/protocol.md` §2 code, never a raw 500: SELECT denied (42501) or
+/// SQLSTATE 55000 to `NotReadable`, 57014 (the `bounded_tx` timeout) to `QueryTimeout`, and a
+/// bad-value SQLSTATE with bound values to `FilterParse` (`docs/adapter-decisions.md` §5.2/§5.3,
+/// §5.4.2). With a sort, 42883 means the sort column's type has no ordering operator (`json`,
+/// `xml`, geometric).
 fn map_select_denied(e: sqlx::Error, table: &str, sort: Option<&str>, filtered: bool) -> DbError {
     if let sqlx::Error::Database(db) = &e {
         match db.code().as_deref() {

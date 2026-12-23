@@ -1,9 +1,5 @@
-//! Shared helpers for the `mysql`-feature integration tests. Both of them
-//! talk to the one long-lived devcontainer MySQL, so a throwaway database
-//! or user left behind by a panicked assertion pollutes later files'
-//! `/api/schemas` assertions (and the conformance suite) until the leaking
-//! test is re-run. This module is only ever compiled into a test binary
-//! built with `--features mysql`.
+//! Shared helpers for the `mysql`-feature integration tests. They share one long-lived MySQL, so a
+//! leaked database or user shows up in later `/api/schemas` assertions and the conformance suite.
 
 use std::time::Duration;
 
