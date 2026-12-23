@@ -158,7 +158,9 @@ binding.
   risk pairing the wrong columns.
 - **The filter is parsed in the browser.** The user types a DSL
   (`spec/filter-dsl.md`); the frontend parses it and sends a JSON AST, and
-  the server validates only that AST (`spec/protocol.md` §5.4.2). Values
+  the server validates only that AST (`spec/protocol.md` §5.4.2). One
+  parser serves every port, so no two copies can drift on what the grammar
+  accepts. Values
   are always bound parameters and operators come from a fixed table.
   A comparison compares the column in its own type wherever the engine
   can, as SQL itself would: ranges and `IN`/`BETWEEN` mean what they say,

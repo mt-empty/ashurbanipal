@@ -7,15 +7,26 @@ Be terse — no restating what was just asked, no narrating obvious next steps.
 ### Comments and docs
 
 - **Comments:** state only a non-obvious current constraint — a security
-  invariant, driver/browser quirk, race, or test setup requirement. Keep them
-  to one or two sentences. Do not narrate history, rejected alternatives, or
-  another port's implementation; comments describe this code, not its lineage.
+  invariant, driver/browser quirk, workaround, race, or test setup
+  requirement. Keep them to one or two sentences. Do not narrate history,
+  rejected alternatives, or another port's implementation; comments describe
+  this code, not its lineage. Point to the owning document by section once
+  instead of restating it.
+- **Doc comments on exported items** (rustdoc, KDoc, Go doc, docstrings,
+  TSDoc): open with one line saying in plain words what the item does or
+  returns, then any constraint the code can't show. The Comments rule covers
+  the rest.
 - **Documentation ownership:** `spec/protocol.md`, `spec/openapi.yaml`,
   `spec/filter-dsl.md`, and `spec/join-dsl.md` are normative. `docs/adapter-decisions.md` records
   backend mechanisms and accepted gaps. `PORTING.md` owns porting/review
   workflow. `docs/design.md` is rationale, while frontend, browser, E2E, and
   publishing guides own their respective operational rules. Link to the owning
   document; do not restate it elsewhere.
+- **No history outside `docs/design.md`.** Specs, guides and comments state
+  current rules only: no struck-through or "reversed" entries and no "now"
+  or "originally". When a past choice still explains a current rule, state
+  that reason in `docs/design.md` as present rationale; otherwise leave it
+  to git history.
 - **Peer ports:** no implementation is canonical. Cross-port comparisons only
   belong in conformance or adapter-decision material when they explain an
   active compatibility constraint.
@@ -273,6 +284,3 @@ demo-deps-stay-dev-dependencies.
   `native-tls`/OpenSSL.
 - **Demo-only deps stay in `[dev-dependencies]`.** `tracing-subscriber`,
   `dotenvy` etc. must never leak into the published crate's dependency list.
-- **Comments follow the repo-wide rule under Working style**, the same
-  discipline `frontend-style-guide.md` §3 sets for `dbviewer.html` — and
-  are never a citation-heavy restatement of a design doc.

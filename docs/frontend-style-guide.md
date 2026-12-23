@@ -164,10 +164,7 @@ misplaced import shows up as a wrong-looking path.
   *provided* it only sequences calls to single-purpose functions and holds
   no rendering logic of its own — `loadData` in `controller.ts` is the
   canonical example.
-- **No editorializing comments.** A comment earns its place only by
-  explaining a non-obvious *why* (a browser quirk, a security invariant, a
-  workaround) — never a *what* a well-named function or variable already
-  says.
+- **Comments** follow `CLAUDE.md`'s "Comments and docs" rules.
 - **Size discipline.** If a module crosses roughly 300 lines, that's the
   signal to question its scope and look for a real seam to split along
   (see §1's coupling notes), not to add more structure within it.
@@ -179,8 +176,7 @@ misplaced import shows up as a wrong-looking path.
 - **The filter grammar parser (DSL text → AST) is canonical here** — the
   one implementation every deployment shares, not something ports
   reimplement (see `spec/filter-dsl.md`, `spec/protocol.md`'s filter
-  representation section). This is a deliberate reversal of an earlier
-  rule; see the struck-through entry in §7 for why. It stays a distinct
+  representation section; `docs/design.md` §4.1 has why). It stays a distinct
   concern from `quoteFilterValue()`/`applyFilter()` (click-to-filter,
   FK navigation, the common-values dropdown): those *compose* a clause from
   a column/value the server already gave us, never judging arbitrary
@@ -295,34 +291,14 @@ any of them lacks may add a nicety, never something the page depends on.
 
 ## 7. What not to introduce
 
-- ~~No bundler, no TypeScript~~ — **reversed** (2026). `frontend/src/` is
-  TypeScript, bundled with esbuild into the single generated
-  `frontend/dbviewer.html` (§1; `CLAUDE.md`). The concern this originally
-  guarded against — a build pipeline sitting between the source and the
-  *shipped* artifact a port vendors — still fully applies to that shipped
-  artifact, which is exactly why it stays one generated file with nothing
-  external to fetch and no separate `.js`/`.css` route; it no longer
-  applies to how the source authoring itself works. No JSX, no UI
-  framework still stand.
+- No JSX and no UI framework. The served artifact stays one generated
+  file with nothing external to fetch (§1).
 - No inline event-handler attributes in HTML markup (`<button
   onclick="...">`).
 - **Web Components / Shadow DOM** for repeated widgets (status dot, copy
   button) — too much API surface for roughly five distinct interactive
   pieces; revisit only if that count grows enough that copy-paste
   duplication becomes an actual, measured problem.
-- ~~Client-side filter validation~~ — **reversed**, not a current rule. The
-  grammar parser (DSL text → AST) now lives here, as the single canonical
-  implementation shared by every deployment — see §3 and
-  `spec/filter-dsl.md`.
-  It was forbidden here originally to avoid two parser copies (frontend +
-  backend) silently drifting apart; that risk is gone now that there's
-  exactly one *parser* copy, so the rule no longer applies. Left as a
-  struck-through entry rather than deleted so this doesn't read as an
-  oversight next time someone re-derives "should parsing be client-side?"
-  from first principles. The operator list and the filter limits are still
-  restated in `api-reference.ts` (the in-app dialog), held to
-  `spec/openapi.yaml` by `tools/check-frontend-api-reference.sh`
-  (`mise run frontend:check-api-reference`).
 - **`@scope`** — the file already gets rule-scoping for free from its
   ID-selector discipline; no cascade-leakage problem to solve.
 - **`requestIdleCallback` / `scheduler.postTask()`** — no measured

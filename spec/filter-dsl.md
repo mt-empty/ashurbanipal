@@ -472,13 +472,13 @@ They emit only `column = value` and, for a null cell, `column IS NULL`;
 the JSON tree's leaves emit the same with a path (`column->key->0 = value`),
 and `pathText()` returns nothing for a key §2 can't write.
 
-This is clause *composition*, not the parser `frontend-style-guide.md` §7
-keeps client-side: it never judges arbitrary user-typed text, only formats a
-known column/value pair it already has from the server. With a key held, a
-click appends that clause to the box's text, and reads one fact from it:
-whether it has a top-level `OR`, which an added `AND` must wrap. So it's
-not the thing that rule warns against — but its quoting output still has to
-agree with this document. `frontend/test/filter-dsl.test.ts`
+This is clause *composition*, not the parser (`frontend-style-guide.md`
+§3): it never judges arbitrary user-typed text, only formats a known
+column/value pair it already has from the server. With a key held, a click
+appends that clause to the box's text, and reads one fact from it: whether
+it has a top-level `OR`, which an added `AND` must wrap. So it's not a
+second parser — but its quoting output still has to agree with this
+document. `frontend/test/filter-dsl.test.ts`
 checks that `quoteFilterValue()`'s output round-trips through the parser
 unchanged, covering in particular the shapes behind V9 (`''`-doubling),
 V12 (exact `AND`/`OR` as a value), V15 (empty string), and V21 (exact

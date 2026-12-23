@@ -41,7 +41,7 @@ these on purpose rather than by neglect:
    inventing new ones. This is *why* native `<dialog>`/Popover/Clipboard
    were chosen over bespoke widgets — see R2.
 5. **Error prevention** — stop bad input before it does anything, not after.
-   Split ownership: DSL grammar errors are now caught client-side at parse
+   Split ownership: DSL grammar errors are caught client-side at parse
    time, before any request goes out (`frontend-style-guide.md` §3);
    schema allow-listing (does this column exist on this table) stays
    backend-only, since it needs live schema knowledge the frontend doesn't
