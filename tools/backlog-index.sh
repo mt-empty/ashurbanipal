@@ -2,8 +2,7 @@
 set -eu
 
 # Regenerates docs/feature-backlog/README.md from the `> **Status:**` header
-# line each NN-*.md carries, so "what's open vs. shipped" is one grep and one
-# rendered table instead of 31 freeform prose lines.
+# line in each NN-*.md.
 #
 #   backlog-index.sh          # verify README.md is current, exit 1 if stale
 #   backlog-index.sh --fix    # rewrite README.md

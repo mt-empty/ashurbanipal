@@ -2,12 +2,8 @@
 # Runs the conformance suite and writes conformance-report.json: suite
 # version, target, and pass/fail per requirement ID from COVERAGE.md.
 #
-# Plain Rust test binaries can't emit `--format json` on stable without a
-# custom harness (a real dependency, `libtest-mimic` or similar, just for
-# this) — so this wraps the suite instead: run it normally (full human
-# `cargo test` output, unchanged), parse the one line shape `cargo test`
-# already guarantees on stable (`test <name> ... ok|FAILED`), and
-# cross-reference that against COVERAGE.md's ID → test mapping.
+# Parses the `test <name> ... ok|FAILED` lines of stable `cargo test` output and
+# cross-references them against COVERAGE.md's ID → test mapping.
 #
 # Usage: conformance/runner/report.sh [extra cargo-test args, e.g. a test
 # filter]. Respects the same ASHURBANIPAL_CONFORMANCE_URL /
@@ -72,12 +68,8 @@ REPORT="$(jq -n \
     --arg generated_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     --argjson results "$RESULTS_JSON" \
     --slurpfile coverage_rows <(jq -R -n '
-        # `select` inside the object literal below would (correctly, but
-        # surprisingly) drop the *whole row* whenever tests=="" — select
-        # produces zero outputs on a false test, and an object literal with
-        # a zero-output field produces zero objects. if/then/else instead,
-        # since a "gap"/non-automated row with no test refs at all is a
-        # valid, expected row, not one to silently lose from the matrix.
+        # if/then/else, not `select`: a zero-output field drops the whole row, and rows
+        # without test refs must stay.
         [inputs | select(length > 0) | split("\t") | {id: .[0], note: .[1], tests: (if (.[2] // "") == "" then [] else (.[2] | split(",")) end)}]
       ' "$COVERAGE_TSV") \
     '

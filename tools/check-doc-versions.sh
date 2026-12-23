@@ -64,11 +64,10 @@ if [ -n "$maven" ] && [ "$maven" != "$expected" ]; then
     fi
 fi
 
-# The ledger itself can't silently lie: its number must equal the highest
-# pushed Spring release tag. The prefix moved from spring-v* to
-# ashurbanipal-spring-boot-starter-v* (docs/publishing-checklist.md); match
-# both while old tags are still around. Skipped (not failed) when no such tag
-# is reachable — e.g. a CI checkout that didn't fetch tags.
+# The ledger's number must equal the highest Spring release tag; releases are tagged
+# under both ashurbanipal-spring-boot-starter-v* and spring-v*
+# (docs/publishing-checklist.md). Skipped when no tag is reachable, e.g. a CI checkout
+# without tags.
 if command -v git >/dev/null 2>&1 && git -C "$root" rev-parse --git-dir >/dev/null 2>&1; then
     highest=$(git -C "$root" tag -l 'ashurbanipal-spring-boot-starter-v*' 'spring-v*' \
         | sed 's/^ashurbanipal-spring-boot-starter-v//; s/^spring-v//' | sort -V | tail -1)

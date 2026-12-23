@@ -73,9 +73,9 @@ predates the column.
 
 ## What the seed exercises
 
-Ten original tables (`users`, `orders`, `products`, `events`, `sessions`,
-`reviews`, `support_tickets`, `payments`, `audit_log`, `saved_reports`)
-plus tables and a second schema added for conformance coverage:
+Tables `users`, `orders`, `products`, `events`, `sessions`, `reviews`,
+`support_tickets`, `payments`, `audit_log` and `saved_reports`, plus these
+for specific coverage:
 
 - **`inventory_locations`** / **`inventory_counts`** — composite primary
   key / composite foreign key (`(warehouse_code, bin_code)`): asserts
@@ -103,8 +103,7 @@ plus tables and a second schema added for conformance coverage:
   falsifiable: `decoy_items` must never appear in `/api/tables`, and
   requesting it directly must 400 like any other unknown table.
 - **`warehouse`** — a third schema (`carriers`, `shipments`,
-  `shipment_events`, `users`) modeling a fulfillment subsystem, added for
-  richer multi-schema coverage and two cross-schema FK shapes:
+  `shipment_events`, `users`) modeling a fulfillment subsystem and two cross-schema FK shapes:
   `shipments.order_id` is a lone, required FK into `public.orders`;
   `shipment_events` carries both a same-schema FK (`shipment_id` ->
   `warehouse.shipments`) and a nullable cross-schema one

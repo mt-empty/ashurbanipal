@@ -1,9 +1,8 @@
 import { expect, type Page, test } from "./support/fixtures";
 import { gotoApp, selectTable, tableData, tableList, VIEW_KEY, waitForIdle } from "./support/helpers";
 
-// A name the page URL asked for that this instance lacks falls back as before
-// (R5), and now says so in #view-notice. A name restored from localStorage
-// still resets silently (ui-guidelines R6d).
+// A name in the page URL that this instance lacks falls back (R5) and says so in #view-notice. A
+// name restored from localStorage resets silently (ui-guidelines R6d).
 
 const note = (page: Page) => page.locator("#view-notice");
 

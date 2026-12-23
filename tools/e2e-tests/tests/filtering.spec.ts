@@ -5,12 +5,8 @@ import { applyFilter, clearFilterViaSearchEvent, gotoApp, selectTable, urlParam,
 // assert on actual row content, not a count.
 const statusCells = (page: import("@playwright/test").Page) => page.locator('#tbody td[data-col="status"] .cell-text');
 
-// Under full test parallelism, several workers hit the one shared demo
-// server/browser-CPU budget at once, which can widen the gap between "the
-// click/dispatch returned" and "the resulting re-render actually landed."
-// waitForIdle (aria-busy) narrows that gap but a single post-wait snapshot
-// can still occasionally race it — so these poll the real DOM content
-// directly (Playwright's recommended pattern) instead of reading once.
+// waitForIdle can still race the re-render under load, so these poll the DOM
+// (docs/e2e-testing-guidelines.md §2).
 test("applying a filter narrows the visible rows to matching values only", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "orders");

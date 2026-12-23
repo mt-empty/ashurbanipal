@@ -119,10 +119,8 @@ async fn composite_foreign_key_columns_omit_key_metadata() {
     );
 }
 
-/// docs/feature-backlog/13-pk-that-is-also-fk-loses-references.md:
-/// `order_extra.order_id` is both its own table's PK and an FK into
-/// `orders(id)` — `key` MUST still report `pk`, but `references` MUST be
-/// populated too, not omitted the way a plain PK's is.
+/// `order_extra.order_id` is both its table's PK and an FK into `orders(id)`: `key` MUST report
+/// `pk` and `references` MUST still be populated (spec/protocol.md §5.4.1).
 #[tokio::test]
 async fn pk_and_fk_column_reports_both() {
     let srv = TestServer::spawn().await;
@@ -378,15 +376,8 @@ async fn sort_and_order_are_respected() {
     assert_exact(emails, sorted, "descending email order");
 }
 
-/// Regression test for a real bug found while building the Playwright E2E
-/// suite (2026-07-19, now fixed): every column
-/// is selected as `"col"::text` for uniform decoding, and an unqualified
-/// `order by "col"` bound to that same-named *output* column instead of
-/// the source column, sorting numeric columns lexicographically
-/// ("107.92" < "11.18") instead of numerically. `email` above is a `text`
-/// column, so the bug was invisible there — text-cast-to-text is a no-op,
-/// meaning lexicographic and real order coincide for it. Needed a
-/// non-text column specifically to catch this.
+/// Cells are selected as `"col"::text`, so an unqualified `order by "col"` would bind to the text
+/// output column and sort numbers lexicographically. Only a non-text column can show it.
 #[tokio::test]
 async fn sort_on_a_numeric_column_is_numeric_not_lexicographic() {
     let srv = TestServer::spawn().await;

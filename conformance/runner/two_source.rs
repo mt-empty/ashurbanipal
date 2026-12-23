@@ -5,12 +5,8 @@
 //! got a second source (each port wires that its own way), only that
 //! `api/sources` says >= 2.
 //!
-//! The second source is deliberately *not* a second database: it's the
-//! same connection, pinned to `other_schema` (already seeded with one
-//! table, `decoy_items`), trading genuinely separate storage for zero new
-//! CI infrastructure — see `docs/feature-backlog/19-two-source-conformance-round-trip.md`.
-//! A port is free to name its second source anything; this file discovers
-//! the name from `api/sources` rather than assuming one.
+//! The second source may be the same database pinned to `other_schema`. A port may name it anything,
+//! so this file reads the name from `api/sources`.
 
 use crate::assert::assert_exact;
 use crate::common::TestServer;

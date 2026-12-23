@@ -2,9 +2,8 @@ import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "./support/fixtures";
 import { applyFilter, gotoApp, recordField, selectTable, waitForIdle } from "./support/helpers";
 
-// Holding Shift, Ctrl/⌘ or both turns a click-to-filter button from "replace
-// the filter" into "add to the box's text" with AND, OR or AND != (story 01),
-// and its = into &, | or ≠.
+// Holding Shift, Ctrl/⌘ or both turns a click-to-filter button from "replace the filter" into "add
+// to the box's text" with AND, OR or AND !=, and its = into &, | or ≠.
 
 const glyph = (btn: Locator) =>
   btn.evaluate((b) => {

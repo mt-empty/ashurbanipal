@@ -151,10 +151,6 @@ impl Backend {
         }
     }
 
-    /// The backend the target is running: the loaded seed's declared
-    /// dialect if [`record_from_seed`](Self::record_from_seed) saw one,
-    /// otherwise `ASHURBANIPAL_CONFORMANCE_BACKEND`, otherwise Postgres —
-    /// the reference.
     /// The engine's key in a fixture's `catalogs` and per-engine `expect`.
     pub fn fixture_name(&self) -> &'static str {
         match self {
@@ -164,6 +160,8 @@ impl Backend {
         }
     }
 
+    /// The backend the target is running: the seed's declared dialect, else
+    /// `ASHURBANIPAL_CONFORMANCE_BACKEND`, else Postgres.
     pub fn current() -> Backend {
         debug_assert!(
             SEED_CHECKED.get().is_some(),
