@@ -122,8 +122,8 @@ jobs:
           Read the log first: unreleased code can be broken for a few days. To repeat a check, run \`mise run upcoming:check <target>\`."
 
           # Only an issue this workflow's own account opened: anyone can open one with the same title.
-          issue=$(gh issue list --app github-actions --state open --limit 100 --json number,title |
-            jq -r --arg title "$title" 'map(select(.title == $title)) | first | .number // empty')
+          issue=$(gh api "repos/$GH_REPO/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" |
+            jq -r --arg title "$title" 'map(select(.pull_request == null and .title == $title)) | first | .number // empty')
           if [ -n "$issue" ]; then
             gh issue comment "$issue" --body "$body"
           else

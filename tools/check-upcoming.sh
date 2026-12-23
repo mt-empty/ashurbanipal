@@ -84,8 +84,9 @@ express)
   cd implementations/node-express
   # The default branch: numbered release branches lag behind it.
   pnpm add github:expressjs/express
-  # sqlite3's prebuilt binary needs a newer glibc than the devcontainer has.
-  npm_config_build_from_source=true pnpm rebuild sqlite3
+  # The prebuilt sqlite3 needs a newer glibc than the devcontainer has. A source build needs Node's
+  # headers already cached, because node-gyp cannot unpack them with the tar this package forces.
+  node -e 'require("sqlite3")' 2>/dev/null || npm_config_build_from_source=true pnpm rebuild sqlite3
   echo "express $(node -p 'require("express/package.json").version')"
   pnpm run typecheck
   pnpm run build
