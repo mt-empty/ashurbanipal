@@ -55,7 +55,7 @@ import { syncValueCounts } from "../features/value-counts.js";
 import { syncUrl } from "../features/view-history.js";
 import { offerViewNotice, syncViewNotice } from "../features/view-notice.js";
 import { joinLabel } from "../lib/join-def.js";
-import { changedRowsText } from "../lib/row-diff.js";
+import { changedRowsText, type RowChanges } from "../lib/row-diff.js";
 import { distinctRefs } from "../lib/table-ref.js";
 import { isCurrentLoad, type LoadDataOpts, nextLoadToken } from "./reload.js";
 import { captureTableFocus, restoreTableFocus, tableEl } from "./table-focus.js";
@@ -308,29 +308,34 @@ async function runLoad({
     return;
   }
   if (superseded()) return;
-  if (next) commitRequest(next);
-  markStoredSortVerified();
-  markFilterVerified();
-  const before = shownRequest();
-  const shown = markShown(req, reason === "refresh" || reason === "auto");
-  if (view.kind === "table") seedColumns(metaTables[0], data.columns);
-  pruneHiddenColumns(data.columns.map((c) => c.name));
-  updateViewChrome();
+  let before: ShownRequest | null = null;
+  let shown!: ShownRequest;
+  let changes!: RowChanges;
+  // Runs in the step that draws the rows, never before it: until then the state, title and URL
+  // are the old grid's, whose controls still take clicks (ui-guidelines R14).
+  const commit = () => {
+    if (next) commitRequest(next);
+    markStoredSortVerified();
+    markFilterVerified();
+    before = shownRequest();
+    shown = markShown(req, reason === "refresh" || reason === "auto");
+    if (view.kind === "table") seedColumns(metaTables[0], data.columns);
+    pruneHiddenColumns(data.columns.map((c) => c.name));
+    updateViewChrome();
 
-  // Row keys come from primary keys, which a join of several tables does not have.
-  const changes = diffRows(data, highlightNew && view.kind === "table");
+    // Row keys come from primary keys, which a join of several tables does not have.
+    changes = diffRows(data, highlightNew && view.kind === "table");
 
-  $<HTMLButtonElement>("refresh").disabled = false;
-  $<HTMLButtonElement>("refresh-menu-btn").disabled = false;
-  updateJoinChrome();
-  refreshSavedChips();
-  // An auto-refresh tick is never a step of the user's own.
-  syncUrl(replaceHistory || auto);
+    $<HTMLButtonElement>("refresh").disabled = false;
+    $<HTMLButtonElement>("refresh-menu-btn").disabled = false;
+    updateJoinChrome();
+    refreshSavedChips();
+    // An auto-refresh tick is never a step of the user's own.
+    syncUrl(replaceHistory || auto);
+  };
   const metaInView = () => metaTables.map((t) => tableMeta(t));
   let drawnMeta: (TableMeta | undefined)[] = [];
   const renderTable = () => {
-    // The transition can wait for a frame; a view switch meanwhile owns the grid, and this data is not its join's.
-    if (superseded()) return;
     drawnMeta = metaInView();
     useWidthScope(widthScope);
     const focusCapture = captureTableFocus();
@@ -351,7 +356,12 @@ async function runLoad({
   // *currently* running, not that one has already happened.
   const releaseBusy = holdBusy();
   try {
-    await viewTransition(renderTable);
+    await viewTransition(() => {
+      // The transition can wait for a frame; a load started meanwhile owns the view and the grid.
+      if (superseded()) return;
+      commit();
+      renderTable();
+    });
   } finally {
     releaseBusy();
   }

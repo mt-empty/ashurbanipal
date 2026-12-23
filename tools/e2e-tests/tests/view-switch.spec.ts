@@ -53,6 +53,43 @@ test("while a chip's table loads, the old grid's columns menu still changes the 
   await expect(page.locator('th[data-col="status"]')).toBeVisible();
 });
 
+test("a header clicked between a chip's rows arriving and being drawn sorts the table on screen", async ({ page }) => {
+  // The browser runs a view transition's update a frame or more later; this holds one there until released.
+  await page.addInitScript(() => {
+    const start = document.startViewTransition.bind(document);
+    const w = window as unknown as { holdNext?: boolean; releaseHeld?: () => void };
+    document.startViewTransition = ((update: () => void) => {
+      if (!w.holdNext) return start(update);
+      w.holdNext = false;
+      const done = new Promise<void>((resolve) => {
+        w.releaseHeld = resolve;
+      }).then(update);
+      return { ready: done, finished: done, updateCallbackDone: done, skipTransition() {} };
+    }) as typeof document.startViewTransition;
+  });
+  await gotoApp(page);
+  await selectTable(page, "orders");
+  await page.evaluate(() => {
+    (window as unknown as { holdNext: boolean }).holdNext = true;
+  });
+  await page.locator('#tables [data-table="typed_samples"]').click();
+  await page.waitForFunction(() => "releaseHeld" in window);
+  await expect(page.locator("#current")).toHaveText("orders");
+  expect(urlParam(page, "table")).toBe("orders");
+
+  const header = page.locator('th[data-col="user_id"]');
+  await header.click({ position: { x: 6, y: 6 } });
+  await expect(header).toHaveAttribute("aria-sort", "ascending");
+  await page.evaluate(() => (window as unknown as { releaseHeld: () => void }).releaseHeld());
+  await waitForIdle(page);
+
+  await expect(page.locator("#error")).toBeEmpty();
+  await expect(page.locator("#current")).toHaveText("orders");
+  await expect(header).toHaveAttribute("aria-sort", "ascending");
+  expect(urlParam(page, "table")).toBe("orders");
+  expect(urlParam(page, "sort")).toBe("user_id");
+});
+
 test("a chip whose table fails to load leaves the view where it was and names the table", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "products");
