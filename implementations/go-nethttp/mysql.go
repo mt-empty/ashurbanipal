@@ -46,7 +46,9 @@ type MySQLSource struct {
 	variant *mysqlVariant // nil until successfully detected
 }
 
-// NewMySQLSource bounds catalog and data queries (`spec/protocol.md` §6).
+// NewMySQLSource browses the MySQL or MariaDB databases db's user can read.
+// Every query is bounded by queryTimeoutSecs (`spec/protocol.md` §6); below 1
+// means the default.
 func NewMySQLSource(db *sql.DB, queryTimeoutSecs int) *MySQLSource {
 	queryTimeoutSecs = effectiveQueryTimeoutSecs(queryTimeoutSecs)
 	return &MySQLSource{

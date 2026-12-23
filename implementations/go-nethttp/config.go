@@ -5,12 +5,17 @@ import (
 	"strings"
 )
 
-// Limits bounds pagination and query duration. The zero value is not
-// usable directly — Router applies defaultLimits() when a field is zero, so
-// a caller can set only the fields they care about.
+// Limits bounds what one request can ask of the database. Router replaces a
+// zero field with its default, so a host sets only the fields it cares about.
 type Limits struct {
-	DefaultPageSize  int
-	MaxPageSize      int
+	// DefaultPageSize is the rows per page when the request gives no limit.
+	// Default 50.
+	DefaultPageSize int
+	// MaxPageSize is the most rows a page can have; a larger limit is lowered
+	// to it. Default 100.
+	MaxPageSize int
+	// QueryTimeoutSecs is how long one query may run. Default 5. Router doesn't
+	// apply it: pass it to each source's constructor.
 	QueryTimeoutSecs int
 }
 
@@ -44,25 +49,43 @@ func (l Limits) WithDefaults() Limits {
 // Instance names this instance. Labels are opaque host strings: echoed,
 // never parsed or acted on (`spec/protocol.md` §4).
 type Instance struct {
-	Name  string `json:"name"`
+	// Name is the service's name. An empty one makes the whole Instance ignored.
+	Name string `json:"name"`
+	// Label says which copy of the service this is. An empty one makes the
+	// whole Instance ignored.
 	Label string `json:"label"`
 }
 
-// Sibling's Label and HealthPath are optional; empty means unset. A sibling
-// with no HealthPath is listed but never health-checked.
+// Sibling is another service the UI lists, with a link and an optional health
+// check.
 type Sibling struct {
-	Name       string
-	Label      string
-	BaseURL    string
+	// Name is the service's name.
+	Name string
+	// Label says which copy of the service this is; empty means unset. A
+	// sibling whose name and label both match Config.Instance is this instance.
+	Label string
+	// BaseURL is where the service is reached, scheme included.
+	BaseURL string
+	// HealthPath is the path to request for the health check, starting with
+	// "/"; empty means the sibling is listed but never checked. It is joined
+	// to the scheme and host of BaseURL, dropping any path there.
 	HealthPath string
 }
 
-// Config is host-provided and fail-closed by default (`spec/protocol.md` §4).
+// Config is everything a host can configure. The zero value is a disabled
+// viewer (`spec/protocol.md` §4).
 type Config struct {
-	Enabled  bool
+	// Enabled turns the viewer on.
+	Enabled bool
+	// BasePath is where the viewer is mounted; empty means "/__ashurbanipal".
+	// It must not be the root.
 	BasePath string
-	Limits   Limits
+	// Limits holds the page sizes and the query timeout.
+	Limits Limits
+	// Instance is this instance's own name and label, as /api/siblings
+	// reports them.
 	Instance *Instance
+	// Siblings lists other services to show in the UI.
 	Siblings []Sibling
 	// AllowedHosts holds "name" or "name:port" entries; empty turns the
 	// Host check off (spec/protocol.md §3.1).
@@ -72,6 +95,7 @@ type Config struct {
 	DisablePageCompression bool
 }
 
+// IsEnabled reports whether the viewer is on.
 func (c Config) IsEnabled() bool {
 	return c.Enabled
 }

@@ -218,10 +218,20 @@ type DbSource interface {
 	// Engine is a constant per implementation: /api/sources never queries
 	// the database (spec/protocol.md §5.8).
 	Engine() Engine
+	// ListSchemas lists the schemas the UI can switch between
+	// (spec/protocol.md §5.7).
 	ListSchemas(ctx context.Context) (SchemaListing, error)
+	// ListTables lists a schema's readable tables and views
+	// (spec/protocol.md §5.2).
 	ListTables(ctx context.Context, schema *string) ([]TableInfo, error)
+	// TableCounts gives an approximate row count per table, -1 where the
+	// engine has no estimate (spec/protocol.md §5.3).
 	TableCounts(ctx context.Context, schema *string) ([]CountEntry, error)
+	// QueryTable returns one page of a table's rows, filtered and sorted
+	// (spec/protocol.md §5.4).
 	QueryTable(ctx context.Context, schema *string, table string, opts QueryOpts) (TableData, error)
+	// CommonValues lists a column's most common values, each with its share of
+	// the rows, from 0 to 1 (spec/protocol.md §5.5).
 	CommonValues(ctx context.Context, schema *string, table, column string) ([]CommonValueEntry, error)
 	// ReferencedBy lists every FK constraint elsewhere in the source whose
 	// target is table (spec/protocol.md §5.9).
