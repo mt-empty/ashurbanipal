@@ -1,8 +1,7 @@
 name: _spring-build-test
 
-# Shared by spring-boot-conformance.yml and spring-boot-starter-publish.yml
-# — same role as _node-build-test.yml/_flask-build-test.yml/
-# _rust-crate-build-test.yml have for their respective ports.
+# Reusable build-and-test job for the Spring port. Uploads the demo jar that the
+# conformance jobs of the same run start.
 
 on:
   workflow_call:

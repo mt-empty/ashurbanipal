@@ -1,8 +1,8 @@
 name: Frontend page conformance
 
-# For pull requests that change only the page: each server's default
-# conformance run, which checks the page it serves. The *-conformance.yml
-# workflows ignore these files on pull requests and run in full on main.
+# Runs each server's default conformance, which checks the page it serves, on any
+# pull request that changes the page. The *-conformance.yml workflows ignore these
+# files there, so one that also changes a port repeats that port's default run.
 
 on:
   pull_request:
@@ -84,7 +84,7 @@ jobs:
       conformance-url: "http://localhost:4000/__ashurbanipal"
       report-name: flask-python-conformance-report
 
-  # Builds the demo jar the next job starts.
+  # The whole Spring build and its tests; the next job starts the demo jar it uploads.
   spring-build:
     uses: ./.github/workflows/_spring-build-test.yml
 
