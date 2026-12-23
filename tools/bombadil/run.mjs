@@ -73,6 +73,27 @@ function exited(child) {
   });
 }
 
+// A violation nests its failed condition under one key per operator (Always, Implies, …).
+function failedCondition(node) {
+  if (node === null || typeof node !== "object") return null;
+  if (typeof node.condition === "string") return node;
+  for (const child of Object.values(node)) {
+    const found = failedCondition(child);
+    if (found) return found;
+  }
+  return null;
+}
+
+// A failure built with Pure carries its own description; any other condition is the
+// property's source, so show the cells it read.
+function describe(violation) {
+  const failed = failedCondition(violation);
+  if (!failed) return JSON.stringify(violation);
+  if (!/^(\(\) =>|function\b)/.test(failed.condition) && !/^(true|false)$/.test(failed.condition))
+    return failed.condition;
+  return JSON.stringify((failed.snapshots ?? []).map(({ name, value }) => ({ name, value })));
+}
+
 // The first state each property failed in, with what it saw there.
 async function violations() {
   const reader = spawn(bombadil, ["trace", "--json", trace], { stdio: ["ignore", "pipe", "inherit"] });
@@ -83,11 +104,11 @@ async function violations() {
     const state = JSON.parse(line);
     for (const v of state.metadata.violations ?? []) {
       if (first.has(v.name)) continue;
-      const raw = JSON.stringify(v.violation);
-      // A failure built with Pure carries its own description; otherwise show the cells it read.
-      const seen =
-        raw.match(/"Pure":\{"pretty":"((?:[^"\\]|\\.)*)"/)?.[1] ?? raw.match(/"snapshots":(\[.*?\])/)?.[1] ?? raw;
-      first.set(v.name, { index: state.index, url: state.metadata.state?.url, seen: seen.slice(0, 600) });
+      first.set(v.name, {
+        index: state.index,
+        url: state.metadata.state?.url,
+        seen: describe(v.violation).slice(0, 1200),
+      });
     }
   }
   const code = await done;
