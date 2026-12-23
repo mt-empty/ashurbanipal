@@ -257,21 +257,26 @@ async fn limit_defaults_to_fifty_and_clamps_to_configured_range() {
         "limit should clamp to the configured max of 100",
     );
 
-    let body: serde_json::Value = srv
-        .client()
-        .get(srv.url("/api/tables/data"))
-        .query(&[("table", "events"), ("limit", "0")])
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_exact(
-        body["rows"].as_array().unwrap().len(),
-        1,
-        "limit should clamp to a minimum of 1",
-    );
+    for limit in ["0", "-5"] {
+        let resp = srv
+            .client()
+            .get(srv.url("/api/tables/data"))
+            .query(&[("table", "events"), ("limit", limit)])
+            .send()
+            .await
+            .unwrap();
+        assert_exact(
+            resp.status().as_u16(),
+            200,
+            &format!("limit={limit} status"),
+        );
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_exact(
+            body["rows"].as_array().unwrap().len(),
+            1,
+            &format!("limit={limit} should clamp to a minimum of 1"),
+        );
+    }
 }
 
 /// The default/1000/0 cases above already prove clamping happens; this

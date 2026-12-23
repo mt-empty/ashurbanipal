@@ -17,6 +17,8 @@ class Limits:
         # statement timeout (`spec/protocol.md` §6).
         if self.query_timeout_secs < 1:
             self.query_timeout_secs = Limits.query_timeout_secs
+        if self.max_page_size < 1:
+            self.max_page_size = Limits.max_page_size
 
 
 @dataclass

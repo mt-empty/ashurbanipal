@@ -39,7 +39,7 @@ pub struct Limits {
     /// Rows per page when the request gives no `limit`. Default 50.
     pub default_page_size: u32,
     /// The most rows a page can have; a larger `limit` is lowered to it.
-    /// Default 100. Must be at least 1.
+    /// Default 100; 0 means the default.
     pub max_page_size: u32,
     /// How long one query may run, in seconds. Default 5; 0 means the
     /// default.
@@ -57,6 +57,14 @@ impl Default for Limits {
 }
 
 impl Limits {
+    /// The most rows a page can have. A configured 0 falls back to the default.
+    pub fn effective_max_page_size(&self) -> u32 {
+        match self.max_page_size {
+            0 => Limits::default().max_page_size,
+            size => size,
+        }
+    }
+
     /// The query timeout to apply, in seconds. A configured 0 falls back
     /// to the default: 0 would disable the engine's statement timeout
     /// (`spec/protocol.md` §6).

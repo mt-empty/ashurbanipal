@@ -344,7 +344,7 @@ impl JoinParams {
 fn clamp_limit(limit: Option<u32>, limits: &Limits) -> u32 {
     limit
         .unwrap_or(limits.default_page_size)
-        .clamp(1, limits.max_page_size)
+        .clamp(1, limits.effective_max_page_size())
 }
 
 fn is_descending(order: Option<&str>) -> Result<bool, DbError> {
@@ -409,6 +409,17 @@ mod tests {
         assert!(
             serde_json::from_value::<DataParams>(json!({"table": "t", "limit": "ten"})).is_err()
         );
+    }
+
+    #[test]
+    fn a_zero_max_page_size_falls_back_to_the_default() {
+        let limits = Limits {
+            max_page_size: 0,
+            ..Limits::default()
+        };
+        let limit = |query| data_params(query).query_opts(&limits).unwrap().limit;
+        assert_eq!(limit(json!({"table": "t"})), 50);
+        assert_eq!(limit(json!({"table": "t", "limit": "500"})), 100);
     }
 
     #[test]

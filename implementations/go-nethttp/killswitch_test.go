@@ -27,6 +27,14 @@ func TestQueryTimeoutBelowOneSecondFallsBackToTheDefault(t *testing.T) {
 	}
 }
 
+func TestMaxPageSizeBelowOneFallsBackToTheDefault(t *testing.T) {
+	for size, want := range map[int]int{0: 100, -3: 100, 9: 9} {
+		if got := (Limits{MaxPageSize: size}).WithDefaults().MaxPageSize; got != want {
+			t.Errorf("MaxPageSize %d -> %d, want %d", size, got, want)
+		}
+	}
+}
+
 // PORTING.md hardening item 2: absent config MUST mean disabled, never
 // "enabled with defaults".
 func TestZeroValueConfigIsDisabled(t *testing.T) {

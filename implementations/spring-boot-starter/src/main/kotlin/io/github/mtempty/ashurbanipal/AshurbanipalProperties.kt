@@ -89,6 +89,9 @@ data class Limits(
     val queryTimeoutSecs: Int = DEFAULT_QUERY_TIMEOUT_SECS,
 ) {
     val effectiveQueryTimeoutSecs: Int get() = effectiveQueryTimeoutSecs(queryTimeoutSecs)
+
+    /** The most rows a page can have: [maxPageSize], or the default when that is below 1. */
+    val effectiveMaxPageSize: Int get() = maxPageSize.takeIf { it >= 1 } ?: Limits().maxPageSize
 }
 
 private const val DEFAULT_QUERY_TIMEOUT_SECS = 5

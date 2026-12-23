@@ -12,6 +12,12 @@ def test_query_timeout_below_one_second_falls_back_to_the_default() -> None:
     assert Limits(query_timeout_secs=9).query_timeout_secs == 9
 
 
+def test_max_page_size_below_one_falls_back_to_the_default() -> None:
+    assert Limits(max_page_size=0).max_page_size == 100
+    assert Limits(max_page_size=-3).max_page_size == 100
+    assert Limits(max_page_size=9).max_page_size == 9
+
+
 def test_disabled_by_default() -> None:
     assert not Config().is_enabled()
 

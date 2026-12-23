@@ -149,7 +149,7 @@ class AshurbanipalController(
         val limits = properties.limits
         val requestedLimit = parseSaturating(limit)
         val effectiveLimit = (requestedLimit ?: limits.defaultPageSize.toLong())
-            .coerceIn(1L, limits.maxPageSize.toLong())
+            .coerceIn(1L, limits.effectiveMaxPageSize.toLong())
         val effectiveOffset = parseSaturating(offset) ?: 0L
 
         val descending = when (order) {
@@ -189,7 +189,7 @@ class AshurbanipalController(
 
         val limits = properties.limits
         val effectiveLimit = (parseSaturating(limit) ?: limits.defaultPageSize.toLong())
-            .coerceIn(1L, limits.maxPageSize.toLong())
+            .coerceIn(1L, limits.effectiveMaxPageSize.toLong())
         val effectiveOffset = parseSaturating(offset) ?: 0L
 
         val descending = when (order) {
