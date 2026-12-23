@@ -14,26 +14,14 @@ import org.springframework.web.client.HttpClientErrorException
 import java.net.URI
 
 /**
- * Boots the starter as a real Spring Boot app against the devcontainer's
- * live Postgres with `conformance/seed/seed.sql` applied directly (no
- * Testcontainers/Docker available in this environment — see PORTING.md).
- * This is a spot-check of the JSON shapes with a real HTTP client; the
- * actual conformance bar is the golden-fixture runner and schemathesis run
- * externally against this same app.
+ * Spot-checks JSON shapes over real HTTP against Postgres seeded with `conformance/seed/seed.sql`;
+ * conformance is verified by the external runner and schemathesis.
  */
 class AshurbanipalIntegrationTest : AshurbanipalHttpTestBase() {
 
     /**
-     * `RestTemplate.getForObject(String, ...)` treats a plain `String` URL as
-     * a template and percent-encodes it again, so a pre-encoded `filter`
-     * value gets double-encoded (and the `URI(scheme, host, path, query,
-     * fragment)` multi-arg constructor still leaves enough of `{`/`"`
-     * unescaped that Tomcat's own URI parser 400s before the request even
-     * reaches Spring). Percent-encoding the raw JSON exactly once with
-     * `URLEncoder`, then handing the fully-formed string to the single-arg
-     * `URI(String)` constructor (which parses without re-encoding) and the
-     * `getForObject(URI, ...)` overload (which sends it as-is), is the one
-     * combination that encodes exactly once.
+     * Encodes the filter exactly once: a `String` URL would be re-encoded by RestTemplate, and the
+     * multi-argument `URI` constructor leaves characters Tomcat rejects.
      */
     private fun getJsonWithRawQuery(path: String, rawQueryTemplate: String, filterJson: String): JsonNode {
         val encodedFilter = java.net.URLEncoder.encode(filterJson, "UTF-8")
@@ -84,10 +72,7 @@ class AshurbanipalIntegrationTest : AshurbanipalHttpTestBase() {
 
     @Test
     fun `pk and fk column reports both`() {
-        // docs/feature-backlog/13-pk-that-is-also-fk-loses-references.md:
-        // order_extra.order_id is both its own table's PK and an FK into
-        // orders(id) — key must still report pk, but references must be
-        // populated too, not omitted the way a plain PK's is.
+        // order_extra.order_id is both PK and FK: key is pk and references is still set.
         val body = getJson("/api/tables/data?table=order_extra&limit=1")
         val orderId = body["columns"].first { it["name"].asText() == "order_id" }
         assertEquals("pk", orderId["key"].asText())

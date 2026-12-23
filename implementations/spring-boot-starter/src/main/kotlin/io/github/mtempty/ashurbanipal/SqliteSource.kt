@@ -209,15 +209,9 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
         }
         val pkColumns = cols.filter { it.third > 0 }.map { it.second }
 
-        // (id, seq, table, from, to) — `id` groups columns belonging to the
-        // same constraint (composite FKs share an id). The quoted
-        // "table"/"from"/"to" are pragma_foreign_key_list's own fixed output
-        // column names (SQL keywords needing escape).
-        //
-        // "REFERENCES parent" shorthand leaves "to" NULL; ppk resolves it by
-        // position against the parent's PK, correlated per FK row since each
-        // can reference a different parent — unlike referencedBy's single
-        // bound parent (docs/adapter-decisions.md §5.4.1).
+        // `id` groups the columns of one constraint. "REFERENCES parent" leaves "to" NULL, so ppk
+        // resolves it by position against the parent's primary key (docs/adapter-decisions.md
+        // §5.4.1).
         data class FkRow(val id: Long, val refTable: String, val from: String, val to: String)
         val fks = query(
             conn,
@@ -360,10 +354,8 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
     }
 
     /**
-     * No `pg_stats` analog exists on SQLite. An unconditional empty list is
-     * the protocol's own "no statistics available" answer
-     * (spec/protocol.md §5.5), not a live `GROUP BY` scan. Table/column are
-     * still validated against the live allow-list first.
+     * Always empty, since SQLite has no column statistics (spec/protocol.md §5.5); table and column
+     * are still allow-list-checked.
      */
     override fun commonValues(schema: String?, table: String, column: String): List<CommonValueEntry> {
         checkSchema(schema)

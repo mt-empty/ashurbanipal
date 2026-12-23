@@ -66,15 +66,9 @@ data class SiblingsResponse(
 )
 
 /**
- * `@RestController` on `${ashurbanipal.base-path:/__ashurbanipal}`: the HTML
- * route (classpath resource, `text/html`, no protocol header — spec/protocol.md
- * §5.1/§7 only require the header on the API routes) plus the API
- * routes, response shapes from `spec/openapi.yaml`. The
- * `":/__ashurbanipal"` default here intentionally duplicates
- * [AshurbanipalProperties]'s own default of the same value — a `@Bean`-built
- * controller's `@RequestMapping` can only use a property placeholder that
- * resolves even when the host never sets `ashurbanipal.base-path` at all, so
- * it can't just reference the properties object's own default.
+ * Serves the UI page and the API under `ashurbanipal.base-path` (`spec/protocol.md` §5).
+ * The placeholder repeats [AshurbanipalProperties]'s default because it must resolve when the
+ * property is unset.
  */
 @RestController
 @RequestMapping("\${ashurbanipal.base-path:/__ashurbanipal}")

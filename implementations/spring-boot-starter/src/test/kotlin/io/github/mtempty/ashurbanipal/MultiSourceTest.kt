@@ -9,15 +9,7 @@ import org.springframework.test.context.DynamicPropertySource
 import org.springframework.web.client.HttpClientErrorException
 import tools.jackson.databind.JsonNode
 
-/**
- * Boots the starter with two named `ashurbanipal.sources` entries — both
- * left without a `dataSourceBean`, so both resolve to the same primary
- * `DataSource` bean (`AshurbanipalAutoConfiguration.ashurbanipalDbSources`);
- * this test only cares about `source`-param routing, not distinct backing
- * stores. Same harness shape as `AshurbanipalIntegrationTest`'s
- * "unrecognized value rejected cleanly" coverage, applied to `source`
- * instead of `schema`.
- */
+/** Tests `source` routing with two named sources that share the primary `DataSource`. */
 class MultiSourceTest : AshurbanipalHttpTestBase() {
 
     companion object {

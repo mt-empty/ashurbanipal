@@ -28,7 +28,10 @@ private fun jdbcCredentials(): Triple<String, String, String> {
     return Triple("jdbc:postgresql://${uri.host}:${uri.port}${uri.path}", user, password)
 }
 
-/** Backs a HikariCP pool but alternates each newly-created physical connection's search_path between two schemas, simulating a host pool whose sessions don't all agree on which schema current_schema() resolves to. Hikari calls getConnection() exactly once per physical connection it creates, so the SET here — unlike a per-borrow hook — runs once and then stays pinned for that connection's lifetime in the pool, matching what a real divergent-search_path pool would look like. */
+/**
+ * Alternates each new physical connection's search_path between two schemas; Hikari calls
+ * getConnection() once per connection, so the setting sticks.
+ */
 private class AlternatingSchemaDataSource(
     private val jdbcUrl: String,
     private val user: String,

@@ -75,13 +75,9 @@ private fun parseHostPort(text: String): HostPort? {
 }
 
 /**
- * Registered only for the mount's own paths, so it runs before anything else
- * there and never sees the host's other routes. A rejected request gets the
- * container's 404, the same as an unmounted path.
- */
-/**
- * Registered on the viewer's exact paths only. Another method on one of them
- * still reaches a host handler mapped there (`spec/protocol.md` §3).
+ * Rejects a disallowed `Host` with the container's 404, before anything else. Registered on the
+ * viewer's exact paths only; another method on one of them still reaches a host handler mapped
+ * there (`spec/protocol.md` §3).
  */
 class HostAllowListFilter internal constructor(
     private val hosts: HostAllowList,

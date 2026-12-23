@@ -30,16 +30,9 @@ class AshurbanipalAutoConfiguration {
     fun ashurbanipalFilterValidator(): FilterValidator = FilterValidator()
 
     /**
-     * One [DbSource] per [AshurbanipalProperties.resolvedSources] entry, keyed
-     * by its `name` — which concrete implementation gets constructed for each
-     * is chosen by that entry's own `backend` alone, an explicit opt-in
-     * property, never classpath/driver detection (`PORTING.md`'s hardening
-     * checklist item 2). [AshurbanipalProperties]'s own init block already
-     * rejects an unrecognized backend value or a duplicate/blank name at
-     * config-parse time, so the `else` branch below is unreachable, not a
-     * silent fallback. `LinkedHashMap` preserves config order, since that
-     * order is also `api/sources`' listing order and `source`-param-absent's
-     * default (`AshurbanipalController.resolveSource`).
+     * One [DbSource] per resolved source, keyed by name. The backend comes only from the entry's
+     * `backend`, never classpath detection; config order is kept because the first entry is the
+     * default source.
      */
     @Bean
     fun ashurbanipalDbSources(

@@ -8,21 +8,11 @@ import org.springframework.context.annotation.Profile
 import javax.sql.DataSource
 
 /**
- * Only active under the `conformance-second-source` Spring profile — not
- * something a real host needs. `application.yml`'s matching profile
- * document adds `ashurbanipal.sources[1]`, referencing
- * [otherSchemaDataSource] by name, as `conformance/runner/two_source.rs`'s
- * target: the primary connection again, pinned to `other_schema`, instead
- * of a second database.
+ * Adds the `other_schema`-pinned second source for the `conformance-second-source` profile
+ * (`conformance/runner/two_source.rs`).
  *
- * [primaryDataSource] must be redefined here, explicitly `@Primary`,
- * because defining [otherSchemaDataSource] alone would suppress Boot's own
- * `DataSourceAutoConfiguration` (`@ConditionalOnMissingBean(DataSource::class)`
- * backs off once any user `@Configuration` bean of that type exists) — the
- * "default" source would then silently resolve to the *other_schema*-pinned
- * pool for both entries. Built from the injected [DataSourceProperties]
- * rather than hand-wired `@Value` fields, so any `spring.datasource.*`/Hikari
- * tuning in `application.yml` keeps applying here too.
+ * The primary DataSource is redefined as `@Primary` from [DataSourceProperties] (keeping Hikari
+ * tuning), since any user DataSource bean turns off Boot's auto-configuration.
  */
 @Configuration
 @Profile("conformance-second-source")

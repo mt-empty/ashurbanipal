@@ -13,10 +13,8 @@ enum class Engine(val wire: String) {
 }
 
 /**
- * Which allow-list (or privilege check) rejected a request — maps 1:1 onto
- * `spec/protocol.md` §2's `unknown_source`/`unknown_schema`/`unknown_table`/
- * `unknown_column`/`not_readable` error codes. Mirrors the Rust reference's
- * `NotAllowedKind` (`implementations/rust/core/src/db/mod.rs`).
+ * Which allow-list or privilege check rejected a request; `code` is the `spec/protocol.md` §2 error
+ * code.
  */
 enum class NotAllowedKind(val code: String) {
     SOURCE("unknown_source"),
@@ -54,12 +52,9 @@ internal fun pickSchema(schemas: List<String>, requested: String?, defaultSchema
     return requireExact(schemas, resolved, NotAllowedKind.SCHEMA)
 }
 
-// `@JsonInclude(NON_NULL)` per optional field, not mapper-wide: a mapper-wide
-// NON_NULL setting would also strip null *row cell* values (Map<String,
-// String?> entries) elsewhere, which spec/protocol.md §5.4.3 requires to stay
-// present as JSON null — optional metadata fields and row nulls need opposite
-// treatment, so the mapper's default (include nulls) stays the baseline.
-// `kind` comes last so a host's own `TableInfo(name, comment)` keeps compiling.
+// NON_NULL per optional field: a mapper-wide setting would also drop null row cells, which must
+// stay (spec/protocol.md §5.4.3). `kind` is last so a host's `TableInfo(name, comment)` keeps
+// compiling.
 @JsonPropertyOrder("name", "kind", "comment")
 data class TableInfo(
     val name: String,
@@ -88,10 +83,7 @@ data class CountEntry(val table: String, @JsonProperty("approx_rows") val approx
 data class ColumnRef(
     val table: String,
     val column: String,
-    // Only set when the referenced table lives in a schema other than the
-    // referencing column's own — same-schema FKs (the common case) omit it,
-    // so the wire payload is unchanged from before this field existed
-    // (additive, spec/protocol.md §7 versioning policy).
+    // Set only when the referenced table is in another schema than the referencing column.
     @JsonInclude(JsonInclude.Include.NON_NULL) val schema: String? = null,
 )
 data class ColumnInfo(
