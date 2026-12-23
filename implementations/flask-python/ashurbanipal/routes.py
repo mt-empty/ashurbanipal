@@ -77,6 +77,14 @@ _MAX_I64 = 2**63 - 1
 
 
 def router(config: Config, sources: Sequence[tuple[str, DbSource]], mount: str = "/__ashurbanipal") -> Blueprint:
+    """Builds the viewer's blueprint, for the host to register on its own app.
+
+    `sources` are `(name, source)` pairs; the first is the default. A disabled
+    `config` gives a blueprint with no routes, so every viewer path 404s.
+
+    Raises `ValueError` if the viewer is enabled and `sources` is empty, or, at
+    registration, if the mount is the root.
+    """
     bp = Blueprint("ashurbanipal", __name__, url_prefix=mount)
     if not config.is_enabled():
         return bp  # zero routes registered — 404 on every path under `mount`

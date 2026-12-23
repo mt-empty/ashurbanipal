@@ -8,8 +8,13 @@ from dataclasses import dataclass, field, replace
 
 @dataclass
 class Limits:
+    """Bounds on what one request can ask of the database."""
+
+    # Rows per page when the request gives no `limit`.
     default_page_size: int = 50
+    # The most rows a page can have; a larger `limit` is lowered to it.
     max_page_size: int = 100
+    # How long one query may run; below 1 means the default.
     query_timeout_secs: int = 5
 
     def __post_init__(self) -> None:
@@ -24,26 +29,39 @@ class Instance:
     """This instance's own name and label. Labels are opaque host strings:
     echoed, never parsed or acted on (`spec/protocol.md` §4)."""
 
+    # An empty name or label makes the whole instance ignored.
     name: str
     label: str
 
 
 @dataclass
 class Sibling:
+    """Another service the UI lists, with a link and an optional health check."""
+
     name: str
+    # Where the service is reached, scheme included.
     base_url: str
-    # None or empty: listed but never health-checked.
+    # The path to request for the health check, starting with `/`; None or empty
+    # means listed but never checked. It is joined to the scheme and host of
+    # `base_url`, dropping any path there.
     health_path: str | None = None
+    # Which copy of the service this is. A sibling whose name and label both
+    # match `Config.instance` is this instance.
     label: str | None = None
 
 
 @dataclass
 class Config:
+    """Everything a host can configure. The default is a disabled viewer."""
+
+    # Turns the viewer on. Only a real `True` does.
     enabled: bool = False
     limits: Limits = field(default_factory=Limits)
+    # This instance's own name and label, as `/api/siblings` reports them.
     instance: Instance | None = None
+    # Other services to list in the UI.
     siblings: list[Sibling] = field(default_factory=list)
-    # `name` or `name:port` entries; empty turns the Host check off
+    # `Host` headers the viewer answers to, as `name` or `name:port`; empty turns the Host check off
     # (`spec/protocol.md` §3.1).
     allowed_hosts: list[str] = field(default_factory=list)
     # Sends the UI page uncompressed whatever `Accept-Encoding` says
@@ -57,6 +75,7 @@ class Config:
             self.allowed_hosts = [self.allowed_hosts]
 
     def is_enabled(self) -> bool:
+        """Whether the viewer is on."""
         # Only a real boolean counts: `bool("false")` is True, and a malformed switch must mean disabled.
         return self.enabled is True
 
@@ -86,6 +105,11 @@ class Config:
 
     @classmethod
     def from_toml(cls, text: str) -> Config:
+        """Reads a config from TOML text with these fields at its top level.
+
+        Missing keys take their defaults. An unknown key is ignored at the top
+        level but raises `TypeError` inside a table.
+        """
         data = tomllib.loads(text)
         limits_data = data.get("limits", {})
         siblings_data = data.get("siblings", [])
