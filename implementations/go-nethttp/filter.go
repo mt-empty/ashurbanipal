@@ -106,8 +106,8 @@ func checkValueShape(at string, op string, v *FilterValue) error {
 	return nil
 }
 
-// Condition holds untrusted filter input; tableWhereClause validates Column
-// against the live schema before SQL (spec/protocol.md §5.4.2).
+// Condition holds untrusted filter input: planJoin and tableWhereClause check Column
+// against the live catalog before it reaches SQL (spec/protocol.md §5.4.2).
 type Condition struct {
 	Logic  *string      `json:"logic,omitempty"`
 	Not    bool         `json:"not,omitempty"`
@@ -417,7 +417,7 @@ func opSQL(op string) string {
 type valueForm int
 
 const (
-	formNone         valueForm = iota // not checked: SQLite does not enforce column types
+	formNone         valueForm = iota // not checked: SQLite does not enforce column types, and Postgres reads its other types itself
 	formMysqlDecimal                  // at most 35 integer and 30 fraction digits: the DECIMAL(65,30) cast's bound
 	formMysqlFloat
 	formMysqlDate // years 0001-9999, or the zero date 0000-00-00

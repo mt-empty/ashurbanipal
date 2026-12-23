@@ -16,10 +16,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// seededDB opens a fresh on-disk SQLite file (not :memory: — a real file is
-// what the live-verification brief asks for, and matters for the timeout
-// test: an in-process :memory: db shares no meaningfully different code
-// path here, but a file is the more representative "real instance").
+// seededDB opens a fresh on-disk SQLite file with the test schema.
 func seededDB(t *testing.T) *sql.DB {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "seed.db")
@@ -362,11 +359,8 @@ func TestSQLiteReferencedByResolvesShorthandFKWithNoNamedParentColumn(t *testing
 	}
 }
 
-// Same shorthand-FK bug, forward direction: keyMetadata (which supplies
-// QueryTable's per-column References) shares ReferencedBy's pre-fix bug —
-// pragma_foreign_key_list.to is NULL for "REFERENCES parent" with no named
-// column, and until fixed keyMetadata doesn't resolve it the way
-// ReferencedBy now does.
+// The forward direction of the same shorthand: keyMetadata must resolve the NULL "to"
+// for QueryTable's column references.
 func TestSQLiteQueryTableResolvesShorthandFKWithNoNamedParentColumn(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "shorthand_forward.db")
 	db, err := sql.Open("sqlite", path)
@@ -516,11 +510,9 @@ func TestSQLiteViewOverADroppedTableIsNotReadable(t *testing.T) {
 	}
 }
 
-// slowQueryIsAbortedNotLeftToRun is the empirical proof this port's brief
-// asked for: a real SQLite file, a real slow query, a real timeout — not
-// an inference from modernc.org/sqlite's documentation. Uses its own
-// single-connection *sql.DB so the probe shares the slow query's physical
-// connection. A mere wait cancellation would leave it busy and stall the probe.
+// TestSQLiteSlowQueryIsAbortedNotLeftToRun uses a one-connection pool so the probe
+// shares the slow query's connection: a query that was only abandoned would leave it
+// busy and stall the probe.
 func TestSQLiteSlowQueryIsAbortedNotLeftToRun(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "slow.db")
 	db, err := sql.Open("sqlite", path)

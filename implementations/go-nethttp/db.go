@@ -20,10 +20,8 @@ const (
 type ColumnRef struct {
 	Table  string `json:"table"`
 	Column string `json:"column"`
-	// Schema is only set when the referenced table lives in a schema other
-	// than the referencing column's own — same-schema FKs (the common
-	// case) omit it, so the wire payload is unchanged from before this
-	// field existed (additive, spec/protocol.md §7 versioning policy).
+	// Schema is set only when the referenced table's schema differs from the referencing
+	// column's.
 	Schema string `json:"schema,omitempty"`
 }
 
@@ -280,10 +278,8 @@ func scanValueCounts(rows *sql.Rows) (ValueCounts, error) {
 	return out, rows.Err()
 }
 
-// queryer is satisfied by both *sql.DB and *sql.Tx — every backend's
-// catalog helpers accept this so the same code runs whether it's querying
-// outside a transaction or pinned to one (docs/design.md §5's "resolve
-// once per operation" requirement).
+// queryer is satisfied by *sql.DB, *sql.Conn and *sql.Tx, so catalog helpers run
+// unpinned or pinned to one operation (docs/design.md §5).
 type queryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 	QueryRowContext(context.Context, string, ...any) *sql.Row

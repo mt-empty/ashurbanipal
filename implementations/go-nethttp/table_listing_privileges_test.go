@@ -17,9 +17,8 @@ const (
 	tablePrivRole   = "ashb_test_table_privileges_role"
 )
 
-// The table listing, the counts, and the `table` allow-list must all
-// Excludes non-selectable tables and maps residual SELECT denial to NotAllowed
-// (spec/protocol.md §5.2).
+// The table listing, the counts and the `table` allow-list all exclude non-selectable
+// tables, and a residual SELECT denial is NotAllowed (spec/protocol.md §5.2).
 func TestListingAndAllowListExcludeNonSelectableTables(t *testing.T) {
 	databaseURL := requireTestEnv(t, "DATABASE_URL")
 

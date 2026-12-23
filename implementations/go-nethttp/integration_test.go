@@ -16,19 +16,9 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
-// Boots a real httptest.Server wrapping Router(...) against the
-// devcontainer's live Postgres with conformance/seed/seed.sql applied
-// (no Testcontainers/Docker available in this environment — see
-// PORTING.md). This is a spot-check of the JSON shapes with a real HTTP
-// client; the actual conformance bar is the golden-fixture runner and
-// schemathesis run externally against a demo binary using this same
-// Router.
-//
-// The server is built once in TestMain, not lazily per-test: a lazily
-// built server torn down via the first test's own t.Cleanup would close
-// out from under every test that runs after it — package-scoped setup in
-// TestMain is the only sound way to share one long-lived server across
-// every test function in the file.
+// The integration tests share one server over the devcontainer's seeded Postgres
+// (conformance/seed/seed.sql). TestMain owns it, because a per-test cleanup would close
+// it under later tests.
 var integrationServerURL string
 
 func TestMain(m *testing.M) {
@@ -165,10 +155,8 @@ func TestPKAndFKColumnMetadataIsCorrect(t *testing.T) {
 	}
 }
 
-// docs/feature-backlog/13-pk-that-is-also-fk-loses-references.md:
-// order_extra.order_id is both its own table's PK and an FK into
-// orders(id) — key MUST still report pk, but references MUST be
-// populated too, not omitted the way a plain PK's is.
+// order_extra.order_id is both its table's PK and an FK to orders(id): key must be pk
+// and references must still be set.
 func TestPKAndFKColumnReportsBoth(t *testing.T) {
 	body := getJSON(t, testServer(t), "/api/tables/data?table=order_extra&limit=1")
 	columns, _ := body["columns"].([]interface{})
@@ -351,9 +339,8 @@ func TestNulByteInFilterValueIsRejectedWith400(t *testing.T) {
 	}
 }
 
-// Postgres text can never hold a NUL byte, so this can never match a real
-// table; it must come back as a clean 400, not a raw driver encoding-error
-// 500 (schemathesis's fuzzing phase found the 500 on this and referenced-by).
+// Postgres text can't hold a NUL byte, so this matches no table; it must be a 400, not
+// the driver's encoding error as a 500.
 func TestNulByteInTableIsRejectedWith400(t *testing.T) {
 	base := testServer(t)
 	table := url.QueryEscape("ashb\x00nul")

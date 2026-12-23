@@ -248,13 +248,8 @@ func httpProblemError(w http.ResponseWriter, status int, code, title string) {
 	_ = json.NewEncoder(w).Encode(problemDetails{Type: "about:blank", Title: title, Status: status, Code: code})
 }
 
-// writeError maps a DbSource error to the wire's error codes
-// (spec/protocol.md §2): a *NotAllowedError carries its own kind/code; a
-// *FilterError is always invalid_filter; a *BadJoinError is invalid_join; a
-// *BadParamError is invalid_parameter; an *UnsortableError is
-// unsortable_column; a statement stopped by the query timeout is
-// query_timeout (500); anything else is a database failure (database_error,
-// 500) (docs/adapter-decisions.md §6).
+// writeError answers a DbSource error with its spec/protocol.md §2 code; an
+// unrecognised one is logged and sent as database_error without its text.
 func writeError(w http.ResponseWriter, err error) {
 	var notAllowed *NotAllowedError
 	if errors.As(err, &notAllowed) {
@@ -294,10 +289,8 @@ func writeError(w http.ResponseWriter, err error) {
 	httpProblemError(w, http.StatusInternalServerError, "database_error", "database error")
 }
 
-// querySchema returns the "schema" query param as a *string, nil when
-// absent — the same optionality QueryOpts.Sort already uses, so an absent
-// param and a resolved current_schema() fallback stay distinguishable all
-// the way down to each backend's own resolveSchema.
+// querySchema returns the "schema" query param, nil when absent so the backend resolves
+// its default.
 func querySchema(q url.Values) *string {
 	if !q.Has("schema") {
 		return nil
@@ -775,15 +768,9 @@ func clamp64(v, lo, hi int64) int64 {
 	return v
 }
 
-// parseSaturating parses a query param as an arbitrary-precision integer
-// and saturates it into [0, math.MaxInt64], mirroring the Rust
-// reference's deserialize_saturating_u32 and the Spring Boot starter's
-// own parseSaturating: spec/protocol.md §5.4 requires limit/offset to be
-// clamped, never rejected, for any out-of-range numeric value. Binding
-// the param straight into a native int type (as a naive query-param
-// decode would) lets a value outside that type's range 400 before this
-// code ever runs; parsing as math/big.Int first and saturating sidesteps
-// that. Only genuinely non-numeric text ("abc", "1.5", "") still 400s.
+// parseSaturating parses an integer query param of any size and clamps it into [0,
+// math.MaxInt64]; nil when absent or blank. Only non-numeric text is an error, since
+// out-of-range limit/offset must be clamped, never rejected (spec/protocol.md §5.4).
 func parseSaturating(q url.Values, key string) (*int64, error) {
 	if !q.Has(key) {
 		return nil, nil

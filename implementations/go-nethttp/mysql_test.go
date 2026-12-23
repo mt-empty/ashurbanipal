@@ -97,12 +97,9 @@ func seededMySQLDB(t *testing.T, baseURL string) *sql.DB {
 	return db
 }
 
-// stripScheme converts a mysql://user:pass@host:port/ URL into the DSN
-// go-sql-driver/mysql expects (user:pass@tcp(host:port)/), and drops any
-// trailing database name so seededMySQLDB can append its own throwaway
-// database name — MYSQL_TEST_URL/MARIADB_TEST_URL are given in the
-// mysql:// URL shape shared with sqlx (see the devcontainer env), not the
-// driver's native DSN shape.
+// stripScheme turns a mysql://user:pass@host:port/ URL (the shape of MYSQL_TEST_URL and
+// MARIADB_TEST_URL) into a go-sql-driver DSN, dropping any database name so
+// seededMySQLDB can append its own.
 func stripScheme(url string) string {
 	const prefix = "mysql://"
 	rest := url
@@ -421,13 +418,8 @@ func TestMySQLCommonValuesIsAlwaysEmpty(t *testing.T) {
 	}
 }
 
-// TestMySQLSlowQueryIsAbortedByTheTimeoutMechanism is the empirical proof
-// this port's brief asked for, run against MYSQL_TEST_URL — see
-// TestMariaDBSlowQueryIsAbortedByTheTimeoutMechanism for the MariaDB-fork
-// run of the identical mechanism, which is the one that actually catches a
-// MAX_EXECUTION_TIME/max_statement_time divergence (PR #26's own bug was
-// only caught by running against a real MariaDB, not by reasoning about
-// API symmetry between the two forks).
+// TestMySQLSlowQueryIsAbortedByTheTimeoutMechanism runs against MYSQL_TEST_URL; the
+// MariaDB twin is needed too, since the two forks use different timeout syntax.
 func TestMySQLSlowQueryIsAbortedByTheTimeoutMechanism(t *testing.T) {
 	runSlowQueryTimeoutTest(t, testURL(t))
 }
