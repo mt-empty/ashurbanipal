@@ -370,10 +370,8 @@ class SqliteSource(DbSource):
         # (id, seq, table, from, to) — id groups columns belonging to the
         # same constraint (composite FKs share an id).
         #
-        # "REFERENCES parent" shorthand leaves "to" NULL; ppk resolves it by
-        # position against the parent's PK, correlated per FK row since each
-        # can reference a different parent — unlike referenced_by's single
-        # bound parent (docs/adapter-decisions.md §5.4.1).
+        # "REFERENCES parent" leaves "to" NULL; ppk resolves it by position
+        # against each row's parent PK (docs/adapter-decisions.md §5.4.1).
         cur.execute(
             'select fkl.id, fkl.seq, fkl."table", fkl."from", coalesce(fkl."to", ppk.name, \'rowid\') '
             "from pragma_foreign_key_list(?) fkl "

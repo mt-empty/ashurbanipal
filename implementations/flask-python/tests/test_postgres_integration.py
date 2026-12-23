@@ -91,10 +91,8 @@ def test_foreign_key_column_reports_key_and_references(source) -> None:
 
 
 def test_pk_and_fk_column_reports_both(source) -> None:
-    # docs/feature-backlog/13-pk-that-is-also-fk-loses-references.md:
-    # order_extra.order_id is both its own table's PK and an FK into
-    # orders(id) — key must still report pk, but references must be
-    # populated too, not omitted the way a plain PK's is.
+    # order_extra.order_id is both the PK and an FK to orders(id): key reports pk and
+    # references is still set.
     data = source.query_table(None, "order_extra", QueryOpts(limit=1, offset=0, timeout_secs=5))
     order_id_col = next(c for c in data.columns if c.name == "order_id")
     assert order_id_col.key == KeyKind.PK
@@ -381,9 +379,8 @@ def test_unknown_table_rejected(source) -> None:
 
 
 def test_nul_byte_in_table_rejected(source) -> None:
-    # Postgres text can never hold a NUL byte, so this can never match a real
-    # table; it must be rejected as NotAllowed, not reach the driver as a raw
-    # encoding-error 500 (schemathesis's fuzzing phase found the 500 here).
+    # Postgres text can't hold a NUL byte, so no table matches: reject as NotAllowed
+    # before the driver raises an encoding 500.
     bad = "ashb\0nul"
     with pytest.raises(NotAllowed):
         source.query_table(None, bad, QueryOpts(limit=5, offset=0, timeout_secs=5))
@@ -410,13 +407,8 @@ def test_unknown_column_sort_rejected(source) -> None:
 
 
 def test_list_schemas_is_bounded_by_the_catalog_timeout(source, monkeypatch) -> None:
-    """Regression test: CATALOG_TIMEOUT_SECS must actually be applied to
-    catalog queries, not just declared and left unused — spec/protocol.md
-    §6 requires every query, catalog queries included, to be bounded.
-    Simulates a slow catalog query (e.g. blocked behind a DDL lock) by
-    monkeypatching the private helper to sleep instead of querying
-    pg_namespace; if the timeout weren't wired, this would hang for the
-    full sleep duration instead of aborting near budget.
+    """Catalog queries are bounded too (`spec/protocol.md` §6): a patched-in
+    pg_sleep stands for one blocked behind a DDL lock.
     """
     import time
 
@@ -438,10 +430,10 @@ def test_list_schemas_is_bounded_by_the_catalog_timeout(source, monkeypatch) -> 
 
 
 def test_query_table_wires_the_lenient_text_loader_before_cursor_creation(source) -> None:
-    """Regression test: psycopg's Cursor snapshots conn.adapters at
-    creation time (copy-on-write, not a live view), so registering the
-    loader after conn.cursor() has already run would silently never take
-    effect — caught by a cross-port review that read the wiring directly.
+    """The lenient text loader is registered before the cursor is created.
+
+    psycopg's Cursor snapshots conn.adapters at creation, so a later
+    registration has no effect.
     """
     from unittest import mock
 

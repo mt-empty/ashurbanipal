@@ -1,8 +1,6 @@
-"""HTTP-level kill-switch behavior — mirrors
-`implementations/go-nethttp/killswitch_test.go` and
-`implementations/node-express/test/killswitch.test.ts`. Every mount path
-must 404 identically to an unmounted app, and the enabled case must carry
-the protocol header on API routes but not the HTML route.
+"""HTTP-level kill-switch behavior: a disabled mount 404s like an unmounted app.
+
+Enabled, API routes carry the protocol header and the HTML route does not.
 """
 
 import pytest

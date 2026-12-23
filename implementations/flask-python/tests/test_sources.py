@@ -1,8 +1,7 @@
-"""HTTP-level multi-source support (`spec/protocol.md` §1, §5.8) — mirrors
-`implementations/rust/axum/tests/`'s source-resolution coverage. Two
-genuinely distinct SQLite-backed sources (different seeded rows, not two
-names pointing at the same data) so "which source answered" is
-observable from the response body, not just the source list.
+"""HTTP-level multi-source support (`spec/protocol.md` §1, §5.8).
+
+The two SQLite sources hold different rows, so a response body shows which
+one answered.
 """
 
 from __future__ import annotations

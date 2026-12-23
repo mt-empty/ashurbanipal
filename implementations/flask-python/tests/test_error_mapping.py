@@ -1,9 +1,5 @@
-"""HTTP-level DbError -> response-shape mapping (spec/protocol.md §2: every
-error response, 500s included, must be application/problem+json). Regression
-coverage for a real driver failure specifically: before `wrap_driver_errors`
-(db/__init__.py), none of the three backends' DbSource methods ever raised
-DatabaseError, so @bp.errorhandler(DbError) never fired for one and Flask's
-default HTML error page leaked through instead.
+"""HTTP-level DbError to response mapping: every error, 500s included, is
+application/problem+json (`spec/protocol.md` §2).
 """
 
 import json

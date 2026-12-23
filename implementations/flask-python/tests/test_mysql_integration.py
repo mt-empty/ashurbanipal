@@ -250,13 +250,10 @@ def test_common_values_rejects_unknown_column(seeded) -> None:
 
 
 def test_invalid_utf8_bytes_do_not_crash_the_query(seeded) -> None:
-    """`CAST(col AS CHAR)` on a VARBINARY column holding non-UTF-8 bytes is
-    sanitized server-side before it ever reaches the client — MySQL nulls
-    the cast result, MariaDB substitutes `?` for the invalid bytes — so
-    PyMySQL's decode never actually sees raw invalid bytes here. This just
-    guards the `conn.use_unicode = False` / per-cell decode path (added
-    for parity with mysql.rs's `Err(_) => "<undecodable>"`) against ever
-    raising should that server-side sanitizing assumption stop holding.
+    """Invalid UTF-8 in a VARBINARY column must not fail the query.
+
+    MySQL nulls the cast and MariaDB substitutes `?` server-side; this guards
+    the per-cell decode if that stops holding.
     """
     conn = pymysql.connect(**seeded.kwargs)
     with conn.cursor() as cur:
@@ -272,13 +269,7 @@ def test_invalid_utf8_bytes_do_not_crash_the_query(seeded) -> None:
 
 
 def test_slow_query_is_aborted_by_the_timeout_mechanism(seeded) -> None:
-    """Empirical proof (not just documentation) that both forks' per-query
-    timeout mechanisms actually abort a running query — mirrors
-    `mysql.rs`'s analogous test, including the MariaDB
-    `max_recursive_iterations` bump (MariaDB caps `WITH RECURSIVE` at 1000
-    rows by default regardless of `max_statement_time`, which would let
-    the CTE finish before the 1s timeout ever gets a chance to fire).
-    """
+    """Both forks' per-query timeout mechanisms abort a running query."""
     conn = pymysql.connect(**seeded.kwargs)
     variant = seeded.source._variant_of(conn)
     with conn.cursor() as cur:
