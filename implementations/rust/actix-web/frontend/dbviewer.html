@@ -11146,24 +11146,28 @@ async function runLoad({
     return;
   }
   if (superseded()) return;
-  if (next) commitRequest(next);
-  markStoredSortVerified();
-  markFilterVerified();
-  const before = shownRequest();
-  const shown6 = markShown(req, reason === "refresh" || reason === "auto");
-  if (view.kind === "table") seedColumns(metaTables[0], data.columns);
-  pruneHiddenColumns(data.columns.map((c) => c.name));
-  updateViewChrome();
-  const changes = diffRows(data, highlightNew && view.kind === "table");
-  $("refresh").disabled = false;
-  $("refresh-menu-btn").disabled = false;
-  updateJoinChrome();
-  refreshSavedChips();
-  syncUrl(replaceHistory || auto);
+  let before = null;
+  let shown6;
+  let changes;
+  const commit = () => {
+    if (next) commitRequest(next);
+    markStoredSortVerified();
+    markFilterVerified();
+    before = shownRequest();
+    shown6 = markShown(req, reason === "refresh" || reason === "auto");
+    if (view.kind === "table") seedColumns(metaTables[0], data.columns);
+    pruneHiddenColumns(data.columns.map((c) => c.name));
+    updateViewChrome();
+    changes = diffRows(data, highlightNew && view.kind === "table");
+    $("refresh").disabled = false;
+    $("refresh-menu-btn").disabled = false;
+    updateJoinChrome();
+    refreshSavedChips();
+    syncUrl(replaceHistory || auto);
+  };
   const metaInView = () => metaTables.map((t) => tableMeta(t));
   let drawnMeta = [];
   const renderTable = () => {
-    if (superseded()) return;
     drawnMeta = metaInView();
     useWidthScope(widthScope);
     const focusCapture = captureTableFocus();
@@ -11177,7 +11181,11 @@ async function runLoad({
   };
   const releaseBusy = holdBusy();
   try {
-    await viewTransition(renderTable);
+    await viewTransition(() => {
+      if (superseded()) return;
+      commit();
+      renderTable();
+    });
   } finally {
     releaseBusy();
   }
