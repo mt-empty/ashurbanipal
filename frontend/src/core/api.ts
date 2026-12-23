@@ -7,12 +7,8 @@ export const MOUNT = mountOfPath(location.pathname);
 export const API = `${MOUNT}/api`;
 
 // ==== Protocol version skew ====
-// The frontend artifact ships separately from backends (ports vendor this
-// file), so the first /tables response's x-ashurbanipal-protocol header is
-// compared against the version this file speaks. A mismatch — or a missing
-// header — is handed to a subscriber (main.ts shows the banner); it never
-// blocks: a skewed pairing usually still mostly works, and refusing to
-// render would be strictly worse than degraded browsing.
+// The page ships separately from backends, so the first /tables response's x-ashurbanipal-protocol
+// header is checked; a mismatch or missing header only raises a banner (main.ts), never blocks.
 const PROTOCOL_VERSION = "1";
 let protocolChecked = false;
 let skewMessage: string | null = null;

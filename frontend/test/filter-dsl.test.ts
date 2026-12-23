@@ -86,7 +86,7 @@ test("quoteFilterValue writes a number or boolean bare only in a column of that 
   assert.equal(quoteFilterValue("pending"), "'pending'");
 });
 
-// spec/filter-dsl.md fixes only accept or reject; these pin what the box says (story 79 §3, §4).
+// spec/filter-dsl.md fixes only accept or reject; these pin what the box says.
 test("parse errors name the fix", () => {
   const messages: [string, string, FilterColumns?][] = [
     [

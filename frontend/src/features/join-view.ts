@@ -178,7 +178,7 @@ export function updateJoinChrome(): void {
   $("structure-btn").hidden = join;
 }
 
-// The grid's empty state for an INNER join that matched nothing (board T4).
+// The grid's empty state for an INNER join that matched nothing.
 export function buildEmptyJoin(onLeft: () => void): HTMLElement {
   const box = el("div", "empty-join");
   const title = el("p");

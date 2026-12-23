@@ -39,13 +39,8 @@ export function peekReferencedBy(ref: TableRef): ReferencedByEntry[] | undefined
   return cache.peek(refKey(ref));
 }
 
-// Same staleness guard as cvRequestToken: a second call targeting the same
-// container before the first response lands must not overwrite the list
-// now on screen. Keyed per container, not one module-wide counter — the
-// popover and the record dialog are two independent containers that can
-// each be triggered while the other's fetch is still in flight, and a
-// shared counter would let opening one discard the other's completed
-// response, leaving it stuck on "loading…".
+// Drops a response overtaken by a newer call for the same container. Per container, so the popover
+// and the record dialog never discard each other's response.
 const renderTokens = new Map<HTMLElement, number>();
 
 function msg(text: string): HTMLParagraphElement {

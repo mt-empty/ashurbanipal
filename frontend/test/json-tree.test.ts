@@ -3,10 +3,9 @@ import { test } from "node:test";
 import { scanJson } from "../src/lib/json-doc.ts";
 import { foldDoc, type JsonNode } from "../src/lib/json-tree.ts";
 
-// The pure shape fold behind renderJsonTree (the DOM walk stays covered by
-// inspection-affordances.spec.ts + frontend:build-check). Every field here is
-// consumed verbatim by renderNode, so these assertions pin the rendered
-// output's structure and text without a DOM.
+// The pure shape fold behind renderJsonTree; inspection-affordances.spec.ts covers the DOM walk.
+// renderNode consumes every field verbatim, so these assertions pin the rendered text and
+// structure.
 
 const folded = (text: string): JsonNode => {
   const doc = scanJson(text);

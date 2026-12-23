@@ -1,10 +1,7 @@
 import { API } from "../core/api.js";
 import { $, copyText } from "../core/dom.js";
 
-// ---- API reference: static, hand-maintained description of every route,
-// for copy-pasting to an AI agent. Not its own endpoint — the doc never
-// changes per-request, so a route would just be one more thing to keep
-// in sync for no benefit. ----
+// ---- API reference: a hand-maintained description of every route, for copying to an AI agent. ----
 // Must match the `x-ashurbanipal-protocol` header every port sends (spec/protocol.md §7).
 const PROTOCOL_VERSION = "1";
 

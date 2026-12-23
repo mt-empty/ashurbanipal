@@ -3,9 +3,8 @@ import { test } from "node:test";
 import type { Column, Row, ViewData } from "../src/core/types.ts";
 import { changedRowsText, collectRowChanges, rowKey } from "../src/lib/row-diff.ts";
 
-// The PK diff behind the since-refresh new-row and changed-cell highlight (ui-guidelines R10,
-// covered end-to-end by refresh-highlight.spec.ts). Pure since the split: the
-// "same view" test and the previous payload are store.ts's to hold.
+// The PK diff behind the new-row and changed-cell highlight (ui-guidelines R10);
+// refresh-highlight.spec.ts covers it end to end.
 
 const pk = (name: string): Column => ({ name, type: "int4", class: "number", key: "pk" });
 const plain = (name: string): Column => ({ name, type: "text", class: "text" });

@@ -61,7 +61,7 @@ const CASES: [string, DisplayBucket | null][] = [
   ["DATETIME", "date"],
   ["NUMBER", "number"], // SQLite accepts any declared type string
   ["TEXT", null],
-  ["unknown", null], // sqlite.rs fallback for an empty declared type
+  ["unknown", null], // SQLite: the type reported for an empty declared type
   ["", null],
   // a length/precision suffix and surrounding whitespace are stripped
   ["NUMERIC(10,2)", "number"],
