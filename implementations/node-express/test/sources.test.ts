@@ -17,12 +17,8 @@ import type { JoinData } from "../src/join.js";
 import { createRouter, type NamedSource } from "../src/routes.js";
 import { getJson as sharedGetJson, startServer, type TestServer } from "./helpers.js";
 
-// A minimal in-memory DbSource, standing in for a real backend the same
-// way killswitch.test.ts's `null` stand-in does for kill-switch tests —
-// multi-source resolution (routes.ts's resolveSource) never touches the
-// database itself, only picks which DbSource a request reaches, so a fake
-// with distinguishable canned data is enough to prove resolution without
-// a live DB.
+// A fake DbSource with distinguishable canned data: source resolution (handlers.ts's resolveSource)
+// only picks which DbSource a request reaches.
 class FakeDbSource implements DbSource {
   constructor(
     private readonly label: string,

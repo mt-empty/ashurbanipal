@@ -11,8 +11,7 @@
 //
 // DB_BACKEND selects which DbSource to construct — postgres (default),
 // sqlite, or mysql/mariadb — always an explicit choice, never inferred
-// from which env vars happen to be set (spec/protocol.md's "explicit, not
-// implicit" principle, per PORTING.md's hardening checklist).
+// from which env vars happen to be set.
 //
 // CONFORMANCE_SECOND_SOURCE=1 (postgres backend only) registers a second
 // source, pinned to `other_schema`, for conformance/runner/two_source.rs
@@ -71,13 +70,8 @@ async function buildDbSource(backend: string): Promise<DbSource> {
       return new PostgresSource(new Pool({ connectionString: requireEnv("DATABASE_URL"), max: 5 }));
     }
     case "sqlite": {
-      // Default import + property access, not `import { Database } from "sqlite3"`:
-      // sqlite3 is CommonJS, and Node's native ESM loader's static export
-      // detection (cjs-module-lexer) doesn't always see its named exports —
-      // confirmed at runtime (`tsx demo/main.ts` threw "does not provide an
-      // export named 'Database'" with the named-import form even though it
-      // type-checks fine, since TS's own module resolution is more lenient
-      // than Node's actual runtime interop).
+      // Default import: sqlite3 is CommonJS and Node's ESM loader may not detect its named exports,
+      // though TypeScript accepts them.
       const { default: sqlite3 } = await loadDriver("sqlite3", () => import("sqlite3"));
       return new SqliteSource(new sqlite3.Database(requireEnv("SQLITE_PATH")));
     }

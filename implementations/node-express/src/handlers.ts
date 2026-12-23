@@ -278,13 +278,8 @@ function problem(status: number, code: string, title: string): ApiResult {
   };
 }
 
-// Maps a DbSource/filter error to the wire's error taxonomy
-// (spec/protocol.md §2): NotAllowedError's kind picks the exact
-// unknown_*/not_readable code; FilterError is always invalid_filter;
-// BadJoinError is invalid_join; a bad parameter is invalid_parameter; UnsortableError is unsortable_column; UngroupableError is
-// ungroupable_column; a statement stopped by the query
-// timeout is query_timeout; anything else is a database failure (500). Status code + code are the
-// contract — `title` wording is implementation-defined.
+// Maps an error to its spec/protocol.md §2 problem; anything unrecognised is a database failure
+// (500). Status and code are the contract, `title` wording is not.
 export function errorResult(err: unknown): ApiResult {
   if (err instanceof NotAllowedError) return problem(400, NOT_ALLOWED_CODE[err.kind], err.message);
   if (err instanceof FilterError) return problem(400, "invalid_filter", err.message);

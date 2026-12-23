@@ -5,9 +5,8 @@ import type { QueryOpts } from "../src/db/types.js";
 import { FilterError, NotAllowedError } from "../src/errors.js";
 import { describeWithEnv } from "./helpers.js";
 
-// The table listing, the counts, and the `table` allow-list must all
-// Excludes non-selectable tables and maps residual SELECT denial to NotAllowed
-// (spec/protocol.md §5.2).
+// The table listing, the counts and the `table` allow-list all exclude non-selectable tables, and a
+// residual SELECT denial is NotAllowed (spec/protocol.md §5.2).
 const databaseUrl = process.env.DATABASE_URL;
 const maybeDescribe = describeWithEnv("DATABASE_URL");
 
@@ -48,8 +47,7 @@ maybeDescribe("table listing privilege gate (live db)", () => {
       await adminPool.query(stmt);
     }
 
-    // `options=-c role=…` starts every session as ROLE — the pg equivalent
-    // of the Rust/Go tests' after-connect `set role`.
+    // `options=-c role=…` starts every session as ROLE.
     limitedPool = new Pool({ connectionString: databaseUrl, max: 2, options: `-c role=${ROLE}` });
     source = new PostgresSource(limitedPool);
   });
@@ -98,9 +96,8 @@ maybeDescribe("table listing privilege gate (live db)", () => {
     expect(err).toMatchObject({ kind });
   });
 
-  // Postgres text can never hold a NUL byte, so this can never match a real
-  // table; it must be rejected as NotAllowed, not reach the driver as a raw
-  // encoding-error 500 (schemathesis's fuzzing phase found the 500 here).
+  // Postgres text cannot hold a NUL byte, so this matches no table; it must be NotAllowed, not a
+  // driver encoding error (500).
   it("a NUL byte in the table name is rejected as NotAllowed, not a driver error", async () => {
     const bad = "ashb\0nul";
     await expect(source.queryTable(SCHEMA, bad, opts, TIMEOUT_MS)).rejects.toBeInstanceOf(NotAllowedError);

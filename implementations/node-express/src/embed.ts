@@ -4,14 +4,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { constants, gzipSync } from "node:zlib";
 
-// Mirrors the Go port's embed.go and PORTING.md's vendoring contract: a
-// build pipeline can silently mangle the vendored file, so the hash is
-// re-verified on every process start (module load), not just recorded
-// once at vendoring time. In a real release this would pin a tagged
-// frontend/dbviewer.html release artifact; here it pins this repo's own
-// copy since there is no separate tagged release to vendor from yet
-// (same caveat the go-nethttp port documents).
-const PINNED_FRONTEND_SHA256 = "389b11b656cf183031fd52882b9cb5b2335d7042536d18d81186ba688344b5fa";
+// The hash is checked at module load because a build pipeline can mangle the vendored file
+// (PORTING.md, "Vendoring the frontend").
+const PINNED_FRONTEND_SHA256 = "07562023c2a423c2e1fc540459fe753ab1d933be8da4ed4457f08e85f3e36eb8";
 
 const here = dirname(fileURLToPath(import.meta.url));
 // From dist/ (built) or src/ (tsx dev run) the frontend dir is one level up, at the package root.

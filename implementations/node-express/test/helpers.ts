@@ -4,9 +4,7 @@ import type { Express, Router as ExpressRouter } from "express";
 import express from "express";
 import { describe } from "vitest";
 
-// Shared by every integration test file that spins up a real HTTP server
-// for a createRouter() result — schema.integration.test.ts, sources.test.ts,
-// killswitch.test.ts each needed this same listen-on-ephemeral-port dance.
+/** A createRouter() app listening on an ephemeral port. */
 export interface TestServer {
   baseUrl: string;
   close(): Promise<void>;

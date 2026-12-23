@@ -98,6 +98,7 @@ export function mysqlRender(c: string, render?: CellRender): string {
   return `CAST(${text} AS CHAR)`;
 }
 
+/** The types a plain `CAST(… AS CHAR)` can't read: MariaDB refuses them (error 4079) and MySQL returns NULL (spec/protocol.md §5.4.3). */
 const GEOMETRY_TYPES = new Set([
   "geometry",
   "point",
@@ -110,7 +111,6 @@ const GEOMETRY_TYPES = new Set([
   "geomcollection",
 ]);
 
-/** The types a plain `CAST(… AS CHAR)` can't read: MariaDB refuses them (error 4079) and MySQL returns NULL (spec/protocol.md §5.4.3). */
 /** A text or blob, which MySQL sorts by its whole value; `json` is left out, as a prefix would sort it as text. */
 export function mysqlSortsByPrefix(dataType: string): boolean {
   return /^(tiny|medium|long)?(text|blob)$/i.test(dataType);
@@ -281,6 +281,7 @@ export function mysqlColumnClass(dataType: string, columnType: string): ColumnCl
   }
 }
 
+// Explicit aliases keep row keys stable across MySQL and MariaDB.
 async function queryRows(
   conn: PoolConnection,
   sql: string,
@@ -289,9 +290,6 @@ async function queryRows(
   const [rows] = await conn.query<RowDataPacket[]>(sql, params);
   return rows;
 }
-
-/** The single value of a one-row, one-column result, such as a `count(*)`. */
-// Explicit aliases keep row keys stable across MySQL and MariaDB.
 
 /** One column pair of a foreign key, each end with the database it is in. */
 export interface ForeignKeyRow {

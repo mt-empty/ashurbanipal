@@ -5,14 +5,8 @@ import type { QueryOpts } from "../src/db/types.js";
 import { createRouter } from "../src/routes.js";
 import { describeWithEnv, getJson as sharedGetJson, startServer, type TestServer } from "./helpers.js";
 
-// DB-backed coverage of resolveSchema against the devcontainer's seeded
-// Postgres (schemas: public, other_schema, warehouse — see
-// .devcontainer/db/init/01-seed.sql) — the one part of this port's new
-// multi-schema logic no unit test can exercise, since it validates a
-// requested schema against a live pg_namespace lookup. Mirrors the
-// equivalent cases in the Rust/Kotlin reference ports' own DB-backed
-// integration suites; conformance/runner also covers this cross-language,
-// but that suite runs separately from `pnpm test`.
+// resolveSchema against the devcontainer's seeded Postgres (.devcontainer/db/init/01-seed.sql): it
+// checks the requested schema against live pg_namespace, so no unit test covers it.
 const databaseUrl = process.env.DATABASE_URL;
 const maybeDescribe = describeWithEnv("DATABASE_URL");
 
@@ -356,19 +350,9 @@ maybeDescribe("multi-schema support (live db)", () => {
     });
   });
 
-  // Pool sessions with different search_path values must not drift mid-operation
-  // (spec/protocol.md §1, §5).
-  //
-  // Builds its own 2-connection pool (separate from the beforeAll pool
-  // above) whose physical connections alternate search_path between two
-  // schemas that each hold a same-named probe table with a different
-  // column shape. queryTable resolves+validates the schema and later
-  // selects columns from it inside one withTimeout transaction (see
-  // resolveSchema's doc comment in src/catalog.ts) — if those steps could
-  // ever land on different pooled connections, a response would mix
-  // shapes/values across schemas or fail outright. onConnect is awaited by
-  // pg-pool before a client is handed to any caller (unlike the 'connect'
-  // event), so the SET runs before any real query can race it.
+  // Sessions with different search_path values must not drift mid-operation (spec/protocol.md §1,
+  // §5). This pool's two connections resolve a same-named probe table to different shapes;
+  // onConnect, unlike the 'connect' event, is awaited before a query can run.
   it("query_table never mixes schemas across pooled connections", async () => {
     const schemaA = "ashb_test_schema_isolation_a";
     const schemaB = "ashb_test_schema_isolation_b";
