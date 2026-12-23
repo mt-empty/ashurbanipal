@@ -72,7 +72,11 @@ jobs:
       # --no-daemon + clean so the CodeQL tracer sees every compile.
       - if: matrix.language == 'java-kotlin'
         working-directory: implementations/spring-boot-starter
-        run: ./gradlew clean testClasses --no-daemon
+        # CodeQL can't read Kotlin 2.5 yet, so this job alone compiles with 2.4.21.
+        run: |
+          sed -i 's/kotlin("jvm") version "[^"]*"/kotlin("jvm") version "2.4.21"/' build.gradle.kts demo/build.gradle.kts
+          sed -i '/^org\.jetbrains\.kotlin:/d' gradle.lockfile demo/gradle.lockfile
+          ./gradlew clean testClasses --no-daemon --write-locks
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: /language:${{ matrix.language }}
