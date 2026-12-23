@@ -236,9 +236,6 @@ impl actix_web::ResponseError for ApiError {
             err.log_if_server_error();
         }
         let (status, code, title) = self.problem();
-        // Built from `status` directly rather than calling `self.status_code()`
-        // again — that would re-run `self.problem()` a second time for the
-        // one response this method is already building.
         let http_status = actix_web::http::StatusCode::from_u16(status)
             .expect("problem() only returns valid HTTP statuses");
         // Never `.json()` alone — `spec/protocol.md` §2 requires

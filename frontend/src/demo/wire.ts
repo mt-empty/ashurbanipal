@@ -17,7 +17,7 @@ export function json(body: unknown, status = 200): ApiResponse {
   };
 }
 
-// RFC 9457 problem details, as every port answers an error (spec/protocol.md §2).
+// RFC 9457 problem details (spec/protocol.md §2).
 export function problem(status: number, code: string, title: string): ApiResponse {
   return {
     status,

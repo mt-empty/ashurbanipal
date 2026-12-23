@@ -1,12 +1,5 @@
-// ---- jsonb tree rendering: hand-rolled, dependency-free. foldDoc turns a
-// scanned document (lib/json-doc.ts) into a plain shape tree (testable in
-// isolation); renderNode walks that tree into DOM. Each object/array gets one gutter fold toggle (▾,
-// VS Code/Zed-style) that collapses just that block to an inline
-// "{…}"/"[…]"; per-value coloring needs no tokenizer since the scan already
-// tells us each value's real type. Every line is its own block-level div, so
-// indentation is uniform per nesting depth regardless of preceding key
-// length. Leaf lines can carry actions (the `=` and ⧉ of a JSON path filter),
-// given the leaf's path and the text a filter compares it as. ----
+// ---- JSON tree rendering: foldDoc turns a scanned document (lib/json-doc.ts) into a plain tree,
+// testable without a DOM; renderNode draws it. ----
 
 import type { PathStep } from "../core/types.js";
 import type { Doc, DocNode } from "./json-doc.js";

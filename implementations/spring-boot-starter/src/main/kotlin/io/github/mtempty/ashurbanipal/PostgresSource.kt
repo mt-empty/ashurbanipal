@@ -550,18 +550,13 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
         )
     }
 
-    // Resolves table to its OID iff listTables would list it as readable in
-    // schema — the single existence-and-privilege check every table-scoped
-    // operation needs before touching request-supplied SQL. Shares
-    // listTables' LISTED_RELKIND_SQL, so the gate and the listing stay in
-    // lockstep (docs/adapter-decisions.md §5.2/§5.3).
+    // The one existence-and-privilege gate for table routes; shares LISTED_RELKIND_SQL with
+    // listTables (docs/adapter-decisions.md §5.2/§5.3).
     private fun readableTableOid(schema: String, table: String): Long = readableTable(schema, table).oid
 
     private fun readableTable(schema: String, table: String): PgTable {
-        // Postgres text can never hold a NUL byte, so no real relname could
-        // ever match one; short-circuit before it reaches the driver, which
-        // otherwise throws its own encoding error ahead of the query ever
-        // getting a chance to just say "no match" (spec/protocol.md §5.2).
+        // Postgres text cannot hold NUL and the driver would throw an encoding error, so reject it
+        // here (spec/protocol.md §5.2).
         if (table.contains('\u0000')) {
             throw NotAllowedException("not allowed: table $table", NotAllowedKind.TABLE)
         }
@@ -796,11 +791,8 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
         val realSchema = resolveSchema(schema)
         val targetOid = readableTableOid(realSchema, table)
 
-        // pg_catalog, not information_schema: the reverse (confrelid) filter
-        // over the standard-SQL views runs 20-40x slower on a large catalog
-        // (docs/adapter-decisions.md §5.9). has_table_privilege is the
-        // per-referrer read gate and works across schemas, so cross-schema
-        // referrers are reported and gated without a separate allow-list pass.
+        // pg_catalog because information_schema is far slower here; has_table_privilege gates each
+        // referrer, across schemas (docs/adapter-decisions.md §5.9).
         val rows = jdbcTemplate.query(
             "select rn.nspname, rc.relname, con.conname, fa.attname as from_col, ta.attname as to_col " +
                 "from pg_constraint con " +

@@ -27,7 +27,7 @@ import {
 import { attachOverlayHighlight, tokenSpans } from "./overlay-highlight.js";
 import { createSuggestList, type Suggestion } from "./suggest-list.js";
 
-// The SQL half of the join overlay (boards U and V): a text field coloured like
+// The SQL half of the join overlay: a text field coloured like
 // the filter box, with suggestions for what the grammar allows next. The text is
 // only ever parsed in the browser (spec/join-dsl.md).
 

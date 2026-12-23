@@ -1,9 +1,7 @@
 //! Executable spec for the `filter` query param's wire format: a
 //! URL-encoded JSON AST (`spec/protocol.md` §5.4.2), never DSL text.
-//! Grammar parsing (DSL text → AST) is frontend-only now
-//! (`spec/filter-dsl.md`, exercised by `frontend/test/filter-dsl.test.ts`
-//! against `spec/fixtures/parser-tests.json`) — nothing here sends DSL text
-//! except the one regression case proving the server rejects it.
+//! Grammar parsing (DSL text → AST) is the frontend's (`spec/filter-dsl.md`); the only DSL text sent
+//! here is the case proving the server rejects it.
 //!
 //! The bulk is fixture-driven: every case in
 //! `spec/fixtures/filter-builder-tests.json` (schema:
@@ -125,8 +123,7 @@ async fn builder_fixture_cases_over_http() {
 
 // ==================== wire-format regressions ====================
 
-/// The explicit "old format is dead" case: DSL text in the `filter` param
-/// isn't JSON, so it must 400 — no server-side grammar fallback.
+/// DSL text in the `filter` param isn't JSON, so it must be a 400: no server-side grammar fallback.
 #[tokio::test]
 async fn dsl_text_in_filter_param_is_rejected() {
     let srv = TestServer::spawn().await;
@@ -333,8 +330,7 @@ async fn deeply_nested_groups_are_rejected() {
     }
 }
 
-/// `not: true` wraps the fragment in NOT (...): the complement of the 100
-/// completed orders, and no completed row leaks through.
+/// `not: true` wraps the fragment in NOT (...), so no completed row leaks through.
 #[tokio::test]
 async fn not_negates_a_condition() {
     let srv = TestServer::spawn().await;

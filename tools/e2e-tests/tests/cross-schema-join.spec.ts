@@ -3,7 +3,7 @@ import { expect, test } from "./support/fixtures";
 import { apiCall, failRequests, gotoApp, holdRequests, tableList, urlParam, waitForTable } from "./support/helpers";
 import { expandTableChips, joinParam, pick, showResult, storedSavedJoins, writeSql } from "./support/join";
 
-// A join across two schemas of one source (backlog story 44; boards BE and BG).
+// A join across two schemas of one source.
 // Seed: warehouse.shipments.order_id → public.orders.id, and warehouse.users
 // beside public.users.
 
@@ -95,7 +95,7 @@ test("the form joins a table from another schema and suggests the foreign key pa
       },
     ],
   });
-  // Board BG, widened: in a join that spans schemas every band names its schema.
+  // In a join that spans schemas every band names its schema.
   await expect(page.locator("th.band")).toHaveText(["warehouse.shipments", "public.orders"]);
   await expect(page.locator("#current")).toHaveText("warehouse.shipments ⋈ public.orders");
 });

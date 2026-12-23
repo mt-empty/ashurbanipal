@@ -1,13 +1,10 @@
 # git-cliff configuration — generates the per-port implementations/*/CHANGELOG.md
 # and the GitHub Release notes. Invoked per port with --tag-pattern +
-# --include-path (see mise.toml's changelog:* tasks). No [remote] section: keep
+# --include-path (see mise-tasks/changelog.toml). No [remote] section: keep
 # generation fully offline so `mise run check` never needs the network.
 #
 # Each --tag-pattern is a single prefix (e.g. '^ashurbanipal-axum-v'), never an
-# alternation — `git-cliff --current` errors on '^(a|b)' patterns. The retired
-# short-prefix tags (axum-v*, …) are simply invisible to the new patterns; that
-# is harmless because filter_unconventional below drops every pre-Conventional-
-# Commits commit anyway, so there is no real history to "orphan".
+# alternation: `git-cliff --current` errors on '^(a|b)' patterns.
 
 [changelog]
 header = """

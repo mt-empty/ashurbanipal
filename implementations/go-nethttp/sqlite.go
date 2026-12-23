@@ -551,15 +551,8 @@ func (c *SQLiteSource) keyMetadata(ctx context.Context, q queryer, table string)
 	}
 	pkRows.Close()
 
-	// (id, seq, table, from, to) — id groups columns belonging to the same
-	// constraint (composite FKs share an id). The quoted "table"/"from"/"to"
-	// are pragma_foreign_key_list's own fixed output column names (SQL
-	// keywords needing escape).
-	//
-	// REFERENCES parent shorthand leaves "to" NULL; ppk resolves it by
-	// position against the parent's PK, correlated per FK row since each
-	// can reference a different parent — unlike ReferencedBy's single
-	// bound parent (docs/adapter-decisions.md §5.4.1).
+	// id groups a composite FK's rows. REFERENCES parent shorthand leaves "to" NULL; ppk
+	// resolves it from that row's parent primary key (docs/adapter-decisions.md §5.4.1).
 	fkRows, err := q.QueryContext(ctx,
 		`select fkl.id, fkl.seq, fkl."table", fkl."from", coalesce(fkl."to", ppk.name, 'rowid')
 		 from pragma_foreign_key_list(?) fkl

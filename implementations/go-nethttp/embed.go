@@ -12,13 +12,10 @@ import (
 //go:embed frontend/dbviewer.html
 var frontendFS embed.FS
 
-// pinnedFrontendSHA256 mirrors the Spring Boot starter's build.gradle.kts
-// vendorFrontend task and PORTING.md's vendoring contract: a build
-// pipeline can silently mangle the vendored file, so the hash is
-// re-verified on every build (init, here), not just recorded once at
-// vendoring time. It pins the sha256 of this repo's canonical
-// frontend/dbviewer.html — there is no separately published frontend artifact.
-const pinnedFrontendSHA256 = "389b11b656cf183031fd52882b9cb5b2335d7042536d18d81186ba688344b5fa"
+// pinnedFrontendSHA256 is the sha256 of the vendored frontend/dbviewer.html, checked at
+// package init so a copy mangled by a build pipeline panics instead of being served
+// (PORTING.md, "Vendoring the frontend").
+const pinnedFrontendSHA256 = "07562023c2a423c2e1fc540459fe753ab1d933be8da4ed4457f08e85f3e36eb8"
 
 var dbviewerHTML = mustLoadFrontend()
 

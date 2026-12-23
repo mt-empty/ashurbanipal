@@ -1,13 +1,11 @@
 //! True black-box test harness: talks to an implementation only over real
-//! HTTP. This file must never `use ashurbanipal_axum::...` — the whole point is
-//! that this suite (and every test file in `conformance/runner`) is
-//! rewritable in any language with no loss; it's the mechanism a Spring
-//! Boot/Go/Elixir port's own CI runs unmodified against its own server.
+//! HTTP. Never `use ashurbanipal_axum::...`: every port's CI runs this suite unmodified against its
+//! own server.
 //!
 //! Two ways to run, selected once per test binary process
 //! (`ASHURBANIPAL_CONFORMANCE_URL` env var):
 //! - **Spawned** (default): builds and spawns `examples/demo.rs` per test,
-//!   against `DATABASE_URL`. Today's behavior.
+//!   against `DATABASE_URL`.
 //! - **External**: `ASHURBANIPAL_CONFORMANCE_URL` names the target's mount
 //!   root directly (e.g. `http://localhost:4000/__ashurbanipal`) — no
 //!   build/spawn at all. This is the path a port's CI dogfoods.
@@ -181,8 +179,8 @@ impl Target {
 /// `conformance/seed/seed.sql` directly (idempotent — drops and recreates
 /// its own tables). Either way, then reads the `_conformance_meta` sentinel
 /// back over the ordinary protocol — an unprivileged base table, so
-/// `GET /api/tables/data?table=_conformance_meta` works identically for a
-/// spawned reference and an external port with no separate DB credential —
+/// `GET /api/tables/data?table=_conformance_meta` works for a spawned or
+/// external target with no separate DB credential —
 /// to confirm the seed version and record the SQL dialect it declares
 /// (`crate::backend`).
 async fn ensure_seed(http: &reqwest::Client, mount_root: &str) {
@@ -192,9 +190,8 @@ async fn ensure_seed(http: &reqwest::Client, mount_root: &str) {
     verify_seed_sentinel(http, mount_root).await;
 }
 
-/// Postgres only (`psql` + `seed.sql`). For a MySQL/SQLite target, apply
-/// `seed.mysql.sql` / `seed.sqlite.sql` out of band and let the sentinel
-/// path below take over — see `rust-axum-conformance.yml`.
+/// Postgres only (`psql` + `seed.sql`). Apply `seed.mysql.sql` / `seed.sqlite.sql` out of band for
+/// those targets, as `_conformance-behavior.yml` does.
 fn apply_seed(dsn: &str) {
     let seed_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("conformance/seed/seed.sql");
     let status = Command::new("psql")
@@ -247,10 +244,8 @@ async fn verify_seed_sentinel(http: &reqwest::Client, mount_root: &str) {
         );
     }
 
-    // `dialect` (added in seed_version 4) tells the backend-aware
-    // assertions which engine's expectations to hold. A seed without it
-    // leaves `ASHURBANIPAL_CONFORMANCE_BACKEND` (or the Postgres default)
-    // in play; if both are set they must resolve to the same engine.
+    // `dialect` selects which engine's expectations hold. Without it,
+    // `ASHURBANIPAL_CONFORMANCE_BACKEND` (or Postgres) applies; if both are set they must agree.
     use crate::backend::Backend;
     if let Some(dialect) = body["rows"][0]["dialect"].as_str() {
         if let Ok(env_backend) = std::env::var("ASHURBANIPAL_CONFORMANCE_BACKEND") {

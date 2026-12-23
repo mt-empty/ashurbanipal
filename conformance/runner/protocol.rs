@@ -36,10 +36,7 @@ async fn every_api_response_carries_the_protocol_version_header() {
             Some("nosniff"),
             &format!("{NOSNIFF_HEADER} on {path}"),
         );
-        // spec/protocol.md §6: statelessness — no server-side session is
-        // required, and the Rust implementation never sets one; a
-        // Set-Cookie here would signal a stateful implementation the
-        // protocol doesn't ask for and clients aren't obliged to carry.
+        // spec/protocol.md §6: no server-side session, so no response sets a cookie.
         assert!(
             !resp.headers().contains_key("set-cookie"),
             "{path}: unexpected Set-Cookie (spec/protocol.md §6 statelessness)"
@@ -69,12 +66,8 @@ async fn protocol_header_is_present_even_on_api_error_responses() {
     );
 }
 
-/// spec/protocol.md §2/§6: the protocol is read-only — every route is
-/// `GET`, and implementations MUST NOT accept writes of any kind. A POST to
-/// a real API path must not be treated as one; Axum's own routing already
-/// guarantees this (route table only registers `get()` handlers), but the
-/// point of this suite is verifying the behavior over HTTP, not trusting
-/// the router configuration by inspection.
+/// spec/protocol.md §2/§6: the protocol is read-only, so a POST to a real API path must not be
+/// served.
 #[tokio::test]
 async fn writes_are_not_accepted() {
     let srv = TestServer::spawn().await;

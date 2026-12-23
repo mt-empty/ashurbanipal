@@ -21,13 +21,13 @@ lockfile = true
 includes = ["mise-tasks"]
 
 # ---- top-level umbrella tasks -----------------------------------------
-# `mise run check` is everything CI runs, across every implementation.
+# `mise run check` runs each implementation's checks; CI runs more (see rust:backends).
 # `mise run rust` / `spring` / `frontend` / `conformance` are the same
 # thing scoped to one layer; each fans out to its own namespaced
 # `<layer>:*` subtasks in mise-tasks/.
 
 [tasks.check]
-description = "everything CI would run, across every implementation: rust, spring, go, node, flask, frontend, conformance, docs, changelog, ci"
+description = "checks across every implementation: rust, spring, go, node, flask, frontend, conformance, docs, changelog, ci"
 depends = ["rust", "spring", "go", "node", "flask", "frontend", "conformance", "docs", "changelog", "ci"]
 
 [tasks.rust]

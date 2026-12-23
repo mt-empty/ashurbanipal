@@ -1127,9 +1127,8 @@ func mapSelectDenied(err error, table string, sort *string, filtered bool) error
 	return err
 }
 
-// QueryTable serves GET /api/tables/data: validates schema/table/sort/
-// filter columns against the live schema, then runs one parameterized
-// SELECT.
+// QueryTable serves GET /api/tables/data, checking schema, table, sort and filter
+// columns against the live catalog first.
 func (c *PostgresSource) QueryTable(ctx context.Context, schema *string, table string, opts QueryOpts) (TableData, error) {
 	tx, err := c.beginRead(ctx)
 	if err != nil {

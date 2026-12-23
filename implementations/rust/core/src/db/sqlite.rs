@@ -154,10 +154,8 @@ async fn key_metadata_on(
     // "table"/"from"/"to" are pragma_foreign_key_list's own fixed
     // output column names (SQL keywords needing escape).
     //
-    // `REFERENCES parent` shorthand leaves `to` NULL; `ppk` resolves
-    // it by position against the parent's PK, correlated per FK row
-    // since each can reference a different parent — unlike
-    // `referenced_by`'s single bound parent (docs/adapter-decisions.md §5.4.1).
+    // `REFERENCES parent` shorthand leaves `to` NULL; `ppk` resolves it by position against each
+    // row's parent PK (`docs/adapter-decisions.md` §5.4.1).
     let fks = sqlx::query_as::<_, (i64, i64, String, String, String)>(
         "select fkl.id, fkl.seq, fkl.\"table\", fkl.\"from\", \
                 coalesce(fkl.\"to\", ppk.name, 'rowid') \
@@ -445,8 +443,6 @@ async fn table_meta(
     })
 }
 
-/// Resolves every table of `spec` on `conn` and plans the join
-/// (`spec/protocol.md` §5.11.5).
 /// Runs a `count(*)` statement on `conn`, binding `values` in order.
 async fn fetch_count(
     conn: &mut sqlx::SqliteConnection,
@@ -477,6 +473,8 @@ async fn fetch_value_counts(
     ValueCounts::from_rows(&query.fetch_all(conn).await?)
 }
 
+/// Resolves every table of `spec` on `conn` and plans the join
+/// (`spec/protocol.md` §5.11.5).
 async fn join_plan_on(
     conn: &mut sqlx::SqliteConnection,
     spec: &JoinSpec,
@@ -1555,11 +1553,8 @@ mod tests {
         assert_eq!(loose.columns[1].class, ColumnClass::Number);
     }
 
-    // Same shorthand-FK bug, forward direction: `key_metadata_on` (which
-    // supplies `query_table`'s per-column `references`) shares
-    // `referenced_by`'s pre-fix bug — `pragma_foreign_key_list.to` is NULL
-    // for `REFERENCES parent` with no named column, and until fixed
-    // `key_metadata` doesn't resolve it the way `referenced_by` now does.
+    // `REFERENCES parent` leaves `pragma_foreign_key_list.to` NULL, so a column's `references` must
+    // resolve the parent's primary key.
     #[tokio::test]
     async fn query_table_resolves_shorthand_fk_with_no_named_parent_column() {
         let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();

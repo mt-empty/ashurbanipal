@@ -14,18 +14,9 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 )
 
-// DB-backed coverage of resolveSource/api/sources against the
-// devcontainer's seeded Postgres. Distinct from integration_test.go's
-// shared single-source server: telling "which source did this request
-// actually hit" apart requires at least two sources with genuinely
-// different table sets, so this file builds its own two-source Router(...)
-// once, lazily, and shares it across the tests below.
-//
-// "primary" is the default search_path (schema public — 15 seeded
-// tables). "secondary" is a second pool whose connections pin
-// search_path to other_schema (schema_integration_test.go confirms it
-// holds exactly one table, decoy_items) — chosen because it's already
-// part of the seed data, so no extra fixture setup is needed.
+// Telling which source served a request needs two with different tables: "primary"
+// reads public, and "secondary" pins search_path to other_schema, which holds only
+// decoy_items.
 
 var (
 	sourceServerOnce sync.Once
@@ -35,13 +26,8 @@ var (
 func sourceTestServer(t *testing.T) string {
 	t.Helper()
 	databaseURL := requireTestEnv(t, "DATABASE_URL")
-	// Deliberately never closed: the server and its two pools must outlive
-	// every individual test function that shares them, so they're left to
-	// the test binary's own process exit rather than scoped to whichever
-	// test happens to trigger sync.Once first (a t.Cleanup here would tie
-	// their lifetime to that one test, killing the server out from under
-	// every test that runs after it — the same hazard integration_test.go's
-	// doc comment on TestMain calls out for the single-source case).
+	// Never closed: the server and pools are shared through sync.Once, so a t.Cleanup
+	// would close them under later tests.
 	sourceServerOnce.Do(func() {
 		cfg := Config{Enabled: true}
 		timeout := cfg.Limits.WithDefaults().QueryTimeoutSecs

@@ -56,7 +56,7 @@ class AshurbanipalKillSwitchTest {
     private fun dbSourcesBean(context: org.springframework.context.ApplicationContext): Map<String, DbSource> =
         context.getBean("ashurbanipalDbSources") as Map<String, DbSource>
 
-    /** No `ashurbanipal.sources` at all MUST mean one implicit `default` source on Postgres (today's only pre-existing behavior), never a startup failure — absent config must not accidentally read as an invalid value. */
+    /** No `sources` means one implicit `default` source on Postgres, never a startup failure. */
     @Test
     fun `no backend configured defaults to postgres`() {
         runner()

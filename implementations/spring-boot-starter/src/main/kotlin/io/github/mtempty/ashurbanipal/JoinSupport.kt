@@ -650,8 +650,9 @@ private fun checkTypedValues(col: ColMeta, cond: Condition) {
     }
 }
 
-/** One condition with its column resolved; [expr] is the column as SQL. */
-/** [rhs] is a `value_column` as SQL. */
+/**
+ * One condition with its column resolved; [expr] is the column, and [rhs] a `value_column`, as SQL.
+ */
 private class FilterTerm(
     val cond: Condition,
     val expr: String,

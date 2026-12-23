@@ -696,11 +696,6 @@ impl MySqlSource {
     }
 }
 
-/// MySQL has no SELECT privilege gate; map residual error 1142, and a view
-/// that no longer resolves (1356) or whose definer is gone (1449, reported as
-/// 1045 to a role without SET_USER_ID), to `NotAllowed` (`spec/protocol.md`
-/// §2), and a bad value in a filtered query (a cast out of range) to a filter
-/// error.
 /// Runs a `count(*)` statement on `tx`, binding `values` in order.
 async fn fetch_count(
     tx: &mut Transaction<'_, MySql>,
@@ -742,6 +737,9 @@ async fn fetch_value_counts(
     ValueCounts::from_rows(&rows)
 }
 
+/// Maps to `NotAllowed` what MySQL's missing SELECT gate lets through: error 1142, and a view that
+/// no longer resolves (1356) or whose definer is gone (1449, reported as 1045 to a role without
+/// SET_USER_ID). A bad value in a filtered query is a filter error (`spec/protocol.md` §2).
 fn map_select_denied(e: sqlx::Error, table: &str, filtered: bool) -> DbError {
     if let sqlx::Error::Database(db) = &e {
         if db
@@ -1942,11 +1940,7 @@ mod tests {
     #[tokio::test]
     async fn table_counts_reports_a_real_estimate() {
         let db = seeded_db().await;
-        // InnoDB's background stats recalculation may not have run yet
-        // right after insert — force it so the estimate is deterministic
-        // for this test, without pretending the wire contract itself is
-        // exact (it's still "MAY be stale/approximate" per spec/protocol.md
-        // §5.3, same as Postgres's reltuples).
+        // InnoDB recalculates statistics in the background; force it so the estimate is there.
         sqlx::query(sqlx::AssertSqlSafe("analyze table users".to_string()))
             .execute(&db.pool)
             .await

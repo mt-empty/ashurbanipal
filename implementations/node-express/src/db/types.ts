@@ -7,10 +7,7 @@ export type KeyKind = "pk" | "fk";
 export interface ColumnRef {
   table: string;
   column: string;
-  // Only set when the referenced table lives in a schema other than the
-  // referencing column's own — same-schema FKs (the common case) omit it,
-  // so the wire payload is unchanged from before this field existed
-  // (additive, spec/protocol.md §7 versioning policy).
+  // Set only when the referenced table is in another schema than the referencing column's.
   schema?: string;
 }
 

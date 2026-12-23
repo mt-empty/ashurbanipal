@@ -13,11 +13,9 @@ import java.sql.DriverManager
 import java.sql.Statement
 
 /**
- * `GET /api/tables/structure` (`spec/protocol.md` §5.10) against Postgres
- * catalog quirks: partitioned tables (parent rejected, child reports its own
- * copies) and index shapes (`INCLUDE` columns, expression entries). Each
- * test uses its own schema so JUnit's method order cannot make two of them
- * race over one `create schema`.
+ * `GET /api/tables/structure` (`spec/protocol.md` §5.10) against Postgres partitioned tables and
+ * index shapes.
+ * Each test uses its own schema so tests cannot race over `create schema`.
  */
 class StructureIntegrationTest : AshurbanipalHttpTestBase() {
 

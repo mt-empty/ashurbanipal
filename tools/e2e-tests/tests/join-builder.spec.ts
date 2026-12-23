@@ -14,7 +14,7 @@ import {
   writeSql,
 } from "./support/join";
 
-// The join overlay (design boards O, U, V), in its Form and SQL modes.
+// The join overlay, in its Form and SQL modes.
 // Backend: the seed's orders -> users (FK) and order_extra -> orders (FK, 1:1).
 
 const ORDERS_USERS_EXTRA = {

@@ -1,5 +1,5 @@
 //! Framework-agnostic core for Ashurbanipal — config/kill-switch, `DbSource`
-//! backends, filter-DSL validation, sibling health checks and the routes'
+//! backends, filter AST validation, sibling health checks and the routes'
 //! request/response shapes, with no HTTP framework dependency.
 //! `ashurbanipal-axum` (and any future framework adapter) re-exports this
 //! crate's public API unchanged; see `docs/design.md` for the full design.

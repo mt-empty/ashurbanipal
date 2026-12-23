@@ -1,9 +1,5 @@
-//! The four comparison-rule tiers (`docs/design.md` §4.2 layer 3,
-//! `spec/protocol.md` §2/§5.4.4/§5.5): byte-for-byte comparison is
-//! incompatible with the spec itself (JSON key order isn't guaranteed,
-//! error body text is implementation-defined), so every assertion in this
-//! suite goes through one of these instead of an ad hoc `assert_eq!` a
-//! reviewer would have to re-classify by eye.
+//! The comparison tiers (`docs/design.md` §4.2 layer 3): JSON key order and error body text aren't
+//! fixed by the spec, so every assertion goes through one of these.
 //!
 //! - [`assert_exact`] — row data, column metadata, pagination, filter
 //!   results: everything the spec makes deterministic against the fixed

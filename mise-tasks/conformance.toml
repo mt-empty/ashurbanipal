@@ -14,14 +14,8 @@ run = "tools/check-seed-sync.sh"
 description = "run the conformance kit (spawns the Rust implementation by default; set ASHURBANIPAL_CONFORMANCE_URL to target an external implementation instead)"
 run = "cargo test --test conformance"
 dir = "implementations/rust"
-# Spawned mode opens one `demo` OS process per test, each with its own
-# 5-connection pool against DATABASE_URL — on a high-core-count machine,
-# default (num-CPUs) test-thread parallelism can multiply past Postgres's
-# default max_connections (100) and surface as spurious connection-reset
-# failures, not a logic bug. Capping test threads keeps peak concurrent
-# connections well under that regardless of host CPU count; the suite is
-# fast enough that this costs a couple of seconds, not minutes. Harmless,
-# and unused, against an external target.
+# Each test spawns a demo with a 5-connection pool; more parallelism can exceed
+# Postgres's max_connections (100).
 env = { RUST_TEST_THREADS = "8" }
 
 ["conformance:report"]

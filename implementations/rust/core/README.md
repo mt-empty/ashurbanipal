@@ -1,6 +1,6 @@
 # ashurbanipal
 
-The shared core behind [Ashurbanipal](https://github.com/mt-empty/ashurbanipal)'s Rust adapters. It holds the config, the database backends, and the filter parser.
+The shared core behind [Ashurbanipal](https://github.com/mt-empty/ashurbanipal)'s Rust adapters. It holds the config, the database backends, and filter validation.
 
 Use an adapter instead:
 

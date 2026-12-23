@@ -94,8 +94,7 @@ jobs:
 
   # Same suite, run again (not instead) against a demo started with a
   # second source, labelled siblings and a Host allow-list — see rust-axum-conformance.yml's
-  # identical job for the rationale. Spring's own idiom for the trigger is a
-  # profile, not the CONFORMANCE_SECOND_SOURCE env var other ports use.
+  # identical job for the rationale. A Spring profile turns these on.
   two-source-conformance:
     name: Spring Boot — conformance kit (two-source round-trip, labelled siblings)
     needs: build-and-test

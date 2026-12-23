@@ -76,14 +76,8 @@ dependencies {
         }
     }
 
-    // Starter-lean: only what every Spring Boot host already has on its
-    // classpath. No JDBC driver, no HTTP client
-    // dependency (siblings health checks use java.net.http). spring-webmvc
-    // is compileOnly: we need its annotation/response types (@RestController,
-    // ResponseEntity, ...) to compile against, but the actual jar always
-    // comes from the host's own spring-boot-starter-web at runtime — adding
-    // it as `implementation` would make this "starter-lean" module drag in
-    // the full servlet stack for hosts that provide their own.
+    // No JDBC driver or HTTP client dependency; spring-webmvc is compileOnly so hosts that bring
+    // their own web stack do not get the servlet stack from us.
     // Published minimums: the versions Spring Boot 4.0.9 manages, the oldest release with no known advisory.
     implementation("org.springframework.boot:spring-boot-autoconfigure:4.0.9")
     implementation("org.springframework:spring-jdbc:7.0.10")
@@ -91,14 +85,9 @@ dependencies {
     implementation("org.jetbrains.kotlin:kotlin-reflect:2.2.21")
     compileOnly("org.springframework:spring-webmvc")
     compileOnly("jakarta.servlet:jakarta.servlet-api")
-    // SqliteSource needs Xerial's own org.sqlite.ProgressHandler class at
-    // compile time — the real sqlite3_progress_handler binding, since plain
-    // JDBC Statement.setQueryTimeout only maps to SQLiteConnection's *busy*
-    // timeout on this driver (file-lock waits, not query execution — see
-    // docs/adapter-decisions.md §6). compileOnly for the same reason as
-    // spring-webmvc above: a host opting into ashurbanipal.backend=sqlite
-    // already needs this driver on its own runtime classpath to build a
-    // working SQLite DataSource in the first place.
+    // SqliteSource needs org.sqlite.ProgressHandler, because `setQueryTimeout` only sets the busy
+    // timeout on this driver (docs/adapter-decisions.md §6). compileOnly: a sqlite host already has
+    // the driver at runtime.
     compileOnly("org.xerial:sqlite-jdbc:3.55.0.0")
 
     // Test-only: a host app's web stack, JDBC driver, and JSON-Kotlin glue
@@ -109,11 +98,7 @@ dependencies {
         exclude(group = "org.junit.vintage", module = "junit-vintage-engine")
     }
     testImplementation("org.postgresql:postgresql")
-    // Test-only JDBC drivers for the opt-in MySqlSource/SqliteSource backends
-    // — like the Postgres driver above, these are the host's responsibility
-    // to provide at runtime (via their own DataSource bean), never a main
-    // dependency of this starter (mirrors the Rust crate's mysql/sqlite
-    // Cargo features being opt-in, not always-linked).
+    // Test-only JDBC drivers for the MySQL and SQLite backends; hosts provide their own at runtime.
     testImplementation("com.mysql:mysql-connector-j:26.10.0")
     testImplementation("org.mariadb.jdbc:mariadb-java-client:4.0.0")
     testImplementation("org.xerial:sqlite-jdbc:3.55.0.0")
@@ -126,9 +111,7 @@ dependencies {
 
 tasks.withType<Test> {
     useJUnitPlatform()
-    // Integration/kill-switch tests hit the devcontainer's live Postgres
-    // (no Testcontainers/Docker available here, see PORTING.md) —
-    // DATABASE_URL is set by the devcontainer.
+    // Integration tests use the devcontainer's live Postgres, named by DATABASE_URL.
     environment("DATABASE_URL", System.getenv("DATABASE_URL") ?: "")
     // The MySQL tests skip a missing URL locally and fail it under CI (TestEnv.kt).
     environment("MYSQL_TEST_URL", System.getenv("MYSQL_TEST_URL") ?: "")
@@ -137,26 +120,17 @@ tasks.withType<Test> {
     providers.gradleProperty("testJavaVersion").orNull?.let { version ->
         javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(version)) })
     }
-    // Fixture and seed files live at the repo root, shared with every other
-    // implementation's test suite rather than duplicated into
-    // src/test/resources.
+    // Tests read fixtures and seeds from the repo root.
     systemProperty("ashurbanipal.repoRoot", rootDir.parentFile.parentFile.absolutePath)
     // Outside the project, so Gradle would otherwise skip the tests as up to date after a fixture edit.
     inputs.dir(rootDir.parentFile.parentFile.resolve("spec/fixtures")).withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
-// ---- Frontend vendoring (PORTING.md hardening item 3) ----
-//
-// dbviewer.html is copied into generated (not checked-in) resources at
-// every build, and its hash re-verified against the pinned value every
-// time — a Gradle resource-processing step that silently mangled the file
-// would otherwise go unnoticed until someone diffed bytes by hand. In a
-// real release this hash would pin a tagged frontend/dbviewer.html release
-// artifact (PORTING.md's vendoring contract); here it pins this repo's own
-// copy since there is no separate tagged release to vendor from.
+// Vendors dbviewer.html into generated resources and checks it against the pinned hash on every
+// build (PORTING.md hardening item 3).
 val repoRoot = rootDir.parentFile.parentFile
 val frontendSource = repoRoot.resolve("frontend/dbviewer.html")
-val pinnedFrontendSha256 = "389b11b656cf183031fd52882b9cb5b2335d7042536d18d81186ba688344b5fa"
+val pinnedFrontendSha256 = "07562023c2a423c2e1fc540459fe753ab1d933be8da4ed4457f08e85f3e36eb8"
 
 val vendorFrontend = tasks.register("vendorFrontend") {
     description = "Copies frontend/dbviewer.html into generated resources, re-verifying its sha256."
@@ -194,10 +168,7 @@ tasks.named("processResources") {
     dependsOn(vendorFrontend)
 }
 
-// sourcesJar also packages main.resources' srcDirs (including
-// generated-resources), so it needs the same dependency processResources
-// already declares — withSourcesJar() surfaced this as a missing-task-input
-// validation failure that predates it going unnoticed.
+// sourcesJar also packages generated-resources, so it needs the vendoring task.
 tasks.named("sourcesJar") {
     dependsOn(vendorFrontend)
 }
@@ -207,9 +178,8 @@ publishing {
         create<MavenPublication>("maven") {
             from(components["java"])
             artifactId = "ashurbanipal-spring-boot-starter"
-            // Central Portal requires name/description/url/licenses/developers/scm
-            // on every published POM; filled in ahead of the actual namespace
-            // verification + signing setup (docs/publishing-checklist.md).
+            // Central Portal requires name, description, url, licenses, developers and scm on every
+            // POM.
             pom {
                 name.set("Ashurbanipal Spring Boot Starter")
                 description.set("Kotlin/Spring Boot autoconfiguration starter implementing spec/protocol.md — an embeddable, read-only web UI for browsing a service's own database tables.")

@@ -98,10 +98,8 @@ function setSlow(slow: boolean): void {
   setLoadingBar(slow);
 }
 
-// The one code the frontend branches on (ui-guidelines R9): a table that
-// cleared the table listing but the role can't actually read (e.g. a stale
-// MySQL/MariaDB listing, docs/adapter-decisions.md §5.2/§5.3) gets a
-// plain-language message instead of the server's implementation-defined title.
+// A listed table the role can't read (docs/adapter-decisions.md §5.2/§5.3) gets a plain-language
+// message instead of the server's implementation-defined title.
 function plainError(e: unknown, view: View): unknown {
   return e instanceof ApiError && e.code === "not_readable"
     ? new Error(`you don't have access to ${tableLabelOf(startRef(view))}`)
@@ -347,13 +345,8 @@ async function runLoad({
     followGridAnchors();
     restoreTableFocus(focusCapture);
   };
-  // startViewTransition's callback isn't guaranteed to run synchronously —
-  // it waits for a rendering opportunity to snapshot the old frame first.
-  // Under contention that gap can outlast a poll for "no animations yet",
-  // which reads as settled before the DOM (and thus row content) actually
-  // updated. Holding aria-busy across the callback closes that window;
-  // waitForIdle's own animation-poll only proves a transition isn't
-  // *currently* running, not that one has already happened.
+  // The view-transition callback waits for a rendering opportunity, so "no animation running" can
+  // be true before the rows change; aria-busy is held across it so waiters don't read the old rows.
   const releaseBusy = holdBusy();
   try {
     await viewTransition(() => {
@@ -397,11 +390,8 @@ async function runLoad({
     // sighted cue; this line is for everyone else.
     setStatus("no changes");
   }
-  // Default true: table switch and filter submit jump to a new row 0, so
-  // snapping to the top orients the user. Sort and prev/next explicitly
-  // pass resetScroll: false — they're in-place operations on the current
-  // view, and jumping the scroll position out from under the click that
-  // triggered them would be disorienting, not helpful.
+  // On for a table switch or filter submit, which land on a new row 0. Off for sort and paging,
+  // which must not move the view out from under the click.
   if (resetScroll) {
     const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
     $("main").scrollTo({ top: 0, left: 0, behavior: reduce ? "instant" : "smooth" });

@@ -5,7 +5,7 @@ name: Publish Spring
 # ashurbanipal-spring-boot-starter-v* tag (docs/publishing-checklist.md's
 # per-port tag scheme). Shares its build/test gate with
 # spring-boot-conformance.yml via _spring-build-test.yml. The post-release job
-# then creates the GitHub Release with git-cliff-generated notes.
+# then creates the GitHub Release from the CHANGELOG section.
 #
 # Unlike npm/crates.io/PyPI, there's no OIDC trusted-publishing option
 # here — Central Portal auth is a username/password token pair

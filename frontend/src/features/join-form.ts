@@ -18,7 +18,7 @@ import { createDropdown, type DropdownOption, lastDropdownLabel, reattachOpenMen
 import { cachedColumns, cachedTablesIn, tableColumns, tablesIn, tablesInFailure } from "./join-catalog.js";
 import { fetchReferencedBy, peekReferencedBy } from "./referenced-by.js";
 
-// The Form half of the join overlay (board O): edits a Draft in place and tells
+// The Form half of the join overlay: edits a Draft in place and tells
 // the dialog when it changed. Menus and buttons re-render the form; typing in an
 // alias box does not, so the caret stays put.
 

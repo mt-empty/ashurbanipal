@@ -4,7 +4,7 @@ name: Publish Flask
 # gated on an ashurbanipal-flask-v* tag (docs/publishing-checklist.md's
 # per-port tag scheme). Shares its build/test gate with flask-conformance.yml
 # via _flask-build-test.yml. The post-release job then creates the GitHub
-# Release with git-cliff-generated notes.
+# Release from the CHANGELOG section.
 #
 # Unlike npm/crates.io, PyPI's Trusted Publisher config supports a
 # "pending publisher" registered before the project exists on the

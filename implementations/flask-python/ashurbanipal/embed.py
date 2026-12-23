@@ -1,13 +1,8 @@
-"""Loads the vendored `frontend/dbviewer.html` and re-verifies its sha256
-on every process start — mirrors the Go port's `embed.go` and the Node
-port's `embed.ts`. A build pipeline (bundler, resource filtering) can
-silently mangle the vendored file, so the hash is checked on every load,
-not just recorded once at vendoring time (`PORTING.md`'s vendoring
-contract, hardening checklist item 3).
+"""Loads the vendored `frontend/dbviewer.html`, refusing a copy whose sha256
+differs from the pin.
 
-Pins this repo's own copy of `frontend/dbviewer.html`, same caveat the Go
-and Node ports document: there is no separate tagged release to vendor
-from yet.
+Checked on every load because a build pipeline can silently mangle the file
+(`PORTING.md`, hardening checklist item 3).
 """
 
 from __future__ import annotations
@@ -16,7 +11,7 @@ import gzip
 import hashlib
 from pathlib import Path
 
-PINNED_FRONTEND_SHA256 = "389b11b656cf183031fd52882b9cb5b2335d7042536d18d81186ba688344b5fa"
+PINNED_FRONTEND_SHA256 = "07562023c2a423c2e1fc540459fe753ab1d933be8da4ed4457f08e85f3e36eb8"
 
 _FRONTEND_PATH = Path(__file__).resolve().parent / "frontend" / "dbviewer.html"
 

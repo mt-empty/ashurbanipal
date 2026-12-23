@@ -111,12 +111,7 @@ class MySqlSourceTest {
         org.junit.jupiter.api.Assumptions.assumeTrue(ranAny, "neither MYSQL_TEST_URL nor MARIADB_TEST_URL is set")
     }
 
-    /**
-     * `database()` returns SQL NULL for a connection with no default
-     * database — `resolveSchema` must surface a clear error rather than
-     * `getString`'s platform-typed null silently reaching the "not
-     * allowed: schema $resolved" message as the literal string "null".
-     */
+    /** A connection with no default database has no default schema, which must be a clear error. */
     @Test
     fun `resolving the default schema with no default database gives a clear error`() = forEachReachableInstance { envVar ->
         val (u, p) = credentialsFor(envVar)
@@ -197,7 +192,10 @@ class MySqlSourceTest {
         }
     }
 
-    /** MySQL's plain `LIKE` case-sensitivity depends on collation, so `ILIKE` is wrapped in `LOWER(...)` rather than a bare keyword swap (`docs/adapter-decisions.md` §5.4.2) — verified against a real instance since collation behavior can't be assumed from documentation alone. */
+    /**
+     * MySQL `LIKE` case-sensitivity follows collation, so `ILIKE` uses `LOWER(...)`
+     * (`docs/adapter-decisions.md` §5.4.2).
+     */
     @Test
     fun `ILIKE filter matches case-insensitively`() = forEachReachableInstance { envVar ->
         SeededDb(envVar).use { db ->
@@ -348,12 +346,8 @@ class MySqlSourceTest {
     }
 
     /**
-     * Empirically proves the fork-specific timeout SQL actually aborts a
-     * running query on *each* real instance it's run against — this is the
-     * one mechanism PR #26 flagged as needing a real MariaDB instance to
-     * catch (the MAX_EXECUTION_TIME-vs-max_statement_time divergence never
-     * shows up against MySQL alone). A recursive CTE iterates enough rows
-     * that a 1s budget must interrupt it before it finishes counting.
+     * The fork-specific timeout SQL must abort a running query on each real server: MariaDB ignores
+     * MySQL's hint.
      */
     @Test
     fun `slow query is aborted by the timeout mechanism on every reachable instance`() = forEachReachableInstance { envVar ->
@@ -361,12 +355,8 @@ class MySqlSourceTest {
             val source = MySqlSource(db.dataSource, 1)
             val variant = source.variant()
             db.dataSource.connection.use { conn ->
-                // Both forks cap recursive CTEs by default, independently of
-                // the query-timeout mechanism under test here — without
-                // raising the cap the CTE finishes in under a millisecond,
-                // before the 1s timeout gets a chance to fire, making this a
-                // broken test rather than a passing one (it would "pass" for
-                // an unrelated reason on either fork).
+                // Both forks cap recursive CTEs; without raising the cap the query finishes before
+                // the 1s timeout can fire.
                 val raiseCap = if (variant == Variant.MARIADB) {
                     "set session max_recursive_iterations = 100000000"
                 } else {
@@ -374,9 +364,7 @@ class MySqlSourceTest {
                 }
                 conn.createStatement().use { it.execute(raiseCap) }
 
-                // Drives MySqlSource's own timedSelect directly — the same
-                // fork-branching function query_table uses internally — so
-                // this proves the real mechanism, not a hand-copied SQL string.
+                // Uses MySqlSource's own timedSelect, so the real SQL is tested.
                 val sql = timedSelect(
                     variant,
                     1,
@@ -385,13 +373,8 @@ class MySqlSourceTest {
                         ") select x from slow) t",
                 )
                 var errored = false
-                // execute() + getResultSet(), not executeQuery(): Connector/J's
-                // executeQuery() rejects MariaDB's `SET STATEMENT ... FOR
-                // SELECT` wrapping client-side before the server ever gets a
-                // chance to enforce the timeout (see MySqlSource.kt's query()
-                // helper, which this test must mirror to exercise the real
-                // mechanism rather than tripping over the same JDBC quirk it
-                // exists to route around).
+                // execute(), not executeQuery(), for the same Connector/J quirk as query() in
+                // MySqlSource.kt.
                 val elapsedMs = measureTimeMillis {
                     try {
                         conn.createStatement().use { st ->

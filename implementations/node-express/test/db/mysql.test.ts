@@ -25,10 +25,7 @@ import { describeWithEnv } from "../helpers.js";
 
 // Live-instance coverage against the devcontainer's MySQL and MariaDB services.
 
-// No live instance needed — a fake pool proves variant() retries after a
-// transient failure instead of pinning every future call to one stale
-// rejection forever (the `??=`-memoized-promise bug this test guards
-// against).
+// No live instance needed: a fake pool proves a failed variant() probe is retried, not cached.
 describe("MySqlSource variant() detection", () => {
   it("does not permanently poison itself after one failed detection", async () => {
     let calls = 0;
@@ -138,10 +135,6 @@ function runSuiteFor(label: string, envVar: "MYSQL_TEST_URL" | "MARIADB_TEST_URL
       const source = new MySqlSource(db.pool);
 
       const tables = await source.listTables(undefined, 5000);
-      // Set, not array order: MariaDB's default collation sorts "order_extra"
-      // after "orders" (underscore outweighs letters), unlike MySQL — exact
-      // cross-collation ordering isn't a guarantee this project makes (see
-      // docs/adapter-decisions.md §5.2).
       expect(new Set(tables.map((t) => t.name))).toEqual(new Set(["order_extra", "orders", "users"]));
       expect(tables.every((t) => t.comment === undefined)).toBe(true);
 
@@ -335,11 +328,8 @@ function runSuiteFor(label: string, envVar: "MYSQL_TEST_URL" | "MARIADB_TEST_URL
       expect(mysqlColumnClass("set", "set('a','b')")).toEqual({ kind: "other" });
     });
 
-    // The load-bearing regression test PR #26 (Rust) and the Go port both
-    // required: proves the two forks' distinct timeout mechanisms
-    // (MAX_EXECUTION_TIME hint vs. SET STATEMENT max_statement_time) each
-    // actually abort a genuinely slow query on a live instance of that
-    // specific fork, rather than assuming API symmetry between them.
+    // Each fork has its own timeout syntax (MAX_EXECUTION_TIME hint, SET STATEMENT
+    // max_statement_time), so each must be shown to abort a slow query on a live instance.
     it("a slow query is aborted by this fork's own timeout mechanism", async () => {
       const db = await fresh();
       const conn = await db.pool.getConnection();

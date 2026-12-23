@@ -122,8 +122,8 @@ export default defineConfig({
         {
           name: "firefox",
           use: { ...devices["Desktop Firefox"], baseURL: `http://localhost:${PORTS.firefox}` },
-          // Playwright's clipboard-read/clipboard-write context permissions
-          // are Chromium-only — see inspection-affordances.spec.ts's test.use().
+          // Clipboard permissions and scrollbar layout width are Chromium-only; see each ignored
+          // spec.
           testIgnore: CHROMIUM_ONLY_IGNORE,
         },
         {

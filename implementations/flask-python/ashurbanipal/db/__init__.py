@@ -527,10 +527,9 @@ def other_schema(name: str, resolved: str) -> str | None:
 
 
 def quote_ident(ident: str) -> str:
-    """Doubles embedded `"` — the Postgres/SQLite quoted-identifier escape.
-    Every name reaching this must already be allow-list-validated against a
-    live catalog lookup; this only makes a validated name syntactically
-    safe to splice, it is not itself a validation step. MySQL's default
-    quote is the backtick, not `"` — see `mysql.quote_ident_mysql`.
+    """Doubles embedded `"`, the Postgres/SQLite quoted-identifier escape.
+
+    This is not validation: every name must already be allow-listed against a
+    live catalog lookup. MySQL uses `mysql._quote_ident`.
     """
     return '"' + ident.replace('"', '""') + '"'

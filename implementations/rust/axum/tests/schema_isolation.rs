@@ -294,8 +294,7 @@ async fn cross_schema_foreign_key_reports_schema_qualified_reference() {
         "cross-schema reference must carry the referenced table's schema"
     );
 
-    // A same-schema FK on the same table must keep behaving exactly as
-    // before: no `schema` field at all, not `Some(<own schema>)`.
+    // A same-schema FK has no `schema` field, not `Some(<own schema>)`.
     let same_schema_id = data
         .columns
         .iter()

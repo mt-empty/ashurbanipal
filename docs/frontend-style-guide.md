@@ -28,7 +28,8 @@ fails CI on any value-import cycle, which a back-edge would create.
 src/
   index.html   styles.css
   bootstrap/   main, controller, reload, table-focus, boot-prefetch
-  features/    grid, column-widths, sticky-header, filter-ui, filter-highlight,
+  features/    grid, grid-anchor, grid-lock, row-count, column-widths, sticky-header, filter-ui, filter-highlight, filter-applied, compose-keys,
+               value-counts, copy-menu, json-path, popover-size,
                scope-select (source/schema selectors), table-chips, table-list-keys, tables-panel, view-history, record-view,
                referenced-by, structure, table-meta, column-parts, siblings, auto-refresh, load-bar, view-notice,
                api-reference, theme, value-dialog, mod-hints,
@@ -37,11 +38,12 @@ src/
                diagram (opens and fills the dialog) / diagram-draw / diagram-select / diagram-find-box /
                diagram-table-route (between two tables) /
                diagram-columns (the side panel) / diagram-zoom
-  core/        api, app-name, dom, platform, types, state (+ store, url), url-intent, perf-marks
+  core/        api, app-name, dom, platform, types, state (+ store, url), storage, url-intent, perf-marks
   lib/         column-key, filter-dsl, filter-tokens, fuzzy, join-dsl, join-def, join-draft,
                join-tokens, join-types, join-saved, json-tree, list-keys, format, row-diff,
                scope-key, fallback-note, sibling-matrix, diagram-graph / diagram-layout / diagram-route
-               (tables and keys → boxes → lines), diagram-reach, diagram-find
+               (tables and keys → boxes → lines), diagram-reach, diagram-find, json-doc, json-text,
+               table-ref, view-fragment, mount-key, promise-cache, host-refusal, tsv
   demo/        GitHub Pages demo only: seeds/*.sql (its one data source),
                live/ (PGlite worker + node-express PostgresSource),
                build/ (Node tools), page-shim, wire, siblings
@@ -132,7 +134,7 @@ misplaced import shows up as a wrong-looking path.
 
 ## 3. JavaScript
 
-- **Event binding: `.onX =` only on an element this file exclusively owns
+- **Event binding: `.onX =` only on an element one module exclusively owns
   and binds once.** That covers most wiring here — a toolbar button, a
   freshly-created cell — and stays the default for it: one slot, one
   assignment, one place to look. Reach for `addEventListener` when any of
@@ -164,13 +166,10 @@ misplaced import shows up as a wrong-looking path.
   *provided* it only sequences calls to single-purpose functions and holds
   no rendering logic of its own — `loadData` in `controller.ts` is the
   canonical example.
-- **No editorializing comments.** A comment earns its place only by
-  explaining a non-obvious *why* (a browser quirk, a security invariant, a
-  workaround) — never a *what* a well-named function or variable already
-  says.
+- **Comments** follow `CLAUDE.md`'s "Comments and docs" rules.
 - **Size discipline.** If a module crosses roughly 300 lines, that's the
   signal to question its scope and look for a real seam to split along
-  (see §1's coupling notes), not to add more structure within it.
+  (see §1's layers), not to add more structure within it.
 - **Types**: shared wire/domain shapes (`Column`, `ViewData`,
   `FilterCondition`, etc.) live in `types.ts`; a type used by only one
   module stays local to it. Prefer a generic cast at the call site
@@ -179,8 +178,7 @@ misplaced import shows up as a wrong-looking path.
 - **The filter grammar parser (DSL text → AST) is canonical here** — the
   one implementation every deployment shares, not something ports
   reimplement (see `spec/filter-dsl.md`, `spec/protocol.md`'s filter
-  representation section). This is a deliberate reversal of an earlier
-  rule; see the struck-through entry in §7 for why. It stays a distinct
+  representation section; `docs/design.md` §4.1 has why). It stays a distinct
   concern from `quoteFilterValue()`/`applyFilter()` (click-to-filter,
   FK navigation, the common-values dropdown): those *compose* a clause from
   a column/value the server already gave us, never judging arbitrary
@@ -260,21 +258,12 @@ any of them lacks may add a nicety, never something the page depends on.
 
 ## 6. State and URLs
 
-- `localStorage` and the URL (one history entry per applied change,
-  ui-guidelines R16) persist the user's
-  own view intent — table, sort, order, limit, offset — never values read
-  back out of result rows (cell contents, PKs lifted from a row). The
-  applied filter is the one exception to "both mechanisms": it is
-  URL-only, never `localStorage`. Authorship is the line for what may ever
-  be persisted at all: a filter the user typed persists; a value the UI
-  copied from a fetched row does not (`ui-guidelines.md` R6).
+- What may persist, and how bad stored state resets: `ui-guidelines.md` R5
+  and R6.
 - Tabs share the view blob. In `core/store.ts`, a write re-reads it and adds
   only this tab's own changes to the per-table maps (hidden columns, sorts,
   schema per source). A tab follows other tabs' writes, except its open view
   and the open table's entries, which stay as its grid shows them.
-- Stale or malformed persisted state (an unknown table, unparseable JSON,
-  a filter that no longer parses) resets to the default view. It never
-  wedges the UI or errors; whether it says so is `ui-guidelines.md` R6d.
 - `localStorage` keys. State about one service's data gets a key per mount
   (`core/storage.ts` `mountStorageKey`, giving `<name>:<mount>`), because
   services behind one reverse proxy share an origin. A preference about the
@@ -295,34 +284,14 @@ any of them lacks may add a nicety, never something the page depends on.
 
 ## 7. What not to introduce
 
-- ~~No bundler, no TypeScript~~ — **reversed** (2026). `frontend/src/` is
-  TypeScript, bundled with esbuild into the single generated
-  `frontend/dbviewer.html` (§1; `CLAUDE.md`). The concern this originally
-  guarded against — a build pipeline sitting between the source and the
-  *shipped* artifact a port vendors — still fully applies to that shipped
-  artifact, which is exactly why it stays one generated file with nothing
-  external to fetch and no separate `.js`/`.css` route; it no longer
-  applies to how the source authoring itself works. No JSX, no UI
-  framework still stand.
+- No JSX and no UI framework. The served artifact stays one generated
+  file with nothing external to fetch (§1).
 - No inline event-handler attributes in HTML markup (`<button
   onclick="...">`).
 - **Web Components / Shadow DOM** for repeated widgets (status dot, copy
   button) — too much API surface for roughly five distinct interactive
   pieces; revisit only if that count grows enough that copy-paste
   duplication becomes an actual, measured problem.
-- ~~Client-side filter validation~~ — **reversed**, not a current rule. The
-  grammar parser (DSL text → AST) now lives here, as the single canonical
-  implementation shared by every deployment — see §3 and
-  `spec/filter-dsl.md`.
-  It was forbidden here originally to avoid two parser copies (frontend +
-  backend) silently drifting apart; that risk is gone now that there's
-  exactly one *parser* copy, so the rule no longer applies. Left as a
-  struck-through entry rather than deleted so this doesn't read as an
-  oversight next time someone re-derives "should parsing be client-side?"
-  from first principles. The operator list and the filter limits are still
-  restated in `api-reference.ts` (the in-app dialog), held to
-  `spec/openapi.yaml` by `tools/check-frontend-api-reference.sh`
-  (`mise run frontend:check-api-reference`).
 - **`@scope`** — the file already gets rule-scoping for free from its
   ID-selector discipline; no cascade-leakage problem to solve.
 - **`requestIdleCallback` / `scheduler.postTask()`** — no measured

@@ -1,11 +1,8 @@
 name: Reject legacy tags
 
-# The per-port publish tags were renamed to ashurbanipal-<name>-v* (see
-# docs/publishing-checklist.md). The old short prefixes (core-v*, axum-v*,
-# actix-web-v*, node-v*, flask-v*, spring-v*) no longer trigger any publish
-# workflow — a tag pushed with one would silently do nothing. This job makes
-# that loud instead. (implementations/go-nethttp/v* is NOT legacy — Go keeps
-# the module-path prefix.)
+# No publish workflow triggers on core-v*, axum-v*, actix-web-v*, node-v*, flask-v* or
+# spring-v*, so fail loudly instead of silently doing nothing
+# (docs/publishing-checklist.md).
 
 on:
   push:

@@ -15,13 +15,8 @@ private const val MYSQL_PRIV_USER = "ashb_test_table_privileges_user"
 private const val MYSQL_PRIV_PASSWORD = "ashb_test_pw"
 
 /**
- * MySQL/MariaDB equivalent of [TableListingPrivilegesTest]. Neither engine
- * has a `has_table_privilege` function, and no cheap role-aware way to
- * narrow `information_schema.tables` to SELECT-able tables (see
- * `docs/adapter-decisions.md` §5.2/§5.3) — so the listing is NOT gated: an
- * INSERT-only table still shows up. What must hold: a residual
- * `ER_TABLEACCESS_DENIED_ERROR` (1142, both engines) at the row fetch is
- * mapped to a clean [NotAllowedException] (400), never a driver 500.
+ * MySQL/MariaDB listing is not SELECT-gated (docs/adapter-decisions.md §5.2/§5.3), so error 1142 at
+ * the fetch must map to [NotAllowedException], never a 500.
  */
 class TableListingPrivilegesMysqlTest {
     @Test

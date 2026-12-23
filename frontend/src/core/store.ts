@@ -56,21 +56,12 @@ export interface State {
   filter: string;
 }
 
-// Persisted to localStorage and mirrored to the URL: the view's table (a join
-// view's start table), limit/offset directly, sort/order keyed per table. filter is the one exception — it
-// goes in the URL (a link is already the shareable-view surface) but never
-// to localStorage (so returning to a table later never silently reapplies
-// a filter this visit didn't type — ui-guidelines R6). state.filter is the
-// *applied* filter, decoupled from the live #filter input text — only
-// committing (submit, a click-to-filter action, or a URL restore) updates
-// it, so an unfinished edit never gets silently resent by an unrelated
-// sort/page click.
+// limit and the view's start table are persisted and mirrored to the URL, sort/order keyed per
+// table; offset and filter go only in the URL (ui-guidelines R6). state.filter is the *applied*
+// filter, not the #filter input text.
 //
-// Feature modules mutate scope through the named transitions below
-// (switchSource / switchSchema / clearJoin), or build a request (tableRequest,
-// joinRequest) that commitRequest applies once its data arrives; never by
-// assigning fields ad hoc. view-history.ts's navigateWithSeededFilter builds its own
-// request, seeding a filter rather than clearing one.
+// Feature modules change scope through the named transitions below, or build a ViewRequest that
+// commitRequest applies once its data arrives; never by assigning fields ad hoc.
 export const state: State = {
   scope: { kind: "loading", source: null, schema: null },
   manySources: false,
@@ -532,10 +523,8 @@ function adoptMaps(base: Partial<StoredMaps>): void {
   Object.assign(state, overlay(base, { hiddenColumns: keys, sortByTable: keys, schemaBySource: [] }));
 }
 
-// Restores the persisted view (never the filter — ui-guidelines R6). A
-// malformed blob is discarded wholesale rather than migrated: it is cheap to
-// lose and there is no reliable way to guess what it meant. url.ts's
-// initState() runs this before layering the URL over it.
+// Restores the persisted view, never the filter (ui-guidelines R6); a malformed blob is discarded.
+// url.ts's initState() runs this before layering the URL over it.
 export function restoreFromStorage(): void {
   try {
     const saved = JSON.parse(readStored(UI_KEY) || "{}");

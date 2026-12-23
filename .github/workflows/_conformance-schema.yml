@@ -1,9 +1,7 @@
 name: _conformance-schema
 
-# Reusable (workflow_call only) layer-2 shape-conformance job: schemathesis
-# fired at spec/openapi.yaml against a spawned demo. A separate job from
-# _conformance-behavior.yml so a shape failure and a behavior failure never
-# interleave in one log — see COVERAGE.md.
+# Reusable layer-2 shape-conformance job: schemathesis fired at spec/openapi.yaml
+# against a spawned demo.
 
 on:
   workflow_call:

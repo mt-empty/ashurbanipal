@@ -72,8 +72,7 @@ test("a long table name truncates instead of pushing the row count out", async (
   expect(overflow).toBe("hidden");
   expect(textOverflow).toBe("ellipsis");
   expect(minWidth).toBe("0px"); // must override the flex-item min-width:auto default to shrink at all
-  // The count must stay fully visible regardless of name length — this is
-  // the actual symptom being fixed (a long name pushing/clipping it).
+  // A long name must not push or clip the count.
   await expect(page.locator('#tables [data-table="support_tickets"] .count')).toBeVisible();
 });
 

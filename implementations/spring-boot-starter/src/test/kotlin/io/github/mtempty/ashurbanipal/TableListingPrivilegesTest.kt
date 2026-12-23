@@ -134,10 +134,8 @@ class TableListingPrivilegesTest {
                     )
                 }
 
-                // Postgres text can never hold a NUL byte, so this can never
-                // match a real table; it must be rejected as NotAllowed, not
-                // reach the driver as a raw encoding-error 500 (schemathesis's
-                // fuzzing phase found the 500 here).
+                // A NUL byte can match no table and must be NotAllowed, not a driver encoding
+                // error.
                 val nulByteTable = "ashb\u0000nul"
                 assertThrows<NotAllowedException>("a NUL byte in the table name must be rejected, not reach the driver") {
                     source.queryTable(SCHEMA, nulByteTable, opts)

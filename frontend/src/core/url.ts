@@ -109,9 +109,8 @@ export function viewParams(view: View | null): URLSearchParams {
   return params;
 }
 
-// A chip's href. Paging, sort and filter are left out: a fresh tab takes them
-// from stored prefs, the same way an in-place switch does. `schema` is for a
-// table outside the one in view.
+// A chip's href. Paging, sort and filter are left out: a fresh tab takes page size and sort from
+// stored prefs and starts unfiltered. `schema` is for a table outside the one in view.
 export function viewHref(view: View, schema?: string): string {
   const params = viewParams(view);
   if (schema !== undefined) params.set("schema", schema);

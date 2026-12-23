@@ -1,15 +1,6 @@
-//! Router-level coverage for the SQLite backend (spec/protocol.md §1, §5.8),
-//! the analog of `multi_source.rs` for Postgres. SQLite has no schema
-//! concept and no privilege model, so `schema_isolation.rs` /
-//! `table_listing_privileges.rs` have no SQLite counterpart — this file is
-//! the only place a `SqliteSource` is routed through the live axum `Router`,
-//! proving the wiring end to end, not just the per-method behavior the
-//! `core` unit tests already cover.
-//!
-//! Needs the `mysql`-style opt-in: run via `cargo test --features sqlite
-//! --test multi_source_sqlite` (mise: `rust:integration-test-sqlite`). No
-//! external service — each source is its own in-memory database on a
-//! single-connection pool, the same trick `core/src/db/sqlite.rs`'s tests use.
+//! Router-level coverage for the SQLite backend (spec/protocol.md §1, §5.8). Needs
+//! `--features sqlite` (mise: `rust:integration-test-sqlite`) and no service: each source is an
+//! in-memory database on a single-connection pool.
 
 use ashurbanipal_axum::{router, Config, SqliteSource};
 use axum::body::{to_bytes, Body};

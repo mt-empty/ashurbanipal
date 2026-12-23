@@ -26,9 +26,7 @@ separate gates.
 **Latest** is the target set in the release commit, not necessarily what's on
 the registries yet — a port goes live only when its tag is pushed, so
 `tools/check-doc-versions.sh` stays red between this commit and the tag push
-(it asserts the ledger equals the highest release tag). Pre-0.3.0, the numbers
-also diverged for a different reason — a one-time reset from Rust 0.2.1 / others
-0.1.1 / Go 0.1.0 onto the shared line.
+(it asserts the ledger equals the highest release tag).
 
 Tag prefixes are the package name plus `-v` (Go keeps the module-path prefix
 `go get` needs). This is so a consumer's Dependabot can match a GitHub Release
@@ -64,8 +62,7 @@ next PR — `tools/check-doc-versions.sh` (in `mise run check`) diffs the table
 against those strings and against the highest matching git tag.
 
 Before you tag, check that each `*-publish.yml` schema check has the same
-`with:` settings as that port's conformance workflow. They can drift: at 0.16.0
-Node's publish failed on a check that its conformance workflow excludes. If a
+`with:` settings as that port's conformance workflow. They can drift. If a
 publish fails before the registry step, fix it on `main`, delete the remote tag
 (`git push origin :refs/tags/<tag>`), and tag the fix commit. Re-running the
 failed job does not help, because it uses the workflow from the tagged commit.
@@ -128,7 +125,6 @@ git push origin implementations/go-nethttp/vX.Y.Z
 `proxy.golang.org` indexes on the first `go get`. The install snippets in
 `implementations/go-nethttp/README.md` and `readme.md` use `@latest`, so no
 per-bump edit there — the pinned version lives only in the table above.
-(`v0.1.0` was the initial tag, before the 0.3.0 reset aligned every port.)
 `go-nethttp-publish.yml` re-runs the build + conformance gate on the tagged
 commit and creates the GitHub Release; it does not touch any registry.
 
@@ -146,8 +142,7 @@ commit and creates the GitHub Release; it does not touch any registry.
   "Tag prefixes" above for why the prefix is the package name.
 - **Release titles are `<package> <version>`** — every `*-publish.yml` passes its
   package name as `_post-release.yml`'s `title-prefix` (e.g. `ashurbanipal-axum
-  0.4.0`), so seven same-version Releases stay distinguishable in the list. The
-  seven 0.4.0 Releases predate this and were retitled by hand.
+  0.4.0`), so seven same-version Releases stay distinguishable in the list.
 - **Per-port changelog.** Each port has `implementations/<port>/CHANGELOG.md`
   (Keep a Changelog format), generated forward-only from Conventional-Commit
   subjects by `git-cliff` (`cliff.toml`, `mise run changelog:<port>`). The 0.3.0

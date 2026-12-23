@@ -6,9 +6,8 @@ Scope: applies to all work on `frontend/dbviewer.html` (built from
 reasons behind the frontend's choices) — this doc specs the behavioral rules a
 change must not violate regardless of what feature it's implementing.
 
-Written proactively, not in response to an incident — the goal is to give
-future changes (mine or a human's) a fast way to check "does this feel
-wrong" against something more concrete than taste.
+It gives a change a fast way to check "does this feel wrong" against
+something more concrete than taste.
 
 ## 1. Foundational principles (the "why")
 
@@ -41,7 +40,7 @@ these on purpose rather than by neglect:
    inventing new ones. This is *why* native `<dialog>`/Popover/Clipboard
    were chosen over bespoke widgets — see R2.
 5. **Error prevention** — stop bad input before it does anything, not after.
-   Split ownership: DSL grammar errors are now caught client-side at parse
+   Split ownership: DSL grammar errors are caught client-side at parse
    time, before any request goes out (`frontend-style-guide.md` §3);
    schema allow-listing (does this column exist on this table) stays
    backend-only, since it needs live schema knowledge the frontend doesn't
@@ -83,9 +82,8 @@ should block on.
   widget. A new UI feature that reinvents something the browser already
   does needs a specific reason, not just habit. *(Derives from: consistency
   and standards, aesthetic and minimalist design.)*
-- **R3 — CDN is enhancement, never dependency.** The page must fully
-  function — browsing, sorting, filtering, pagination — with every CDN
-  script blocked. Degrade (raw JSON instead of a tree view), never break.
+- **R3 — No CDN.** The page loads nothing external. An enhancement that can
+  fail degrades (raw JSON instead of a tree view), never breaks the page.
   *(Derives from: error prevention, visibility of system status — a broken
   page with no explanation is the worst version of this failure.)*
 - **R4 — No blocking browser chrome.** Never `alert()`, `confirm()`, or
@@ -164,7 +162,7 @@ should block on.
   wash, and a cell in a hidden column gets no tint. The chips count rows,
   not cells, hidden changes included; when every changed column is hidden
   the chip says so ("1 changed in a hidden column"). Constraints:
-  it runs on a user click or on the opt-in auto-refresh interval (story 38);
+  it runs on a user click or on the opt-in auto-refresh interval;
   row identity is the primary key, so a PK-less table gets no tint rather
   than a guessed one; the previous row set lives in memory only and is
   never persisted (R6); a join view has no primary key to identify a row by,

@@ -2,7 +2,7 @@ import { expect, type Page, test } from "./support/fixtures";
 import { applyFilter, gotoApp, recordRequests, selectTable, tableData } from "./support/helpers";
 import { gotoJoin, joinRequest, nextJoinResponse, ORDERS_USERS } from "./support/join";
 
-// A filter comparing two columns of a row (story 81, spec/filter-dsl.md §2).
+// A filter comparing two columns of a row (spec/filter-dsl.md §2).
 
 const suggestions = (page: Page) => page.locator("#filter-suggest-list button");
 

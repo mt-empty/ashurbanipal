@@ -1005,11 +1005,8 @@ export class PostgresSource implements DbSource {
       const realSchema = await this.resolveSchema(client, schema);
       const targetOid = await this.readableTableOid(client, realSchema, table);
 
-      // pg_catalog, not information_schema: the reverse (confrelid) filter
-      // over the standard-SQL views runs 20-40x slower on a large catalog
-      // (docs/adapter-decisions.md §5.9). has_table_privilege is the
-      // per-referrer read gate and works across schemas, so cross-schema
-      // referrers are reported and gated without a separate allow-list pass.
+      // has_table_privilege gates each referrer in any schema, so no separate allow-list pass is
+      // needed (docs/adapter-decisions.md §5.9).
       const { rows } = await client.query<{
         nspname: string;
         relname: string;

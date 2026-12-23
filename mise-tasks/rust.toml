@@ -18,14 +18,8 @@ dir = "implementations/rust"
 
 ["rust:test"]
 description = "cargo test --lib: the crate's own inline unit tests (pass a path to run one test, e.g. `mise run rust:test config::tests::name`)"
-# --lib excludes the `[[test]] name = "conformance"` integration target
-# (Cargo.toml) — plain `cargo test` picks that up too, which would run the
-# same spawn-heavy conformance suite conformance:test already owns, a second
-# time, concurrently with it (check's rust and conformance deps run in
-# parallel). Doubling up that suite doubles concurrent spawned `demo`
-# processes and DB connections and has surfaced as spurious
-# connection-reset/incomplete-response failures under CI resource pressure,
-# not a logic bug.
+# --lib skips the `conformance` target: conformance:test runs it in parallel under
+# `check`, and two copies exhaust DB connections.
 run = "cargo test --lib"
 dir = "implementations/rust"
 

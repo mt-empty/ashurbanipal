@@ -112,28 +112,15 @@ $<HTMLFormElement>("filter-form").onsubmit = (e) => {
   suggest.close();
   submitFilter($<HTMLInputElement>("filter").value.trim());
 };
-// The native clear button on a search input fires "search" but never
-// submits the form, so clearing it left state.filter stale until some
-// other action reset it. addEventListener, not `.onsearch =`: the
-// onsearch IDL property only exists in Chromium/legacy WebKit and is a
-// silent no-op in Firefox.
+// A search input's clear button fires "search" without submitting the form, and clearing must also
+// reset the applied filter. addEventListener because the onsearch property is a silent no-op in
+// Firefox.
 $<HTMLInputElement>("filter").addEventListener("search", () => {
   if ($<HTMLInputElement>("filter").value.trim() === "") $<HTMLFormElement>("filter-form").requestSubmit();
 });
 
-// ---- filter autocomplete: a cursor-anchored popup that suggests whatever the
-// DSL grammar allows next — a column (start, after AND/OR/NOT), an operator
-// (after a column), a value of that column (after an operator; the planner's
-// common values), AND/OR (once a letter is typed after a finished condition).
-// Only inspects text before the cursor (lib/filter-tokens.ts) — never judges
-// the filter as a whole, so it doesn't duplicate parseFilterDsl's accept/reject
-// job. Scoped to the cursor sitting at the end of the text — mid-string edits
-// get no suggestions.
-//
-// Arrow keys/Enter/Tab/Escape and light-dismiss (pointerdown listener below)
-// are hand-rolled. Enter accepts only a highlighted row, so Enter still
-// submits; every list starts with no row highlighted (Tab or an arrow key
-// picks one). ----
+// ---- filter autocomplete: suggests what the DSL grammar allows next (lib/filter-tokens.ts). Only
+// with the cursor at the end of the text; it never judges the filter (parseFilterDsl does). ----
 const CARET_MIRROR_PROPS: Extract<keyof CSSStyleDeclaration, string>[] = [
   "boxSizing",
   "width",

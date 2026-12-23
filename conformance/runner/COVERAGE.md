@@ -1,12 +1,9 @@
 # Conformance coverage matrix
 
 Every normative requirement (`MUST`/`MUST NOT`) in `spec/protocol.md`,
-mapped to the test function that verifies it. Built by reading the spec
-section by section, not by reverse-engineering the existing suite — gaps
-found this way became new tests (`conformance/runner/*.rs`) or, where a
-gap genuinely can't be exercised over HTTP, an explicit entry in
-[Known gaps](#known-gaps) or [Explicitly out of scope](#explicitly-out-of-scope-for-this-runner)
-below.
+mapped to the test function that verifies it. A requirement with no test is
+listed in [Known gaps](#known-gaps) or
+[Explicitly out of scope](#explicitly-out-of-scope-for-this-runner) below.
 
 `ID` is the requirement ID `report.sh`/`conformance-report.json` key
 pass/fail against; `Test` is `module::function`, matching `cargo test`
@@ -29,7 +26,7 @@ output exactly.
 |---|---|---|
 | `P2-GET-ONLY` | Every route is `GET`; no writes accepted | `protocol::writes_are_not_accepted` |
 | `P2-CONTENT-TYPE` | Success = `application/json` (HTML route excepted) | implicit in every `.json()` call across the suite; explicit content-type check on the UI route: `html_and_siblings::root_serves_the_embedded_dbviewer_html` |
-| `P2-ERROR-BODY-UNSPECIFIED` | Error bodies are `text/plain`, wording implementation-defined, MUST NOT be parsed | enforced by convention, not a single test: every error assertion in this suite goes through `assert_status()` (the status-only tier, see `assert.rs`), never a body-text match |
+| `P2-ERROR-BODY-UNSPECIFIED` | Error bodies are `application/problem+json`; `title` wording is implementation-defined and MUST NOT be parsed | enforced by convention, not a single test: every error assertion in this suite goes through `assert_status()` (the status-only tier, see `assert.rs`), never a body-text match |
 | `P2-HEADER-EVERY-RESPONSE` | Every API response, success or error, carries the protocol header | `protocol::every_api_response_carries_the_protocol_version_header`, `protocol::protocol_header_is_present_even_on_api_error_responses` |
 | `P2-NOSNIFF` | Every API response, success or error, carries `X-Content-Type-Options: nosniff` | `protocol::every_api_response_carries_the_protocol_version_header`, `protocol::protocol_header_is_present_even_on_api_error_responses` |
 
@@ -374,10 +371,8 @@ A port's own test suite is expected to carry an equivalent — see
 
 ## Known gaps
 
-Found while building this matrix; not closed here because closing them
-needs infrastructure genuinely beyond a seed file + HTTP assertions
-(unlike the gaps above, these aren't process-startup — they're just hard
-to trigger deterministically):
+Not covered here, because each needs infrastructure beyond a seed file and
+HTTP assertions:
 
 - **§5.4.3 undecodable-value sentinel (`P5.4.3-UNDECODABLE-SENTINEL`).**
   Every seeded column decodes cleanly via `column::text`; provoking
@@ -386,16 +381,12 @@ to trigger deterministically):
   something a portable `seed.sql` can reliably encode across
   implementations.
 - **§1 a source is resolved once per operation, never drifting mid-request
-  across a multi-query response (`P1-SOURCE-RESOLVED-ONCE`).** `two_source.rs`
-  closed `P5.8-LISTS-REGISTERED-SOURCES` beyond the single-entry case and
-  `P5.8-REPORTS-DEFAULT`, run against each port's own
-  two-source CI job (`docs/feature-backlog/19-two-source-conformance-round-trip.md`).
-  Still open: the drift property itself — a single response never mixing
-  data from two sources under concurrent load, the way `schema_isolation.rs`
-  proves for `schema`. That's an implementation-internal connection-pinning
-  property, not provokable over black-box HTTP — left to each port's own
-  unit/integration tests (Rust's: `tests/multi_source.rs`, axum and
-  actix-web).
+  across a multi-query response (`P1-SOURCE-RESOLVED-ONCE`).** A single
+  response must never mix data from two sources under concurrent load, the way
+  `schema_isolation.rs` proves for `schema`. That's an implementation-internal
+  connection-pinning property, not provokable over black-box HTTP — left to
+  each port's own unit/integration tests (Rust's: `tests/multi_source.rs`,
+  axum and actix-web).
 - **Exact source count/identity for a deliberately multi-source target is
   a per-port concern, not this runner's.** `sources.rs`'s single-entry
   check self-skips whenever `api/sources` reports more than one — over

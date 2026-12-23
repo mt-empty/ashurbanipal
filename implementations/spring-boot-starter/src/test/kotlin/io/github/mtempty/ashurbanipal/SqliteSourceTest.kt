@@ -311,11 +311,6 @@ class SqliteSourceTest {
         }
     }
 
-    // Same shorthand-FK bug, forward direction: keyMetadata (which supplies
-    // queryTable's per-column references) shares referencedBy's pre-fix
-    // bug — pragma_foreign_key_list.to is NULL for "REFERENCES parent" with
-    // no named column, and until fixed keyMetadata doesn't resolve it the
-    // way referencedBy now does.
     @Test
     fun `query table reports each column's column class`() {
         val ds = dataSourceFor("create table t (id integer primary key, label text, meta json, loose)")
@@ -327,6 +322,8 @@ class SqliteSourceTest {
         }
     }
 
+    // keyMetadata must resolve "REFERENCES parent", which pragma_foreign_key_list reports with a
+    // NULL "to".
     @Test
     fun `query table resolves a shorthand FK with no named parent column`() {
         val ds = dataSourceFor(
@@ -451,15 +448,8 @@ class SqliteSourceTest {
     }
 
     /**
-     * Empirical proof, not documentation trust, that [SqliteSource.bounded]'s
-     * progress-handler mechanism actually interrupts a running query, not
-     * just abandons the wait for one. Plain JDBC `Statement.setQueryTimeout`
-     * was tried first and does *not* work on Xerial's driver — it only maps
-     * to `SQLiteConnection.setBusyTimeout` (file-lock waits), so a first
-     * version of this test against that mechanism ran a full ~11s instead of
-     * aborting near budget (see `docs/adapter-decisions.md` §6). A recursive
-     * CTE generating far more rows than a 1s budget allows must actually be
-     * interrupted here.
+     * The progress handler must interrupt a running query; Xerial's `setQueryTimeout` only sets the
+     * busy timeout (`docs/adapter-decisions.md` §6).
      */
     @Test
     fun `slow query is actually aborted by the progress handler, not just abandoned`() {

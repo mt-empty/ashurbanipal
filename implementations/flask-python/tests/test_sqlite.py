@@ -278,11 +278,8 @@ def test_referenced_by_resolves_shorthand_fk_with_no_named_parent_column() -> No
         Path(path).unlink()
 
 
-# Same shorthand-FK bug, forward direction: _key_metadata (which supplies
-# query_table's per-column references) shares referenced_by's pre-fix bug —
-# pragma_foreign_key_list.to is NULL for "REFERENCES parent" with no named
-# column, and until fixed _key_metadata doesn't resolve it the way
-# referenced_by now does.
+# query_table's column references must resolve "REFERENCES parent" ("to" is NULL) to the
+# parent's primary key.
 def test_query_table_resolves_shorthand_fk_with_no_named_parent_column() -> None:
     path = _tmp_sqlite_path(
         """
@@ -398,13 +395,8 @@ def test_a_view_over_a_dropped_table_is_not_readable(seeded_path) -> None:
 
 
 def test_list_tables_is_bounded_by_the_catalog_timeout(seeded_path, monkeypatch) -> None:
-    """Regression test: catalog lookups (list_tables/table_counts/
-    common_values, and query_table's own catalog phase) must actually be
-    bounded, not just query_table's final row-fetch — spec/protocol.md §6
-    requires every query to be bounded. Monkeypatches _allowed_tables to
-    run a genuinely slow recursive query in place of the real (fast)
-    sqlite_master lookup, so an unbounded catalog phase would hang for the
-    query's full duration instead of aborting near CATALOG_TIMEOUT_SECS.
+    """Catalog lookups are bounded too (`spec/protocol.md` §6): a patched-in
+    slow query stands for the sqlite_master lookup.
     """
     import time
 
@@ -448,10 +440,7 @@ def test_invalid_utf8_bytes_become_the_undecodable_sentinel(seeded_path) -> None
 
 
 def test_slow_query_is_aborted_by_the_progress_handler_not_left_to_run(seeded_path) -> None:
-    """Empirical proof (not just documentation) that
-    `Connection.set_progress_handler` actually interrupts a running query,
-    same as `sqlite.rs`'s analogous test.
-    """
+    """`Connection.set_progress_handler` interrupts a running query."""
     source = SqliteSource(seeded_path)
     conn = source._connect()
 

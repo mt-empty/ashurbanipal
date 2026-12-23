@@ -8,13 +8,9 @@ import type {
   PathStep,
 } from "../core/types.js";
 
-// ==== Filter DSL parser (box text → wire AST) ====
-// The single canonical implementation of spec/filter-dsl.md — no backend
-// (reference or port) parses DSL text; they all consume the AST this
-// emits (spec/protocol.md §5.4.2). Iterative — one condition loop with an
-// explicit stack of open groups, no recursive descent — so pathological input
-// can't grow the call stack (filter-dsl.md A9). Error positions are UTF-8 byte offsets into the
-// input, same convention the DSL-era backend parser reported.
+// ==== Filter DSL parser (box text → wire AST, spec/protocol.md §5.4.2) ====
+// Iterative, with an explicit stack of open groups, so pathological input can't grow the call stack
+// (spec/filter-dsl.md A9). Error positions are UTF-8 byte offsets into the input.
 const FILTER_MAX_CONDITIONS = 10;
 const FILTER_MAX_DEPTH = 3;
 // spec/protocol.md §5.4.2: the server refuses anything past these, so the parser does too.

@@ -348,9 +348,8 @@ func typedClass(t *typedCompare) (columnClass, bool) {
 // Postgres, the column's catalog type quoted as identifiers ("" binds it
 // bare).
 type typedCompare struct {
-	// form is formNone where the value is not checked: SQLite does not
-	// enforce column types, and a Postgres type outside the hardcoded table
-	// reads the value itself.
+	// form is formNone where the value is not checked: SQLite does not enforce column
+	// types, and Postgres reads its other types, boolean aside, itself.
 	form valueForm
 	cast string
 	// intCast is the target for a whole number that fits 64 bits, so an

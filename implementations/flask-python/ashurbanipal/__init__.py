@@ -1,7 +1,7 @@
-"""Ashurbanipal — Flask port. `spec/protocol.md` + `spec/openapi.yaml`
-peer to the Rust/Spring/Go/Node implementations (see `PORTING.md`).
+"""Read-only web UI for browsing the host's database tables, as a Flask
+blueprint (`spec/protocol.md`).
 
-Usage, mirroring every other port's `router(config, sources)`:
+Usage:
 
     from psycopg_pool import ConnectionPool
 
@@ -12,10 +12,8 @@ Usage, mirroring every other port's `router(config, sources)`:
     source = PgSource(ConnectionPool(os.environ["DATABASE_URL"], open=True))
     app.register_blueprint(router(config, [("primary", source)]))
 
-Backend modules (`ashurbanipal.db.postgres`/`.sqlite`/`.mysql`) are not
-imported here — each pulls in its own driver dependency (psycopg, stdlib
-sqlite3, PyMySQL), so importing this package alone never requires all
-three to be installed.
+Backend modules are not imported here, so importing this package alone needs
+no database driver.
 """
 
 from .config import Config, Instance, Limits, Sibling

@@ -1,14 +1,9 @@
 name: Publish Go
 
-# "Publishing" the Go port is just the tag — proxy.golang.org indexes
-# github.com/mt-empty/ashurbanipal/implementations/go-nethttp on the first
-# `go get`, so there is no registry step. This workflow re-runs the build +
-# conformance gate on the tagged commit (parity with the other ports' publish
-# workflows) and then creates the GitHub Release with git-cliff-generated
-# notes. The tag needs the module-path prefix — a short ashurbanipal-go-v*
-# tag would never resolve for `go get` — so this one keeps
-# implementations/go-nethttp/v* while the other ports moved to
-# ashurbanipal-<name>-v* (docs/publishing-checklist.md).
+# Publishing the Go port is just the tag: proxy.golang.org indexes it on the first
+# `go get`. This re-runs the build and conformance gate on the tagged commit, then
+# creates the GitHub Release. The tag must keep the module-path prefix
+# (implementations/go-nethttp/v*) or `go get` can't resolve it.
 
 on:
   push:

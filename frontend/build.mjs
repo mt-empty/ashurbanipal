@@ -1,6 +1,5 @@
-// Bundles frontend/src/ into the single generated frontend/dbviewer.html —
-// see CLAUDE.md and docs/frontend-style-guide.md for why this stays one
-// file even though it's now built from many.
+// Bundles frontend/src/ into the single generated frontend/dbviewer.html
+// (docs/frontend-style-guide.md).
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";

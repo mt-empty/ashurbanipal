@@ -18,13 +18,11 @@ export function recordJson(fields: JsonField[]): string {
   return `{\n${lines.join(",\n")}\n}`;
 }
 
-// Re-lays out JSON text the way JSON.stringify(v, null, 2) would, but copies
-// every string and number token verbatim. `depth` is the nesting level the
-// value starts at. Callers validate first; malformed input gives garbled
-// output but never throws.
 // JSON's four whitespace characters; JS `\s` matches more.
 const isJsonSpace = (ch: string | undefined) => ch === " " || ch === "\t" || ch === "\n" || ch === "\r";
 
+/** Re-lays out JSON text like JSON.stringify(v, null, 2), copying string and number tokens verbatim.
+ * `depth` is the starting nesting level; malformed input gives garbled output but never throws. */
 export function reindentJson(text: string, depth = 0): string {
   let out = "";
   let level = depth;

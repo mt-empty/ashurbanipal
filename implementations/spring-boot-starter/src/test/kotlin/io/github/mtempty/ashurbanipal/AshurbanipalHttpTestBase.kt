@@ -11,13 +11,9 @@ import org.springframework.web.client.RestTemplate
 import java.net.URI
 
 /**
- * Shared HTTP-integration harness for tests that boot the starter as a real
- * Spring Boot app against the devcontainer's live Postgres — used by
- * [AshurbanipalIntegrationTest] and [MultiSourceTest]. A subclass adds its
- * own `ashurbanipal.*` properties (e.g. `ashurbanipal.sources[...]`) via its
- * own `@DynamicPropertySource` method: Spring collects these from the whole
- * class hierarchy, so a subclass's method layers on top of [baseProperties]
- * rather than replacing it.
+ * Boots the starter as a Spring Boot app against the devcontainer's Postgres.
+ * A subclass adds properties with its own `@DynamicPropertySource` method, which layers on
+ * [baseProperties].
  */
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
@@ -25,14 +21,8 @@ import java.net.URI
 )
 abstract class AshurbanipalHttpTestBase {
 
-    // scanBasePackages points at an empty package deliberately: TestApp lives
-    // in the same package as AshurbanipalController, and @RestController is a
-    // component stereotype — without this, component-scanning would register
-    // a *second* AshurbanipalController bean alongside the one
-    // AshurbanipalAutoConfiguration's @Bean method creates, both mapping the
-    // same routes ("Ambiguous mapping"). A real host app wouldn't hit this
-    // (its own base package doesn't contain io.github.mtempty.ashurbanipal),
-    // so this is a test-harness-only workaround, not a starter design issue.
+    // Scan an empty package: scanning this one would register a second AshurbanipalController
+    // ("Ambiguous mapping").
     @SpringBootApplication(scanBasePackages = ["io.github.mtempty.ashurbanipal.testapp"])
     class TestApp
 

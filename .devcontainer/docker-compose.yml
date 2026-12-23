@@ -26,8 +26,7 @@ services:
     ports:
       - "5432:5432"
 
-  # Backs the opt-in `mysql` Cargo feature's tests only (MYSQL_TEST_URL) —
-  # not part of any CI workflow, same zero-CI-footprint precedent as sqlite.
+  # Backs every port's MySQL tests and demos (MYSQL_TEST_URL).
   mysql:
     image: mysql:8.4.13
     restart: unless-stopped
@@ -41,10 +40,8 @@ services:
     ports:
       - "3306:3306"
 
-  # Same rationale as `mysql` above — backs MARIADB_TEST_URL only. A
-  # separate service (not a mode flag on `mysql`) because MySqlSource's own
-  # runtime variant detection (SELECT VERSION()) needs two genuinely
-  # different servers to verify against, not two configs of one image.
+  # Backs MARIADB_TEST_URL. A separate service because MariaDB-vs-MySQL detection
+  # (SELECT VERSION()) needs two real servers to test.
   mariadb:
     image: mariadb:11.8.8
     restart: unless-stopped

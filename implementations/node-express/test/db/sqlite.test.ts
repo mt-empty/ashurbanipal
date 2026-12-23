@@ -242,11 +242,6 @@ describe("SqliteSource", () => {
     expect(s.constraints.unique).toHaveLength(1);
   });
 
-  // Same shorthand-FK bug, forward direction: keyMetadata (which supplies
-  // query_table's per-column references) shares referencedBy's pre-fix
-  // bug — pragma_foreign_key_list.to is NULL for "REFERENCES parent" with
-  // no named column, and until fixed keyMetadata doesn't resolve it the
-  // way referencedBy now does.
   it("query_table reports each column's column class", async () => {
     db = await new Promise<Database>((resolve, reject) => {
       const conn = new Database(":memory:", (err) => {
@@ -260,6 +255,7 @@ describe("SqliteSource", () => {
     expect(data.columns.map((c) => c.class)).toEqual(["number", "text", "json", "untyped"]);
   });
 
+  // keyMetadata must resolve a shorthand FK too: pragma_foreign_key_list reports its "to" as NULL.
   it("query_table resolves a shorthand FK with no named parent column", async () => {
     db = await new Promise<Database>((resolve, reject) => {
       const conn = new Database(":memory:", (err) => {

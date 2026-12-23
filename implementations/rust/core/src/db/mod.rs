@@ -131,10 +131,7 @@ pub enum KeyKind {
 pub struct ColumnRef {
     pub table: String,
     pub column: String,
-    /// Only set when the referenced table lives in a schema other than the
-    /// referencing column's own — same-schema FKs (the common case) omit it,
-    /// so the wire payload is unchanged from before this field existed
-    /// (additive, spec/protocol.md §7 versioning policy).
+    /// The referenced table's schema, set only when it differs from the referencing table's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub schema: Option<String>,
 }
@@ -324,12 +321,8 @@ pub struct Structure {
     pub constraints: Constraints,
 }
 
-/// Which allow-list (or privilege check) rejected a request — maps 1:1 onto
-/// `spec/protocol.md` §2's `unknown_source`/`unknown_schema`/`unknown_table`/
-/// `unknown_column`/`not_readable` error codes. Kept as a field on
-/// `DbError::NotAllowed` (rather than a new top-level `DbError` variant per
-/// kind) so every existing `matches!(_, Err(DbError::NotAllowed(_)))` call
-/// site across the test suites keeps compiling unchanged.
+/// Which allow-list or privilege check rejected a request; maps 1:1 onto `spec/protocol.md` §2's
+/// `unknown_*` and `not_readable` codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotAllowedKind {
     Source,
@@ -612,13 +605,8 @@ pub fn default_source<S>(sources: &[(String, S)]) -> &(String, S) {
     &sources[0]
 }
 
-/// Resolves the `source` query param against a host's registered sources
-/// the same way a schema name resolves against a live catalog list
-/// (`spec/protocol.md` §1/§6): absent means the first-registered default,
-/// present means an exact case-sensitive match or a rejection — never a
-/// fallback guess. Framework-agnostic (no adapter-specific types), so both
-/// `ashurbanipal-axum` and `ashurbanipal-actix-web` share this instead of
-/// each defining their own copy.
+/// Resolves the `source` query param: absent means the first-registered default, otherwise an exact
+/// case-sensitive match or a rejection (`spec/protocol.md` §1/§6).
 pub fn resolve_source<'a, S>(
     sources: &'a [(String, S)],
     requested: Option<&str>,

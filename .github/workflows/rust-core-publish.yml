@@ -8,7 +8,7 @@ name: Publish Rust core
 # longer prefixes). Tag/version verification and build+dry-run-package are
 # shared with those two workflows via _rust-crate-publish-check.yml — see that
 # file's header for the Trusted Publishing bootstrap caveat. The post-release
-# job then creates the GitHub Release with git-cliff-generated notes.
+# job then creates the GitHub Release from the CHANGELOG section.
 #
 # `ashurbanipal` has no HTTP surface of its own (framework-agnostic config,
 # DbSource backends, filter DSL only), so unlike the axum/actix-web publish

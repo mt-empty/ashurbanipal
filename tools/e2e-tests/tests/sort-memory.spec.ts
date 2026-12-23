@@ -66,8 +66,8 @@ test("switching to a table that was never sorted carries no sort", async ({ page
 });
 
 test("a remembered sort column the backend rejects is dropped and the view recovers", async ({ page }) => {
-  // Storage from before a schema change: `ghost_col` no longer exists, so
-  // the first fetch 400s and loadData must retry unsorted (Option A / R11).
+  // Stored sort names a column that doesn't exist: the first fetch 400s and loadData must retry
+  // unsorted (R11).
   await page.addInitScript(
     ({ store, key }) => {
       localStorage.setItem(

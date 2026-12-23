@@ -94,7 +94,7 @@ Notes:
 - **Qualified columns** (`alias.column`) are accepted only in a join view
   (§3). No whitespace is allowed around the `.`, and only one qualifier is
   allowed (`a.b.c` is a parse error). Outside a join view a `.` in a column
-  is a parse error, exactly as before.
+  is a parse error.
 - **JSON paths** (`metadata->prefs->theme`, `o.metadata->status`) step into
   a JSON column, after the qualifier if there is one. A step is a bare
   name, digits (an array index), or a quoted key with `''` for a quote:
@@ -205,10 +205,8 @@ Notes:
   is the server's contract, specified in `spec/protocol.md` §5.4.2
   (evaluation rules) and §6, not here. The parser does not know column
   types, so `amount > 'abc'` parses and the server rejects it.
-- `LIKE`/`ILIKE` pass `%`/`_` through to Postgres untranslated — the user
-  writes Postgres patterns directly. `ILIKE` is Postgres's own
-  case-insensitive `LIKE`; same passthrough, case-insensitive at the
-  database level.
+- The parser passes a `LIKE`/`ILIKE` pattern through untranslated; its `%`,
+  `_` and `\` rules are `spec/protocol.md` §5.4.2's.
 - `NOT` doesn't invert the operator: the parser emits the same `op` with
   `not: true`, and the server wraps the condition's mapped fragment in
   `NOT (…)` (`spec/protocol.md` §5.4.2), so `NOT` never needs its own
@@ -472,13 +470,13 @@ They emit only `column = value` and, for a null cell, `column IS NULL`;
 the JSON tree's leaves emit the same with a path (`column->key->0 = value`),
 and `pathText()` returns nothing for a key §2 can't write.
 
-This is clause *composition*, not the parser `frontend-style-guide.md` §7
-keeps client-side: it never judges arbitrary user-typed text, only formats a
-known column/value pair it already has from the server. With a key held, a
-click appends that clause to the box's text, and reads one fact from it:
-whether it has a top-level `OR`, which an added `AND` must wrap. So it's
-not the thing that rule warns against — but its quoting output still has to
-agree with this document. `frontend/test/filter-dsl.test.ts`
+This is clause *composition*, not the parser (`frontend-style-guide.md`
+§3): it never judges arbitrary user-typed text, only formats a known
+column/value pair it already has from the server. With a key held, a click
+appends that clause to the box's text, and reads one fact from it: whether
+it has a top-level `OR`, which an added `AND` must wrap. So it's not a
+second parser — but its quoting output still has to agree with this
+document. `frontend/test/filter-dsl.test.ts`
 checks that `quoteFilterValue()`'s output round-trips through the parser
 unchanged, covering in particular the shapes behind V9 (`''`-doubling),
 V12 (exact `AND`/`OR` as a value), V15 (empty string), and V21 (exact

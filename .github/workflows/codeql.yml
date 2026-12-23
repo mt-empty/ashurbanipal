@@ -1,8 +1,7 @@
 name: CodeQL
 
-# Replaces GitHub's default setup, whose Java/Kotlin autobuild only looks for
-# a build file at the repo root; the Gradle project is under
-# implementations/spring-boot-starter/. Disable default setup before merging.
+# GitHub's default setup must stay disabled: its Java/Kotlin autobuild only finds
+# a build file at the repo root.
 # Kotlin has no buildless mode (build-mode none skips Kotlin), so java-kotlin
 # builds manually.
 
