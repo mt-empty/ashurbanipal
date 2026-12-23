@@ -668,6 +668,7 @@ class PgSource(DbSource):
     engine: Engine = "postgres"
 
     def __init__(self, pool: ConnectionPool[Any]):
+        """Browses the database `pool` connects to, with that role's privileges."""
         self._pool = pool
 
     @contextlib.contextmanager

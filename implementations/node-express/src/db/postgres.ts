@@ -640,6 +640,7 @@ const VISIBLE_FOREIGN_KEY_SQL = `con.contype = 'f' and con.conparentid = 0 and r
 /** Postgres `DbSource`; transaction-local settings scope query timeouts (`spec/protocol.md` §6). */
 export class PostgresSource implements DbSource {
   readonly engine = "postgres";
+  /** Browses the database `pool` connects to, with that role's privileges. */
   constructor(private readonly pool: Pool) {}
 
   // Transaction-local settings keep the timeout from leaking through the connection pool.

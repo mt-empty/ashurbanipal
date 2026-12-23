@@ -388,7 +388,7 @@ Engine = Literal["postgres", "mysql", "sqlite"]
 
 
 class DbSource(abc.ABC):
-    """One implementation per backend. No method may run a query the caller
+    """A database the viewer can browse; one implementation per backend. No method may run a query the caller
     hasn't first validated an identifier for against a live catalog lookup
     (spec/protocol.md §6) — never accept a `table`/`column`/`schema`
     argument and trust it without that check first.
@@ -400,19 +400,31 @@ class DbSource(abc.ABC):
         """A constant per implementation: `/api/sources` never queries the database."""
 
     @abc.abstractmethod
-    def list_schemas(self) -> SchemaListing: ...
+    def list_schemas(self) -> SchemaListing:
+        """The schemas the UI can switch between (spec/protocol.md §5.7)."""
+        ...
 
     @abc.abstractmethod
-    def list_tables(self, schema: str | None) -> list[TableInfo]: ...
+    def list_tables(self, schema: str | None) -> list[TableInfo]:
+        """The readable tables and views of a schema (spec/protocol.md §5.2)."""
+        ...
 
     @abc.abstractmethod
-    def table_counts(self, schema: str | None) -> list[tuple[str, int]]: ...
+    def table_counts(self, schema: str | None) -> list[tuple[str, int]]:
+        """Approximate row count per table name, -1 where the engine has no
+        estimate (spec/protocol.md §5.3)."""
+        ...
 
     @abc.abstractmethod
-    def query_table(self, schema: str | None, table: str, opts: QueryOpts) -> TableData: ...
+    def query_table(self, schema: str | None, table: str, opts: QueryOpts) -> TableData:
+        """One page of a table's rows, filtered and sorted (spec/protocol.md §5.4)."""
+        ...
 
     @abc.abstractmethod
-    def common_values(self, schema: str | None, table: str, column: str) -> list[tuple[str, float]]: ...
+    def common_values(self, schema: str | None, table: str, column: str) -> list[tuple[str, float]]:
+        """A column's most common values, each with its share of the rows, from 0
+        to 1 (spec/protocol.md §5.5)."""
+        ...
 
     @abc.abstractmethod
     def referenced_by(self, schema: str | None, table: str) -> list[ReferencedBy]:

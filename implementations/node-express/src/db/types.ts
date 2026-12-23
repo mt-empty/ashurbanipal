@@ -142,10 +142,15 @@ export type Engine = "postgres" | "mysql" | "sqlite";
 export interface DbSource {
   /** A constant per implementation: `/api/sources` never queries the database. */
   readonly engine: Engine;
+  /** The schemas the UI can switch between (`spec/protocol.md` §5.7). */
   listSchemas(timeoutMs: number): Promise<SchemaListing>;
+  /** The readable tables and views of a schema (`spec/protocol.md` §5.2). */
   listTables(schema: string | undefined, timeoutMs: number): Promise<TableInfo[]>;
+  /** Approximate row count per table, `-1` where the engine has no estimate (`spec/protocol.md` §5.3). */
   tableCounts(schema: string | undefined, timeoutMs: number): Promise<CountEntry[]>;
+  /** One page of a table's rows, filtered and sorted (`spec/protocol.md` §5.4). */
   queryTable(schema: string | undefined, table: string, opts: QueryOpts, timeoutMs: number): Promise<TableData>;
+  /** A column's most common values, each with its share of the rows, from 0 to 1 (`spec/protocol.md` §5.5). */
   commonValues(
     schema: string | undefined,
     table: string,

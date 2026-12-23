@@ -1,8 +1,12 @@
 // Host-provided configuration is fail-closed (`spec/protocol.md` §4).
 
+/** Bounds on what one request can ask of the database. */
 export interface Limits {
+  /** Rows per page when the request gives no `limit`. Default 50. */
   defaultPageSize?: number;
+  /** The most rows a page can have; a larger `limit` is lowered to it. Default 100. */
   maxPageSize?: number;
+  /** How long one query may run, in seconds. Default 5; below 1 means the default. */
   queryTimeoutSecs?: number;
 }
 
@@ -31,32 +35,46 @@ export function withDefaults(limits: Limits | undefined): ResolvedLimits {
 
 /** This instance's own name and label. Labels are opaque host strings: echoed, never parsed or acted on (`spec/protocol.md` §4). */
 export interface Instance {
+  /** The service's name. An empty one makes the whole `instance` ignored. */
   name: string;
+  /** Which copy of the service this is. An empty one makes the whole `instance` ignored. */
   label: string;
 }
 
+/** Another service the UI lists, with a link and an optional health check. */
 export interface Sibling {
+  /** The service's name. */
   name: string;
+  /** Which copy of the service this is. A sibling whose name and label both match {@link Config.instance} is this instance. */
   label?: string;
+  /** Where the service is reached, scheme included. */
   baseUrl: string;
-  /** Absent or empty: listed but never health-checked. */
+  /**
+   * The path to request for the health check, starting with `/`; absent or empty means the sibling is listed but never
+   * checked. It is joined to the scheme and host of `baseUrl`, dropping any path there.
+   */
   healthPath?: string;
 }
 
+/** Everything a host can configure. An empty object is a disabled viewer. */
 export interface Config {
-  /** Fail-closed unless the host enables it (`spec/protocol.md` §4). */
+  /** Turns the viewer on. Only a real `true` does; fail-closed unless the host enables it (`spec/protocol.md` §4). */
   enabled?: boolean;
-  /** Mount point; undefined means "/__ashurbanipal" (spec/protocol.md §3). */
+  /** Where the viewer is mounted; undefined means "/__ashurbanipal". It must not be the root (spec/protocol.md §3). */
   basePath?: string;
+  /** Page sizes and the query timeout. */
   limits?: Limits;
+  /** This instance's own name and label, as `/api/siblings` reports them. */
   instance?: Instance;
+  /** Other services to list in the UI. */
   siblings?: Sibling[];
-  /** `name` or `name:port` entries; absent or empty turns the Host check off (spec/protocol.md §3.1). */
+  /** `Host` headers the viewer answers to, as `name` or `name:port`; absent or empty turns the Host check off (spec/protocol.md §3.1). */
   allowedHosts?: string[];
   /** Sends the UI page uncompressed whatever `Accept-Encoding` says (`spec/protocol.md` §5.1). Only a real `true` turns compression off. */
   disablePageCompression?: boolean;
 }
 
+/** Whether the viewer is on. */
 export function isEnabled(config: Config): boolean {
   // A JavaScript host can pass any value; only a real `true` enables, so `"false"` stays disabled.
   return config?.enabled === true;

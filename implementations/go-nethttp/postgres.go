@@ -17,7 +17,9 @@ type PostgresSource struct {
 	timeout time.Duration
 }
 
-// NewPostgresSource bounds catalog and data queries (`spec/protocol.md` §6).
+// NewPostgresSource browses the database db connects to, with that role's
+// privileges. Every query is bounded by queryTimeoutSecs (`spec/protocol.md`
+// §6); below 1 means the default.
 func NewPostgresSource(db *sql.DB, queryTimeoutSecs int) *PostgresSource {
 	return &PostgresSource{db: db, timeout: time.Duration(effectiveQueryTimeoutSecs(queryTimeoutSecs)) * time.Second}
 }

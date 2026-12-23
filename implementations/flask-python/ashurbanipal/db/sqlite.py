@@ -276,6 +276,7 @@ class SqliteSource(DbSource):
     engine: Engine = "sqlite"
 
     def __init__(self, path: str):
+        """Browses the database file at `path`, a plain path or a `file:` URI."""
         if sqlite3.sqlite_version_info < (3, 38):
             raise RuntimeError(
                 f"ashurbanipal needs SQLite 3.38 or later; this Python links SQLite {sqlite3.sqlite_version}"

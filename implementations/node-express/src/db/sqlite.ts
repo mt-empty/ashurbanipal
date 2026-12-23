@@ -384,6 +384,7 @@ function foreignKeyRows(
 /** SQLite implementation; see docs/adapter-decisions.md for protocol differences. */
 export class SqliteSource implements DbSource {
   readonly engine = "sqlite";
+  /** Browses the database file `db` has open. */
   constructor(private readonly db: Database) {}
 
   // timeoutMs is part of DbSource's signature but unused here — no
