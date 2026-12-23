@@ -1,15 +1,20 @@
 use serde::{Deserialize, Serialize};
 
+/// Everything a host can configure. The default is a disabled viewer.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// Fail-closed: disabled unless the host enables it (`spec/protocol.md` §4).
+    /// Turns the viewer on. Fail-closed: disabled unless the host enables it
+    /// (`spec/protocol.md` §4).
     pub enabled: bool,
+    /// Page sizes and the query timeout.
     pub limits: Limits,
+    /// This instance's own name and label, as `/api/siblings` reports them.
     pub instance: Option<Instance>,
+    /// Other services to list in the UI.
     pub siblings: Vec<Sibling>,
-    /// `name` or `name:port` entries; empty turns the check off
-    /// (`spec/protocol.md` §3.1).
+    /// `Host` headers the viewer answers to, as `name` or `name:port`;
+    /// empty turns the check off (`spec/protocol.md` §3.1).
     pub allowed_hosts: Vec<String>,
     /// Sends the UI page uncompressed whatever `Accept-Encoding` says
     /// (`spec/protocol.md` §5.1).
@@ -20,15 +25,24 @@ pub struct Config {
 /// never parsed or acted on (`spec/protocol.md` §4).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Instance {
+    /// The service's name. An empty one makes the whole `instance` ignored.
     pub name: String,
+    /// Which copy of the service this is. An empty one makes the whole
+    /// `instance` ignored.
     pub label: String,
 }
 
+/// Bounds on what one request can ask of the database.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct Limits {
+    /// Rows per page when the request gives no `limit`. Default 50.
     pub default_page_size: u32,
+    /// The most rows a page can have; a larger `limit` is lowered to it.
+    /// Default 100. Must be at least 1.
     pub max_page_size: u32,
+    /// How long one query may run, in seconds. Default 5; 0 means the
+    /// default.
     pub query_timeout_secs: u32,
 }
 
@@ -43,8 +57,9 @@ impl Default for Limits {
 }
 
 impl Limits {
-    /// A configured 0 falls back to the default: 0 would disable the
-    /// engine's statement timeout (`spec/protocol.md` §6).
+    /// The query timeout to apply, in seconds. A configured 0 falls back
+    /// to the default: 0 would disable the engine's statement timeout
+    /// (`spec/protocol.md` §6).
     pub fn effective_query_timeout_secs(&self) -> u32 {
         match self.query_timeout_secs {
             0 => Limits::default().query_timeout_secs,
@@ -53,16 +68,24 @@ impl Limits {
     }
 }
 
+/// Another service the UI lists, with a link and an optional health check.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Sibling {
+    /// The service's name.
     pub name: String,
+    /// Where the service is reached, scheme included.
     pub base_url: String,
+    /// The path to request for the health check, starting with `/`. It is
+    /// joined to the scheme and host of `base_url`, dropping any path there.
     pub health_path: Option<String>,
+    /// Which copy of the service this is. A sibling whose name and label both
+    /// match [`Config::instance`] is this instance.
     pub label: Option<String>,
 }
 
 impl Sibling {
-    /// `None` when absent or empty: the sibling is listed but never checked.
+    /// The configured health path. `None` when absent or empty: the
+    /// sibling is listed but never checked.
     pub fn health_path(&self) -> Option<&str> {
         self.health_path.as_deref().filter(|path| !path.is_empty())
     }
@@ -72,8 +95,10 @@ impl Sibling {
     }
 }
 
+/// Why [`Config::from_toml`] failed.
 #[derive(Debug)]
 pub enum ConfigError {
+    /// The text isn't valid TOML, or a value has the wrong type.
     Toml(toml::de::Error),
 }
 
@@ -88,10 +113,13 @@ impl std::fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {}
 
 impl Config {
+    /// Reads a config from TOML text with these fields at its top level.
+    /// Missing keys take their defaults and unknown keys are ignored.
     pub fn from_toml(toml_str: &str) -> Result<Self, ConfigError> {
         toml::from_str(toml_str).map_err(ConfigError::Toml)
     }
 
+    /// Whether the viewer is on.
     pub fn is_enabled(&self) -> bool {
         self.enabled
     }

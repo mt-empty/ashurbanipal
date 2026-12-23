@@ -258,7 +258,7 @@ fn column_class(data_type: &str, column_type: &str) -> ColumnClass {
     }
 }
 
-/// MySQL backend (`spec/protocol.md` §5).
+/// MySQL and MariaDB backend (`spec/protocol.md` §5).
 #[derive(Clone)]
 pub struct MySqlSource {
     pool: MySqlPool,
@@ -266,6 +266,8 @@ pub struct MySqlSource {
 }
 
 impl MySqlSource {
+    /// Browses the databases `pool`'s user can read. MySQL or MariaDB is
+    /// detected on first use.
     pub fn new(pool: MySqlPool) -> Self {
         Self {
             pool,

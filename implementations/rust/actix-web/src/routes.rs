@@ -34,22 +34,32 @@ const PROTOCOL_HEADER: &str = "x-ashurbanipal-protocol";
 /// keep the same version.
 const PROTOCOL_VERSION: &str = "1";
 
+/// What the viewer's handlers share. Built by [`app_state`].
 pub struct AppState<S> {
+    /// The host's config.
     pub config: Config,
     /// Ordered `(name, source)` pairs; the first entry is the default a
     /// request with no `source` param resolves to (mirrors `api/sources`'
     /// listing order, which callers can rely on for the same reason).
     pub sources: Vec<(String, S)>,
+    /// Checks the configured siblings' health.
     pub siblings: SiblingChecker,
+    /// The `Host` headers the viewer answers to.
     pub hosts: HostAllowList,
 }
 
-/// Built once, not per worker — cheap to share via `web::Data`'s `Arc`,
-/// unlike [`service`]'s route tree, which Actix rebuilds per worker anyway.
+/// Builds the state [`service`] needs. Call it once, outside the
+/// `HttpServer::new` closure: every worker shares it through `web::Data`'s
+/// `Arc`, while Actix rebuilds [`service`]'s route tree per worker.
 ///
-/// `sources` MUST be non-empty when enabled — a host with nothing to browse
-/// should pass `enabled = false` instead, not an empty list. Sibling config
-/// is never rejected: `/api/siblings` reports what it corrected in `warnings`.
+/// `sources` are `(name, source)` pairs; the first is the default. Sibling
+/// config is never rejected: `/api/siblings` reports what it corrected in
+/// `warnings`.
+///
+/// # Panics
+///
+/// If the viewer is enabled and `sources` is empty. A host with nothing to
+/// browse should set `enabled = false`.
 pub fn app_state<S: DbSource>(config: Config, sources: Vec<(String, S)>) -> Data<AppState<S>> {
     assert!(
         !config.is_enabled() || !sources.is_empty(),
@@ -107,6 +117,8 @@ fn is_viewer_request(head: &RequestHead) -> bool {
         })
 }
 
+/// Builds the viewer's scope, for the host to register on its own `App`.
+///
 /// Every request the guard turns away (anything but the viewer's own, and
 /// an unlisted `Host`) falls through to the host `App`, same as unmounted:
 /// a scope that matched would otherwise answer every path under it. If

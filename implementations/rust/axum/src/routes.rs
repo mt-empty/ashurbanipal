@@ -39,14 +39,21 @@ pub(crate) struct AppState<S> {
     pub siblings: SiblingChecker,
 }
 
+/// Builds the viewer's router, for the host to merge into its own app.
+///
 /// If `config.enabled` is false (the default), every route (including the
 /// HTML one) 404s — indistinguishable from the crate not being mounted at
 /// all. The host decides when that's true; this crate has no opinion on
 /// environment names.
 ///
-/// `sources` MUST be non-empty — a host with nothing to browse should pass
-/// `enabled = false` instead, not an empty list. Sibling config is never
-/// rejected: `/api/siblings` reports what it corrected in `warnings`.
+/// `sources` are `(name, source)` pairs; the first is the default. Sibling
+/// config is never rejected: `/api/siblings` reports what it corrected in
+/// `warnings`.
+///
+/// # Panics
+///
+/// If the viewer is enabled and `sources` is empty. A host with nothing to
+/// browse should set `enabled = false`.
 pub fn router<S: DbSource>(config: Config, sources: Vec<(String, S)>) -> Router {
     if !config.is_enabled() {
         return Router::new();
