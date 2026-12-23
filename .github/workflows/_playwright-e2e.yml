@@ -1,0 +1,78 @@
+name: _playwright-e2e
+
+# The full Playwright suite, shared by frontend-e2e.yml (Chromium) and
+# frontend-e2e-firefox-webkit.yml, which run on different pull request paths.
+
+on:
+  workflow_call:
+    inputs:
+      include:
+        description: 'JSON list of runners, one browser each: [{"browser": "firefox", "shard": "1/2"}]; shard is optional'
+        required: true
+        type: string
+
+env:
+  DATABASE_URL: postgres://ashurbanipal:ashurbanipal@localhost:5432/ashurbanipal
+
+permissions:
+  contents: read
+
+jobs:
+  test-e2e:
+    name: Playwright e2e suite against dbviewer.html (${{ matrix.browser }}${{ matrix.shard && format(' {0}', matrix.shard) }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # One browser per runner: each gets all four vCPUs and its own demo server.
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.include) }}
+    services:
+      db:
+        image: postgres:18.4-alpine
+        env:
+          POSTGRES_USER: ashurbanipal
+          POSTGRES_PASSWORD: ashurbanipal
+          POSTGRES_DB: ashurbanipal
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Seed database
+        run: |
+          psql -v ON_ERROR_STOP=1 "$DATABASE_URL" -f conformance/seed/seed.sql
+
+      - uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
+        with:
+          version: 2026.7.13
+          install: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: "implementations/rust -> target"
+          # The shards build the same demo; one cache, saved by one of them.
+          shared-key: frontend-e2e
+          save-if: ${{ matrix.browser == 'chromium' && github.ref == 'refs/heads/main' }}
+
+      - run: mise run frontend:test-e2e-install --browsers ${{ matrix.browser }}
+
+      - run: mise run frontend:test-e2e --browsers ${{ matrix.browser }} ${{ matrix.shard && format('-- --shard={0}', matrix.shard) }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: playwright-report-${{ matrix.browser }}-${{ strategy.job-index }}
+          path: tools/e2e-tests/playwright-report/
+          retention-days: 14

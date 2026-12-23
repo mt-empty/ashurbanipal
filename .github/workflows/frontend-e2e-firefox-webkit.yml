@@ -1,0 +1,50 @@
+name: Frontend e2e (Firefox, WebKit)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "frontend/dbviewer.html"
+      - "tools/e2e-tests/**"
+      - "implementations/rust/**"
+      - "conformance/seed/seed.sql"
+      - "conformance/seed/seed.mysql.sql"
+      - "conformance/seed/seed.sqlite.sql"
+      - "mise.toml"
+      - "mise.lock"
+      - "mise-tasks/frontend.toml"
+      - ".github/workflows/frontend-e2e-firefox-webkit.yml"
+      - ".github/workflows/_playwright-e2e.yml"
+  # No implementations/rust/**: a backend-only change gets Chromium from
+  # frontend-e2e.yml, and these browsers once it is on main.
+  pull_request:
+    paths:
+      - "frontend/dbviewer.html"
+      - "tools/e2e-tests/**"
+      - "conformance/seed/seed.sql"
+      - "conformance/seed/seed.mysql.sql"
+      - "conformance/seed/seed.sqlite.sql"
+      - "mise.toml"
+      - "mise.lock"
+      - "mise-tasks/frontend.toml"
+      - ".github/workflows/frontend-e2e-firefox-webkit.yml"
+      - ".github/workflows/_playwright-e2e.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test-e2e:
+    name: Firefox and WebKit
+    uses: ./.github/workflows/_playwright-e2e.yml
+    with:
+      # The slowest browsers, so each is split over two runners.
+      include: >-
+        [{"browser": "firefox", "shard": "1/2"},
+        {"browser": "firefox", "shard": "2/2"},
+        {"browser": "webkit", "shard": "1/2"},
+        {"browser": "webkit", "shard": "2/2"}]
