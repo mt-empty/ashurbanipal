@@ -4,7 +4,7 @@ Status: normative. It changes only under §7's versioning policy, and every
 change is listed in `spec/CHANGELOG.md`.
 Companions: `spec/openapi.yaml` (machine-readable shapes),
 `spec/filter-dsl.md` (the frontend's filter grammar), `docs/design.md`
-(rationale and history — non-normative), `docs/adapter-decisions.md`
+(rationale — non-normative), `docs/adapter-decisions.md`
 (per-backend mechanism for each clause below that names a property
 without prescribing how a specific database engine satisfies it —
 non-normative, but read it before porting to a non-Postgres engine).
@@ -105,14 +105,14 @@ interpreted as described in RFC 2119.
 
 ## 3. Mount contract
 
-- The UI is served at `{mount}`; the fourteen API routes live at
+- The UI is served at `{mount}`; the API routes (§5) live at
   `{mount}/api/...`.
 - `{mount}` is implementation-defined. `/__ashurbanipal` is the
   conventional default, not a requirement. It MUST NOT be the root path:
   a root mount would take `/` and `/api/...` from the host. An
   implementation MUST refuse a root mount when it builds the router.
 - The viewer's own requests are a `GET` or `HEAD` to `{mount}` or one of
-  the fourteen API routes. Mounting the viewer MUST NOT change how the host
+  the API routes. Mounting the viewer MUST NOT change how the host
   answers any other request: a host route elsewhere under `{mount}`, one
   that only shares its prefix (`{mount}-admin`), or one on a viewer path
   with another method keeps its own response, and so does the host's own
@@ -390,10 +390,7 @@ per-engine source is in `spec/openapi.yaml`.
   for `key: "fk"`, and MAY also be present alongside `key: "pk"` for a
   PK+FK column). Plus an optional `schema`: present only when the
   referenced table lives in a schema other than the referencing column's
-  own (a cross-schema FK); omitted for the common same-schema case. Both
-  of these are additive relaxations of an already-optional field, so
-  existing clients that ignore `references` when `key` isn't `"fk"` see
-  no change (§7 versioning policy — additive, no version bump).
+  own (a cross-schema FK); omitted for the common same-schema case.
   A foreign key whose referenced table the client could not open (the
   connection's role cannot read it, or §5.2/§5.7 would not list it) SHOULD
   be reported as no foreign key at all (no `"fk"` key, no `references`). Key metadata MUST
@@ -476,10 +473,9 @@ Structural rules (violations → 400):
 Evaluation rules:
 
 - Each condition's `column` MUST be validated against the table's real
-  columns before appearing in SQL; unknown column → 400. (This is the
-  server-side half of what was historically the filter grammar's §3 —
-  identifiers can't be parameterized, so exact-match validation against
-  the live schema is what makes splicing them safe.)
+  columns before appearing in SQL; unknown column → 400. (Identifiers can't
+  be parameterized, so exact-match validation against the live schema is
+  what makes splicing them safe.)
 - Each `op` MUST be mapped through a hardcoded operator→SQL-fragment
   table; client-supplied text is never used as an operator. The wire-level
   operator set (§5.4.2's list) is fixed regardless of engine; an engine
@@ -1494,35 +1490,8 @@ These hold across all routes:
   type or serialization rule, changing an *existing* route or parameter's
   semantics — bumps the version. The policy applies to changes made
   *after* a version ships, measured from this document's shape forward.
-  §5.7 and the `schema` parameter on §5.2–§5.5 are the first instance of
-  this: purely additive, so v1 stands. §5.8 and the `source` parameter on
-  §5.2–§5.5 and §5.7 are the second instance, for the same reason. §5.9
-  (`/api/tables/referenced-by`) is the third — a wholly new route that
-  changes nothing an existing caller observes, so v1 stands again. §5.10
-  (`/api/tables/structure`) is the fourth, for the same reason. §5.11
-  (`/api/tables/join`) is the fifth, for the same reason. The optional
-  per-table `schema` in §5.11.1's `join` object, and the matching response
-  `schema` (§5.11.4), are the sixth: a request without them behaves exactly
-  as before. The §3.1 `Host` allow-list is the seventh: it is off unless
-  configured, and changes no response a listed host receives. §5.12's two
-  count routes are the eighth: wholly new routes. §5.13's two value-count
-  routes are the ninth, for the same reason. The §5.4.2 filter group is
-  the tenth: every filter valid before it keeps its meaning. The §5.4.2
-  `value_column` is the eleventh, for the same reason. §5.14
-  (`/api/foreign-keys`) is the twelfth: a wholly new route.
-  The §2 change from plain-text error bodies to problem+json *is* a
-  serialization change, and would bump the version under the rule above —
-  but it landed before any external consumer existed, so this document
-  treats it as an in-place v1 correction rather than a v2 bump (no client
-  could observe the difference; see `spec/CHANGELOG.md`).
 - **Alpha exception**: while every port is pre-1.0, a non-additive change
   MAY land in place within v1, provided every port, the conformance
   runner, and the bundled UI change together in the same release. Each
   such change is listed in `spec/CHANGELOG.md`. Once any port reaches 1.0,
   the versioning policy above applies without exception.
-- **v1 baseline**: v1 is the first protocol version ever emitted; nothing
-  shipped a `x-ashurbanipal-protocol` header before it. The pre-spec
-  reference's DSL-text `filter` parameter was an implementation detail,
-  never a versioned wire contract, so v1 bakes in the JSON-AST filter
-  representation (§5.4.2) as its baseline — there is no prior "v1 with
-  DSL text" that the AST format bumped away from.

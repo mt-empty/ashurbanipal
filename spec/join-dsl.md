@@ -4,7 +4,7 @@ Status: normative, for the **frontend's** parser
 Scope: this document specs the restricted SQL-like text the `dbviewer.html`
 join overlay parses into the structured `join` object of
 `GET {mount}/api/tables/join` (`spec/protocol.md` §5.11). Parsing is
-client-side only: no backend — reference or port — receives join text. The
+client-side only: no backend receives join text. The
 backend contract is the JSON object; everything a server must do with it
 (catalog checks, type compatibility, limits) lives in `spec/protocol.md`.
 
@@ -131,8 +131,7 @@ Notes:
   word; `"` inside a quoted name is doubled.
 
   The page drops a schema that equals the scope's own before it shows,
-  stores or compares a join, so a join within one schema prints exactly as
-  it did before qualified names existed.
+  stores or compares a join.
 
 ## 4. Error behavior
 

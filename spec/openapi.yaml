@@ -1,8 +1,5 @@
-# Machine-readable companion to spec/protocol.md (which is normative where
-# they disagree). Shapes derived from the Rust implementation's
-# serialization (implementations/rust/axum/src/routes.rs,
-# implementations/rust/core/src/db/); identical across the Postgres,
-# MySQL, and SQLite backends.
+# Machine-readable companion to spec/protocol.md, which is normative where
+# they disagree.
 openapi: 3.1.0
 info:
   title: Ashurbanipal Protocol
@@ -29,9 +26,7 @@ paths:
       responses:
         "200":
           description: >
-            Live allow-list for the `source` param on /schemas, /tables,
-            /table-counts, /tables/data, /tables/common-values,
-            /tables/referenced-by, /tables/structure, and /foreign-keys
+            Live allow-list for the `source` param
             (spec/protocol.md §5.8). Exactly one
             entry for a single-source deployment.
           headers:
@@ -55,10 +50,7 @@ paths:
       responses:
         "200":
           description: >
-            Live allow-list for the `schema` param on /tables,
-            /table-counts, /tables/data, /tables/common-values,
-            /tables/referenced-by, /tables/structure, and /foreign-keys
-            (spec/protocol.md §5.7).
+            Live allow-list for the `schema` param (spec/protocol.md §5.7).
           headers:
             x-ashurbanipal-protocol:
               $ref: "#/components/headers/ProtocolVersion"
@@ -106,7 +98,7 @@ paths:
   /table-counts:
     get:
       operationId: tableCounts
-      summary: Approximate row counts from pg_class.reltuples.
+      summary: Approximate row counts (spec/protocol.md §5.3).
       parameters:
         - $ref: "#/components/parameters/Source"
         - $ref: "#/components/parameters/Schema"
@@ -159,7 +151,7 @@ paths:
           in: query
           required: false
           description: >
-            URL-encoded JSON array of condition objects (the filter AST —
+            URL-encoded JSON array of conditions and groups (the filter AST —
             never DSL text; DSL parsing is frontend-only, see
             spec/filter-dsl.md). `logic` is absent on the first element and
             required on every subsequent one; `value` is present iff `op`
@@ -258,7 +250,7 @@ paths:
   /tables/common-values:
     get:
       operationId: commonValues
-      summary: Most-common values for one column, from pg_stats.
+      summary: Most-common values for one column, from planner statistics.
       parameters:
         - $ref: "#/components/parameters/Source"
         - $ref: "#/components/parameters/Schema"
@@ -801,9 +793,9 @@ paths:
       responses:
         "200":
           description: >
-            One entry per configured sibling, health-checked per request
-            except this instance's own entry. Empty configuration yields
-            an empty list.
+            One entry per configured sibling; health is checked per request
+            where spec/protocol.md §5.6 calls for it. Empty configuration
+            yields an empty list.
           headers:
             x-ashurbanipal-protocol:
               $ref: "#/components/headers/ProtocolVersion"
@@ -1059,9 +1051,9 @@ components:
           type: integer
           format: int64
           description: >
-            Whole-table pg_class.reltuples estimate, summed over any
-            inheritance children; unaffected by filter; may be stale or
-            -1 before first ANALYZE.
+            Whole-table row estimate (spec/protocol.md §5.4.4), summed over
+            any Postgres inheritance children; unaffected by filter; may be
+            stale or -1.
 
     CountsResponse:
       type: object

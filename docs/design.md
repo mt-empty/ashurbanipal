@@ -77,8 +77,8 @@ design.
   endpoint: it doesn't vary per request and is meant to be pasted into an
   agent's context. `tools/check-frontend-api-reference.sh` holds its
   operators and limits to `spec/openapi.yaml`.
-- Click-to-filter replaces the current filter. Composing is an open
-  question (`docs/feature-backlog/01-click-to-filter-compose-vs-replace.md`).
+- Click-to-filter replaces the current filter; a held key composes instead
+  (`ui-guidelines.md` R18).
 - Foreign-key navigation is two single-table queries, never a join (§2).
 - Common values are not offered on a column that is unique on its own
   (§4.1 has why they are fetched on demand). In a join they describe the
@@ -91,8 +91,7 @@ design.
   the structured `join` object of `GET /tables/join`, so no SQL text reaches
   the server.
 - Filter colouring is a copy of the text drawn behind a transparent-text
-  input, so caret, selection, IME and copy/paste stay native. An earlier
-  overlay desynced on scroll and clashed with the toolbar. When the text
+  input, so caret, selection, IME and copy/paste stay native. When the text
   overflows the field the copy is dropped, because WebKit does not report a
   text field's horizontal scroll.
 - Hidden columns are scoped per table within its source and schema, so
@@ -308,12 +307,9 @@ controlled entirely by:
    read, infer, or validate what the host names its deployment targets.
    Deciding where to turn `enabled` on — dev only, staging too, never in
    production — is entirely the host's call, made in the host's own
-   config/env-var layer, the same way any other feature flag would be. An
-   earlier design had this crate read an `environment` string and reject
-   production-like names at parse time; that was dropped because it's not
-   this crate's responsibility to police deployment naming, and it gave a
-   false sense of a guarantee it couldn't actually enforce (a host could
-   always just mislabel its environment).
+   config/env-var layer, the same way any other feature flag would be. A
+   check on environment names would only give false assurance, since a host
+   can always mislabel its environment.
 2. **Network perimeter** — the host services are only reachable from inside
    the company VPN. There is no additional bearer token, session, or login
    inside Ashurbanipal.
@@ -367,8 +363,8 @@ behind the sibling settings:
   customization family (show/hide is built, §3.1); lowest priority of the
   bunch (`docs/feature-backlog/09-column-reorder-and-resize.md`).
 
-Finer-grained, still-undecided frontend ideas (click-to-filter compose
-semantics, per-table filter history, cross-environment jump links, etc.)
+Finer-grained, still-undecided frontend ideas (per-table filter history,
+cross-environment jump links, etc.)
 are tracked as they come up, one file per idea, under
 `docs/feature-backlog/`, not duplicated here — this section stays the
 stable, agreed-scope list.

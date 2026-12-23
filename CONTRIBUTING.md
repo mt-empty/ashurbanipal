@@ -43,7 +43,8 @@ into every port when you change `frontend/src/`.
 mise run check
 ```
 
-This runs everything CI runs. `mise tasks` lists the smaller tasks, such as
+This runs the checks most pull requests need; `mise run rust:backends` covers
+Rust's SQLite and MySQL/MariaDB backends. `mise tasks` lists the smaller tasks, such as
 `mise run rust` or `mise run frontend:test-e2e-quick`.
 
 `frontend:build-check` compares the built page with the last commit, and on a

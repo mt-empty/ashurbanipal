@@ -94,7 +94,7 @@ Notes:
 - **Qualified columns** (`alias.column`) are accepted only in a join view
   (§3). No whitespace is allowed around the `.`, and only one qualifier is
   allowed (`a.b.c` is a parse error). Outside a join view a `.` in a column
-  is a parse error, exactly as before.
+  is a parse error.
 - **JSON paths** (`metadata->prefs->theme`, `o.metadata->status`) step into
   a JSON column, after the qualifier if there is one. A step is a bare
   name, digits (an array index), or a quoted key with `''` for a quote:
@@ -205,10 +205,8 @@ Notes:
   is the server's contract, specified in `spec/protocol.md` §5.4.2
   (evaluation rules) and §6, not here. The parser does not know column
   types, so `amount > 'abc'` parses and the server rejects it.
-- `LIKE`/`ILIKE` pass `%`/`_` through to Postgres untranslated — the user
-  writes Postgres patterns directly. `ILIKE` is Postgres's own
-  case-insensitive `LIKE`; same passthrough, case-insensitive at the
-  database level.
+- The parser passes a `LIKE`/`ILIKE` pattern through untranslated; its `%`,
+  `_` and `\` rules are `spec/protocol.md` §5.4.2's.
 - `NOT` doesn't invert the operator: the parser emits the same `op` with
   `not: true`, and the server wraps the condition's mapped fragment in
   `NOT (…)` (`spec/protocol.md` §5.4.2), so `NOT` never needs its own

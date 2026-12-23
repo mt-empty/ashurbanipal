@@ -5,20 +5,14 @@ Scope: Playwright specs and helpers under `tools/e2e-tests/tests`.
 Complements `frontend-style-guide.md` and `ui-guidelines.md` — this doc is
 about test *reliability*, not app behavior.
 
-Every rule below traces back to a real flakiness incident found while
-building this suite, not a hypothetical.
 
 ## 1. Wait on a concrete signal, never a guessed duration
 
-`page.waitForTimeout(n)` was used once, to let a deliberately-delayed
-response "have time" to land before an assertion — it guessed 1300ms,
-which is both slower than necessary on a fast run and not actually
-guaranteed to be enough under contention. Replaced with
+Don't use `page.waitForTimeout(n)` for anything the app itself signals — a
+response landing, an element attribute changing, `aria-busy` clearing. A
+guessed duration is slow on a fast run and too short under load. Use
 `page.waitForResponse(...)`, armed *before* the action that triggers the
-response, so the wait is tied to the real event the assertions depend on
-rather than a duration that happened to work once. Don't reintroduce
-`waitForTimeout` for anything the app itself signals — a response landing,
-an element attribute changing, `aria-busy` clearing.
+response.
 
 ## 2. A finished fetch is not a finished render
 
@@ -45,15 +39,9 @@ which clicks through it.
 before returning, not just for navigation to complete. Its signal is
 `<ul id="tables" aria-busy="true">`, which the page carries from the first
 byte until its start-up chain settles, so it works the same for a failed
-first load or a join link. Without that wait,
-a test's first `selectTable()` click could race the page's own default-
-table fetch — whichever response lands last wins the render, which used
-to be able to leave `#current` labeled correctly while the grid showed the
-other table's rows (a real app bug, since fixed by the load token in `bootstrap/reload.ts`; see
-`frontend-style-guide.md` §3's request-token rule). The general lesson
-outlives that specific bug: any page with its own async bootstrapping
-needs a helper that waits for it, not an assumption that `goto()` was
-enough.
+first load or a join link. Without that wait, a test's first `selectTable()`
+click races the page's own default-table fetch. Any page with its own async
+bootstrapping needs a helper that waits for it; `goto()` is not enough.
 
 ## 4. No screenshot baselines
 

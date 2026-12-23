@@ -90,15 +90,14 @@ tooling actually requires:
   available, so `flask-conformance.yml` calls
   `tools/sync-ports-frontend.sh` as an explicit CI step, and its
   `pyproject.toml` force-includes the gitignored file into the wheel via
-  `[tool.hatch.build.targets.wheel] artifacts` (confirmed empirically:
-  hatchling's default packaging also follows `.gitignore`, same as Cargo
-  and npm's default — without `artifacts`, the built wheel silently
-  shipped without the file at all, a real bug this caught). All three
+  `[tool.hatch.build] artifacts` (hatchling's default packaging follows
+  `.gitignore`, so without it the wheel ships without the file). All three
   still keep a `PINNED_FRONTEND_SHA256`-style checksum constant in their
   own embed code, re-verified at build/runtime, same as Go's.
 
-`mise run frontend:check-ports-sync` verifies all five ports' checksum
-pins (and Rust/Go's committed bytes) against the canonical file in CI.
+`mise run frontend:check-ports-sync` verifies the Go, Spring, Node and Flask
+checksum pins, and the committed Rust and Go copies, against the canonical
+file in CI.
 
 ## What you implement
 
@@ -362,9 +361,8 @@ following are true — green CI is necessary, not sufficient:
 - **One-PR rule.** A spec change is one PR touching: `spec/*`, fixtures,
   the affected implementation(s), and the conformance runner — never a
   subset. This is what keeps `spec/openapi.yaml` (hand-maintained, not
-  generated) from drifting silently: CI enforces it via the fixture
-  round-trip test and the coverage-matrix check
-  (`conformance/runner/COVERAGE.md`).
+  generated) from drifting silently: each port's fixture tests and the
+  conformance jobs enforce it.
 - **Protocol versioning.** `spec/protocol.md` §7 owns the policy.
 - **Shared behaviour goes in fixtures, not shared code.** Logic every port
   must agree on is pinned by fixtures that every port runs
@@ -432,14 +430,14 @@ added to the registry.
    need escaping are rejected rather than escaped, and the port has no
    escaping routine for them (`docs/adapter-decisions.md`, JSON path
    conditions).
-7. **Catalog SQL is diffed against `postgres.rs`, not independently
-   "reimplemented."** The `information_schema`/`pg_stats` queries are
-   hand-copied per language, in each language's own SQL dialect quirks.
-   Require the port's catalog-query section of its PR to include a
-   side-by-side diff against the queries in
-   `implementations/rust/core/src/db/postgres.rs`, not just a description
-   of what it does — the fixture-driven conformance kit catches
-   *behavioral* drift here but doesn't make this review step optional.
+7. **Catalog SQL is reviewed side by side with `postgres.rs`.** The
+   catalog queries are hand-written per language. Require the port's
+   catalog-query section of its PR to include a side-by-side diff against
+   the queries in `implementations/rust/core/src/db/postgres.rs`. This is a
+   review aid, not a claim that the Rust queries are canonical:
+   `spec/protocol.md` and `docs/adapter-decisions.md` decide which side is
+   right when they differ. The conformance kit catches *behavioral* drift
+   but does not make this step optional.
 8. **Every operation runs in a read-only transaction** on Postgres and
    MySQL/MariaDB (`spec/protocol.md` §6). HTTP can't observe it: a `SELECT`
    on a listed table writes only through an RLS policy or similar. Verify
@@ -451,13 +449,17 @@ added to the registry.
 
 One row per port, filled in when a reviewer has actually confirmed items
 1–8 above (not merely inferred them from the port's own tests passing).
+Rust has one row for the shared `core/` crate and one per adapter; `—` marks
+an item another Rust row covers, and ❌ an item that is not met.
 Items 3 and 4 are largely mechanical (checked by re-reading the sections
 above against the port's actual CI config and served HTML); items 1, 2,
 5, 6, 7 and 8 require reading the port's source directly.
 
 | Port | 1. cast-in-SQL | 2. fail-closed default | 3. vendoring re-hash | 4. CSP documented | 5. kill-switch test read | 6. no injection | 7. catalog diffed vs `postgres.rs` | 8. read-only transaction | Reviewer |
 |------|----------------|-------------------------|-----------------------|--------------------|----------------------------|-------------------|-------------------------------|--------------------------|----------|
-| `implementations/rust` | n/a — origin of the rule | ✅ | n/a — nothing to vendor | n/a — origin of the requirement | ✅ | ✅ | n/a — is `postgres.rs` | ✅ (2026-11-25) | Claude (AI-assisted), 2026-07-25 |
+| `implementations/rust/core` | ✅ | ❌ no test for a non-boolean `enabled` | — | — | — | ✅ | n/a — is `postgres.rs` | ✅ (2026-11-25) | Claude (AI-assisted), 2026-07-25; items 1 and 2, 2026-12-23 |
+| `implementations/rust/axum` | — | — | ✅ | ✅ | ❌ no test that a disabled router 404s | — | — | — | Claude (AI-assisted), 2026-12-23 |
+| `implementations/rust/actix-web` | — | — | ✅ | ✅ | ✅ | — | — | — | Claude (AI-assisted), 2026-12-23 |
 | `implementations/spring-boot-starter` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (2026-11-25) | Claude (AI-assisted), 2026-07-25 |
 | `implementations/go-nethttp` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (2026-11-25) | Claude (AI-assisted), 2026-07-25 |
 | `implementations/node-express` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (2026-11-25) | MT (human review, merged PR #12); Claude (AI-assisted re-verification), 2026-08-04 |
@@ -476,7 +478,8 @@ Kill-switch tests (item 5):
 
 | Port | Test |
 |------|------|
-| Rust | `config::tests::disabled_when_config_absent` (`implementations/rust/core/src/config.rs`) |
+| Rust, all adapters | `config::tests::disabled_when_config_absent` (`implementations/rust/core/src/config.rs`) |
+| Rust, actix-web | `routes::kill_switch_tests` (`implementations/rust/actix-web/src/routes.rs`) |
 | Spring Boot | `src/test/kotlin/io/github/mtempty/ashurbanipal/AshurbanipalKillSwitchTest.kt` |
 | Go | `killswitch_test.go` |
 | Node | `test/killswitch.test.ts` |
