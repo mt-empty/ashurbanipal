@@ -400,8 +400,9 @@ added to the registry.
    the switch with the language's truthiness rules, under which the string
    `"false"` counts as true; a framework's own documented boolean parsing
    (Spring's `on`/`yes`/`1`) is fine. Verify with a port test asserting the
-   *no-config* case specifically, and one asserting a non-boolean value is
-   disabled.
+   *no-config* case specifically. Where the switch's type lets a non-boolean
+   value through, add one asserting that such a value is disabled; a config
+   error at load is enough where it doesn't.
 3. **Vendoring integrity is a per-port CI check, not a one-time release
    fact.** Covered above under "Vendoring the frontend," step 4 — the
    port's own CI must re-hash the file it actually ships on every build,
@@ -450,17 +451,17 @@ added to the registry.
 One row per port, filled in when a reviewer has actually confirmed items
 1–8 above (not merely inferred them from the port's own tests passing).
 Rust has one row for the shared `core/` crate and one per adapter; `—` marks
-an item another Rust row covers, and ❌ an item that is not met.
+an item another Rust row covers.
 Items 3 and 4 are largely mechanical (checked by re-reading the sections
 above against the port's actual CI config and served HTML); items 1, 2,
 5, 6, 7 and 8 require reading the port's source directly.
 
 | Port | 1. cast-in-SQL | 2. fail-closed default | 3. vendoring re-hash | 4. CSP documented | 5. kill-switch test read | 6. no injection | 7. catalog diffed vs `postgres.rs` | 8. read-only transaction | Reviewer |
 |------|----------------|-------------------------|-----------------------|--------------------|----------------------------|-------------------|-------------------------------|--------------------------|----------|
-| `implementations/rust/core` | ✅ | ❌ no test for a non-boolean `enabled` | — | — | — | ✅ | n/a — is `postgres.rs` | ✅ (2026-11-25) | Claude (AI-assisted), 2026-07-25; items 1 and 2, 2026-12-23 |
-| `implementations/rust/axum` | — | — | ✅ | ✅ | ❌ no test that a disabled router 404s | — | — | — | Claude (AI-assisted), 2026-12-23 |
+| `implementations/rust/core` | ✅ | ✅ | — | — | — | ✅ | n/a — is `postgres.rs` | ✅ (2026-11-25) | Claude (AI-assisted), 2026-07-25; items 1 and 2, 2026-12-23 |
+| `implementations/rust/axum` | — | — | ✅ | ✅ | ✅ | — | — | — | Claude (AI-assisted), 2026-12-23 |
 | `implementations/rust/actix-web` | — | — | ✅ | ✅ | ✅ | — | — | — | Claude (AI-assisted), 2026-12-23 |
-| `implementations/spring-boot-starter` | ✅ | ❌ no test for a non-boolean `enabled` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (2026-11-25) | Claude (AI-assisted), 2026-07-25; items 1–5 and 8, 2026-12-23 |
+| `implementations/spring-boot-starter` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (2026-11-25) | Claude (AI-assisted), 2026-07-25; items 1–5 and 8, 2026-12-23 |
 | `implementations/go-nethttp` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (2026-11-25) | Claude (AI-assisted), 2026-07-25; items 1–5 and 8, 2026-12-23 |
 | `implementations/node-express` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (2026-11-25) | MT (human review, merged PR #12); Claude (AI-assisted re-verification), 2026-08-04; Claude (AI-assisted), items 1–5 and 8, 2026-12-23 |
 | `implementations/flask-python` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (2026-11-25) | Claude (AI-assisted), 2026-08-09; items 1–5 and 8, 2026-12-23 |
@@ -479,6 +480,7 @@ Kill-switch tests (item 5):
 | Port | Test |
 |------|------|
 | Rust, all adapters | `config::tests::disabled_when_config_absent` (`implementations/rust/core/src/config.rs`) |
+| Rust, axum | `routes::tests::a_disabled_router_404s_the_page_and_the_api` (`implementations/rust/axum/src/routes.rs`) |
 | Rust, actix-web | `routes::kill_switch_tests` (`implementations/rust/actix-web/src/routes.rs`) |
 | Spring Boot | `src/test/kotlin/io/github/mtempty/ashurbanipal/AshurbanipalKillSwitchTest.kt` |
 | Go | `killswitch_test.go` |

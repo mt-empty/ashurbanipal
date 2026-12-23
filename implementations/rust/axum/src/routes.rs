@@ -732,6 +732,19 @@ mod tests {
         let _ = router::<StubSource<0>>(config, Vec::new());
     }
 
+    #[tokio::test]
+    async fn a_disabled_router_404s_the_page_and_the_api() {
+        for path in ["/__ashurbanipal", "/__ashurbanipal/api/tables"] {
+            let sources = vec![("primary".to_string(), StubSource::<0>("t"))];
+            let app = router(Config::default(), sources);
+            assert_eq!(
+                status_for(app, path, &[]).await,
+                StatusCode::NOT_FOUND,
+                "{path}"
+            );
+        }
+    }
+
     // Port 9 refuses at once, so every check is a fast `healthy: false`.
     const LABELLED: &str = r#"
         enabled = true
