@@ -623,10 +623,9 @@ const APPROX_ROWS_SQL = `case when c.relhassubclass then (
        from tree join pg_class d on d.oid = tree.oid and d.relkind <> 'p')
    else c.reltuples end::bigint`;
 
-// One row per column pair: referencing table rc in schema rn, its column fa,
-// and the referenced column ta.
-const FOREIGN_KEY_PAIRS_SQL = `from pg_constraint con
-         join pg_class rc on rc.oid = con.conrelid
+// Expands a key aliased con (a pg_constraint row) into one row per column pair:
+// referencing table rc in schema rn, its column fa, and the referenced column ta.
+const FOREIGN_KEY_PAIRS_SQL = `join pg_class rc on rc.oid = con.conrelid
          join pg_namespace rn on rn.oid = rc.relnamespace
          join lateral unnest(con.conkey, con.confkey) with ordinality
               as k(from_attnum, to_attnum, n) on true
@@ -1019,6 +1018,7 @@ export class PostgresSource implements DbSource {
         to_col: string;
       }>(
         `select rn.nspname, rc.relname, con.conname, fa.attname as from_col, ta.attname as to_col
+         from pg_constraint con
          ${FOREIGN_KEY_PAIRS_SQL}
          where con.confrelid = $1 and ${VISIBLE_FOREIGN_KEY_SQL}
          order by rn.nspname, rc.relname, con.conname, k.n`,
@@ -1040,7 +1040,9 @@ export class PostgresSource implements DbSource {
     return this.withTimeout(timeoutMs, async (client) => {
       const realSchema = await this.resolveSchema(client, schema);
       // Both ends pass listTables' read gate, so the diagram never shows a
-      // table the role can't open.
+      // table the role can't open. schema_keys comes first: filtering on the
+      // schema name after the joins checks privileges on every table in the
+      // database.
       const { rows } = await client.query<{
         from_schema: string;
         from_table: string;
@@ -1050,13 +1052,24 @@ export class PostgresSource implements DbSource {
         from_col: string;
         to_col: string;
       }>(
-        `select rn.nspname as from_schema, rc.relname as from_table, con.conname,
+        `with schema_keys as (
+           select c.oid from pg_constraint c
+           join pg_class r on r.oid = c.conrelid
+           join pg_namespace n on n.oid = r.relnamespace
+           where n.nspname = $1 and c.contype = 'f'
+           union
+           select c.oid from pg_constraint c
+           join pg_class r on r.oid = c.confrelid
+           join pg_namespace n on n.oid = r.relnamespace
+           where n.nspname = $1 and c.contype = 'f')
+         select rn.nspname as from_schema, rc.relname as from_table, con.conname,
                 tn.nspname as to_schema, tc.relname as to_table,
                 fa.attname as from_col, ta.attname as to_col
+         from schema_keys join pg_constraint con on con.oid = schema_keys.oid
          ${FOREIGN_KEY_PAIRS_SQL}
          join pg_class tc on tc.oid = con.confrelid
          join pg_namespace tn on tn.oid = tc.relnamespace
-         where (rn.nspname = $1 or tn.nspname = $1) and ${VISIBLE_FOREIGN_KEY_SQL}
+         where ${VISIBLE_FOREIGN_KEY_SQL}
            and has_table_privilege(tc.oid, 'SELECT') and has_schema_privilege(tc.relnamespace, 'USAGE')
          order by rn.nspname, rc.relname, con.conname, k.n`,
         [realSchema],

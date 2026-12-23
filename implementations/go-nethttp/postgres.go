@@ -1272,10 +1272,10 @@ func (c *PostgresSource) CommonValues(ctx context.Context, schema *string, table
 	return entries, nil
 }
 
-// foreignKeyPairsSQL gives one row per column pair: referencing table rc in
-// schema rn, its column fa, and the referenced column ta.
+// foreignKeyPairsSQL expands a key aliased con (a pg_constraint row) into one
+// row per column pair: referencing table rc in schema rn, its column fa, and
+// the referenced column ta.
 const foreignKeyPairsSQL = `
-		 from pg_constraint con
 		 join pg_class rc on rc.oid = con.conrelid
 		 join pg_namespace rn on rn.oid = rc.relnamespace
 		 join lateral unnest(con.conkey, con.confkey) with ordinality
@@ -1315,7 +1315,8 @@ func (c *PostgresSource) ReferencedBy(ctx context.Context, schema *string, table
 	// per-referrer read gate and works across schemas, so cross-schema
 	// referrers are reported and gated without a separate allow-list pass.
 	rows, err := tx.QueryContext(qctx,
-		`select rn.nspname, rc.relname, con.conname, fa.attname as from_col, ta.attname as to_col`+
+		`select rn.nspname, rc.relname, con.conname, fa.attname as from_col, ta.attname as to_col
+		 from pg_constraint con`+
 			foreignKeyPairsSQL+`
 		 where con.confrelid = $1 and `+visibleForeignKeySQL+`
 		 order by rn.nspname, rc.relname, con.conname, k.n`, targetOID)
@@ -1364,13 +1365,25 @@ func (c *PostgresSource) ForeignKeys(ctx context.Context, schema *string) ([]For
 	defer cancel()
 
 	// Both ends pass ListTables' read gate, so the diagram never shows a table
-	// the role can't open.
+	// the role can't open. schema_keys comes first: filtering on the schema
+	// name after the joins checks privileges on every table in the database.
 	rows, err := tx.QueryContext(qctx,
-		`select rn.nspname, rc.relname, con.conname, tn.nspname, tc.relname, fa.attname, ta.attname`+
+		`with schema_keys as (
+		   select c.oid from pg_constraint c
+		   join pg_class r on r.oid = c.conrelid
+		   join pg_namespace n on n.oid = r.relnamespace
+		   where n.nspname = $1 and c.contype = 'f'
+		   union
+		   select c.oid from pg_constraint c
+		   join pg_class r on r.oid = c.confrelid
+		   join pg_namespace n on n.oid = r.relnamespace
+		   where n.nspname = $1 and c.contype = 'f')
+		 select rn.nspname, rc.relname, con.conname, tn.nspname, tc.relname, fa.attname, ta.attname
+		 from schema_keys join pg_constraint con on con.oid = schema_keys.oid`+
 			foreignKeyPairsSQL+`
 		 join pg_class tc on tc.oid = con.confrelid
 		 join pg_namespace tn on tn.oid = tc.relnamespace
-		 where (rn.nspname = $1 or tn.nspname = $1) and `+visibleForeignKeySQL+`
+		 where `+visibleForeignKeySQL+`
 		   and has_table_privilege(tc.oid, 'SELECT') and has_schema_privilege(tc.relnamespace, 'USAGE')
 		 order by rn.nspname, rc.relname, con.conname, k.n`, realSchema)
 	if err != nil {
