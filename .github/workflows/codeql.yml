@@ -52,15 +52,15 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: gradle
-          # Same files as _spring-build-test.yml, so both compute the same key.
+          # This file is listed to get a different key from _spring-build-test.yml: this
+          # job needs another Kotlin version and resolves only part of what that one does.
           cache-dependency-path: |
+            .github/workflows/codeql.yml
             implementations/spring-boot-starter/gradle.lockfile
             implementations/spring-boot-starter/demo/gradle.lockfile
             implementations/spring-boot-starter/demo/build.gradle.kts
             implementations/spring-boot-starter/consumer-check/build.gradle.kts
-          # This job resolves only compile and test dependencies. Saving that would
-          # claim the key _spring-build-test.yml needs for its complete cache.
-          cache-read-only: true
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
