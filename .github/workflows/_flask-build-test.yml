@@ -71,11 +71,8 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
           enable-cache: true
 
-      # Unlike Node's npm-script pre-hooks, Python has no equivalent
-      # automatic pre-install/pre-test hook, so this port's ephemeral
-      # frontend copy (gitignored, see PORTING.md's vendoring section)
-      # needs an explicit generation step before anything imports
-      # ashurbanipal.embed.
+      # The frontend copy is gitignored and no hook generates it (PORTING.md,
+      # vendoring), so generate it before anything imports ashurbanipal.embed.
       - name: Sync vendored frontend
         run: tools/sync-ports-frontend.sh
 
@@ -101,10 +98,8 @@ jobs:
         working-directory: implementations/flask-python
         run: uv run mypy
 
-      # test_filter_fixtures.py, test_config.py, test_killswitch.py and
-      # test_sqlite.py need no external service; test_postgres_integration.py
-      # needs DATABASE_URL (set above) and the conformance seed applied;
-      # the MySQL tests use the mysql and mariadb services above.
+      # Postgres tests need DATABASE_URL and the conformance seed; MySQL tests use the
+      # mysql and mariadb services above.
       - name: Test
         working-directory: implementations/flask-python
         run: uv run pytest -q

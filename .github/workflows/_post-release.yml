@@ -7,12 +7,9 @@ name: _post-release
 # the already-completed, irreversible registry publish.
 #
 # The body is the "## [X.Y.Z]" section of the port's own committed CHANGELOG.md
-# — written and reviewed in the release PR (docs/publishing-checklist.md step 2),
-# and version-matched to the manifest by `changelog:check`. Regenerating notes
-# here with `git-cliff --current` was unreliable: a feature release lands every
-# port's tag on one squash-merge commit, and git-cliff resolves only one tag per
-# commit, so all but one port failed with "No tag exists for the current commit"
-# (orhun/git-cliff#149, #1036).
+# (docs/publishing-checklist.md step 2). Don't regenerate it here with
+# `git-cliff --current`: releases tag one commit several times and git-cliff
+# resolves only one tag per commit (orhun/git-cliff#149, #1036).
 #
 # Version for the Release title is `${GITHUB_REF_NAME##*v}` — strips every port
 # prefix (ashurbanipal-axum-v0.5.0, implementations/go-nethttp/v0.5.0, …) down

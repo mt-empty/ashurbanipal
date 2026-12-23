@@ -108,7 +108,7 @@ dir = "frontend"
 depends = ["frontend:install"]
 
 ["frontend:sync-ports"]
-description = "sync the canonical frontend and re-pin its Rust, Go, Spring, Node, and Flask consumers"
+description = "sync the canonical frontend into every port and re-pin the Go, Spring, Node and Flask checksums"
 run = "tools/sync-ports-frontend.sh"
 
 ["frontend:check-ports-sync"]

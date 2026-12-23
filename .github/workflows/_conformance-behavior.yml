@@ -1,10 +1,7 @@
 name: _conformance-behavior
 
-# Reusable (workflow_call only — no push/pull_request triggers, never runs
-# on its own) layer-3 behavior-conformance job: start an implementation's
-# demo, point the conformance kit at it over HTTP, upload the report. Kept
-# as its own job (not merged with schema conformance) so a shape failure
-# and a behavior failure never interleave in one log — see COVERAGE.md.
+# Reusable layer-3 behaviour-conformance job: start a demo, run the conformance kit
+# against it over HTTP, upload the report.
 
 on:
   workflow_call:

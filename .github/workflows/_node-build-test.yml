@@ -82,9 +82,7 @@ jobs:
         working-directory: implementations/node-express
         run: pnpm install --frozen-lockfile
 
-      # --prod: devDependencies (vitest's toolchain, etc.) never run in the
-      # embedded crate's own process, so a devDependency-only advisory isn't
-      # a real supply-chain risk here — scope the gate to what actually ships.
+      # --prod: devDependencies never ship to hosts, so audit only what does.
       - name: Audit dependencies
         working-directory: implementations/node-express
         run: pnpm audit --audit-level=high --prod
@@ -101,9 +99,8 @@ jobs:
         working-directory: implementations/node-express
         run: pnpm run build
 
-      # Fixture tests (test/filter-fixture.test.ts) and kill-switch tests
-      # (test/killswitch.test.ts) need no database; test/schema.integration.test.ts
-      # needs DATABASE_URL (set above) and the conformance seed applied.
+      # Database tests need DATABASE_URL, the MySQL/MariaDB URLs and the conformance
+      # seed.
       - name: Test
         working-directory: implementations/node-express
         run: pnpm test

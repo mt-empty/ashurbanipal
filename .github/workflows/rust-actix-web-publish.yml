@@ -8,7 +8,7 @@ name: Publish Rust actix-web
 # build+dry-run-package are shared with those two workflows via
 # _rust-crate-publish-check.yml — see that file's header for the Trusted
 # Publishing bootstrap caveat. The post-release job then creates the GitHub
-# Release with git-cliff-generated notes.
+# Release from the CHANGELOG section.
 
 on:
   push:

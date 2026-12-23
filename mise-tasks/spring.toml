@@ -11,11 +11,8 @@ description = "gradle test"
 run = "./gradlew test"
 dir = "implementations/spring-boot-starter"
 
-# One Gradle invocation, matching the CI step (_spring-build-test.yml).
-# `./gradlew build` compiles, assembles, and runs the tests in a single
-# daemon; fanning out to parallel spring:build + spring:test tasks made two
-# clients race on one Kotlin incremental-compile cache, corrupting it under
-# `mise run check` load.
+# One Gradle invocation: parallel Gradle clients corrupt the shared Kotlin
+# incremental-compile cache.
 ["spring:check"]
 description = "gradle build (compile + assemble + test, single invocation)"
 run = "./gradlew build"
