@@ -224,15 +224,24 @@ data class QueryOpts(
     val filter: List<FilterItem>?,
 )
 
-/** Backend-selection seam; route handlers never access a concrete driver. */
+/** A database the viewer can browse, one implementation per backend; route handlers never access a concrete driver. */
 interface DbSource {
     /** A constant, so `/api/sources` never queries the database (`spec/protocol.md` §5.8). */
     val engine: Engine
 
+    /** The schemas the UI can switch between (`spec/protocol.md` §5.7). */
     fun listSchemas(): SchemaListing
+
+    /** The readable tables and views of a schema (`spec/protocol.md` §5.2). */
     fun listTables(schema: String?): List<TableInfo>
+
+    /** Approximate row count per table, `-1` where the engine has no estimate (`spec/protocol.md` §5.3). */
     fun tableCounts(schema: String?): List<CountEntry>
+
+    /** One page of a table's rows, filtered and sorted (`spec/protocol.md` §5.4). */
     fun queryTable(schema: String?, table: String, opts: QueryOpts): TableData
+
+    /** A column's most common values, each with its share of the rows, from 0 to 1 (`spec/protocol.md` §5.5). */
     fun commonValues(schema: String?, table: String, column: String): List<CommonValueEntry>
 
     /** Incoming FK references: every FK constraint elsewhere in the source whose target is `table` (`spec/protocol.md` §5.9). */

@@ -14,22 +14,30 @@ class InvalidSourceException(message: String) : RuntimeException(message)
 
 /** A named browsable data source (`spec/protocol.md` §1). */
 data class Source(
+    /** What the UI and a request's `source` param call it. Must be unique and not blank. */
     val name: String = "",
+    /** The `DataSource` bean to browse; null means the application's only or primary one. */
     val dataSourceBean: String? = null,
+    /** `postgres`, `mysql` (MariaDB too) or `sqlite`, in any case. */
     val backend: String = "postgres",
 )
 
-/** Defaults to disabled (`spec/protocol.md` §4). */
+/** Everything a host can configure, under `ashurbanipal.*`. Defaults to disabled (`spec/protocol.md` §4). */
 @ConfigurationProperties(prefix = "ashurbanipal")
 class AshurbanipalProperties(
+    /** Turns the viewer on. */
     val enabled: Boolean = false,
+    /** Where the viewer is mounted. It must not be the root. */
     val basePath: String = "/__ashurbanipal",
-    /** Empty resolves to the implicit `default` source (`spec/protocol.md` §1). */
+    /** The databases to browse; the first is the default. Empty resolves to the implicit `default` source (`spec/protocol.md` §1). */
     val sources: List<Source> = emptyList(),
+    /** Page sizes and the query timeout. */
     val limits: Limits = Limits(),
+    /** This instance's own name and label, as `/api/siblings` reports them. */
     val instance: Instance? = null,
+    /** Other services to list in the UI. */
     val siblings: List<Sibling> = emptyList(),
-    /** `name` or `name:port` entries; empty turns the `Host` check off (`spec/protocol.md` §3.1). */
+    /** `Host` headers the viewer answers to, as `name` or `name:port`; empty turns the `Host` check off (`spec/protocol.md` §3.1). */
     val allowedHosts: List<String> = emptyList(),
     /** Sends the UI page uncompressed whatever `Accept-Encoding` says (`spec/protocol.md` §5.1). */
     val disablePageCompression: Boolean = false,
@@ -77,17 +85,23 @@ class AshurbanipalProperties(
         return SiblingsView(instance, siblings, warnings)
     }
 
+    /** Whether the viewer is on. */
     val isEnabled: Boolean get() = enabled
 
     /** Never empty: falls back to `default` (`spec/protocol.md` §1). */
     val resolvedSources: List<Source> get() = sources.ifEmpty { listOf(Source(name = "default")) }
 }
 
+/** Bounds on what one request can ask of the database. */
 data class Limits(
+    /** Rows per page when the request gives no `limit`. */
     val defaultPageSize: Int = 50,
+    /** The most rows a page can have; a larger `limit` is lowered to it. */
     val maxPageSize: Int = 100,
+    /** How long one query may run; below 1 means the default. */
     val queryTimeoutSecs: Int = DEFAULT_QUERY_TIMEOUT_SECS,
 ) {
+    /** The query timeout to apply, in seconds. */
     val effectiveQueryTimeoutSecs: Int get() = effectiveQueryTimeoutSecs(queryTimeoutSecs)
 }
 
@@ -98,18 +112,28 @@ internal fun effectiveQueryTimeoutSecs(secs: Int): Int = secs.takeIf { it >= 1 }
 
 /** This instance's own name and label. Labels are opaque host strings: echoed, never parsed or acted on (`spec/protocol.md` §4). */
 data class Instance(
+    /** The service's name. An empty one makes the whole instance ignored. */
     val name: String = "",
+    /** Which copy of the service this is. An empty one makes the whole instance ignored. */
     val label: String = "",
 )
 
 /**
+ * Another service the UI lists, with a link and an optional health check.
+ *
  * `label` is last so a positional `Sibling(name, baseUrl, healthPath)` keeps its meaning.
- * An empty [healthPath] means the sibling is listed but never health-checked.
  */
 data class Sibling(
+    /** The service's name. */
     val name: String = "",
+    /** Where the service is reached, scheme included. */
     val baseUrl: String = "",
+    /**
+     * The path to request for the health check, starting with `/`; empty means the sibling is listed
+     * but never checked. It is joined to the scheme and host of [baseUrl], dropping any path there.
+     */
     val healthPath: String = "",
+    /** Which copy of the service this is. A sibling whose name and label both match the instance's is this instance. */
     val label: String? = null,
 )
 
