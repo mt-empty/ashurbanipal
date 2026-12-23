@@ -292,7 +292,8 @@ Paginated, filtered, sorted rows for a single table.
   to `[1, max_page_size]` (`max_page_size` is configuration; reference
   default 100; default when the param is absent is `default_page_size`,
   reference default 50). Out-of-range values MUST be clamped, never
-  rejected.
+  rejected. A configured `max_page_size` below 1 MUST fall back to the
+  default.
 - **`offset` clamping**: the effective offset is the requested value
   clamped to a minimum of 0 (no upper bound — an offset beyond the
   table's row count is valid and simply yields zero rows, not an error or

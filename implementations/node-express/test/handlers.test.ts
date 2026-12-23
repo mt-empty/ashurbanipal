@@ -111,6 +111,12 @@ describe("withDefaults", () => {
     expect(withDefaults({ queryTimeoutSecs: -3 }).queryTimeoutSecs).toBe(5);
     expect(withDefaults({ queryTimeoutSecs: 9 }).queryTimeoutSecs).toBe(9);
   });
+
+  it("falls back to the default maximum page size below 1", () => {
+    expect(withDefaults({ maxPageSize: 0 }).maxPageSize).toBe(100);
+    expect(withDefaults({ maxPageSize: -3 }).maxPageSize).toBe(100);
+    expect(withDefaults({ maxPageSize: 9 }).maxPageSize).toBe(9);
+  });
 });
 
 describe("handleApi", () => {

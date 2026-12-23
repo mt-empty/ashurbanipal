@@ -28,13 +28,14 @@ func effectiveQueryTimeoutSecs(secs int) int {
 	return secs
 }
 
-// WithDefaults fills zero fields from the protocol defaults.
+// WithDefaults fills zero fields from the protocol defaults, and a MaxPageSize
+// or QueryTimeoutSecs below 1.
 func (l Limits) WithDefaults() Limits {
 	d := defaultLimits()
 	if l.DefaultPageSize == 0 {
 		l.DefaultPageSize = d.DefaultPageSize
 	}
-	if l.MaxPageSize == 0 {
+	if l.MaxPageSize < 1 {
 		l.MaxPageSize = d.MaxPageSize
 	}
 	l.QueryTimeoutSecs = effectiveQueryTimeoutSecs(l.QueryTimeoutSecs)

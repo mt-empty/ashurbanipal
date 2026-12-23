@@ -553,7 +553,7 @@ def _clamp_int(raw: str | None, *, default: int, lo: int, hi: int) -> int | None
     non-numeric input (`"abc"`, `"1.5"`) 400s. Returns None on the latter.
     """
     if raw is None:
-        return default
+        return max(lo, min(hi, default))
     try:
         value = int(raw)
     except ValueError:

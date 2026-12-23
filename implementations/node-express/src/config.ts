@@ -20,9 +20,10 @@ const DEFAULT_LIMITS: ResolvedLimits = {
 
 export function withDefaults(limits: Limits | undefined): ResolvedLimits {
   const timeout = limits?.queryTimeoutSecs;
+  const maxPageSize = limits?.maxPageSize;
   return {
     defaultPageSize: limits?.defaultPageSize ?? DEFAULT_LIMITS.defaultPageSize,
-    maxPageSize: limits?.maxPageSize ?? DEFAULT_LIMITS.maxPageSize,
+    maxPageSize: maxPageSize !== undefined && maxPageSize >= 1 ? maxPageSize : DEFAULT_LIMITS.maxPageSize,
     // Below 1 s falls back to the default: 0 would disable the engine's statement timeout (`spec/protocol.md` §6).
     queryTimeoutSecs: timeout !== undefined && timeout >= 1 ? timeout : DEFAULT_LIMITS.queryTimeoutSecs,
   };
