@@ -457,10 +457,12 @@ private const val APPROX_ROWS_SQL =
         "    from tree join pg_class d on d.oid = tree.oid and d.relkind <> 'p') " +
         "else c.reltuples end::bigint"
 
-/** One row per column pair: referencing table rc in schema rn, its column fa, and the referenced column ta. */
+/**
+ * Expands a key aliased con (a pg_constraint row) into one row per column pair: referencing table rc in
+ * schema rn, its column fa, and the referenced column ta.
+ */
 private const val FOREIGN_KEY_PAIRS_SQL =
-    "from pg_constraint con " +
-        "join pg_class rc on rc.oid = con.conrelid " +
+    "join pg_class rc on rc.oid = con.conrelid " +
         "join pg_namespace rn on rn.oid = rc.relnamespace " +
         "join lateral unnest(con.conkey, con.confkey) with ordinality " +
         "     as k(from_attnum, to_attnum, n) on true " +
@@ -801,6 +803,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
         // referrers are reported and gated without a separate allow-list pass.
         val rows = jdbcTemplate.query(
             "select rn.nspname, rc.relname, con.conname, fa.attname as from_col, ta.attname as to_col " +
+                "from pg_constraint con " +
                 FOREIGN_KEY_PAIRS_SQL +
                 "where con.confrelid = ? and $VISIBLE_FOREIGN_KEY_SQL " +
                 "order by rn.nspname, rc.relname, con.conname, k.n",
@@ -823,14 +826,27 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
     private fun foreignKeysInTransaction(schema: String?): List<ForeignKey> {
         val realSchema = resolveSchema(schema)
         // Both ends pass listTables' read gate, so the diagram never shows a
-        // table the role can't open.
+        // table the role can't open. schema_keys comes first: filtering on the
+        // schema name after the joins checks privileges on every table in the
+        // database.
         val rows = jdbcTemplate.query(
-            "select rn.nspname as from_schema, rc.relname as from_table, con.conname, " +
+            "with schema_keys as (" +
+                " select c.oid from pg_constraint c" +
+                " join pg_class r on r.oid = c.conrelid" +
+                " join pg_namespace n on n.oid = r.relnamespace" +
+                " where n.nspname = ? and c.contype = 'f'" +
+                " union" +
+                " select c.oid from pg_constraint c" +
+                " join pg_class r on r.oid = c.confrelid" +
+                " join pg_namespace n on n.oid = r.relnamespace" +
+                " where n.nspname = ? and c.contype = 'f') " +
+                "select rn.nspname as from_schema, rc.relname as from_table, con.conname, " +
                 "tn.nspname as to_schema, tc.relname as to_table, fa.attname as from_col, ta.attname as to_col " +
+                "from schema_keys join pg_constraint con on con.oid = schema_keys.oid " +
                 FOREIGN_KEY_PAIRS_SQL +
                 "join pg_class tc on tc.oid = con.confrelid " +
                 "join pg_namespace tn on tn.oid = tc.relnamespace " +
-                "where (rn.nspname = ? or tn.nspname = ?) and $VISIBLE_FOREIGN_KEY_SQL " +
+                "where $VISIBLE_FOREIGN_KEY_SQL " +
                 "  and has_table_privilege(tc.oid, 'SELECT') and has_schema_privilege(tc.relnamespace, 'USAGE') " +
                 "order by rn.nspname, rc.relname, con.conname, k.n",
             RowMapper { rs, _ ->

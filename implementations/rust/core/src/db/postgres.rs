@@ -347,12 +347,11 @@ macro_rules! readable_rel_sql {
     };
 }
 
-/// The foreign keys of the database, one row per column pair: the key `con`,
-/// its table `rc` in `rn`, and the pair's columns `fa` and `ta`.
+/// Expands a key aliased `con` (a `pg_constraint` row) into one row per column
+/// pair, joining its table `rc` in `rn` and the pair's columns `fa` and `ta`.
 macro_rules! foreign_key_pairs_sql {
     () => {
-        " from pg_constraint con \
-          join pg_class rc on rc.oid = con.conrelid \
+        " join pg_class rc on rc.oid = con.conrelid \
           join pg_namespace rn on rn.oid = rc.relnamespace \
           join lateral unnest(con.conkey, con.confkey) with ordinality \
                as k(from_attnum, to_attnum, n) on true \
@@ -1075,7 +1074,8 @@ impl DbSource for PgPoolSource {
         // across schemas, so cross-schema referrers are reported and gated
         // without a separate allow-list pass.
         let rows = sqlx::query_as::<_, (String, String, String, String, String)>(concat!(
-            "select rn.nspname, rc.relname, con.conname, fa.attname, ta.attname",
+            "select rn.nspname, rc.relname, con.conname, fa.attname, ta.attname \
+             from pg_constraint con",
             foreign_key_pairs_sql!(),
             "where con.confrelid = $1 and ",
             visible_foreign_key_sql!(),
@@ -1100,15 +1100,28 @@ impl DbSource for PgPoolSource {
         let mut tx = self.bounded_tx(CATALOG_TIMEOUT_SECS).await?;
         let schema = self.resolve_schema_in_tx(&mut tx, schema).await?;
         // Both ends pass `list_tables`' read gate, so the diagram never shows a
-        // table the role can't open.
+        // table the role can't open. `schema_keys` comes first: filtering on the
+        // schema name after the joins checks privileges on every table in the
+        // database.
         type Row = (String, String, String, String, String, String, String);
         let rows = sqlx::query_as::<_, Row>(concat!(
-            "select rn.nspname, rc.relname, con.conname, tn.nspname, tc.relname, \
-                        fa.attname, ta.attname",
+            "with schema_keys as ( \
+                 select c.oid from pg_constraint c \
+                 join pg_class r on r.oid = c.conrelid \
+                 join pg_namespace n on n.oid = r.relnamespace \
+                 where n.nspname = $1 and c.contype = 'f' \
+                 union \
+                 select c.oid from pg_constraint c \
+                 join pg_class r on r.oid = c.confrelid \
+                 join pg_namespace n on n.oid = r.relnamespace \
+                 where n.nspname = $1 and c.contype = 'f') \
+             select rn.nspname, rc.relname, con.conname, tn.nspname, tc.relname, \
+                    fa.attname, ta.attname \
+             from schema_keys join pg_constraint con on con.oid = schema_keys.oid",
             foreign_key_pairs_sql!(),
             "join pg_class tc on tc.oid = con.confrelid \
                  join pg_namespace tn on tn.oid = tc.relnamespace \
-                 where (rn.nspname = $1 or tn.nspname = $1) and ",
+                 where ",
             visible_foreign_key_sql!(),
             " and ",
             readable_rel_sql!("tc"),
