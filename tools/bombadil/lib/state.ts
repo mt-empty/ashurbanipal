@@ -40,8 +40,9 @@ export const columnNames = extract((s) =>
 );
 
 // What the reader sees of the view, built from the rendered page rather than the URL, so a
-// reload that restores the wrong state shows up: the table, the sort note, the pager, and
-// the first row.
+// reload that restores the wrong state shows up: the table, the sort note, the page number,
+// and the first row. The pager's total is left out: it comes from a count the reader asked
+// for, which a reload drops by design (features/row-count.ts, features/grid.ts writePageLabel).
 export const viewKey = extract((s) => {
   const text = (id: string) => s.document.getElementById(id)?.textContent?.trim() ?? "";
   const sortNote = s.document.getElementById("sort-note");
@@ -53,7 +54,7 @@ export const viewKey = extract((s) => {
   return JSON.stringify([
     text("current"),
     sortNote?.hidden ? "" : text("sort-note-col") + text("sort-note-dir"),
-    text("page"),
+    text("page").replace(/ of \d+$/, ""),
     firstRow,
   ]);
 });
