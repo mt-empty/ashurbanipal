@@ -555,8 +555,14 @@ async fn has_more_reports_a_following_row() {
     );
     assert_exact(rows(&first).len(), 1, "rows");
 
-    let clamped = ok_body(&srv, &join, &[("limit", "0".into())]).await;
-    assert_exact(rows(&clamped).len(), 1, "limit=0 clamps to 1");
+    for limit in ["0", "-5"] {
+        let clamped = ok_body(&srv, &join, &[("limit", limit.into())]).await;
+        assert_exact(
+            rows(&clamped).len(),
+            1,
+            &format!("limit={limit} clamps to 1"),
+        );
+    }
 
     let beyond = ok_body(&srv, &join, &[("offset", "1000000000".into())]).await;
     assert_exact(rows(&beyond).len(), 0, "offset beyond the end");
