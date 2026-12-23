@@ -130,7 +130,8 @@ tasks.withType<Test> {
 // build (PORTING.md hardening item 3).
 val repoRoot = rootDir.parentFile.parentFile
 val frontendSource = repoRoot.resolve("frontend/dbviewer.html")
-val pinnedFrontendSha256 = "07562023c2a423c2e1fc540459fe753ab1d933be8da4ed4457f08e85f3e36eb8"
+// In its own file so CI can tell a page update from a change to this build.
+val pinnedFrontendSha256File = layout.projectDirectory.file("dbviewer.sha256").asFile
 
 val vendorFrontend = tasks.register("vendorFrontend") {
     description = "Copies frontend/dbviewer.html into generated resources, re-verifying its sha256."
@@ -139,9 +140,10 @@ val vendorFrontend = tasks.register("vendorFrontend") {
     // resource path is "ashurbanipal/dbviewer.html", matching
     // ClassPathResource("ashurbanipal/dbviewer.html") in AshurbanipalController.
     val outputDir = layout.buildDirectory.dir("generated-resources")
-    inputs.file(frontendSource)
+    inputs.files(frontendSource, pinnedFrontendSha256File)
     outputs.dir(outputDir)
     doLast {
+        val pinnedFrontendSha256 = pinnedFrontendSha256File.readText().trim()
         val bytes = frontendSource.readBytes()
         val actual = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
         if (actual != pinnedFrontendSha256) {

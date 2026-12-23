@@ -17,6 +17,7 @@ on:
       - ".github/workflows/rust-actix-web-conformance.yml"
       - ".github/workflows/_conformance-behavior.yml"
       - ".github/workflows/_conformance-schema.yml"
+  # Page-only changes run frontend-page-conformance.yml instead.
   pull_request:
     paths:
       - "implementations/rust/actix-web/**"
@@ -26,7 +27,7 @@ on:
       - "spec/**"
       - "!spec/**/*.md"
       - "conformance/**"
-      - "frontend/dbviewer.html"
+      - "!implementations/rust/actix-web/frontend/dbviewer.html"
       - ".devcontainer/db/init/01-seed.sql"
       - "tools/seed-gen/**"
       - ".github/workflows/rust-actix-web-conformance.yml"

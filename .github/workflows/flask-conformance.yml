@@ -13,13 +13,14 @@ on:
       - ".github/workflows/_flask-build-test.yml"
       - ".github/workflows/_conformance-behavior.yml"
       - ".github/workflows/_conformance-schema.yml"
+  # Page-only changes run frontend-page-conformance.yml instead.
   pull_request:
     paths:
       - "implementations/flask-python/**"
       - "spec/**"
       - "!spec/**/*.md"
       - "conformance/**"
-      - "frontend/dbviewer.html"
+      - "!implementations/flask-python/ashurbanipal/frontend_sha256.py"
       - ".github/workflows/flask-conformance.yml"
       - ".github/workflows/_flask-build-test.yml"
       - ".github/workflows/_conformance-behavior.yml"

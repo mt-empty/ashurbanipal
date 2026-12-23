@@ -12,11 +12,8 @@ import (
 //go:embed frontend/dbviewer.html
 var frontendFS embed.FS
 
-// pinnedFrontendSHA256 is the sha256 of the vendored frontend/dbviewer.html, checked at
-// package init so a copy mangled by a build pipeline panics instead of being served
-// (PORTING.md, "Vendoring the frontend").
-const pinnedFrontendSHA256 = "07562023c2a423c2e1fc540459fe753ab1d933be8da4ed4457f08e85f3e36eb8"
-
+// Checked against pinnedFrontendSHA256 at package init, so a copy mangled by a build
+// pipeline panics instead of being served (PORTING.md, "Vendoring the frontend").
 var dbviewerHTML = mustLoadFrontend()
 
 var dbviewerHTMLGzip = gzipPage(dbviewerHTML)

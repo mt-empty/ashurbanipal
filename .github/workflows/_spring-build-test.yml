@@ -73,18 +73,16 @@ jobs:
             17
             21
           cache: gradle
-          # Not the root build.gradle.kts: it pins dbviewer.html's checksum, so every
-          # frontend change would empty the cache. The lockfiles track its dependencies.
+          # Not the root build.gradle.kts: every release edits its version, which would
+          # empty the cache. The lockfiles track its dependencies.
           cache-dependency-path: |
             implementations/spring-boot-starter/gradle.lockfile
             implementations/spring-boot-starter/demo/gradle.lockfile
             implementations/spring-boot-starter/demo/build.gradle.kts
             implementations/spring-boot-starter/consumer-check/build.gradle.kts
 
-      # `./gradlew build` runs `vendorFrontend` (PORTING.md's vendoring
-      # contract) on every invocation, re-hashing
-      # frontend/dbviewer.html against the pinned sha256 in build.gradle.kts
-      # — a CI check, not a one-time fact recorded at vendoring time.
+      # Every build also checks frontend/dbviewer.html against dbviewer.sha256
+      # (PORTING.md, "Vendoring the frontend").
       - name: Build and test (fixture runner, kill-switch, live-DB integration)
         working-directory: implementations/spring-boot-starter
         run: ./gradlew build

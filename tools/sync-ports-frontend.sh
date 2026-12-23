@@ -14,12 +14,12 @@ source="$root/frontend/dbviewer.html"
 rust_frontend="$root/implementations/rust/axum/frontend/dbviewer.html"
 actix_frontend="$root/implementations/rust/actix-web/frontend/dbviewer.html"
 go_frontend="$root/implementations/go-nethttp/frontend/dbviewer.html"
-go_embed="$root/implementations/go-nethttp/embed.go"
-spring_build="$root/implementations/spring-boot-starter/build.gradle.kts"
+go_sha256="$root/implementations/go-nethttp/frontend_sha256.go"
+spring_sha256="$root/implementations/spring-boot-starter/dbviewer.sha256"
 node_frontend="$root/implementations/node-express/frontend/dbviewer.html"
-node_embed="$root/implementations/node-express/src/embed.ts"
+node_sha256="$root/implementations/node-express/src/frontend-sha256.ts"
 flask_frontend="$root/implementations/flask-python/ashurbanipal/frontend/dbviewer.html"
-flask_embed="$root/implementations/flask-python/ashurbanipal/embed.py"
+flask_sha256="$root/implementations/flask-python/ashurbanipal/frontend_sha256.py"
 sha256=$(sha256sum "$source" | awk '{print $1}')
 
 if [ "${1:-}" = "--check" ]; then
@@ -35,19 +35,19 @@ if [ "${1:-}" = "--check" ]; then
         printf '%s\n' 'Go frontend is out of sync; run: mise run frontend:sync-ports' >&2
         exit 1
     }
-    grep -Fq "const pinnedFrontendSHA256 = \"$sha256\"" "$go_embed" || {
+    grep -Fq "const pinnedFrontendSHA256 = \"$sha256\"" "$go_sha256" || {
         printf '%s\n' 'Go frontend checksum is out of sync; run: mise run frontend:sync-ports' >&2
         exit 1
     }
-    grep -Fq "val pinnedFrontendSha256 = \"$sha256\"" "$spring_build" || {
+    grep -Fxq "$sha256" "$spring_sha256" || {
         printf '%s\n' 'Spring frontend checksum is out of sync; run: mise run frontend:sync-ports' >&2
         exit 1
     }
-    grep -Fq "const PINNED_FRONTEND_SHA256 = \"$sha256\"" "$node_embed" || {
+    grep -Fq "const PINNED_FRONTEND_SHA256 = \"$sha256\"" "$node_sha256" || {
         printf '%s\n' 'Node frontend checksum is out of sync; run: mise run frontend:sync-ports' >&2
         exit 1
     }
-    grep -Fq "PINNED_FRONTEND_SHA256 = \"$sha256\"" "$flask_embed" || {
+    grep -Fq "PINNED_FRONTEND_SHA256 = \"$sha256\"" "$flask_sha256" || {
         printf '%s\n' 'Flask frontend checksum is out of sync; run: mise run frontend:sync-ports' >&2
         exit 1
     }
@@ -62,11 +62,11 @@ fi
 cp "$source" "$rust_frontend"
 cp "$source" "$actix_frontend"
 cp "$source" "$go_frontend"
-sed -i -E "s/(const pinnedFrontendSHA256 = \")[0-9a-f]{64}/\1$sha256/" "$go_embed"
-sed -i -E "s/(val pinnedFrontendSha256 = \")[0-9a-f]{64}/\1$sha256/" "$spring_build"
+sed -i -E "s/(const pinnedFrontendSHA256 = \")[0-9a-f]{64}/\1$sha256/" "$go_sha256"
+printf '%s\n' "$sha256" > "$spring_sha256"
 mkdir -p "$(dirname "$node_frontend")"
 cp "$source" "$node_frontend"
-sed -i -E "s/(const PINNED_FRONTEND_SHA256 = \")[0-9a-f]{64}/\1$sha256/" "$node_embed"
+sed -i -E "s/(const PINNED_FRONTEND_SHA256 = \")[0-9a-f]{64}/\1$sha256/" "$node_sha256"
 mkdir -p "$(dirname "$flask_frontend")"
 cp "$source" "$flask_frontend"
-sed -i -E "s/(PINNED_FRONTEND_SHA256 = \")[0-9a-f]{64}/\1$sha256/" "$flask_embed"
+sed -i -E "s/(PINNED_FRONTEND_SHA256 = \")[0-9a-f]{64}/\1$sha256/" "$flask_sha256"

@@ -13,13 +13,14 @@ on:
       - ".github/workflows/_node-build-test.yml"
       - ".github/workflows/_conformance-behavior.yml"
       - ".github/workflows/_conformance-schema.yml"
+  # Page-only changes run frontend-page-conformance.yml instead.
   pull_request:
     paths:
       - "implementations/node-express/**"
       - "spec/**"
       - "!spec/**/*.md"
       - "conformance/**"
-      - "frontend/dbviewer.html"
+      - "!implementations/node-express/src/frontend-sha256.ts"
       - ".github/workflows/node-conformance.yml"
       - ".github/workflows/_node-build-test.yml"
       - ".github/workflows/_conformance-behavior.yml"
