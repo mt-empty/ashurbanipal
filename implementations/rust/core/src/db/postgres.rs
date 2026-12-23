@@ -441,12 +441,14 @@ fn column_class(data_type: &str, udt_schema: &str, udt_name: &str, is_enum: bool
     }
 }
 
+/// Postgres backend. Clones share one pool.
 #[derive(Clone)]
 pub struct PgPoolSource {
     pool: PgPool,
 }
 
 impl PgPoolSource {
+    /// Browses the database `pool` connects to, with that role's privileges.
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
     }

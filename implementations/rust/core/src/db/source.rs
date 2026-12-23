@@ -165,6 +165,7 @@ impl<T: DbSource> ErasedSource for T {
 pub struct Source(Arc<dyn ErasedSource>);
 
 impl Source {
+    /// Wraps `source`.
     pub fn new<S: DbSource>(source: S) -> Self {
         Source(Arc::new(source))
     }

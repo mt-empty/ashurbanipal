@@ -362,9 +362,13 @@ pub struct NotAllowedDetail {
     pub what: String,
 }
 
+/// Why a [`DbSource`] call failed. Each variant maps to a problem response
+/// (`spec/protocol.md` §2).
 #[derive(Debug)]
 pub enum DbError {
+    /// A source, schema, table or column that doesn't exist or can't be read.
     NotAllowed(NotAllowedDetail),
+    /// An invalid filter, or a value the column's type can't hold.
     FilterParse(String),
     /// Anything wrong with a `join` value (`spec/protocol.md` §5.11.1): its
     /// shape, an unknown table or column, an incompatible column pair. Maps to
@@ -381,6 +385,7 @@ pub enum DbError {
     Ungroupable(String),
     /// The engine's own timeout signal (`impl From<sqlx::Error>`).
     QueryTimeout,
+    /// Any other database or connection failure.
     Sqlx(sqlx::Error),
 }
 
@@ -511,26 +516,39 @@ pub enum Engine {
     Sqlite,
 }
 
+/// A database the viewer can browse; every route reads through this trait.
+///
+/// A `schema` of `None` means the connection's default schema. Table and
+/// column names are checked against the live catalog before any reaches SQL;
+/// an unknown one is [`DbError::NotAllowed`].
 pub trait DbSource: Send + Sync + 'static {
-    /// A constant per implementation: `/api/sources` never queries the database.
+    /// Which database engine this is. A constant per implementation:
+    /// `/api/sources` never queries the database.
     fn engine(&self) -> Engine;
+    /// The schemas the UI can switch between (`spec/protocol.md` §5.7).
     fn list_schemas(
         &self,
     ) -> impl std::future::Future<Output = Result<SchemaListing, DbError>> + Send;
+    /// The readable tables and views of a schema (`spec/protocol.md` §5.2).
     fn list_tables(
         &self,
         schema: Option<&str>,
     ) -> impl std::future::Future<Output = Result<Vec<TableInfo>, DbError>> + Send;
+    /// Approximate row count per table name, `-1` where the engine has no
+    /// estimate (`spec/protocol.md` §5.3).
     fn table_counts(
         &self,
         schema: Option<&str>,
     ) -> impl std::future::Future<Output = Result<Vec<(String, i64)>, DbError>> + Send;
+    /// One page of a table's rows, filtered and sorted (`spec/protocol.md` §5.4).
     fn query_table(
         &self,
         schema: Option<&str>,
         table: &str,
         opts: QueryOpts,
     ) -> impl std::future::Future<Output = Result<TableData, DbError>> + Send;
+    /// A column's most common values, each with its share of the rows, from 0
+    /// to 1 (`spec/protocol.md` §5.5).
     fn common_values(
         &self,
         schema: Option<&str>,

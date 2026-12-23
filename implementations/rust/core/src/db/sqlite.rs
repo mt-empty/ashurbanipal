@@ -36,6 +36,7 @@ pub struct SqliteSource {
 }
 
 impl SqliteSource {
+    /// Browses the database file `pool` opens.
     pub fn new(pool: SqlitePool) -> Self {
         Self { pool }
     }
