@@ -460,10 +460,10 @@ above against the port's actual CI config and served HTML); items 1, 2,
 | `implementations/rust/core` | ✅ | ❌ no test for a non-boolean `enabled` | — | — | — | ✅ | n/a — is `postgres.rs` | ✅ (2026-11-25) | Claude (AI-assisted), 2026-07-25; items 1 and 2, 2026-12-23 |
 | `implementations/rust/axum` | — | — | ✅ | ✅ | ❌ no test that a disabled router 404s | — | — | — | Claude (AI-assisted), 2026-12-23 |
 | `implementations/rust/actix-web` | — | — | ✅ | ✅ | ✅ | — | — | — | Claude (AI-assisted), 2026-12-23 |
-| `implementations/spring-boot-starter` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (2026-11-25) | Claude (AI-assisted), 2026-07-25 |
-| `implementations/go-nethttp` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (2026-11-25) | Claude (AI-assisted), 2026-07-25 |
-| `implementations/node-express` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (2026-11-25) | MT (human review, merged PR #12); Claude (AI-assisted re-verification), 2026-08-04 |
-| `implementations/flask-python` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (2026-11-25) | Claude (AI-assisted), 2026-08-09 |
+| `implementations/spring-boot-starter` | ✅ | ❌ no test for a non-boolean `enabled` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (2026-11-25) | Claude (AI-assisted), 2026-07-25; items 1–5 and 8, 2026-12-23 |
+| `implementations/go-nethttp` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (2026-11-25) | Claude (AI-assisted), 2026-07-25; items 1–5 and 8, 2026-12-23 |
+| `implementations/node-express` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (2026-11-25) | MT (human review, merged PR #12); Claude (AI-assisted re-verification), 2026-08-04; Claude (AI-assisted), items 1–5 and 8, 2026-12-23 |
+| `implementations/flask-python` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (2026-11-25) | Claude (AI-assisted), 2026-08-09; items 1–5 and 8, 2026-12-23 |
 
 Item 8 was added on 2026-11-25 and checked in every port that day
 (Claude, AI-assisted): each port's own test fails with its read-only
