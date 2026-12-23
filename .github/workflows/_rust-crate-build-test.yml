@@ -1,7 +1,7 @@
 name: _rust-crate-build-test
 
-# Shared by rust-axum-conformance.yml, rust-actix-web-conformance.yml, and
-# (via _rust-crate-publish-check.yml) all three rust-*-publish.yml
+# Shared by rust-axum-conformance.yml and (via
+# _rust-crate-publish-check.yml) all three rust-*-publish.yml
 # workflows — this is always the same whole-workspace fmt/clippy/test
 # pass regardless of which crate triggered the run (implementations/rust/
 # is one Cargo workspace), so it takes no per-crate inputs.
