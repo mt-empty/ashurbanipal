@@ -15,7 +15,6 @@ on:
       - ".devcontainer/db/init/01-seed.sql"
       - "tools/seed-gen/**"
       - ".github/workflows/rust-actix-web-conformance.yml"
-      - ".github/workflows/_rust-crate-build-test.yml"
       - ".github/workflows/_conformance-behavior.yml"
       - ".github/workflows/_conformance-schema.yml"
   pull_request:
@@ -31,7 +30,6 @@ on:
       - ".devcontainer/db/init/01-seed.sql"
       - "tools/seed-gen/**"
       - ".github/workflows/rust-actix-web-conformance.yml"
-      - ".github/workflows/_rust-crate-build-test.yml"
       - ".github/workflows/_conformance-behavior.yml"
       - ".github/workflows/_conformance-schema.yml"
 
@@ -43,12 +41,10 @@ permissions:
   contents: read
 
 jobs:
-  build-and-test:
-    uses: ./.github/workflows/_rust-crate-build-test.yml
-
+  # rust-axum-conformance.yml builds and tests the whole workspace, this crate
+  # included, and runs on every path listed above except this file.
   conformance:
     name: Rust actix-web — conformance kit (external-URL path)
-    needs: build-and-test
     uses: ./.github/workflows/_conformance-behavior.yml
     with:
       toolchain: rust
@@ -62,7 +58,6 @@ jobs:
   # sees catalog rows that other roles don't.
   readonly-conformance:
     name: Rust actix-web — conformance kit (SELECT-only Postgres role)
-    needs: build-and-test
     uses: ./.github/workflows/_conformance-behavior.yml
     with:
       backend: postgres-readonly
@@ -79,7 +74,6 @@ jobs:
   # identical job for the rationale.
   two-source-conformance:
     name: Rust actix-web — conformance kit (two-source round-trip, labelled siblings)
-    needs: build-and-test
     uses: ./.github/workflows/_conformance-behavior.yml
     with:
       toolchain: rust
@@ -93,7 +87,6 @@ jobs:
 
   schema-conformance:
     name: Rust actix-web — schema conformance
-    needs: build-and-test
     uses: ./.github/workflows/_conformance-schema.yml
     with:
       toolchain: rust

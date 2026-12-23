@@ -18,7 +18,7 @@ Suggested order: C1, C2, C7, C4, C3, P3, V3, V4, P2.
 | Live demo backend conformance | `conformance/seed/seed.sql` | PGlite | — | `demo.yml` `live-backend-conformance` |
 | Conformance kit, behavior | `seed.sql`, `seed.mysql.sql`, `seed.sqlite.sql` | see §2 | — | each `*-conformance.yml` |
 | Conformance kit, schema (schemathesis) | `seed.sql` | Postgres only | — | `_conformance-schema.yml` |
-| Playwright e2e, full suite | `seed.sql` | Postgres, axum only | 3 | `frontend-e2e.yml` `test-e2e` |
+| Playwright e2e, full suite | `seed.sql` | Postgres, axum only | 3 | `frontend-e2e.yml` and `frontend-e2e-firefox-webkit.yml` |
 | Playwright e2e, other engines | `seed.sqlite.sql`, `seed.mysql.sql` | SQLite, MySQL 8.4 | Chromium | `frontend-e2e.yml` `test-e2e-backend` |
 | Bombadil exploration | `seed.sql` | Postgres, node-express | Chromium | `frontend-explore.yml`, nightly |
 | Shared spec fixtures | `spec/fixtures/*.json` | per port, as its tests run them | — | frontend unit tests and each port's tests |
