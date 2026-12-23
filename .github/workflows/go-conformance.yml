@@ -13,13 +13,15 @@ on:
       - ".github/workflows/_go-build-test.yml"
       - ".github/workflows/_conformance-behavior.yml"
       - ".github/workflows/_conformance-schema.yml"
+  # Page-only changes run frontend-page-conformance.yml instead.
   pull_request:
     paths:
       - "implementations/go-nethttp/**"
       - "spec/**"
       - "!spec/**/*.md"
       - "conformance/**"
-      - "frontend/dbviewer.html"
+      - "!implementations/go-nethttp/frontend_sha256.go"
+      - "!implementations/go-nethttp/frontend/dbviewer.html"
       - ".github/workflows/go-conformance.yml"
       - ".github/workflows/_go-build-test.yml"
       - ".github/workflows/_conformance-behavior.yml"

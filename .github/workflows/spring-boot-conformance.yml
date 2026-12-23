@@ -13,13 +13,14 @@ on:
       - ".github/workflows/_spring-build-test.yml"
       - ".github/workflows/_conformance-behavior.yml"
       - ".github/workflows/_conformance-schema.yml"
+  # Page-only changes run frontend-page-conformance.yml instead.
   pull_request:
     paths:
       - "implementations/spring-boot-starter/**"
       - "spec/**"
       - "!spec/**/*.md"
       - "conformance/**"
-      - "frontend/dbviewer.html"
+      - "!implementations/spring-boot-starter/dbviewer.sha256"
       - ".github/workflows/spring-boot-conformance.yml"
       - ".github/workflows/_spring-build-test.yml"
       - ".github/workflows/_conformance-behavior.yml"

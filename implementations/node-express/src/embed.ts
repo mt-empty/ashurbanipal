@@ -3,15 +3,14 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { constants, gzipSync } from "node:zlib";
-
-// The hash is checked at module load because a build pipeline can mangle the vendored file
-// (PORTING.md, "Vendoring the frontend").
-const PINNED_FRONTEND_SHA256 = "07562023c2a423c2e1fc540459fe753ab1d933be8da4ed4457f08e85f3e36eb8";
+import { PINNED_FRONTEND_SHA256 } from "./frontend-sha256.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 // From dist/ (built) or src/ (tsx dev run) the frontend dir is one level up, at the package root.
 const frontendPath = join(here, "..", "frontend", "dbviewer.html");
 
+// The hash is checked at module load because a build pipeline can mangle the vendored file
+// (PORTING.md, "Vendoring the frontend").
 function loadFrontend(): string {
   const contents = readFileSync(frontendPath, "utf8");
   const actual = createHash("sha256").update(contents, "utf8").digest("hex");

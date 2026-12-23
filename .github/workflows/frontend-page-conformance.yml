@@ -1,0 +1,102 @@
+name: Frontend page conformance
+
+# Runs each server's default conformance, which checks the page it serves, on any
+# pull request that changes the page. The *-conformance.yml workflows ignore these
+# files there, so one that also changes a port repeats that port's default run.
+
+on:
+  pull_request:
+    paths:
+      - "frontend/dbviewer.html"
+      - "implementations/go-nethttp/frontend_sha256.go"
+      - "implementations/go-nethttp/frontend/dbviewer.html"
+      - "implementations/node-express/src/frontend-sha256.ts"
+      - "implementations/flask-python/ashurbanipal/frontend_sha256.py"
+      - "implementations/spring-boot-starter/dbviewer.sha256"
+      - "implementations/rust/axum/frontend/dbviewer.html"
+      - "implementations/rust/actix-web/frontend/dbviewer.html"
+      - ".github/workflows/frontend-page-conformance.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  axum:
+    name: Rust — conformance kit (external-URL path)
+    uses: ./.github/workflows/_conformance-behavior.yml
+    with:
+      toolchain: rust
+      rust-cache-key: axum
+      start-command: "cargo run -p ashurbanipal-axum --manifest-path implementations/rust/axum/Cargo.toml --example demo"
+      health-url: "http://localhost:4000/health"
+      conformance-url: "http://localhost:4000/__ashurbanipal"
+      report-name: conformance-report
+
+  actix-web:
+    name: Rust actix-web — conformance kit (external-URL path)
+    uses: ./.github/workflows/_conformance-behavior.yml
+    with:
+      toolchain: rust
+      rust-cache-key: actix-web
+      start-command: "cargo run -p ashurbanipal-actix-web --manifest-path implementations/rust/actix-web/Cargo.toml --example demo"
+      health-url: "http://localhost:4000/health"
+      conformance-url: "http://localhost:4000/__ashurbanipal"
+      report-name: conformance-report-actix-web
+
+  go:
+    name: Go — conformance kit (external-URL path)
+    uses: ./.github/workflows/_conformance-behavior.yml
+    with:
+      toolchain: go
+      go-version-file: implementations/go-nethttp/go.mod
+      start-command: "cd implementations/go-nethttp && go run ./cmd/demo"
+      health-url: "http://localhost:4000/health"
+      conformance-url: "http://localhost:4000/__ashurbanipal"
+      report-name: go-nethttp-conformance-report
+
+  node:
+    name: Node/Express — conformance kit (external-URL path)
+    uses: ./.github/workflows/_conformance-behavior.yml
+    with:
+      toolchain: node
+      node-version: "26"
+      start-command: "cd implementations/node-express && pnpm install --frozen-lockfile && pnpm run demo"
+      health-url: "http://localhost:4000/health"
+      conformance-url: "http://localhost:4000/__ashurbanipal"
+      report-name: node-express-conformance-report
+
+  flask:
+    name: Flask — conformance kit (external-URL path)
+    uses: ./.github/workflows/_conformance-behavior.yml
+    with:
+      toolchain: python
+      python-version: "3.12"
+      start-command: >-
+        tools/sync-ports-frontend.sh &&
+        cd implementations/flask-python &&
+        uv sync --extra postgres &&
+        PORT=4000 uv run python demo/app.py
+      health-url: "http://localhost:4000/health"
+      conformance-url: "http://localhost:4000/__ashurbanipal"
+      report-name: flask-python-conformance-report
+
+  # The whole Spring build and its tests; the next job starts the demo jar it uploads.
+  spring-build:
+    uses: ./.github/workflows/_spring-build-test.yml
+
+  spring:
+    name: Spring Boot — conformance kit (external-URL path, against the Kotlin demo)
+    needs: spring-build
+    uses: ./.github/workflows/_conformance-behavior.yml
+    with:
+      toolchain: java
+      demo-artifact: spring-demo
+      start-command: "java -jar $RUNNER_TEMP/demo/demo-0.0.1.jar"
+      start-env: "SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/ashurbanipal SPRING_DATASOURCE_USERNAME=ashurbanipal SPRING_DATASOURCE_PASSWORD=ashurbanipal PORT=4100 ASHURBANIPAL_ENABLED=true"
+      health-url: "http://localhost:4100/__ashurbanipal/api/tables"
+      conformance-url: "http://localhost:4100/__ashurbanipal"
+      report-name: spring-boot-conformance-report

@@ -168,7 +168,8 @@ requirement to extend their own CSP. Don't weaken the host's CSP globally.
 6. Wire both checks into public CI as reusable-workflow calls
    (`.github/workflows/_conformance-behavior.yml` /
    `_conformance-schema.yml`), copying `go-conformance.yml` or
-   `spring-boot-conformance.yml`.
+   `spring-boot-conformance.yml`. Also add the port to
+   `frontend-page-conformance.yml` (`PORTING.md` "How to run it in CI").
 
 ## 9. Before calling it done
 

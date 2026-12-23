@@ -78,7 +78,7 @@ tooling actually requires:
   get module@tag` fetches exactly what's in that tagged commit. `mise run
   frontend:check-ports-sync` diffs all three against the canonical file in
   CI; Go additionally keeps a `pinnedFrontendSHA256` checksum constant in
-  `embed.go`, re-verified at every process start.
+  `frontend_sha256.go`, re-verified at every process start.
 - **Spring, Node, and Flask generate theirs ephemerally** — gitignored,
   never committed, regenerated whenever needed. None of these three
   ecosystems has Cargo's "refuse on uncommitted files" behavior, so there's
@@ -91,9 +91,10 @@ tooling actually requires:
   `tools/sync-ports-frontend.sh` as an explicit CI step, and its
   `pyproject.toml` force-includes the gitignored file into the wheel via
   `[tool.hatch.build] artifacts` (hatchling's default packaging follows
-  `.gitignore`, so without it the wheel ships without the file). All three
-  still keep a `PINNED_FRONTEND_SHA256`-style checksum constant in their
-  own embed code, re-verified at build/runtime, same as Go's.
+  `.gitignore`, so without it the wheel ships without the file). Node
+  and Flask keep a `PINNED_FRONTEND_SHA256` checksum constant in a file of its
+  own, re-verified at startup; Spring keeps its checksum in
+  `dbviewer.sha256`, re-verified at every build.
 
 `mise run frontend:check-ports-sync` verifies the Go, Spring, Node and Flask
 checksum pins, and the committed Rust and Go copies, against the canonical
@@ -283,6 +284,12 @@ then run the runner/schemathesis against it. `go-conformance.yml` and
 each just supplies its own toolchain, start-command, and health URL; the
 behavior template builds and caches the Rust runner itself, whatever the
 port's own language.
+
+On pull requests, a page-only change runs `frontend-page-conformance.yml`
+rather than every port's full workflow. A new port needs a job there, and
+its checksum file and any committed copy of the page listed in that workflow's
+`paths` and excluded from its own. Keep the checksum in a file with no other
+code, or changes to that code skip the port's tests.
 
 ## CSP and inline scripts
 
