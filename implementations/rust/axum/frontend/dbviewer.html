@@ -895,6 +895,27 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
 button.refby-entry { width: 100%; box-sizing: border-box; background: none;
           border: none; font: inherit; color: inherit; text-align: left;
           padding: .3rem .5rem; border-radius: 4px; cursor: pointer; }
+button.refby-single { padding-left: 1.7rem; color: var(--text-muted);
+          overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The one-column drill-in is a side menu where a pointer can hover and there
+   is room beside the list, and an indented line elsewhere. `fixed` keeps #refby-pop's overflow from clipping
+   it; it touches its row, so the pointer never crosses a gap. */
+@media (hover: hover) and (width > 45rem) {
+  .refby-row { anchor-name: --refby-row; anchor-scope: --refby-row; }
+  .refby-row > :first-child { display: flex; justify-content: space-between; gap: .75rem; }
+  .refby-row > :first-child::after { content: "⋯" / ""; opacity: .6; }
+  .refby-row > button.refby-single { visibility: hidden; position: fixed; position-anchor: --refby-row;
+          inset: auto; top: anchor(top); left: anchor(right);
+          position-try-fallbacks: flip-inline, --refby-below;
+          width: max-content; max-width: min(24rem, 90vw); padding: .3rem .6rem;
+          background: Canvas; color: inherit; border: 1px solid var(--border-strong);
+          box-shadow: 0 4px 16px #0004; }
+  .refby-row.open > button.refby-single { visibility: visible; }
+  .refby-row.open > button.refby-entry:first-child:not(:disabled) { background: var(--hover); }
+  /* Opaque over the grid; `:not` outranks the translucent .refby-entry hover below. */
+  .refby-row > button.refby-single:hover:not(:disabled) { background: linear-gradient(var(--hover) 0 0), Canvas; }
+}
+@position-try --refby-below { top: anchor(bottom); left: anchor(left); }
 button.refby-entry:hover:not(:disabled) { background: var(--hover); }
 button.refby-entry:disabled { opacity: .5; cursor: not-allowed; }
 /* Record dialog: the field list and this section scroll together as one
@@ -6292,7 +6313,7 @@ function msg2(text) {
 function drillInClause(entry, row3) {
   return filterClauses(entry.columns.map((c) => ({ column: c.from, value: row3[c.to] })));
 }
-function renderList(container, target, entries2, row3, dismiss) {
+function renderList(container, target, entries2, row3, dismiss, column) {
   if (entries2.length === 0) {
     container.replaceChildren(msg2("nothing references this table"));
     return;
@@ -6316,35 +6337,74 @@ function renderList(container, target, entries2, row3, dismiss) {
           navigateWithSeededFilter(near(target, entry.schema, entry.table), clause);
         };
       }
-      return btn2;
+      const single = singleColumnButton(target, entry, row3, dismiss, column);
+      if (!single) return btn2;
+      const wrap4 = el("div", "refby-row");
+      wrap4.append(btn2, single);
+      return wrap4;
     })
   );
 }
-function renderReferencedBy(container, row3, dismiss) {
+function singleColumnButton(target, entry, row3, dismiss, column) {
+  const pair = entry.columns.length > 1 ? entry.columns.find((c) => c.to === column) : void 0;
+  const value = pair && row3[pair.to];
+  if (!pair || value == null) return null;
+  const clause = filterClauses([{ column: pair.from, value }]);
+  const btn2 = el("button", "refby-entry refby-single", `only ${pair.from} = ${value}`);
+  btn2.type = "button";
+  btn2.title = `go to ${fkTarget(entry)} where ${clause}`;
+  btn2.onclick = () => {
+    dismiss();
+    navigateWithSeededFilter(near(target, entry.schema, entry.table), clause);
+  };
+  return btn2;
+}
+var SWITCH_DELAY_MS = 150;
+var openRow = null;
+var switchTimer;
+function setOpenRow(row3) {
+  clearTimeout(switchTimer);
+  openRow?.classList.remove("open");
+  openRow = row3;
+  row3?.classList.add("open");
+}
+function pointTo(row3) {
+  clearTimeout(switchTimer);
+  if (row3 === openRow) return;
+  if (openRow === null) setOpenRow(row3);
+  else switchTimer = setTimeout(() => setOpenRow(row3), SWITCH_DELAY_MS);
+}
+var rowOf = (e) => e.target.closest(".refby-row");
+var popList = $("refby-pop-list");
+popList.addEventListener("pointerover", (e) => pointTo(rowOf(e)));
+popList.addEventListener("pointerleave", () => pointTo(null));
+popList.addEventListener("focusin", (e) => setOpenRow(rowOf(e)));
+function renderReferencedBy(container, row3, dismiss, column) {
   const token = (renderTokens.get(container) ?? 0) + 1;
   renderTokens.set(container, token);
+  setOpenRow(null);
   const table2 = tableInView();
   if (table2 === null) return;
   const hit = peekReferencedBy(table2);
   if (hit) {
-    renderList(container, table2, hit, row3, dismiss);
+    renderList(container, table2, hit, row3, dismiss, column);
     return;
   }
   container.replaceChildren(msg2("loading\u2026"));
   fetchReferencedBy(table2).then((entries2) => {
     if (renderTokens.get(container) !== token) return;
-    renderList(container, table2, entries2, row3, dismiss);
+    renderList(container, table2, entries2, row3, dismiss, column);
   }).catch((e) => {
     if (renderTokens.get(container) !== token) return;
     container.replaceChildren(msg2(e.message));
   });
 }
 returnFocusOnClose($("refby-pop"), () => anchorOf($("refby-pop")));
-function openReferencedByPopover(e, row3) {
+function openReferencedByPopover(e, row3, column) {
   const cell = e.currentTarget;
   anchorPopover($("refby-pop"), "--refby-anchor", cell, sameRowCell(row3, cell));
   $("refby-pop").showPopover({ source: cell });
-  renderReferencedBy($("refby-pop-list"), row3, () => $("refby-pop").hidePopover());
+  renderReferencedBy($("refby-pop-list"), row3, () => $("refby-pop").hidePopover(), column);
 }
 
 // src/features/join-form.ts
@@ -7474,7 +7534,7 @@ function buildDiagramGraph(tableNames, keys2) {
     }
     return i;
   };
-  const rowOf = (i, column) => {
+  const rowOf2 = (i, column) => {
     const { columns } = tables[i];
     const at2 = columns.indexOf(column);
     return at2 >= 0 ? at2 : columns.push(column) - 1;
@@ -7486,14 +7546,14 @@ function buildDiagramGraph(tableNames, keys2) {
   for (const several of [true, false]) {
     keys2.forEach((k, i) => {
       if (k.columns.length > 1 !== several) return;
-      for (const c of k.columns) rowOf(ends[i].from, c.from);
-      for (const c of k.columns) rowOf(ends[i].to, c.to);
+      for (const c of k.columns) rowOf2(ends[i].from, c.from);
+      for (const c of k.columns) rowOf2(ends[i].to, c.to);
     });
   }
   const foreignKeys = keys2.map((k, i) => ({
     ...ends[i],
-    fromRows: k.columns.map((c) => rowOf(ends[i].from, c.from)),
-    toRows: k.columns.map((c) => rowOf(ends[i].to, c.to)),
+    fromRows: k.columns.map((c) => rowOf2(ends[i].from, c.from)),
+    toRows: k.columns.map((c) => rowOf2(ends[i].to, c.to)),
     constraint: k.constraint,
     columns: k.columns
   }));
@@ -10754,7 +10814,7 @@ function buildCell(col, row3, { hidden, meta }, changed = false) {
     cellText.tabIndex = 0;
     const n = meta.referrers;
     cellText.title = n === null ? `${raw} \u2014 what references this row` : `${raw} \u2014 referenced by ${n} ${n === 1 ? "table" : "tables"}`;
-    cellText.onclick = (e) => openReferencedByPopover(e, row3);
+    cellText.onclick = (e) => openReferencedByPopover(e, row3, col.name);
   } else {
     const jsonAtRender = rendersAsJson(col, raw);
     const opens = () => jsonAtRender || cellText.scrollWidth > cellText.clientWidth;

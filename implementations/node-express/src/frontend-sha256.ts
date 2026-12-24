@@ -2,4 +2,4 @@
  * The sha256 of the vendored `frontend/dbviewer.html`.
  * In its own file so CI can tell a page update from a change to the code that loads it.
  */
-export const PINNED_FRONTEND_SHA256 = "233d8acdbd343d448b6df151d806e2e578a926725381e45c664cb370ed2ec91b";
+export const PINNED_FRONTEND_SHA256 = "12c03ce953aa1d5692988c2944b7f419383ab7725c093c969ceb35e508a14499";

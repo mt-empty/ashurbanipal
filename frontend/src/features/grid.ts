@@ -269,7 +269,7 @@ function buildCell(col: Column, row: Row, { hidden, meta }: CellContext, changed
     const n = meta.referrers;
     cellText.title =
       n === null ? `${raw} — what references this row` : `${raw} — referenced by ${n} ${n === 1 ? "table" : "tables"}`;
-    cellText.onclick = (e) => openReferencedByPopover(e, row);
+    cellText.onclick = (e) => openReferencedByPopover(e, row, col.name);
   } else {
     const jsonAtRender = rendersAsJson(col, raw);
     // scrollWidth > clientWidth is only known after layout, so decide

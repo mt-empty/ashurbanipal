@@ -1,3 +1,4 @@
+import type { Page } from "@playwright/test";
 import { expect, test } from "./support/fixtures";
 import { apiCall, gotoApp, selectTable, uiState, waitForIdle, waitForTable } from "./support/helpers";
 
@@ -80,6 +81,125 @@ test("a composite-key referrer drills in with an AND filter over both columns", 
       return w.length > 0 && w.every((v) => v === warehouse) && b.every((v) => v === bin);
     })
     .toBe(true);
+});
+
+test("under a composite-key referrer, the clicked column alone can be the filter", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "inventory_locations");
+
+  const binCell = page.locator("#tbody tr").first().locator('td[data-col="bin_code"] .cell-text.pk-cell');
+  const bin = await binCell.textContent();
+  await binCell.click();
+
+  const pop = page.locator("#refby-pop");
+  const both = pop.getByRole("button", { name: /^→ inventory_counts/ });
+  const only = pop.getByRole("button", { name: `only bin_code = ${bin}`, exact: true });
+  await expect(both).toBeVisible();
+  await expect(only).toBeHidden();
+  await both.hover();
+  await only.click();
+
+  await waitForTable(page, "inventory_counts");
+  await expect(pop).toBeHidden();
+  await expect(page.locator("#filter")).toHaveValue(`bin_code = '${bin}'`);
+});
+
+// Two composite-key referrers of inventory_locations; the seed has one.
+async function openTwoReferrerPopup(page: Page) {
+  const columns = ["warehouse_code", "bin_code"].map((c) => ({ from: c, to: c }));
+  await page.route("**/api/tables/referenced-by*", (route) =>
+    route.fulfill({
+      json: {
+        referenced_by: [
+          { table: "inventory_counts", constraint: "fk_counts", columns },
+          { table: "inventory_moves", constraint: "fk_moves", columns },
+        ],
+      },
+    }),
+  );
+  await gotoApp(page);
+  await selectTable(page, "inventory_locations");
+  await page.locator("#tbody tr").first().locator('td[data-col="warehouse_code"] .cell-text.pk-cell').click();
+  const rows = page.locator("#refby-pop .refby-row");
+  await expect(rows).toHaveCount(2);
+  const row = (i: number) => ({
+    all: rows.nth(i).locator("button").first(),
+    only: rows.nth(i).locator(".refby-single"),
+  });
+  return { first: row(0), second: row(1) };
+}
+
+test("crossing another row on the way to the side menu does not swap it", async ({ page }) => {
+  // A stopped clock: the delay passes only when the test says so.
+  await page.clock.install();
+  const { first, second } = await openTwoReferrerPopup(page);
+  await page.clock.pauseAt(Date.now() + 60_000);
+
+  await first.all.hover();
+  await expect(first.only).toBeVisible();
+  await second.all.hover();
+  await page.clock.runFor(100);
+  await expect(first.only).toBeVisible();
+  await first.only.hover();
+  await page.clock.runFor(1000);
+  await expect(first.only).toBeVisible();
+  await expect(second.only).toBeHidden();
+
+  // Staying on the other row does switch.
+  await second.all.hover();
+  await page.clock.runFor(200);
+  await expect(second.only).toBeVisible();
+  await expect(first.only).toBeHidden();
+});
+
+test("focus and hover never show two side menus", async ({ page }) => {
+  const { first, second } = await openTwoReferrerPopup(page);
+  await first.all.focus();
+  await expect(first.only).toBeVisible();
+  await second.all.hover();
+  await expect(second.only).toBeVisible();
+  await expect(first.only).toBeHidden();
+});
+
+test("the side menu stays opaque under the pointer", async ({ page }) => {
+  const { first } = await openTwoReferrerPopup(page);
+  const background = () => first.only.evaluate((el) => getComputedStyle(el).backgroundColor);
+  await first.all.hover();
+  const atRest = await background();
+  await first.only.hover();
+  // Canvas in both states: a translucent colour would show the grid through it.
+  expect(atRest).toMatch(/^rgb\(/);
+  expect(await background()).toBe(atRest);
+});
+
+test("a narrow window lists the one-column option under its row", async ({ page }) => {
+  const { first, second } = await openTwoReferrerPopup(page);
+  await expect(first.only).toBeHidden();
+  await page.setViewportSize({ width: 600, height: 700 });
+  await expect(first.only).toBeVisible();
+  await expect(second.only).toBeVisible();
+  const option = await first.only.boundingBox();
+  const next = await second.all.boundingBox();
+  expect(option && next && option.y + option.height <= next.y + 1).toBe(true);
+});
+
+test("the one-column side menu opens on keyboard focus", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "inventory_locations");
+
+  const cell = page.locator("#tbody tr").first().locator('td[data-col="warehouse_code"] .cell-text.pk-cell');
+  const warehouse = await cell.textContent();
+  await cell.click();
+
+  const pop = page.locator("#refby-pop");
+  const only = pop.getByRole("button", { name: /^only warehouse_code/ });
+  await pop.getByRole("button", { name: /^→ inventory_counts/ }).focus();
+  await expect(only).toBeVisible();
+  await only.focus();
+  await page.keyboard.press("Enter");
+
+  await waitForTable(page, "inventory_counts");
+  await expect(page.locator("#filter")).toHaveValue(`warehouse_code = '${warehouse}'`);
 });
 
 test("a table nothing references shows an empty 'referenced by' list", async ({ page }) => {

@@ -866,6 +866,27 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
 button.refby-entry { width: 100%; box-sizing: border-box; background: none;
           border: none; font: inherit; color: inherit; text-align: left;
           padding: .3rem .5rem; border-radius: 4px; cursor: pointer; }
+button.refby-single { padding-left: 1.7rem; color: var(--text-muted);
+          overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The one-column drill-in is a side menu where a pointer can hover and there
+   is room beside the list, and an indented line elsewhere. `fixed` keeps #refby-pop's overflow from clipping
+   it; it touches its row, so the pointer never crosses a gap. */
+@media (hover: hover) and (width > 45rem) {
+  .refby-row { anchor-name: --refby-row; anchor-scope: --refby-row; }
+  .refby-row > :first-child { display: flex; justify-content: space-between; gap: .75rem; }
+  .refby-row > :first-child::after { content: "⋯" / ""; opacity: .6; }
+  .refby-row > button.refby-single { visibility: hidden; position: fixed; position-anchor: --refby-row;
+          inset: auto; top: anchor(top); left: anchor(right);
+          position-try-fallbacks: flip-inline, --refby-below;
+          width: max-content; max-width: min(24rem, 90vw); padding: .3rem .6rem;
+          background: Canvas; color: inherit; border: 1px solid var(--border-strong);
+          box-shadow: 0 4px 16px #0004; }
+  .refby-row.open > button.refby-single { visibility: visible; }
+  .refby-row.open > button.refby-entry:first-child:not(:disabled) { background: var(--hover); }
+  /* Opaque over the grid; `:not` outranks the translucent .refby-entry hover below. */
+  .refby-row > button.refby-single:hover:not(:disabled) { background: linear-gradient(var(--hover) 0 0), Canvas; }
+}
+@position-try --refby-below { top: anchor(bottom); left: anchor(left); }
 button.refby-entry:hover:not(:disabled) { background: var(--hover); }
 button.refby-entry:disabled { opacity: .5; cursor: not-allowed; }
 /* Record dialog: the field list and this section scroll together as one
