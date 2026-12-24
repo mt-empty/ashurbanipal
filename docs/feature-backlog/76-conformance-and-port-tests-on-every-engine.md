@@ -8,9 +8,8 @@ supports, and make the local `mise run check` say what it leaves out.
 
 From story 57 (C1–C4, C7, P2, P3, V3, V4).
 
-Suggested order: P2 for Go, then C7 with
-[[30-expand-the-structure-view]]. The rest found no bugs by hand: C1, C2,
-C4, C3, P3, V3, V4.
+Suggested order: C7 with [[30-expand-the-structure-view]], then P2. The rest
+found no bugs by hand: C1, C2, C4, C3, P3, V3, V4.
 
 ## 1. The test layers today
 
@@ -87,28 +86,12 @@ that isn't valid UTF-8: only Flask's tests cover it, until
 [[77-readable-binary-bit-spatial-and-vector-columns]] step 5 adds it to
 conformance. *Size:* S per missing case. A per-topic matrix in `PORTING.md` would make this visible.
 
-### P2. Go tests leave databases and schemas behind
+### P2. Node tests can hide a failed cleanup
 
-**Go leaks on every run, even when the tests pass.** `defer admin.Close()`
-(or `setupDB.Close()`) runs before `t.Cleanup`, so the drops hit a closed
-connection, and their errors are ignored. Close the connection inside the
-same cleanup, and fail the test when a drop fails. *Size:* S.
-- `mysql_privileges_test.go:45,76` leaves a database on each server per run.
-  The devcontainer's MySQL and MariaDB each held 96 on 2026-12-24.
-- `read_only_transaction_test.go:31,57`,
-  `table_listing_privileges_test.go:29,57` and
-  `schema_integration_test.go:195,205` leave Postgres schemas, and the first
-  two also a role.
-- `structure_integration_test.go:30`, `inheritance_parent_test.go:47` and
-  `referenced_by_partitioning_test.go:48` drop correctly, but a failed drop
-  does not fail the test.
-
-**Node ignores a failed drop** in `test/db/mysql.test.ts:110` and
-`test/schema.integration.test.ts:420`. *Size:* S.
-
-By reading the code, Flask and Spring drop before they close the connection.
-Rust's Postgres tests also drop on panic, through a `PgCleanup` guard
-(`axum/tests/pg_cleanup/mod.rs`, copied in `actix-web/tests/`).
+`test/db/mysql.test.ts:110` and `test/schema.integration.test.ts:420` ignore
+a failed drop, so a leftover database or schema goes unnoticed. Fail the test
+instead, as Go's `openForSetup` does
+(`implementations/go-nethttp/testenv_test.go`). *Size:* S.
 
 ### V3. Each port uses its own SQLite build
 

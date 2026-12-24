@@ -57,10 +57,12 @@ entries per load, for a feature used now and then.
 - At most **200** entries; `truncated` says more exist.
 - `type` and `key` use the same values as §5.4.1's `columns[]`.
 - Per engine: Postgres `pg_attribute` ⨝ `pg_class`; MySQL/MariaDB
-  `information_schema.columns`; SQLite `sqlite_master` ⨝
-  `pragma_table_xinfo(name)`, without `hidden` 1, a virtual table's
-  internal column. Engine differences go in
-  `docs/adapter-decisions.md`.
+  `information_schema.columns`; SQLite `pragma_table_xinfo(name)`,
+  without `hidden` 1, a virtual table's internal column. Engine
+  differences go in `docs/adapter-decisions.md`.
+- On SQLite, join `sqlite_master` to the pragma for tables only. Read the
+  views one at a time and skip any that fail: for a view over a dropped
+  table the pragma raises an error, which would fail the whole join.
 
 ## 4. Behaviour
 
@@ -104,6 +106,8 @@ entries per load, for a feature used now and then.
   match themselves; a table the role cannot read is left out (Postgres
   privilege test, like `table_listing_privileges`); more than 200
   matches sets `truncated`; an empty or 65-character `q` is a 400.
+- On SQLite, a view over a dropped table does not stop the search from
+  finding columns in other tables.
 - An e2e spec: search, open a table from a result, and see the
   truncated footer.
 - The full three-browser e2e suite passes.
