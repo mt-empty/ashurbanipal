@@ -3,7 +3,7 @@
 Status: living
 Scope: why Ashurbanipal is built the way it is. `spec/protocol.md` and
 `spec/openapi.yaml` are the contract, `PORTING.md` is the porting
-workflow, and `docs/adapter-decisions.md` records per-backend mechanisms.
+workflow, and `docs/adapter-decisions.md` indexes the per-backend mechanisms.
 
 ## 1. Summary
 
@@ -283,7 +283,7 @@ Single-backend hosts never box anything.
 
 - Three implementations ship: `PgPoolSource(sqlx::PgPool)` (default),
   `SqliteSource` (`sqlite` feature), and `MySqlSource` (`mysql` feature);
-  `docs/adapter-decisions.md` records where each diverges from Postgres. A
+  each engine's page in `docs/adapter-decisions/` records its mechanisms. A
   `deadpool-postgres`/`tokio-postgres` adapter could be added the same way
   without touching route handlers.
 - On Postgres, `schema: None` resolves to `current_schema()`; an explicit value is

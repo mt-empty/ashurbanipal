@@ -126,8 +126,9 @@ by reusing the frontend and fixtures above:
    cast to text *in the SQL itself*; decoding into a native type and
    reformatting in application code is non-conformant even if the end
    result happens to look like a string (see hardening checklist item 1).
-   On Postgres, cast only the rows of the page (`docs/adapter-decisions.md`
-   §5.4.3, where the cast runs). Every catalog and data query MUST run on the oldest supported version of
+   On Postgres, cast only the rows of the page
+   (`docs/adapter-decisions/postgres.md` §5.4.3, where the cast runs).
+   Every catalog and data query MUST run on the oldest supported version of
    each engine, not just the newest (`docs/adapter-decisions.md`,
    "Supported engine versions").
 4. **Filter AST validation + WHERE-clause building** (§5.4.2) — no DSL
@@ -308,7 +309,7 @@ port that serves the HTML route hits it identically:
 - Ashurbanipal does not, and MUST NOT, weaken a host's CSP on its own
   behalf — that would be a global side effect of mounting one router.
 - A port has two honest options, and records its choice in
-  `docs/adapter-decisions.md` (§5.1, CSP and the inline script):
+  `docs/adapter-decisions/ports.md` (§5.1, CSP and the inline script):
   1. **Carve out an exception** for the mount's own response only (e.g. a
      per-response CSP header override, or a nonce the port injects into
      the served HTML and into its own response header) — scoped to the
@@ -334,7 +335,7 @@ handling mirrors CSP:
 1. **Do not reach below the framework's request-dispatch layer** to
    re-wrap these responses.
 2. **Where a server default rejects input the protocol considers valid,
-   record it in `docs/adapter-decisions.md`** as a known per-port
+   record it in `docs/adapter-decisions/ports.md`** as a known per-port
    deviation, with the host-side setting that lifts it. Each server's
    request-length limit is in its §5.4.2 table, request size limits.
 
@@ -451,8 +452,8 @@ added to the registry.
    MySQL/MariaDB (`spec/protocol.md` §6). HTTP can't observe it: a `SELECT`
    on a listed table writes only through an RLS policy or similar. Verify
    with a port test that a write inside the operation's transaction fails
-   (`docs/adapter-decisions.md`, §6 read-only transactions, has the
-   mechanisms and error codes).
+   (§6 read-only transactions on each engine's page of
+   `docs/adapter-decisions.md` has the mechanisms and error codes).
 
 ### Sign-off log
 
