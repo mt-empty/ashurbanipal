@@ -5,6 +5,32 @@ Notable changes to the `ashurbanipal` core crate (framework-agnostic config, `Db
 version is tracked separately in `spec/CHANGELOG.md`. Changes before 0.3.0 are
 not tracked here — see the git history.
 
+## [0.19.0] - 2026-12-24
+
+### Features
+
+- List a schema's foreign keys in one request (#465)
+- *(ports)* List MySQL/MariaDB referrers in other databases (#465)
+- *(frontend)* Show a schema's tables and foreign keys as a diagram (#466)
+
+### Bug Fixes
+
+- *(ports)* Fall back to the default when max_page_size is below 1 (#486)
+- Name SQLite foreign-key targets as in the catalog (#494)
+
+### Security
+
+- *(rust)* Drop sqlx's unused chrono feature, which pulled in the unmaintained chrono (RUSTSEC-2026-0543) (#492)
+
+### Performance
+
+- Find a schema's Postgres foreign keys without checking every table (#479)
+
+### Documentation
+
+- Keep comments and guides to current constraints (#484)
+- *(rust)* Document the API a host uses (#485)
+
 ## [0.18.0] - 2026-12-18
 
 ### Features
