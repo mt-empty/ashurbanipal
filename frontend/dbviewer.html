@@ -5664,6 +5664,9 @@ new ResizeObserver(([entry]) => {
 var loadTablesToken = 0;
 var listedScope = null;
 var tablesRequest = null;
+function supersedeTables() {
+  loadTablesToken++;
+}
 async function loadTables({
   replaceHistory = false,
   next,
@@ -5679,8 +5682,15 @@ async function loadTables({
   request.catch(() => {
     if (tablesRequest === request) tablesRequest = null;
   });
-  const [{ tables }, counts2] = await request;
+  let answer;
+  try {
+    answer = await request;
+  } catch (e) {
+    if (token !== loadTablesToken) return "superseded";
+    throw e;
+  }
   if (token !== loadTablesToken) return "superseded";
+  const [{ tables }, counts2] = answer;
   const ul = $("tables");
   ul.replaceChildren();
   tableEntries = [];
@@ -6135,6 +6145,7 @@ var loadSchemasToken = 0;
 async function loadSchemas() {
   syncGridLock();
   const token = ++loadSchemasToken;
+  supersedeTables();
   const { source } = state.scope;
   let schemas;
   let defaultSchema;

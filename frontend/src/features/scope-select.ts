@@ -13,7 +13,7 @@ import {
 } from "../core/state.js";
 import type { SchemasResponse, SourceEntry, SourcesResponse } from "../core/types.js";
 import { syncGridLock } from "./grid-lock.js";
-import { loadTables } from "./table-chips.js";
+import { loadTables, supersedeTables } from "./table-chips.js";
 
 // The source and schema selectors in the header: the scope every table list
 // and data request runs in.
@@ -68,6 +68,8 @@ let loadSchemasToken = 0;
 export async function loadSchemas(): Promise<boolean> {
   syncGridLock();
   const token = ++loadSchemasToken;
+  // The last source's table list, landing now, would replace a view it doesn't list.
+  supersedeTables();
   const { source } = state.scope;
   let schemas: string[];
   let defaultSchema: string | null;

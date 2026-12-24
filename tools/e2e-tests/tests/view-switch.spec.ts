@@ -5,6 +5,7 @@ import {
   goBack,
   gotoApp,
   holdRequests,
+  problem,
   rejectSort,
   selectTable,
   tableData,
@@ -279,5 +280,27 @@ test("a cross-schema FK click superseded by a schema switch reports no error", a
   await waitForIdle(page);
 
   expect(urlParam(page, "schema")).toBe("other_schema");
+  await expect(page.locator("#error")).toBeEmpty();
+});
+
+test("a superseded table list that fails reports no error", async ({ page }) => {
+  await gotoApp(page);
+  const otherTables = tableList("other_schema");
+  const release = await holdRequests(page, otherTables, (route) =>
+    route.fulfill(problem(500, "database unavailable", "database_error")),
+  );
+  const sent = page.waitForRequest(otherTables);
+  await page.locator("#schema-select").selectOption("other_schema");
+  await sent;
+  const publicLoaded = page.waitForResponse(dataWith("schema", "public"));
+  await page.locator("#schema-select").selectOption("public");
+  await publicLoaded;
+  await waitForIdle(page);
+
+  const staleLanded = page.waitForResponse(otherTables);
+  release();
+  await (await staleLanded).finished();
+  await waitForIdle(page);
+  expect(urlParam(page, "schema")).toBe("public");
   await expect(page.locator("#error")).toBeEmpty();
 });

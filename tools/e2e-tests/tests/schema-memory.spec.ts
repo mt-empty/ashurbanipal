@@ -8,11 +8,13 @@ import {
   gotoApp,
   holdRequests,
   reloadApp,
+  selectTable,
   tablesWith,
   uiState,
   urlParam,
   VIEW_KEY,
   waitForIdle,
+  waitForTable,
 } from "./support/helpers";
 
 // ui-guidelines R12: the schema selected on a source is remembered, so
@@ -142,6 +144,35 @@ test("a superseded schema load does not reload the table list", async ({ page, s
   await waitForIdle(page);
   expect(tableLists).toEqual([]);
   expect(urlParam(page, "source")).toBe("primary");
+});
+
+test("Back to another source opens its table when the old source's table list lands first", async ({
+  page,
+  secondSourceDemo,
+}) => {
+  await gotoApp(page, "", secondSourceDemo.baseUrl);
+  await selectTable(page, "products");
+  await selectTable(page, "orders");
+  const otherTables = tablesWith("source", "other_schema");
+  const releaseTables = await holdRequests(page, otherTables);
+  const tablesSent = page.waitForRequest(otherTables);
+  await page.locator("#source-select").selectOption("other_schema");
+  await tablesSent;
+
+  const primarySchemas = apiCall("/schemas", { source: "primary" });
+  const releaseSchemas = await holdRequests(page, primarySchemas);
+  const schemasSent = page.waitForRequest(primarySchemas);
+  await goBack(page);
+  await schemasSent;
+  const tablesLanded = page.waitForResponse(otherTables);
+  releaseTables();
+  const names = (await (await tablesLanded).json()).tables.map((t: { name: string }) => t.name);
+  expect(names).not.toContain("products");
+  releaseSchemas();
+
+  await waitForTable(page, "products");
+  expect(urlParam(page, "source")).toBe("primary");
+  expect(urlParam(page, "table")).toBe("products");
 });
 
 test("while Back waits for another source's schema list, nothing names a table, and a filter typed meanwhile is kept", async ({
