@@ -124,6 +124,7 @@ mise run frontend                    # frontend lint (with import cycles), api-r
 mise run conformance                 # seed sync check + conformance:test + conformance:schema-test
 mise run docs                        # readme.md versions vs. the publishing ledger; feature-backlog index vs. entry headers
 mise run changelog                   # each port's CHANGELOG.md top section matches its manifest version
+mise run release:prepare X.Y.0       # versions, locks, changelogs and ledger for a feature release; commits nothing. The user starts releases with /release
 mise run ci                          # zizmor security audit of .github/ workflows (config: .github/zizmor.yml)
 
 mise run rust:build
