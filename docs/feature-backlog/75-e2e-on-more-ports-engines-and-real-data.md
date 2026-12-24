@@ -23,8 +23,7 @@ axum. *Size:* S for one smoke spec per port.
 
 `tools/e2e-tests/package.json` has no database client. Story 55 shipped
 with mocked refreshes (`refresh-highlight.spec.ts`), so no test sees a real
-row change between two fetches. `showcase.spec.ts:14` reads `DATABASE_URL`
-only to record the showcase. *Size:* S (add a client and a helper that
+row change between two fetches. *Size:* S (add a client and a helper that
 writes through `DATABASE_URL`).
 
 ## E1. The full suite runs against one port and one engine

@@ -181,9 +181,10 @@ dir = "tools/e2e-tests"
 depends = ["frontend:rebuild"]
 
 ["frontend:showcase"]
-description = "record a scripted dark-theme walkthrough of dbviewer.html and encode it to an H.264 tools/e2e-tests/showcase.mp4 (git-ignored; upload it for readme.md)"
-run = "./generate-showcase-video.sh"
-dir = "tools/e2e-tests"
+description = "make the readme's captioned showcase video, tools/e2e-tests/showcase/showcase.mp4 (git-ignored; upload it to GitHub); RENDER_ONLY=1 keeps the captured stills"
+run = "./generate.sh"
+dir = "tools/e2e-tests/showcase"
+depends = ["frontend:e2e-install", "node:install"]
 
 # A task's `depends` run in parallel, so the sync is this task's run, after the build.
 ["frontend:rebuild"]

@@ -23,8 +23,7 @@ check on what shows. `waitForIdle` (`support/helpers.ts`) also waits for
 `document.getAnimations()` to empty out — use it (or extend it) rather
 than adding a `waitForTimeout`-shaped workaround for a similar gap.
 
-Every spec except `showcase.spec.ts` (a recording, which keeps real
-fades) imports `test` and `expect` from `support/fixtures.ts`, not
+Every spec imports `test` and `expect` from `support/fixtures.ts`, not
 `@playwright/test`. Its `context` fixture makes view-transition fades zero
 length in every page a test opens, which cut about 30% of suite time: no
 app code waits on a fade, so only the wait shrinks. Specs that need the
