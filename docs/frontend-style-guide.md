@@ -149,7 +149,11 @@ misplaced import shows up as a wrong-looking path.
   against out-of-order responses with a per-call token.** Capture a
   monotonic counter at the start of the call (`const token = ++xRequestToken`)
   and check `token !== xRequestToken` before acting on the result, bailing
-  out silently if a newer call has since superseded it. This is not
+  out silently if a newer call has since superseded it. Check it after a
+  failure too, or an old request's error shows over a newer view. Where one
+  load leads to another (schemas, then tables, then rows), starting one also
+  supersedes the later ones (`supersedeTables`, `supersedeLoads`), never an
+  earlier one. The guard is not
   optional for a new fetch site that touches anything more than one local
   variable — a slower earlier request resolving after a faster later one
   is a real, observed failure mode here (stuck loading spinners, and a

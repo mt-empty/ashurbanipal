@@ -147,6 +147,11 @@ let loadTablesToken = 0;
 let listedScope: string | null = null;
 let tablesRequest: Promise<unknown> | null = null;
 
+/** Drops a table list still on its way: it neither replaces the chips nor reports a failure. */
+export function supersedeTables(): void {
+  loadTablesToken++;
+}
+
 // `next`: a view in this table list to open instead of the current one; the
 // stale-state fallback below drops it.
 /** What a loadTables call did: a newer call superseded it, it fell back to
@@ -174,8 +179,15 @@ export async function loadTables({
     if (tablesRequest === request) tablesRequest = null;
   });
   // Awaited directly, so the chips are in before tablesListed() goes on.
-  const [{ tables }, counts] = await request;
+  let answer: Awaited<typeof request>;
+  try {
+    answer = await request;
+  } catch (e) {
+    if (token !== loadTablesToken) return "superseded";
+    throw e;
+  }
   if (token !== loadTablesToken) return "superseded";
+  const [{ tables }, counts] = answer;
   const ul = $("tables");
   ul.replaceChildren();
   tableEntries = [];
