@@ -66,7 +66,7 @@ function renderList(
     return;
   }
   container.replaceChildren(
-    ...entries.map((entry) => {
+    ...entries.flatMap((entry): HTMLElement[] => {
       const label = fkTarget(entry);
       const btn = el("button");
       btn.type = "button";
@@ -94,10 +94,12 @@ function renderList(
         };
       }
       const single = singleColumnButton(target, entry, row, dismiss, column);
-      if (!single) return btn;
+      if (!single) return [btn];
+      // Focus can't open a disabled line's side menu, so its option stays an indented line.
+      if (btn.disabled) return [btn, single];
       const wrap = el("div", "refby-row");
       wrap.append(btn, single);
-      return wrap;
+      return [wrap];
     }),
   );
 }
@@ -115,7 +117,8 @@ function singleColumnButton(
   const value = pair && row[pair.to];
   if (!pair || value == null) return null;
   const clause = filterClauses([{ column: pair.from, value }]);
-  const btn = el("button", "refby-entry refby-single", `only ${pair.from} = ${value}`);
+  const btn = el("button", "refby-entry refby-single");
+  btn.append(el("span", undefined, `only ${pair.from} = ${value}`));
   btn.type = "button";
   btn.title = `go to ${fkTarget(entry)} where ${clause}`;
   btn.onclick = () => {
@@ -127,9 +130,11 @@ function singleColumnButton(
 
 // ---- the side menu: one row's is open at a time. The first opens at once; a
 // pointer leaving its row has SWITCH_DELAY_MS to reach the menu, so crossing
-// another row on the way does not swap it. Focus switches at once. ----
+// another row on the way does not swap it. Focus switches at once, and a
+// focused menu stays: hiding it would drop focus to the page. ----
 
 const SWITCH_DELAY_MS = 150;
+const pop = $("refby-pop");
 let openRow: Element | null = null;
 let switchTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -137,21 +142,29 @@ function setOpenRow(row: Element | null): void {
   clearTimeout(switchTimer);
   openRow?.classList.remove("open");
   openRow = row;
-  row?.classList.add("open");
+  if (!row) return;
+  const { left, right } = pop.getBoundingClientRect();
+  row.classList.toggle("more-room-left", left > window.innerWidth - right);
+  row.classList.add("open");
 }
 
 function pointTo(row: Element | null): void {
   clearTimeout(switchTimer);
-  if (row === openRow) return;
-  if (openRow === null) setOpenRow(row);
-  else switchTimer = setTimeout(() => setOpenRow(row), SWITCH_DELAY_MS);
+  if (pop.querySelector(".refby-row .refby-single:focus")) return;
+  const next = row ?? pop.querySelector(".refby-row:focus-within");
+  if (next === openRow) return;
+  if (openRow === null) setOpenRow(next);
+  else switchTimer = setTimeout(() => setOpenRow(next), SWITCH_DELAY_MS);
 }
 
 const rowOf = (e: Event) => (e.target as Element).closest(".refby-row");
-const popList = $("refby-pop-list");
-popList.addEventListener("pointerover", (e) => pointTo(rowOf(e)));
-popList.addEventListener("pointerleave", () => pointTo(null));
-popList.addEventListener("focusin", (e) => setOpenRow(rowOf(e)));
+pop.addEventListener("pointerover", (e) => {
+  // The pop-up's own edge and scrollbar lie between a row and its menu.
+  if (e.target === pop) clearTimeout(switchTimer);
+  else pointTo(rowOf(e));
+});
+pop.addEventListener("pointerleave", () => pointTo(null));
+pop.addEventListener("focusin", (e) => setOpenRow(rowOf(e)));
 
 // `column` is the clicked cell's; the record view has none.
 export function renderReferencedBy(container: HTMLElement, row: Row, dismiss: () => void, column?: string): void {
