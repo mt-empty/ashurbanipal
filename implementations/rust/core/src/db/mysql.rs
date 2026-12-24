@@ -24,7 +24,7 @@ enum Variant {
     MariaDb,
 }
 
-/// MariaDB ignores MySQL timeout hints, so it needs a statement wrapper
+/// MariaDB before 12.0 ignores MySQL timeout hints, so it needs a statement wrapper
 /// (`spec/protocol.md` §6).
 fn timed_select(variant: Variant, timeout_secs: u32, body: &str) -> String {
     match variant {

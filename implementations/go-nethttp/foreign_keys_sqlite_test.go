@@ -71,3 +71,63 @@ func TestSQLiteForeignKeysListsEachKeyBetweenTablesInCatalogSpelling(t *testing.
 		t.Errorf("ForeignKeys(other) = %v, want NotAllowedError", err)
 	}
 }
+
+// stale is a view over a dropped table, so reading its columns fails.
+func TestSQLiteOutgoingForeignKeysAreNamedAsInTheCatalog(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "keys.db"))
+	if err != nil {
+		t.Fatalf("opening sqlite db: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if _, err := db.Exec(`
+		create table Users (Id integer primary key, Code text unique);
+		create table scratch (id integer);
+		create view stale as select id from scratch;
+		drop table scratch;
+		create table links (
+		    code text references USERS(CODE),
+		    owner integer references users,
+		    nowhere integer references No_Such_Table(ID),
+		    through_view integer references STALE(ID)
+		);`); err != nil {
+		t.Fatalf("creating schema: %v", err)
+	}
+	source := NewSQLiteSource(db, 5)
+
+	data, err := source.QueryTable(context.Background(), nil, "links", QueryOpts{Limit: 10})
+	if err != nil {
+		t.Fatalf("QueryTable: %v", err)
+	}
+	references := map[string]ColumnRef{}
+	for _, c := range data.Columns {
+		if c.References != nil {
+			references[c.Name] = *c.References
+		}
+	}
+	wantReferences := map[string]ColumnRef{
+		"code":  {Table: "Users", Column: "Code"},
+		"owner": {Table: "Users", Column: "Id"},
+	}
+	if !reflect.DeepEqual(references, wantReferences) {
+		t.Errorf("references = %+v, want %+v", references, wantReferences)
+	}
+
+	structure, err := source.Structure(context.Background(), nil, "links")
+	if err != nil {
+		t.Fatalf("Structure: %v", err)
+	}
+	var keys []string
+	for _, k := range structure.Constraints.ForeignKeys {
+		keys = append(keys, k.Columns[0].From+" -> "+k.Table+"."+k.Columns[0].To)
+	}
+	slices.Sort(keys)
+	wantKeys := []string{
+		"code -> Users.Code",
+		"nowhere -> No_Such_Table.ID",
+		"owner -> Users.Id",
+		"through_view -> STALE.ID",
+	}
+	if !reflect.DeepEqual(keys, wantKeys) {
+		t.Errorf("structure keys = %q, want %q", keys, wantKeys)
+	}
+}

@@ -255,6 +255,42 @@ describe("SqliteSource", () => {
     expect(data.columns.map((c) => c.class)).toEqual(["number", "text", "json", "untyped"]);
   });
 
+  // `stale` is a view over a dropped table, so reading its columns fails.
+  it("names outgoing foreign keys as in the catalog", async () => {
+    db = new Database(":memory:");
+    await exec(
+      db,
+      `create table Users (Id integer primary key, Code text unique);
+       create table scratch (id integer);
+       create view stale as select id from scratch;
+       drop table scratch;
+       create table links (
+         code text references USERS(CODE),
+         owner integer references users,
+         nowhere integer references No_Such_Table(ID),
+         through_view integer references STALE(ID)
+       );`,
+    );
+    const source = new SqliteSource(db);
+
+    const data = await source.queryTable(undefined, "links", baseOpts, 5000);
+    expect(data.columns.map((c) => [c.name, c.key, c.references])).toEqual([
+      ["code", "fk", { table: "Users", column: "Code" }],
+      ["owner", "fk", { table: "Users", column: "Id" }],
+      ["nowhere", undefined, undefined],
+      ["through_view", undefined, undefined],
+    ]);
+
+    const { constraints } = await source.structure(undefined, "links", 5000);
+    const keys = constraints.foreign_keys.map((k) => `${k.columns[0].from} -> ${k.table}.${k.columns[0].to}`);
+    expect(keys.sort()).toEqual([
+      "code -> Users.Code",
+      "nowhere -> No_Such_Table.ID",
+      "owner -> Users.Id",
+      "through_view -> STALE.ID",
+    ]);
+  });
+
   // keyMetadata must resolve a shorthand FK too: pragma_foreign_key_list reports its "to" as NULL.
   it("query_table resolves a shorthand FK with no named parent column", async () => {
     db = await new Promise<Database>((resolve, reject) => {

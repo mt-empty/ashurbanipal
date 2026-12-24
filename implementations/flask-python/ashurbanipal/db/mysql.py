@@ -126,7 +126,7 @@ def _quote_ident(ident: str) -> str:
 
 
 def _timed_select(variant: str, timeout_secs: int, body: str) -> str:
-    """MariaDB ignores MySQL timeout hints, so it needs a statement wrapper (`spec/protocol.md` §6)."""
+    """MariaDB before 12.0 ignores MySQL timeout hints, so it needs a statement wrapper (`spec/protocol.md` §6)."""
     if variant == _MYSQL:
         return f"select /*+ MAX_EXECUTION_TIME({int(timeout_secs) * 1000}) */ {body}"
     return f"set statement max_statement_time={int(timeout_secs)} for select {body}"

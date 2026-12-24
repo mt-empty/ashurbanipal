@@ -278,6 +278,43 @@ def test_referenced_by_resolves_shorthand_fk_with_no_named_parent_column() -> No
         Path(path).unlink()
 
 
+# `stale` is a view over a dropped table, so reading its columns fails.
+def test_outgoing_foreign_keys_are_named_as_in_the_catalog() -> None:
+    path = _tmp_sqlite_path(
+        """
+        create table Users (Id integer primary key, Code text unique);
+        create table scratch (id integer);
+        create view stale as select id from scratch;
+        drop table scratch;
+        create table links (
+            code text references USERS(CODE),
+            owner integer references users,
+            nowhere integer references No_Such_Table(ID),
+            through_view integer references STALE(ID)
+        );
+        """
+    )
+    try:
+        source = SqliteSource(path)
+        data = source.query_table(None, "links", QueryOpts(limit=10, offset=0, timeout_secs=5))
+        targets = {c.name: c.references and (c.references.table, c.references.column) for c in data.columns}
+        assert targets == {
+            "code": ("Users", "Code"),
+            "owner": ("Users", "Id"),
+            "nowhere": None,
+            "through_view": None,
+        }
+        keys = source.structure(None, "links").constraints.foreign_keys
+        assert sorted((k.columns[0].from_, k.table, k.columns[0].to) for k in keys) == [
+            ("code", "Users", "Code"),
+            ("nowhere", "No_Such_Table", "ID"),
+            ("owner", "Users", "Id"),
+            ("through_view", "STALE", "ID"),
+        ]
+    finally:
+        Path(path).unlink()
+
+
 # query_table's column references must resolve "REFERENCES parent" ("to" is NULL) to the
 # parent's primary key.
 def test_query_table_resolves_shorthand_fk_with_no_named_parent_column() -> None:

@@ -551,12 +551,16 @@ func (c *SQLiteSource) keyMetadata(ctx context.Context, q queryer, table string)
 	}
 	pkRows.Close()
 
-	// id groups a composite FK's rows. REFERENCES parent shorthand leaves "to" NULL; ppk
-	// resolves it from that row's parent primary key (docs/adapter-decisions.md §5.4.1).
+	// id groups a composite FK's rows. The target is read from the catalog as in
+	// foreignKeyRowsOn, so a key to a view or a missing table is left out.
 	fkRows, err := q.QueryContext(ctx,
-		`select fkl.id, fkl.seq, fkl."table", fkl."from", coalesce(fkl."to", ppk.name, 'rowid')
+		`select fkl.id, fkl.seq, t.name, fkl."from", coalesce(c.name, fkl."to", 'rowid')
 		 from pragma_foreign_key_list(?) fkl
-		 left join pragma_table_info(fkl."table") ppk on ppk.pk = fkl.seq + 1`, table)
+		 cross join sqlite_master t on t.name = fkl."table" collate nocase
+		 left join pragma_table_xinfo(t.name) c
+		   on case when fkl."to" is null then c.pk = fkl.seq + 1
+		           else c.name = fkl."to" collate nocase end
+		 where t.type = 'table' and t.name not like 'sqlite\_%' escape '\'`, table)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -953,13 +957,18 @@ func (c *SQLiteSource) Structure(ctx context.Context, schema *string, table stri
 		out.Constraints.PrimaryKey = &ConstraintPK{Columns: pk}
 	}
 
-	// "to" is NULL for REFERENCES parent shorthand; ppk resolves it from the
-	// parent's primary key (docs/adapter-decisions.md §5.4.1).
+	// Names come from the catalog as in foreignKeyRowsOn, but a key to a view or
+	// a missing table stays, named as in its DDL: spec/protocol.md §5.10 omits
+	// no key.
 	rows, err = conn.QueryContext(qctx,
-		`select fkl.id, fkl."table", fkl."from", coalesce(fkl."to", ppk.name, 'rowid'),
-		        fkl.on_delete, fkl.on_update
+		`select fkl.id, coalesce(t.name, fkl."table"), fkl."from",
+		        coalesce(c.name, fkl."to", 'rowid'), fkl.on_delete, fkl.on_update
 		 from pragma_foreign_key_list(?) fkl
-		 left join pragma_table_info(fkl."table") ppk on ppk.pk = fkl.seq + 1
+		 left join sqlite_master t on t.name = fkl."table" collate nocase
+		   and t.type = 'table' and t.name not like 'sqlite\_%' escape '\'
+		 left join pragma_table_xinfo(t.name) c
+		   on case when fkl."to" is null then c.pk = fkl.seq + 1
+		           else c.name = fkl."to" collate nocase end
 		 order by fkl.id, fkl.seq`, table)
 	if err != nil {
 		return Structure{}, err

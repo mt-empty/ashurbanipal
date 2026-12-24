@@ -188,15 +188,17 @@ async function keyMetadata(
   // "table"/"from"/"to" are pragma_foreign_key_list's own fixed output
   // column names (SQL keywords needing escape).
   //
-  // "REFERENCES parent" shorthand leaves "to" NULL; ppk resolves it by
-  // position against the parent's PK, correlated per FK row since each
-  // can reference a different parent — unlike referencedBy's single
-  // bound parent (docs/adapter-decisions.md §5.4.1).
+  // The target is read from the catalog as in foreignKeyRows, so a key to
+  // a view or a missing table is left out.
   const fks = await dbAll<{ id: number; seq: number; table: string; from: string; to: string }>(
     db,
-    `select fkl.id, fkl.seq, fkl."table", fkl."from", coalesce(fkl."to", ppk.name, 'rowid') as "to"
+    `select fkl.id, fkl.seq, t.name as "table", fkl."from", coalesce(c.name, fkl."to", 'rowid') as "to"
      from pragma_foreign_key_list(?) fkl
-     left join pragma_table_info(fkl."table") ppk on ppk.pk = fkl.seq + 1`,
+     cross join sqlite_master t on t.name = fkl."table" collate nocase
+     left join pragma_table_xinfo(t.name) c
+       on case when fkl."to" is null then c.pk = fkl.seq + 1
+               else c.name = fkl."to" collate nocase end
+     where t.type = 'table' and t.name not like 'sqlite\\_%' escape '\\'`,
     [table],
   );
 
@@ -636,15 +638,20 @@ export class SqliteSource implements DbSource {
     });
     if (pk.length > 0) out.constraints.primary_key = { columns: pk.map((r) => r.name) };
 
-    // "to" is NULL for REFERENCES parent shorthand; ppk resolves it from the
-    // parent's primary key (docs/adapter-decisions.md §5.4.1).
+    // Names come from the catalog as in foreignKeyRows, but a key to a view or
+    // a missing table stays, named as in its DDL: spec/protocol.md §5.10 omits
+    // no key.
     const fkRows = await bounded(this.db, timeoutMs, () =>
       dbAll<{ id: number; table: string; from: string; to: string; on_delete: string; on_update: string }>(
         this.db,
-        `select fkl.id as id, fkl."table" as "table", fkl."from" as "from",
-                coalesce(fkl."to", ppk.name, 'rowid') as "to", fkl.on_delete as on_delete, fkl.on_update as on_update
+        `select fkl.id as id, coalesce(t.name, fkl."table") as "table", fkl."from" as "from",
+                coalesce(c.name, fkl."to", 'rowid') as "to", fkl.on_delete as on_delete, fkl.on_update as on_update
          from pragma_foreign_key_list(?) fkl
-         left join pragma_table_info(fkl."table") ppk on ppk.pk = fkl.seq + 1
+         left join sqlite_master t on t.name = fkl."table" collate nocase
+           and t.type = 'table' and t.name not like 'sqlite\\_%' escape '\\'
+         left join pragma_table_xinfo(t.name) c
+           on case when fkl."to" is null then c.pk = fkl.seq + 1
+                   else c.name = fkl."to" collate nocase end
          order by fkl.id, fkl.seq`,
         [table],
       ),
