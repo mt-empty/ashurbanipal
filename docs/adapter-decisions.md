@@ -44,9 +44,9 @@ older engine.
 | SQLite | 3.38 and later | Each port uses the library its driver bundles; Flask uses the Python build's own and refuses an older one when a `SqliteSource` is built. 3.38 builds in the JSON functions a filter with a JSON `path` needs (§5.4.2, JSON path conditions); `pragma_table_list`, which tells a `STRICT` table apart (§5.11), arrived in 3.37. |
 
 CI runs Postgres 18, MySQL 8.4 and MariaDB 11.8 on every pull request. On
-each push to `main` it also runs Postgres 15, MariaDB 10.11, MySQL 9 and
-MariaDB 12 (`rust-axum-conformance.yml`, axum only). Every image tag names
-an exact version, so the engine under test changes only with a commit.
+each push to `main` it also runs Postgres 15 and 19, MariaDB 10.11 and 12, and
+MySQL 9 (`rust-axum-conformance.yml`, axum only). Every image tag names an
+exact version, so the engine under test changes only with a commit.
 
 ## §5.3 / §5.4.4 — `approx_rows` / `total_approx`
 

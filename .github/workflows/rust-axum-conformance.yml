@@ -121,7 +121,7 @@ jobs:
       report-name: conformance-two-source-report
 
   # The oldest engine versions docs/adapter-decisions.md states as supported, and the
-  # newest release of MySQL and MariaDB. Runs on main only, so it never gates a pull request.
+  # newest release of each server engine. Runs on main only, so it never gates a pull request.
   engine-range-conformance:
     name: Rust — conformance kit (${{ matrix.engine.image }})
     if: github.event_name == 'push'
@@ -131,6 +131,7 @@ jobs:
       matrix:
         engine:
           - { backend: postgres, image: "postgres:15.20-alpine", env: "" }
+          - { backend: postgres, image: "postgres:19.0-alpine", env: "" }
           - { backend: mariadb, image: "mariadb:10.11.19", env: "DB_BACKEND=mysql DATABASE_URL=$CONFORMANCE_MYSQL_URL" }
           - { backend: mysql, image: "mysql:9.7.4", env: "DB_BACKEND=mysql DATABASE_URL=$CONFORMANCE_MYSQL_URL" }
           - { backend: mariadb, image: "mariadb:12.3.3", env: "DB_BACKEND=mysql DATABASE_URL=$CONFORMANCE_MYSQL_URL" }
