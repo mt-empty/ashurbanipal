@@ -9,7 +9,6 @@ import { defineConfig, devices } from "@playwright/test";
 // tests/support/second-server.ts.
 const CRATE_ROOT = "../../implementations/rust/axum";
 const PORTS = { chromium: 4310, firefox: 4311, webkit: 4312 };
-const SHOWCASE_IGNORE = /showcase\.spec\.ts/;
 
 // E2E_BACKEND picks the engine the demo browses; the suite is written for the Postgres seed, so on
 // SQLite or MySQL only the default-scope smoke runs (docs/e2e-testing-guidelines.md §5).
@@ -19,8 +18,8 @@ if (!["postgres", "sqlite", "mysql"].includes(BACKEND))
 const SMOKE_SPEC = /default-scope\.spec\.ts/;
 // Playwright's per-project `testIgnore` replaces the root one rather than
 // merging with it, so every project-level `testIgnore` below must include
-// ALWAYS_IGNORE or showcase.spec.ts leaks back into that project's run.
-const ALWAYS_IGNORE = BACKEND === "postgres" ? [SHOWCASE_IGNORE, SMOKE_SPEC] : [SHOWCASE_IGNORE];
+// ALWAYS_IGNORE or the smoke spec leaks back into that project's run.
+const ALWAYS_IGNORE = BACKEND === "postgres" ? [SMOKE_SPEC] : [];
 const CHROMIUM_ONLY_IGNORE = [
   ...ALWAYS_IGNORE,
   /inspection-affordances\.spec\.ts/,
@@ -85,9 +84,6 @@ function demoServer(port: number) {
 
 export default defineConfig({
   testDir: "./tests",
-  // Not a correctness test — a scripted walkthrough recorded to video for
-  // a showcase clip. Run via `mise run frontend:showcase` (playwright.showcase.config.ts),
-  // never as part of this suite.
   testIgnore: ALWAYS_IGNORE,
   testMatch: BACKEND === "postgres" ? undefined : SMOKE_SPEC,
   fullyParallel: true,

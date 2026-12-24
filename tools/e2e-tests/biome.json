@@ -7,7 +7,7 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["**/*.ts", "**/*.mjs", "**/*.mts", "package.json", "tsconfig.json", "biome.json"]
+    "includes": ["**/*.ts", "**/*.mjs", "**/*.mts", "showcase/*.js", "package.json", "tsconfig.json", "biome.json"]
   },
   "formatter": {
     "enabled": true,
