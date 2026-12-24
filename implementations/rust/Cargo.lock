@@ -191,7 +191,7 @@ checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
 name = "ashurbanipal"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "flate2",
  "futures-util",
@@ -208,7 +208,7 @@ dependencies = [
 
 [[package]]
 name = "ashurbanipal-actix-web"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "actix-http",
  "actix-web",
@@ -223,7 +223,7 @@ dependencies = [
 
 [[package]]
 name = "ashurbanipal-axum"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "ashurbanipal",
  "axum",

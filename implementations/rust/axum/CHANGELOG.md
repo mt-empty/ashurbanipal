@@ -5,6 +5,40 @@ Notable changes to the `ashurbanipal-axum` adapter. Format follows
 version is tracked separately in `spec/CHANGELOG.md`. Changes before 0.3.0 are
 not tracked here — see the git history.
 
+## [0.19.0] - 2026-12-24
+
+### Features
+
+- *(frontend)* Move through the table list with arrow keys (#457)
+- *(frontend)* Name and announce the page's parts for screen readers (#458)
+- List a schema's foreign keys in one request (#465)
+- *(ports)* List MySQL/MariaDB referrers in other databases (#465)
+- *(frontend)* Show a schema's tables and foreign keys as a diagram (#466)
+- *(frontend)* Show routes between tables and a table's columns in the diagram (#467)
+- *(frontend)* Filter a referrer by the clicked key column alone (#500)
+
+### Bug Fixes
+
+- *(frontend)* Keep keyboard focus, enlarge small icons and darken faint text (#456)
+- *(frontend)* Keep the old view until the new table's rows are drawn (#480)
+- *(ports)* Fall back to the default when max_page_size is below 1 (#486)
+- Name SQLite foreign-key targets as in the catalog (#494)
+- *(frontend)* Drop a stale table list's error and rows (#498)
+
+### Security
+
+- *(rust)* Drop sqlx's unused chrono feature, which pulled in the unmaintained chrono (RUSTSEC-2026-0543) (#492)
+
+### Performance
+
+- Find a schema's Postgres foreign keys without checking every table (#479)
+
+### Documentation
+
+- Keep comments and guides to current constraints (#484)
+- *(rust)* Document the API a host uses (#485)
+- Record accepted trade-offs and host setup advice (#490)
+
 ## [0.18.0] - 2026-12-18
 
 ### Features
