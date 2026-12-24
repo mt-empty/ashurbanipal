@@ -69,7 +69,7 @@ with that view's own `data_type`/`udt_*` expressions and privilege filter
 | §5.4 `/tables/data` | Unchanged. No primary key, so the grid shows no FK links, no new-row tint and no record identity, as for a PK-less table today. No tie-break key either, so rows come in the engine's order and pages MAY repeat or skip rows (§5.4). This holds for a materialized view too: its columns are never `NOT NULL` (`attnotnull` is always false, and Postgres refuses `SET NOT NULL` on one), so no unique index on it qualifies (§7). |
 | §5.5 `/tables/common-values` | Empty for a plain view: `pg_stats` has nothing for it. Materialized views have stats. The spec already allows empty. |
 | §5.9 `/tables/referenced-by` | `[]`: nothing can hold a foreign key to a view. The target check already uses the shared gate (`readable_table_oid_in_tx` in Rust), so it widens with the predicate. The referrer filter `rc.relkind = 'r'` stays. |
-| §5.10 `/tables/structure` | Plain view: no indexes or constraints. Materialized view: its indexes. Showing the view's SQL is [[30-show-ddl-source-viewer]]. |
+| §5.10 `/tables/structure` | Plain view: no indexes or constraints. Materialized view: its indexes. Showing the view's SQL is [[30-expand-the-structure-view]]. |
 | §5.11 `/tables/join` | Allowed by the shared allow-list. The join form cannot suggest a pair (no FKs), but a typed join works. Decide whether to keep that on purpose (§7). |
 
 ## 5. Frontend

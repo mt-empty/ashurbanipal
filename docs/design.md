@@ -361,9 +361,9 @@ behind the sibling settings:
   health checks on `/siblings` turn out to be too chatty or slow with many
   siblings, move to a background-polled cache with the same 15s cadence
   instead of doing it inline per request.
-- **Column reorder/resize** — the remaining two items from the grid-
-  customization family (show/hide is built, §3.1); lowest priority of the
-  bunch (`docs/feature-backlog/09-column-reorder-and-resize.md`).
+- **Column reorder/resize** — a lot of work for a small gain: show/hide is
+  built (§3.1), and the value window and record view show full values
+  (`docs/feature-backlog/09-column-reorder-and-resize.md`).
 
 Finer-grained, still-undecided frontend ideas (per-table filter history,
 cross-environment jump links, etc.)

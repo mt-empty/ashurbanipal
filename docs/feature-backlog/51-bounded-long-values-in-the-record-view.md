@@ -1,12 +1,23 @@
 # Bounded long values in the record view, and stable previous/next
 
-> **Status:** OPEN · **Priority:** P2 · **Area:** frontend, e2e
+> **Status:** OPEN · **Priority:** P1 · **Area:** frontend, e2e
 
 **Ask:** a long JSON, `jsonb` or text value should not take over the record
 dialog, and the previous/next buttons should stay where they are while the
 user pages through rows. This is item 12 of the 2026-11-02 critique, widened
 by the user on 2026-11-04: the same problem exists for plain text, and the
 buttons move. Parked, with the other column-UX items, until picked up.
+
+**Measured** 2026-12-24 in Chromium at 1280×800, on a row with 54,000
+characters of text and a 2,000-element JSON array:
+
+- The record body is 45,222 px tall with 592 px visible, and holds 14,062
+  DOM nodes. The field after the JSON is out of reach without a long scroll.
+- `next` moves from (778, 268) to (1005, 92), then back on the next row.
+
+The value window (Ctrl/⌘-click a grid cell) already shows one full value, so
+the record view does not have to. It builds every JSON node too: 14,017 for
+the same value.
 
 ## 1. What exists today
 
@@ -17,7 +28,7 @@ buttons move. Parked, with the other column-UX items, until picked up.
   nodes.
 - A text value is a `dd` with `white-space: pre-wrap` and no height limit
   (`frontend/src/styles.css`, `dialog dl dd`). The only bound is the whole
-  `#record-body`, which scrolls at `--dialog-body-max-h` (80vh − 3rem), so one
+  `#record-body`, which scrolls at `--dialog-body-max-h` (80dvh − 3rem), so one
   long field pushes every field below it out of view.
 - The previous/next buttons sit in the dialog header (`index.html`,
   `.record-nav`). The dialog is a native modal `<dialog>`, centred in the
@@ -59,7 +70,8 @@ buttons move. Parked, with the other column-UX items, until picked up.
   tests.
 - `frontend/src/features/record-view.ts`, `styles.css` (value bound, dialog
   size and position, `.record-nav`).
-- `frontend/src/features/grid.ts` `showCellPop`, which shares the tree.
+- `frontend/src/features/grid.ts` `showCellPop` and
+  `features/value-dialog.ts`, which share the tree.
 - A design canvas board for the bound and the button placement
   (`docs/ui-guidelines.md`).
 

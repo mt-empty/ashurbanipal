@@ -333,7 +333,7 @@ unconfirmed. MariaDB has neither `USING` nor `SET ROLE ALL` (both parse errors
 on 11.8), so it would need `SHOW GRANTS FOR <role>` per granted role,
 recursively.
 
-Neither is adopted yet
+Neither is adopted: opening such a table already gives a clear error
 (`docs/feature-backlog/70-report-unreadable-cells-and-tables.md` §2). The
 listing and the §5.2 allow-list still share one catalog source, so they never
 disagree with each other (the MUST). Same family of gap as the §5.7 schema
@@ -487,7 +487,7 @@ constraints (`update_rule`/`delete_rule` give the actions);
 `foreign_keys` and `check` come back empty; indexes (from `statistics`) are
 unaffected. FK actions exist only in `referential_constraints`, so a fix needs
 a design choice; tracked in
-`docs/feature-backlog/76-conformance-and-port-tests-on-every-engine.md` C7.
+`docs/feature-backlog/30-expand-the-structure-view.md` §5.
 
 No partial indexes (`predicate` always omitted) and no `INCLUDE`. A functional
 key part is reported as its expression text via `statistics.expression`, which

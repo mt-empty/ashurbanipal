@@ -3,10 +3,13 @@
 > **Status:** OPEN · **Priority:** P2 · **Area:** ports, docs
 
 The Node port's SQLite source runs on the `sqlite3` npm package, which is
-archived and unmaintained (`github.com/TryGhost/node-sqlite3`). Its two
+archived and unmaintained (`github.com/TryGhost/node-sqlite3`). Its three
 gaps last until the port moves driver (`docs/adapter-decisions.md`, "Node —
 the `sqlite3` package"):
 
+- It does not load on Debian 12 after a plain install. Its prebuilt binary
+  needs glibc 2.38 and Debian 12 has 2.36, so the host must build it from
+  source (seen in the devcontainer, 2026-12-24).
 - It requires `tar` 7, which has advisories fixed only in `tar` 8. The
   port forces `tar` 8 with an override in
   `implementations/node-express/pnpm-workspace.yaml`; hosts get no such
@@ -34,10 +37,18 @@ Checked on 2026-12-17.
 
 | Driver | Latest | Bundled SQLite | Stops a running query | `tar` | Node |
 |---|---|---|---|---|---|
-| `@homeofthings/sqlite3` (`github.com/gms1/node-sqlite3`) | 7.0.8, 2026-12-12 | 3.55.0 | `interrupt()` | none (prebuilt binaries) | ≥ 22.22.2 |
-| `@appthreat/sqlite3` (`github.com/AppThreat/node-sqlite3`) | 9.1.0, 2026-09 | 3.53.4 | `interrupt()`, plus an `AbortSignal` promise API | none (prebuilt binaries) | ≥ 24 |
+| `@homeofthings/sqlite3` (`github.com/gms1/node-sqlite3`) | 7.0.8, 2026-12-12 | 3.55.0 | `interrupt()` | 8.2.0, optional | ≥ 22.22.2 |
+| `@appthreat/sqlite3` (`github.com/AppThreat/node-sqlite3`) | 9.1.0, 2026-09 | 3.53.4 | `interrupt()`, plus an `AbortSignal` promise API | 8.2.0, optional | ≥ 24 |
 | `node:sqlite` | Node 26 (release candidate) | 3.54.0 in Node 26.12.1 | no | — | — |
 | `better-sqlite3` | — | — | no | — | — |
+
+**Tried on 2026-12-24, on Debian 12 with Node 26:** both forks load without
+a build, stop a slow query at 500 ms with `SQLITE_INTERRUPT`, and answer the
+next query normally. An interrupt on an idle connection does not fail the
+next query in either. Both pass the port's SQLite tests with no source
+change, and `@homeofthings/sqlite3` passes all 185 conformance checks.
+
+**Choose `@homeofthings/sqlite3`:** it already bundles SQLite 3.55.0.
 
 - Both forks come from the archived package and keep its `Database`
   class. The `@homeofthings` README points to `@appthreat` as the other
@@ -63,9 +74,9 @@ would move to the new package.
 
 ## 4. Steps
 
-1. Pick a fork. Check its `interrupt()` on a slow query, and whether an
-   interrupt on an idle connection still fails the next query (§6's
-   accepted gap).
+1. Check whether §6's accepted gap, an interrupt on an idle connection
+   failing the next query, still exists with the fork. It did not appear in
+   the trial.
 2. Narrow the `Database` type in `src/db/sqlite.ts` (§3).
 3. Move the peer dependency, dev dependency, README, demo and tests to the
    fork.
@@ -77,6 +88,4 @@ would move to the new package.
 
 ## Open questions
 
-- Which fork: `@homeofthings/sqlite3` now, or wait for `@appthreat/sqlite3`
-  to bundle SQLite 3.54 or later?
 - Keep the old `sqlite3` package working (§3), or require the fork?

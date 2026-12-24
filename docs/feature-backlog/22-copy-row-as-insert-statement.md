@@ -48,12 +48,12 @@ and the three diverge (Postgres `integer`/`boolean`, MySQL
 
 ## 4. Open questions / not done
 
-- Include generated / identity columns, or emit a column list that omits
-  them with a toggle? (Shipped: all columns; `Column` carries no
-  generated flag.) A pasted INSERT that lists a generated column fails when
-  run. Fixing it needs a catalog read in each port; if picked up, `generated`
-  and `identity` are separate named optional fields on §5.4.1, per the
-  field-shape decision in story 23 §4, not a traits bag.
+Quoting, backslashes and generated columns are
+[[86-copy-insert-writes-valid-sql]].
+
+- Generated and `ALWAYS` identity columns are copied, so the pasted INSERT
+  fails. Leaving them out needs the `generated` and `identity` fields from
+  [[30-expand-the-structure-view]] §3.
 - Multi-row form ("copy all N visible rows as INSERTs"). Not built.
 - Very wide rows / large text cells — copied in full regardless of
   on-screen truncation (matches the cell viewer).

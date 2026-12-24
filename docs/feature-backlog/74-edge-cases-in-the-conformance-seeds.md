@@ -1,6 +1,6 @@
 # Edge cases in the conformance seeds
 
-> **Status:** OPEN · **Priority:** P2 · **Area:** conformance, e2e
+> **Status:** OPEN · **Priority:** P3 · **Area:** conformance, e2e
 
 Add the column classes, identifiers, key shapes, values and roles that
 real schemas have and the shared seeds lack, so conformance and e2e can
@@ -16,9 +16,18 @@ Adding a table to the conformance seed is costly. `SEEDED_TABLES`
 list, and `conformance/seed/VERSION` must change. A new schema is cheaper:
 the schemas test only checks that the expected schemas are present.
 
-Suggested order: S7 and S6 on Postgres, in a new schema (they test paging,
-the grid and filter text on `/tables/data`, and unblock story 51); then
-S4; S2; S5; S8 and S3.
+**Add a fixture with the story that needs it**, not all at once: S3 with
+[[77-readable-binary-bit-spatial-and-vector-columns]], and long values (S6)
+with [[51-bounded-long-values-in-the-record-view]].
+
+The rest guard behaviour that already works. Checked by hand on every port
+on Postgres, 2026-12-24: a table and columns with a space, capitals, a
+reserved word and non-ASCII letters; emoji and CJK values; a table that
+references itself; paging a table without a primary key. All gave the right
+rows.
+
+S2's sweep over every built-in type is the most useful of them: it found
+[[85-xml-filters-return-an-error]].
 
 ## 1. Fixture coverage by seed
 
@@ -30,7 +39,7 @@ that needs it. "n/a" means the engine has no such thing. `shop.sql` and
 |---|---|---|---|---|---|
 | json / jsonb | jsonb | jsonb | jsonb | json | `JSON` (declared; stored as text) |
 | Arrays | — | — | `text[]` only (`orders.tags`) | n/a (`orders.tags` is json) | n/a (`orders.tags` is JSON text) |
-| Enum | — | — (text + check) | 4 enum types (`seed.sql:54`) | — (varchar; no native `ENUM`) | n/a |
+| Enum | — | — (text + check) | 4 enum types (`seed.sql:54`) | 4 native `ENUM` columns | n/a |
 | uuid | yes | yes | yes | `char(36)` | `TEXT` |
 | bytea / blob | — | — | thin: `inventory_counts.photo`, 10 bytes max | thin: `longblob`, same rows | thin: `BLOB`, same rows |
 | Exact numeric with precision | — | `numeric(6,2)` | `numeric(5,2)`, `numeric(10,2)` | `decimal(5,2)`, `decimal(10,2)`, `decimal(65,30)` (`typed_samples`) | `NUMERIC(5,2)`, `NUMERIC(10,2)`; `NUMERIC` in `typed_samples` |
@@ -41,9 +50,9 @@ that needs it. "n/a" means the engine has no such thing. `shop.sql` and
 | Generated (computed) column | — | — | — | — | — |
 | Domain (over enum or json) | — | — | — | n/a | n/a |
 | Explicit column collation | — | — | — | — | — |
-| Untyped column (SQLite) | n/a | n/a | n/a | n/a | — |
+| Untyped column (SQLite) | n/a | n/a | n/a | n/a | `ANY` in `strict_types` |
 | Empty table | — | — | `saved_reports` | yes | yes |
-| PK-less table | — | — | thin: `_conformance_meta`, 1 row | thin, 1 row | thin, 1 row |
+| PK-less table | — | — | thin: `page_hits`, 8 rows | `page_hits` | `page_hits` |
 | Composite PK and FK | — | — | `inventory_locations` / `inventory_counts` | yes | yes |
 | Column that is both PK and FK | `user_profiles` | — | `order_extra` | yes | yes |
 | Self-referencing FK | — | — | — | — | — |
@@ -53,8 +62,8 @@ that needs it. "n/a" means the engine has no such thing. `shop.sql` and
 | Same table name in two schemas | — | n/a | `users` | `users` | n/a |
 | View, materialized view | `open_orders` view | — | `active_users` view, `order_totals_by_status` materialized view | `active_users` view | `active_users` view |
 | Partitioned table | — | — | `readonly_probe.parted` (`readonly-role.sql`) | n/a | n/a |
-| Wide table | 7 columns max | 7 max | 9 max | 9 max | 9 max |
-| Long text | — | — | thin: 1,321 chars max | 51 chars max | 51 chars max |
+| Wide table | 7 columns max | 7 max | 12 max | 14 max | 9 max |
+| Long text | — | — | thin: 1,321 chars max | `long_values` | 51 chars max |
 | Large JSON value | — | — | thin: 136 chars max | 18 chars max | 18 chars max |
 | Non-ASCII text | — | — | thin: em dashes only (`seed.sql:53068`) | em dash | em dash |
 | Mixed-case, quoted or spaced identifier | — | — | — | — | — |
@@ -79,8 +88,7 @@ was not loaded into a server.
 `text`, `json`, `float`, `array` and `other`.
 `filter_dsl::a_typed_cells_own_text_filters_back_to_its_row` asserts
 `temporal` and `time` on `typed_samples`. No runner file names `boolean`,
-`binary` (columns missing or too thin) or `untyped` (no SQLite column
-without a declared type). No seed has a domain, so the case where `type`
+`binary` (columns missing or too thin). No seed has a domain, so the case where `type`
 and `enum_type` differ (spec §5.4.1) is untested. No seed has an explicit
 collation or a type without ordering, so `P5.11-COLLATION` and
 `P5.4-UNSORTABLE` are left to port tests
@@ -89,12 +97,12 @@ drives the join check and the UI's type-aware rendering. *Size:* M.
 
 ### S3. MySQL and SQLite seeds miss engine-specific types
 
-`seed.mysql.sql` has no native `ENUM` or `SET`, no `YEAR`,
+`seed.mysql.sql` has no `SET`, no `YEAR`,
 `BINARY`, `BIT` or generated column (`typed_samples` covers `TIMESTAMP`,
 `TIME` and `unsigned`), no MariaDB `uuid`, and no 4-byte UTF-8 text (the
 case `utf8mb4` exists for). `seed.sqlite.sql` declares `INTEGER`, `REAL`,
-`TEXT`, `NUMERIC`, `DATE`, `DATETIME`, `TIME`, `JSON` and `BLOB`: no
-untyped column, no `WITHOUT ROWID` or `STRICT` table. The MySQL seed leaves out the expression index because
+`TEXT`, `NUMERIC`, `DATE`, `DATETIME`, `TIME`, `JSON` and `BLOB`, plus a
+`STRICT` table with an `ANY` column: no `WITHOUT ROWID` table. The MySQL seed leaves out the expression index because
 MariaDB has none, though MySQL 8.0.13+ has them
 (`docs/adapter-decisions.md:404`). Add each one as a capability of the
 engine in `tools/seed-gen/src/dialect.rs`.
@@ -109,8 +117,7 @@ with a non-UTF-8 value so a cast to text can't pass by chance:
   plain `point` column holding `ST_GeomFromText(…, 4326)`, which keeps
   its SRID on both engines.
 - SQLite: a virtual and a stored generated column, an FTS5 table (its
-  shadow tables must not be listed), a `STRICT` table with an `ANY`
-  column, and a `TEXT` cell holding invalid UTF-8.
+  shadow tables must not be listed), and a `TEXT` cell holding invalid UTF-8.
 *Size:* M.
 
 ### S4. Edge-case identifiers are never tested end to end
@@ -140,13 +147,11 @@ text in the record view. The only non-ASCII data is an em dash. No emoji,
 CJK, right-to-left text or combining marks reach the grid, the filter or
 `LIKE`. *Size:* S on Postgres; M on all three.
 
-### S7. The only PK-less table has one row
+### S7. The PK-less table is small
 
-`_conformance_meta` (`seed.sql:260`) has no primary key but a single row.
-That can't show paging order with no key, record previous/next, or the
-refresh highlight's row keying (story 55 lists "PK-less table" in its
-tests). It also can't show the unstable paging that `spec/protocol.md`
-§5.4 allows for a table with no tie-break key. *Size:* S.
+`page_hits` has no primary key and 8 rows. That is less than one page, so it
+can't show paging order with no key, or the unstable paging that
+`spec/protocol.md` §5.4 allows for such a table. *Size:* S.
 
 ### S8. The role always reads everything
 
