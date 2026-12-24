@@ -452,6 +452,18 @@ also cloned on the referencing side, one copy per partition with that
 partition as `confrelid`; `conparentid = 0` drops those too, so the FK is
 listed under the partitioned table and not under any of its partitions.
 
+**Accepted gap:** a temporal foreign key (`PERIOD`, Postgres 18+) is reported
+as ordinary column pairs here and in §5.10 and §5.14, because
+`pg_constraint.conperiod` is not read; §5.10 likewise lists a `WITHOUT
+OVERLAPS` key as a plain one. Postgres does not compare the `PERIOD` pair for
+equality: the parent rows' combined ranges must cover the child's. A link in
+the UI filters on `=` for every pair, so it finds only rows with an identical
+range and usually opens an empty table; a join on the key's pairs misses rows
+the same way. Removing the range condition from the filter shows every row for
+the other key columns. DBeaver also filters on `=` for every pair. Revisit when
+a host uses these keys: the fix is a flag on the key in the API, and
+`conperiod` does not exist before Postgres 18.
+
 ## §5.10 — table structure (`/api/tables/structure`)
 
 **Mechanism:** `pg_index` ⨝ `pg_class`/`pg_am`, key entries from the first
