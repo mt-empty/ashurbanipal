@@ -26,7 +26,7 @@ Most engineers just want to browse their database. Having such functionality in 
 
 all I need is to just see a row in the db, so I can complete my feature story.
 
-Ashurbanipal skips the whole chain by not needing a new connection: it runs inside the process that already has one. If your service can query its own database, then you can look at a table from your browser.
+Ashurbanipal skips the whole chain by not needing a new connection: it runs inside the process that already has one. If your service can query its own database, then you can explore it from your browser.
 
 ## What it does
 
@@ -35,6 +35,7 @@ Ashurbanipal skips the whole chain by not needing a new connection: it runs insi
 - See a table's indexes and constraints, and which tables point at it.
 - Highlight cells that changed since the last refresh.
 - Join up to four tables with `INNER` or `LEFT` joins, from a form or typed as SQL.
+- Draw a diagram of a schema's tables and foreign keys.
 - Works with Postgres, MySQL/MariaDB, and SQLite ([supported versions](#supported-databases)).
 - Register more than one database, even of different types, and switch between them; browse across schemas where the engine has them.
 - Link sibling instances and see which are reachable.

@@ -315,9 +315,10 @@ port that serves the HTML route hits it identically:
      `{mount}` route, not applied host-wide.
   2. **Document the requirement** and leave it to the operator: the host's
      own CSP configuration needs `script-src` to permit the vendored
-     inline script at `{mount}` (e.g. via a nonce/hash the host adds to its
-     policy for that route, or an explicit CSP exception for the mount
-     path) before the UI will run under a strict CSP.
+     inline scripts and `style-src` the inline styles at `{mount}` (e.g.
+     via a nonce/hash the host adds to its policy for that route, or an
+     explicit CSP exception for the mount path) before the UI will run
+     under a strict CSP.
 
 ## Request-boundary rejections
 
@@ -358,10 +359,10 @@ following are true — green CI is necessary, not sufficient:
    port's directory) so its dependencies don't silently go stale relative
    to the other ports, leaving published minimums alone ("Host
    dependencies").
-6. A named reviewer has signed off against every item in the Governance
-   checklist below, for properties none of the automated layers can
-   prove (injection absence, fail-closed defaults, vendoring integrity).
-   Recorded in that section's sign-off log.
+6. The named reviewer, `mt-empty`, has signed off against every item in
+   the Governance checklist below, for properties none of the automated
+   layers can prove (injection absence, fail-closed defaults, vendoring
+   integrity). Recorded in that section's sign-off log.
 
 ## Governance
 
@@ -465,22 +466,21 @@ above against the port's actual CI config and served HTML); items 1, 2,
 
 | Port | 1. cast-in-SQL | 2. fail-closed default | 3. vendoring re-hash | 4. CSP documented | 5. kill-switch test read | 6. no injection | 7. catalog diffed vs `postgres.rs` | 8. read-only transaction | Reviewer |
 |------|----------------|-------------------------|-----------------------|--------------------|----------------------------|-------------------|-------------------------------|--------------------------|----------|
-| `implementations/rust/core` | ✅ | ✅ | — | — | — | ✅ | n/a — is `postgres.rs` | ✅ (2026-11-25) | Claude (AI-assisted), 2026-07-25; items 1 and 2, 2026-12-23 |
-| `implementations/rust/axum` | — | — | ✅ | ✅ | ✅ | — | — | — | Claude (AI-assisted), 2026-12-23 |
-| `implementations/rust/actix-web` | — | — | ✅ | ✅ | ✅ | — | — | — | Claude (AI-assisted), 2026-12-23 |
-| `implementations/spring-boot-starter` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (2026-11-25) | Claude (AI-assisted), 2026-07-25; items 1–5 and 8, 2026-12-23 |
-| `implementations/go-nethttp` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (2026-11-25) | Claude (AI-assisted), 2026-07-25; items 1–5 and 8, 2026-12-23 |
-| `implementations/node-express` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (2026-11-25) | MT (human review, merged PR #12); Claude (AI-assisted re-verification), 2026-08-04; Claude (AI-assisted), items 1–5 and 8, 2026-12-23 |
-| `implementations/flask-python` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (2026-11-25) | Claude (AI-assisted), 2026-08-09; items 1–5 and 8, 2026-12-23 |
+| `implementations/rust/core` | ✅ | ✅ | — | — | — | ✅ | n/a — is `postgres.rs` | ✅ (2026-11-25) | `mt-empty` (human review, confirmed 2026-12-24); checks by Claude (AI-assisted), 2026-07-25; items 1 and 2, 2026-12-23 |
+| `implementations/rust/axum` | — | — | ✅ | ✅ | ✅ | — | — | — | `mt-empty` (human review, confirmed 2026-12-24); checks by Claude (AI-assisted), 2026-12-23 |
+| `implementations/rust/actix-web` | — | — | ✅ | ✅ | ✅ | — | — | — | `mt-empty` (human review, confirmed 2026-12-24); checks by Claude (AI-assisted), 2026-12-23 |
+| `implementations/spring-boot-starter` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (2026-11-25) | `mt-empty` (human review, confirmed 2026-12-24); checks by Claude (AI-assisted), 2026-07-25; items 1–5 and 8, 2026-12-23 |
+| `implementations/go-nethttp` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (2026-11-25) | `mt-empty` (human review, confirmed 2026-12-24); checks by Claude (AI-assisted), 2026-07-25; items 1–5 and 8, 2026-12-23 |
+| `implementations/node-express` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (2026-11-25) | `mt-empty` (human review, merged PR #12); checks by Claude (AI-assisted re-verification), 2026-08-04; Claude (AI-assisted), items 1–5 and 8, 2026-12-23 |
+| `implementations/flask-python` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (2026-11-25) | `mt-empty` (human review, confirmed 2026-12-24); checks by Claude (AI-assisted), 2026-08-09; items 1–5 and 8, 2026-12-23 |
 
 Item 8 was added on 2026-11-25 and checked in every port that day
 (Claude, AI-assisted): each port's own test fails with its read-only
 setting removed.
 
-These rows are AI-assisted, not a substitute for the human sign-off item
-5 itself calls for — a named human reviewer should still read and run
-each port's kill-switch test before treating any port as listed under
-the bar above.
+The named reviewer is `mt-empty`, who answers for every row and may have an
+AI agent do the checks. The Reviewer column says who did them and when. Each
+port's kill-switch test also runs in that port's CI.
 
 Kill-switch tests (item 5):
 
