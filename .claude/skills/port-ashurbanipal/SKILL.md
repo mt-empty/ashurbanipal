@@ -19,9 +19,11 @@ replacement.
   §5 (routes) and §6 (server invariants).
 - `spec/filter-dsl.md` — filter grammar. Frontend-only parser; you only
   need §5.4.2's JSON AST shape from `protocol.md`, not this grammar.
-- `docs/adapter-decisions.md` — per-backend mechanism registry for the
-  clauses already relaxed away from Postgres-only wording (row counts,
-  common-values, text casting, ILIKE mapping, schema scoping).
+- `docs/adapter-decisions.md` — index of the clauses already relaxed away
+  from Postgres-only wording (row counts, common-values, text casting,
+  ILIKE mapping, schema scoping). Read your engine's page in
+  `docs/adapter-decisions/` for the mechanisms, and `ports.md` there for
+  what frameworks and servers decide.
 - Skim (don't exhaustively read) one or two existing implementations as
   worked examples of file layout and the `DbSource`-equivalent seam:
   `implementations/rust/core/src/db/` (`mod.rs` for the trait, `postgres.rs`
@@ -126,13 +128,14 @@ Mirror the shape of the existing ports, not their exact file names:
 
 ## 6. Adapter decisions — when your engine can't match Postgres's mechanism
 
-For each of these already-relaxed clauses, check `docs/adapter-decisions.md`
-first for an existing row (Postgres and SQLite are both already there):
-row counts (§5.3/§5.4.4), common-values (§5.5), text cast (§5.4.3), ILIKE
+For each of these already-relaxed clauses, check your engine's page in
+`docs/adapter-decisions/` first (Postgres, MySQL/MariaDB and SQLite each
+have one): row counts (§5.3/§5.4.4), common-values (§5.5), text cast (§5.4.3), ILIKE
 mapping (§5.4.2), schema scoping (§1), table/column comments (§5.2).
 
 - If your language/engine needs a **different mechanism** for one of
-  these already-relaxed clauses, add a new row to that table in
+  these already-relaxed clauses, add it under that clause's heading on the
+  engine's page, or start a page for a new engine and link it from
   `docs/adapter-decisions.md` — do not edit `spec/protocol.md`.
 - If you hit a clause that would require relaxing a **protocol property
   itself** (not just swapping mechanism) and isn't already covered in
@@ -178,6 +181,6 @@ log yourself — `PORTING.md`'s listing bar requires a named human reviewer
 to read and run the kill-switch test and confirm the cross-port hardening
 checklist (7 items, `PORTING.md` "Cross-port hardening checklist").
 Instead, report to the user: what's implemented, conformance results,
-any new `docs/adapter-decisions.md` rows added, any protocol-relaxation
+any entries added in `docs/adapter-decisions/`, any protocol-relaxation
 question flagged in step 6, and that human sign-off is the remaining
 step before listing.

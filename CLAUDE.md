@@ -17,8 +17,9 @@ Be terse — no restating what was just asked, no narrating obvious next steps.
   returns, then any constraint the code can't show. The Comments rule covers
   the rest.
 - **Documentation ownership:** `spec/protocol.md`, `spec/openapi.yaml`,
-  `spec/filter-dsl.md`, and `spec/join-dsl.md` are normative. `docs/adapter-decisions.md` records
-  backend mechanisms and accepted gaps. `PORTING.md` owns porting/review
+  `spec/filter-dsl.md`, and `spec/join-dsl.md` are normative. `docs/adapter-decisions.md` and its
+  per-engine pages in `docs/adapter-decisions/` record backend mechanisms and
+  accepted gaps. `PORTING.md` owns porting/review
   workflow. `docs/design.md` is rationale, while frontend, browser, E2E, and
   publishing guides own their respective operational rules. Link to the owning
   document; do not restate it elsewhere.
@@ -230,8 +231,9 @@ demo-deps-stay-dev-dependencies.
   the trait native async-fn-in-trait (no `async_trait`) and the router
   generic over it (`router<S: DbSource>`). Mixing backends goes through
   `core/src/db/source.rs`'s `Source` (`docs/design.md` §5), the only place
-  futures are boxed. Per-backend behavioral differences belong in
-  `docs/adapter-decisions.md`, never in engine checks above `DbSource`.
+  futures are boxed. Per-backend behavioral differences belong in the
+  engine's page in `docs/adapter-decisions/`, never in engine checks above
+  `DbSource`.
 - **Kill switch is fail-closed and checked once, at router construction.**
   `Config::is_enabled()` gates every route identically — if disabled,
   `router()` returns an empty `Router::new()`, so the mounted app 404s
@@ -252,7 +254,7 @@ demo-deps-stay-dev-dependencies.
   backend's catalog lookup can build (`Ident::from_catalog`). On Postgres the
   table allow-list and the table listing are both gated by
   `has_table_privilege(…, 'SELECT')`, so they stay in lockstep;
-  `docs/adapter-decisions.md` §5.2/§5.3 has how MySQL/MariaDB differ.
+  `docs/adapter-decisions/mysql-mariadb.md` §5.2/§5.3 has how they differ.
 - **Multi-schema queries pin one connection per operation.** `schema: None`
   resolves to the connection's default schema; an explicit value is
   allow-list-checked the same way. That resolution happens once, as the

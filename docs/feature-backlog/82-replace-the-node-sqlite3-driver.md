@@ -21,7 +21,7 @@ From the 2026-12-17 review of `docs/adapter-decisions.md` (PRs #449–#451).
 
 - Run queries off the event loop, so a slow query does not block the host.
 - Stop a running query when its timeout fires (`spec/protocol.md` §6;
-  `docs/adapter-decisions.md` §6, Node row). Today `src/db/sqlite.ts`
+  `docs/adapter-decisions/sqlite.md` §6, Node). Today `src/db/sqlite.ts`
   calls `Database.interrupt()` from a timer.
 - Bundle SQLite 3.54.0 or later, or let the host build against its own.
 - Not depend on `tar` 7.
@@ -71,7 +71,9 @@ would move to the new package.
    fork.
 4. Drop the `tar` override if nothing else needs it.
 5. Remove "Node — the `sqlite3` package" from
-   `docs/adapter-decisions.md` and update its §6 Node row.
+   `docs/adapter-decisions/ports.md` (and its link in
+   `docs/adapter-decisions.md`), and update §6, Node, in
+   `docs/adapter-decisions/sqlite.md`.
 
 ## Open questions
 
