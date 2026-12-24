@@ -1,6 +1,7 @@
 package ashurbanipal
 
 import (
+	"database/sql"
 	"os"
 	"testing"
 )
@@ -18,4 +19,29 @@ func requireTestEnv(t *testing.T, name string) string {
 	}
 	t.Skipf("%s not set (the devcontainer sets it automatically)", name)
 	return ""
+}
+
+// openForSetup opens a connection for a test's own fixtures. It runs drops now, to clear what an
+// interrupted run left, and again when the test ends, where a failed drop fails the test.
+// It closes the connection after the drops; a defer in the test would close it before them.
+func openForSetup(t *testing.T, driver, dsn string, drops ...string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open(driver, dsn)
+	if err != nil {
+		t.Fatalf("opening setup connection: %v", err)
+	}
+	t.Cleanup(func() {
+		defer db.Close()
+		for _, stmt := range drops {
+			if _, err := db.Exec(stmt); err != nil {
+				t.Errorf("cleanup %q: %v", stmt, err)
+			}
+		}
+	})
+	for _, stmt := range drops {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("clearing an earlier run %q: %v", stmt, err)
+		}
+	}
+	return db
 }

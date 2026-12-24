@@ -1,7 +1,6 @@
 package ashurbanipal
 
 import (
-	"database/sql"
 	"fmt"
 	"net/url"
 	"strings"
@@ -19,15 +18,10 @@ import (
 func setupSchemaDDL(t *testing.T, schema, ddl string) {
 	t.Helper()
 	databaseURL := requireTestEnv(t, "DATABASE_URL")
-	db, err := sql.Open("pgx", databaseURL)
-	if err != nil {
-		t.Fatalf("opening admin connection: %v", err)
-	}
-	t.Cleanup(func() { db.Close() })
-	if _, err := db.Exec(fmt.Sprintf("drop schema if exists %[1]s cascade; create schema %[1]s; ", schema) + ddl); err != nil {
+	db := openForSetup(t, "pgx", databaseURL, fmt.Sprintf("drop schema if exists %s cascade", schema))
+	if _, err := db.Exec(fmt.Sprintf("create schema %s; ", schema) + ddl); err != nil {
 		t.Fatalf("setup schema: %v", err)
 	}
-	t.Cleanup(func() { db.Exec(fmt.Sprintf("drop schema if exists %s cascade", schema)) })
 }
 
 func TestStructurePartitionedParentAndChildEachReportTheirOwnCopiesOnce(t *testing.T) {

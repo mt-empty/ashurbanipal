@@ -22,15 +22,10 @@ const (
 func TestListingAndAllowListExcludeNonSelectableTables(t *testing.T) {
 	databaseURL := requireTestEnv(t, "DATABASE_URL")
 
-	setupDB, err := sql.Open("pgx", databaseURL)
-	if err != nil {
-		t.Fatalf("opening setup connection: %v", err)
-	}
-	defer setupDB.Close()
-
-	for _, stmt := range []string{
+	setupDB := openForSetup(t, "pgx", databaseURL,
 		fmt.Sprintf("drop schema if exists %s cascade", tablePrivSchema),
-		fmt.Sprintf("drop role if exists %s", tablePrivRole),
+		fmt.Sprintf("drop role if exists %s", tablePrivRole))
+	for _, stmt := range []string{
 		fmt.Sprintf("create role %s nosuperuser", tablePrivRole),
 		// Lets the pool's sessions `set role` to it in AfterConnect below.
 		fmt.Sprintf("grant %s to current_user", tablePrivRole),
@@ -54,10 +49,6 @@ func TestListingAndAllowListExcludeNonSelectableTables(t *testing.T) {
 			t.Fatalf("setup exec %q: %v", stmt, err)
 		}
 	}
-	t.Cleanup(func() {
-		setupDB.Exec(fmt.Sprintf("drop schema if exists %s cascade", tablePrivSchema))
-		setupDB.Exec(fmt.Sprintf("drop role if exists %s", tablePrivRole))
-	})
 
 	connConfig, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
