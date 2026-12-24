@@ -155,13 +155,17 @@ async fn key_metadata_on(
     // "table"/"from"/"to" are pragma_foreign_key_list's own fixed
     // output column names (SQL keywords needing escape).
     //
-    // `REFERENCES parent` shorthand leaves `to` NULL; `ppk` resolves it by position against each
-    // row's parent PK (`docs/adapter-decisions.md` §5.4.1).
+    // The target is read from the catalog as in `foreign_key_rows_on`, so a
+    // key to a view or a missing table is dropped.
     let fks = sqlx::query_as::<_, (i64, i64, String, String, String)>(
-        "select fkl.id, fkl.seq, fkl.\"table\", fkl.\"from\", \
-                coalesce(fkl.\"to\", ppk.name, 'rowid') \
+        "select fkl.id, fkl.seq, t.name, fkl.\"from\", \
+                coalesce(c.name, fkl.\"to\", 'rowid') \
          from pragma_foreign_key_list(?) fkl \
-         left join pragma_table_info(fkl.\"table\") ppk on ppk.pk = fkl.seq + 1",
+         cross join sqlite_master t on t.name = fkl.\"table\" collate nocase \
+         left join pragma_table_xinfo(t.name) c \
+           on case when fkl.\"to\" is null then c.pk = fkl.seq + 1 \
+                   else c.name = fkl.\"to\" collate nocase end \
+         where t.type = 'table' and t.name not like 'sqlite\\_%' escape '\\'",
     )
     .bind(table)
     .fetch_all(&mut *conn)
@@ -849,15 +853,19 @@ impl DbSource for SqliteSource {
                 columns: pk_columns,
             });
 
-            // `to` is NULL for `REFERENCES parent` shorthand; `ppk` resolves
-            // it from the parent's primary key (`docs/adapter-decisions.md`
-            // §5.4.1).
+            // Names come from the catalog as in `foreign_key_rows_on`, but a
+            // key to a view or a missing table stays, named as in its DDL:
+            // `spec/protocol.md` §5.10 omits no key.
             let fk_rows = sqlx::query_as::<_, (i64, String, String, String, String, String)>(
-                "select fkl.id, fkl.\"table\", fkl.\"from\", \
-                        coalesce(fkl.\"to\", ppk.name, 'rowid'), \
+                "select fkl.id, coalesce(t.name, fkl.\"table\"), fkl.\"from\", \
+                        coalesce(c.name, fkl.\"to\", 'rowid'), \
                         fkl.on_delete, fkl.on_update \
                  from pragma_foreign_key_list(?) fkl \
-                 left join pragma_table_info(fkl.\"table\") ppk on ppk.pk = fkl.seq + 1 \
+                 left join sqlite_master t on t.name = fkl.\"table\" collate nocase \
+                   and t.type = 'table' and t.name not like 'sqlite\\_%' escape '\\' \
+                 left join pragma_table_xinfo(t.name) c \
+                   on case when fkl.\"to\" is null then c.pk = fkl.seq + 1 \
+                           else c.name = fkl.\"to\" collate nocase end \
                  order by fkl.id, fkl.seq",
             )
             .bind(table)
@@ -1552,6 +1560,74 @@ mod tests {
         }
         let loose = source.query_table(None, "loose", opts(None)).await.unwrap();
         assert_eq!(loose.columns[1].class, ColumnClass::Number);
+    }
+
+    // `stale` is a view over a dropped table, so reading its columns fails.
+    #[tokio::test]
+    async fn outgoing_foreign_keys_are_named_as_in_the_catalog() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(
+            "create table Users (Id integer primary key, Code text unique); \
+             create table scratch (id integer); \
+             create view stale as select id from scratch; \
+             drop table scratch; \
+             create table links (\
+                code text references USERS(CODE), \
+                owner integer references users, \
+                nowhere integer references No_Such_Table(ID), \
+                through_view integer references STALE(ID)\
+             );"
+            .to_string(),
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let source = SqliteSource::new(pool);
+
+        let opts = QueryOpts {
+            limit: 10,
+            offset: 0,
+            sort: None,
+            descending: false,
+            timeout_secs: 5,
+            filter: None,
+        };
+        let data = source.query_table(None, "links", opts).await.unwrap();
+        let columns: Vec<_> = data
+            .columns
+            .iter()
+            .map(|c| {
+                let target = c.references.as_ref().map(|r| (&*r.table, &*r.column));
+                (&*c.name, c.key, target)
+            })
+            .collect();
+        assert_eq!(
+            columns,
+            [
+                ("code", Some(KeyKind::Fk), Some(("Users", "Code"))),
+                ("owner", Some(KeyKind::Fk), Some(("Users", "Id"))),
+                ("nowhere", None, None),
+                ("through_view", None, None),
+            ]
+        );
+
+        let structure = source.structure(None, "links").await.unwrap();
+        let mut keys: Vec<_> = structure
+            .constraints
+            .foreign_keys
+            .iter()
+            .map(|k| (&*k.columns[0].from, &*k.table, &*k.columns[0].to))
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                ("code", "Users", "Code"),
+                ("nowhere", "No_Such_Table", "ID"),
+                ("owner", "Users", "Id"),
+                ("through_view", "STALE", "ID"),
+            ]
+        );
     }
 
     // `REFERENCES parent` leaves `pragma_foreign_key_list.to` NULL, so a column's `references` must

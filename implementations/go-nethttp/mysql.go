@@ -22,7 +22,7 @@ const (
 	variantMariaDB
 )
 
-// MariaDB ignores MySQL timeout hints, so it needs a statement wrapper
+// MariaDB before 12.0 ignores MySQL timeout hints, so it needs a statement wrapper
 // (`spec/protocol.md` §6).
 func timedSelect(variant mysqlVariant, timeoutSecs int, body string) string {
 	if variant == variantMariaDB {

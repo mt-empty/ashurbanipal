@@ -68,7 +68,7 @@ import {
 /** Selects fork-specific query timeout syntax (`spec/protocol.md` §6). */
 export type Variant = "mysql" | "mariadb";
 
-/** MariaDB ignores MySQL timeout hints, so it needs a statement wrapper (`spec/protocol.md` §6). */
+/** MariaDB before 12.0 ignores MySQL timeout hints, so it needs a statement wrapper (`spec/protocol.md` §6). */
 export function timedSelect(variant: Variant, timeoutMs: number, body: string): string {
   assertSafeTimeoutMs(timeoutMs);
   if (variant === "mysql") {

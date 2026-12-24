@@ -322,6 +322,39 @@ class SqliteSourceTest {
         }
     }
 
+    // `stale` is a view over a dropped table, so reading its columns fails.
+    @Test
+    fun `outgoing foreign keys are named as in the catalog`() {
+        val ds = dataSourceFor(
+            "create table Users (Id integer primary key, Code text unique)",
+            "create table scratch (id integer)",
+            "create view stale as select id from scratch",
+            "drop table scratch",
+            "create table links (code text references USERS(CODE), owner integer references users, " +
+                "nowhere integer references No_Such_Table(ID), through_view integer references STALE(ID))",
+        )
+        try {
+            val source = SqliteSource(ds, 5)
+            val data = source.queryTable(null, "links", QueryOpts(10, 0, null, false, null))
+            assertEquals(
+                listOf("code" to "Users.Code", "owner" to "Users.Id", "nowhere" to null, "through_view" to null),
+                data.columns.map { c -> c.name to c.references?.let { "${it.table}.${it.column}" } },
+            )
+            val keys = source.structure(null, "links").constraints.foreignKeys
+            assertEquals(
+                listOf(
+                    "code -> Users.Code",
+                    "nowhere -> No_Such_Table.ID",
+                    "owner -> Users.Id",
+                    "through_view -> STALE.ID",
+                ),
+                keys.map { "${it.columns[0].from} -> ${it.table}.${it.columns[0].to}" }.sorted(),
+            )
+        } finally {
+            ds.close()
+        }
+    }
+
     // keyMetadata must resolve "REFERENCES parent", which pragma_foreign_key_list reports with a
     // NULL "to".
     @Test

@@ -11,7 +11,7 @@ import javax.sql.DataSource
 /** Selects fork-specific query timeout syntax (`spec/protocol.md` §6). */
 internal enum class Variant { MYSQL, MARIADB }
 
-/** MariaDB ignores MySQL timeout hints, so it needs a statement wrapper (`spec/protocol.md` §6). */
+/** MariaDB before 12.0 ignores MySQL timeout hints, so it needs a statement wrapper (`spec/protocol.md` §6). */
 internal fun timedSelect(variant: Variant, timeoutSecs: Int, body: String): String = when (variant) {
     Variant.MYSQL -> "select /*+ MAX_EXECUTION_TIME(${timeoutSecs.toLong() * 1000}) */ $body"
     Variant.MARIADB -> "set statement max_statement_time=$timeoutSecs for select $body"

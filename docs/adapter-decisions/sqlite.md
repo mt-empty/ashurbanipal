@@ -199,16 +199,11 @@ and rows the column's collation ties MAY change places, in a join too.
 
 ## §5.4.1 — forward FK/PK column metadata (`key_metadata`)
 
-**Mechanism:** `pragma_foreign_key_list(table)`, left-joined to
-`pragma_table_info(fkl."table")` for a parent primary-key column lookup, keyed
-per FK row rather than once — see §5.9 for the shared mechanism.
+**Mechanism:** `pragma_foreign_key_list(table)`, with each key's target table
+and column read from the catalog by the joins §5.9 uses.
 
-As in §5.9, `pragma_foreign_key_list.to` is NULL for `REFERENCES parent` DDL
-with no parenthesised parent-column list (a very common shorthand), resolved
-by the same `pragma_table_info`/`COALESCE(..., 'rowid')` lookup.
-
-One table's outgoing FKs can each reference a *different* parent, so the
-lookup is a join keyed off each FK row's own `"table"` column.
+A key to a view or to a missing table has no match, so its column carries no
+key metadata.
 
 ## §5.9 — incoming FK references (`/api/tables/referenced-by`)
 
@@ -254,8 +249,9 @@ accepts `REFERENCES some_view` in DDL, but no row can satisfy it (§5.9).
 ## §5.10 — table structure (`/api/tables/structure`)
 
 **Mechanism:** `pragma_index_list` and `pragma_index_xinfo` for indexes;
-`pragma_foreign_key_list` for foreign keys, with the same `pragma_table_info`
-/ `COALESCE(..., 'rowid')` parent-column resolution as §5.4.1 and §5.9.
+`pragma_foreign_key_list` for foreign keys, with the target's names read from
+the catalog as in §5.9. A key to a view or to a missing table is still listed,
+since §5.10 omits no key, and is named as in its DDL.
 
 `check` is always `[]`: named check constraints are not introspectable through
 a pragma.
@@ -323,9 +319,9 @@ to its rows (§5.4.2).
 `sqlite_master` for the target and to `pragma_table_xinfo` for its column.
 
 The pragma gives the target's table and column in the DDL's own spelling
-(`USERS`, `ID`), so both are read from the catalog, for §5.9 too. The joins
-are `cross join`, which fixes their order: about 100 ms for 2,000 tables and
-4,000 keys, against over 5 s in the planner's own order.
+(`USERS`, `ID`), so both are read from the catalog, for §5.4.1, §5.9 and §5.10
+too. The joins are `cross join`, which fixes their order: about 100 ms for
+2,000 tables and 4,000 keys, against over 5 s in the planner's own order.
 
 ## §6 — read-only transactions
 
