@@ -24,16 +24,11 @@ const (
 func TestASelectThatWouldWriteFailsAndWritesNothing(t *testing.T) {
 	databaseURL := requireTestEnv(t, "DATABASE_URL")
 
-	setupDB, err := sql.Open("pgx", databaseURL)
-	if err != nil {
-		t.Fatalf("opening setup connection: %v", err)
-	}
-	defer setupDB.Close()
-
 	s, r := readOnlyTxSchema, readOnlyTxRole
-	for _, stmt := range []string{
+	setupDB := openForSetup(t, "pgx", databaseURL,
 		fmt.Sprintf("drop schema if exists %s cascade", s),
-		fmt.Sprintf("drop role if exists %s", r),
+		fmt.Sprintf("drop role if exists %s", r))
+	for _, stmt := range []string{
 		fmt.Sprintf("create role %s nosuperuser", r),
 		fmt.Sprintf("grant %s to current_user", r),
 		fmt.Sprintf("create schema %s", s),
@@ -54,10 +49,6 @@ func TestASelectThatWouldWriteFailsAndWritesNothing(t *testing.T) {
 			t.Fatalf("setup exec %q: %v", stmt, err)
 		}
 	}
-	t.Cleanup(func() {
-		setupDB.Exec(fmt.Sprintf("drop schema if exists %s cascade", s))
-		setupDB.Exec(fmt.Sprintf("drop role if exists %s", r))
-	})
 
 	connConfig, err := pgx.ParseConfig(databaseURL)
 	if err != nil {

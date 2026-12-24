@@ -38,18 +38,10 @@ func runMySQLPrivilegeTest(t *testing.T, baseURL string) {
 	const user = "ashb_test_tlp_user"
 	const password = "ashb_test_pw"
 
-	admin, err := sql.Open("mysql", stripScheme(baseURL))
-	if err != nil {
-		t.Fatalf("admin open: %v", err)
-	}
-	defer admin.Close()
-
 	dbName := fmt.Sprintf("ashb_test_tlp_%d", time.Now().UnixNano())
-	// Idempotent: a prior aborted run may have left the user behind (the db
-	// name is nanosecond-unique, the user name is not).
-	if _, err := admin.Exec(fmt.Sprintf("drop user if exists '%s'@'%%'", user)); err != nil {
-		t.Fatalf("pre-drop user: %v", err)
-	}
+	admin := openForSetup(t, "mysql", stripScheme(baseURL),
+		fmt.Sprintf("drop database if exists `%s`", dbName),
+		fmt.Sprintf("drop user if exists '%s'@'%%'", user))
 	for _, stmt := range []string{
 		fmt.Sprintf("create database `%s`", dbName),
 		fmt.Sprintf("create user '%s'@'%%' identified by '%s'", user, password),
@@ -73,10 +65,6 @@ func runMySQLPrivilegeTest(t *testing.T, baseURL string) {
 			t.Fatalf("setup %q: %v", stmt, err)
 		}
 	}
-	t.Cleanup(func() {
-		admin.Exec(fmt.Sprintf("drop database if exists `%s`", dbName))
-		admin.Exec(fmt.Sprintf("drop user if exists '%s'@'%%'", user))
-	})
 
 	db, err := sql.Open("mysql", limitedDSN(baseURL, user, password, dbName))
 	if err != nil {

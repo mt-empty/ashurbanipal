@@ -1,7 +1,6 @@
 package ashurbanipal
 
 import (
-	"database/sql"
 	"math"
 	"net/url"
 	"strings"
@@ -15,11 +14,7 @@ import (
 func TestInheritanceParentDescribesItsChildrensRowsToo(t *testing.T) {
 	const schema = "ashb_test_go_inheritance_parent"
 	databaseURL := requireTestEnv(t, "DATABASE_URL")
-	db, err := sql.Open("pgx", databaseURL)
-	if err != nil {
-		t.Fatalf("opening admin connection: %v", err)
-	}
-	t.Cleanup(func() { db.Close() })
+	db := openForSetup(t, "pgx", databaseURL, "drop schema if exists "+schema+" cascade")
 	exec := func(stmt string) {
 		t.Helper()
 		if _, err := db.Exec(strings.ReplaceAll(stmt, "$s", schema)); err != nil {
@@ -30,8 +25,7 @@ func TestInheritanceParentDescribesItsChildrensRowsToo(t *testing.T) {
 	// (70: archived/closed) and tickets_purged (20: purged). Ids repeat across
 	// them, so the parent's primary key does not hold. Autovacuum is off so
 	// each table's statistics change only when the test analyzes it.
-	exec(`drop schema if exists $s cascade;
-		 create schema $s;
+	exec(`create schema $s;
 		 create table $s.tickets (id int primary key, status text not null)
 		     with (autovacuum_enabled = false);
 		 create table $s.tickets_archive (id int not null, status text not null)
@@ -44,11 +38,6 @@ func TestInheritanceParentDescribesItsChildrensRowsToo(t *testing.T) {
 		 insert into $s.tickets_archive
 		     select g, (array['archived','closed'])[g % 2 + 1] from generate_series(1, 70) g;
 		 insert into $s.tickets_purged select g, 'purged' from generate_series(1, 20) g;`)
-	t.Cleanup(func() {
-		if _, err := db.Exec("drop schema if exists " + schema + " cascade"); err != nil {
-			t.Logf("cleanup: drop schema %s: %v", schema, err)
-		}
-	})
 	srv := testServer(t)
 	q := "schema=" + url.QueryEscape(schema)
 	estimates := func() (float64, map[string]float64) {

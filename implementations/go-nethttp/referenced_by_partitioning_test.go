@@ -22,15 +22,10 @@ import (
 func setupPartitionedSchema(t *testing.T, schema string) *sql.DB {
 	t.Helper()
 	databaseURL := requireTestEnv(t, "DATABASE_URL")
-	db, err := sql.Open("pgx", databaseURL)
-	if err != nil {
-		t.Fatalf("opening admin connection: %v", err)
-	}
-	t.Cleanup(func() { db.Close() })
+	db := openForSetup(t, "pgx", databaseURL, fmt.Sprintf("drop schema if exists %s cascade", schema))
 
 	if _, err := db.Exec(fmt.Sprintf(
-		`drop schema if exists %[1]s cascade;
-		 create schema %[1]s;
+		`create schema %[1]s;
 		 create table %[1]s.users (id int primary key);
 		 create table %[1]s.events (
 		     id bigint primary key,
@@ -45,11 +40,6 @@ func setupPartitionedSchema(t *testing.T, schema string) *sql.DB {
 		schema)); err != nil {
 		t.Fatalf("setup schema: %v", err)
 	}
-	t.Cleanup(func() {
-		if _, err := db.Exec(fmt.Sprintf("drop schema if exists %s cascade", schema)); err != nil {
-			t.Logf("cleanup: drop schema %s: %v", schema, err)
-		}
-	})
 	return db
 }
 

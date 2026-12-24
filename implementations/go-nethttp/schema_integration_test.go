@@ -188,25 +188,15 @@ func mustExecIsolation(t *testing.T, db *sql.DB, stmt string) {
 func TestQueryTableNeverMixesSchemasAcrossPooledConnections(t *testing.T) {
 	databaseURL := requireTestEnv(t, "DATABASE_URL")
 
-	setupDB, err := sql.Open("pgx", databaseURL)
-	if err != nil {
-		t.Fatalf("opening setup connection: %v", err)
-	}
-	defer setupDB.Close()
-
-	for _, schema := range []string{schemaIsolationSchemaA, schemaIsolationSchemaB} {
-		mustExecIsolation(t, setupDB, fmt.Sprintf("drop schema if exists %s cascade", schema))
-		mustExecIsolation(t, setupDB, fmt.Sprintf("create schema %s", schema))
-	}
+	setupDB := openForSetup(t, "pgx", databaseURL,
+		fmt.Sprintf("drop schema if exists %s cascade", schemaIsolationSchemaA),
+		fmt.Sprintf("drop schema if exists %s cascade", schemaIsolationSchemaB))
+	mustExecIsolation(t, setupDB, fmt.Sprintf("create schema %s", schemaIsolationSchemaA))
+	mustExecIsolation(t, setupDB, fmt.Sprintf("create schema %s", schemaIsolationSchemaB))
 	mustExecIsolation(t, setupDB, fmt.Sprintf("create table %s.probe_isolation (id int primary key, marker text)", schemaIsolationSchemaA))
 	mustExecIsolation(t, setupDB, fmt.Sprintf("insert into %s.probe_isolation values (1, 'A'), (2, 'A')", schemaIsolationSchemaA))
 	mustExecIsolation(t, setupDB, fmt.Sprintf("create table %s.probe_isolation (id int primary key, marker text, extra text)", schemaIsolationSchemaB))
 	mustExecIsolation(t, setupDB, fmt.Sprintf("insert into %s.probe_isolation values (1, 'B', 'X'), (2, 'B', 'X')", schemaIsolationSchemaB))
-	t.Cleanup(func() {
-		for _, schema := range []string{schemaIsolationSchemaA, schemaIsolationSchemaB} {
-			setupDB.Exec(fmt.Sprintf("drop schema if exists %s cascade", schema))
-		}
-	})
 
 	// Alternates each newly-opened physical connection's search_path
 	// between the two schemas, simulating a host pool whose sessions don't
