@@ -608,10 +608,9 @@ Every port uses this mechanism (e.g. `mysql.rs::timed_select`).
 **Mechanism:** `SET STATEMENT max_statement_time=N FOR SELECT ...` wrapping
 every individual `SELECT` (`N` in seconds, not ms).
 
-MariaDB never implemented MySQL's `MAX_EXECUTION_TIME` optimizer-hint syntax
-at all — an unrecognized `/*+ ... */` comment is silently ignored rather than
-rejected, so reusing MySQL's hint on MariaDB would fail open (query runs
-unbounded, no error).
+MariaDB honours MySQL's `MAX_EXECUTION_TIME` hint only from 12.0. An older
+supported version silently ignores it, so reusing MySQL's hint there would
+fail open: the query runs unbounded, with no error (probed on 11.8).
 
 Every port (e.g. `mysql.rs::timed_select`) detects which fork it's talking to
 once per source instance (`SELECT VERSION()` containing `MariaDB`, cached) and

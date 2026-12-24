@@ -151,6 +151,11 @@ truncated (probed). A `citext` column compares without case, a `char(n)`
 column ignores trailing spaces, an enum orders by its labels and a `uuid`
 ignores case, as each type's own operators do.
 
+**Accepted gap:** a `citext` column compares without case only when the
+extension's schema is on the connection's `search_path`. Without it Postgres
+finds no `citext` operator and compares as `text`, so `= 'paid'` misses `Paid`
+(probed). The host's own queries on that connection do the same.
+
 On 500k rows an indexed `uuid`, `char(n)` or `citext` equality fell from about
 200 ms to under 0.1 ms (EXPLAIN ANALYZE). The column keeps its own collation:
 the cast value carries the type's default collation, which yields to the
@@ -290,10 +295,11 @@ an ordering operator") for `json`, `xml`, `jsonpath` and the geometric types;
 `jsonb`, ranges, `tsvector` and `interval` sort. A `42883` is mapped only when
 the request has a `sort`, in both the data and join routes.
 
-The filter path casts to text, so it cannot raise `42883` itself. A `42883`
-from another part of a join statement, such as an `ON` pair of one class with
-no cross-type operator, is reported as `unsortable_column` too when the
-request sorts (accepted gap).
+A filter cannot raise `42883` itself: it compares a column in its own type
+only when that type has an ordering, else as text (§5.4.2). A `42883` from
+another part of a join statement, such as an `ON` pair of one class with no
+cross-type operator, is reported as `unsortable_column` too when the request
+sorts (accepted gap).
 
 ## §5.4 / §5.11.3 — tie-break keys
 
@@ -507,13 +513,10 @@ composites group but may not order; `sum(count(*)) over ()` cast to `int8`;
 A `42883` ("could not identify an equality operator") is `ungroupable_column`,
 mapped only on these routes.
 
-`json`, `xml`, `point` and the other geometric types have no equality; `jsonb`
-groups.
-
-An array of such a type (`json[]`) plans, since arrays have `=`, and fails
-only once there are rows to compare: with rows it is `ungroupable_column`,
-with none an empty answer (accepted gap). A `42883` from a join's `ON` pair is
-reported as `ungroupable_column` too (accepted gap, as `unsortable_column`
+`json`, `xml`, `point` and the other geometric types have no equality, nor
+does an array (`json[]`) or composite that holds one, so each is refused even
+on an empty table (probed). `jsonb` groups. A `42883` from a join's `ON` pair
+is reported as `ungroupable_column` too (accepted gap, as `unsortable_column`
 above).
 
 ## §5.14 — foreign keys of a schema (`/api/foreign-keys`)

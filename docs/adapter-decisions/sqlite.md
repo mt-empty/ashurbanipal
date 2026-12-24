@@ -253,10 +253,9 @@ accepts `REFERENCES some_view` in DDL, but no row can satisfy it (§5.9).
 
 ## §5.10 — table structure (`/api/tables/structure`)
 
-**Mechanism:** `pragma_index_list` / `pragma_index_info` /
-`pragma_index_xinfo` for indexes; `pragma_foreign_key_list` for foreign keys,
-with the same `pragma_table_info` / `COALESCE(..., 'rowid')` parent-column
-resolution as §5.4.1 and §5.9.
+**Mechanism:** `pragma_index_list` and `pragma_index_xinfo` for indexes;
+`pragma_foreign_key_list` for foreign keys, with the same `pragma_table_info`
+/ `COALESCE(..., 'rowid')` parent-column resolution as §5.4.1 and §5.9.
 
 `check` is always `[]`: named check constraints are not introspectable through
 a pragma.
