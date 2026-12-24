@@ -35,7 +35,9 @@ if [ -z "$video" ]; then
 fi
 
 echo -e "${BLUE}Encoding H.264 MP4 (crf=$CRF)...${NC}"
-ffmpeg -i "$video" -c:v libx264 -preset slow -crf "$CRF" -tune animation \
+# Safari and Firefox on macOS do not play a level 5.0 stream, which -tune animation produces at 1280x720 with its 10 reference frames.
+ffmpeg -i "$video" -c:v libx264 -preset slow -crf "$CRF" \
+    -profile:v high -level:v 4.0 -refs 4 -bf 3 \
     -pix_fmt yuv420p -movflags +faststart -an -y "$OUTPUT" -loglevel error
 
 size=$(du -h "$OUTPUT" | cut -f1)
