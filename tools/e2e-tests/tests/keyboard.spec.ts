@@ -68,17 +68,18 @@ test("a focused row is scrolled clear of the pinned header", async ({ page }) =>
       (b as HTMLElement).focus();
       (document.getElementById("main") as HTMLElement).scrollTop += b.getBoundingClientRect().top - 60;
     });
-  // Real presses: focus() from a script scrolls clear of the header even without the padding.
-  let covered = 0;
-  for (let i = 0; i < 60; i++) {
-    await page.keyboard.press("Shift+Tab");
-    covered += await page.evaluate(() => {
+  const covered = () =>
+    page.evaluate(() => {
       // The cells are what pins, not the thead.
       const header = (document.querySelector("#thead tr:last-child th") as Element).getBoundingClientRect();
-      return Number((document.activeElement as Element).getBoundingClientRect().top < header.bottom);
+      return (document.activeElement as Element).getBoundingClientRect().top < header.bottom;
     });
+  // Real presses: focus() from a script scrolls clear of the header even without the padding.
+  for (let i = 0; i < 60; i++) {
+    await page.keyboard.press("Shift+Tab");
+    // WebKit scrolls to the focused element a moment after it takes focus.
+    await expect.poll(covered, { message: `press ${i + 1}: the focused row is under the header` }).toBe(false);
   }
-  expect(covered).toBe(0);
 });
 
 test("sorting or tabbing in the pinned header keeps the scroll position", async ({ page }) => {
