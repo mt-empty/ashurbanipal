@@ -256,3 +256,12 @@ should block on.
   a screen; a table with no keys opens the whole schema. The note counts the
   links that are not drawn. *(Derives from: user control and freedom; recognition rather
   than recall.)*
+- **R20 — One side menu at a time, and it waits for the pointer.** In the
+  referenced-by pop-up, a composite key's line opens a side menu that filters
+  by the clicked column alone. The first opens at once; moving to another line
+  switches after a short delay, so a pointer that crosses a line on its way to
+  the menu doesn't lose it. Keyboard focus switches at once, and a focused menu
+  stays open. The menu never covers the list: it opens beside it and shortens a
+  long value. Without hover, in a narrow window or beside a disabled line, the
+  option is an indented line instead (`features/referenced-by.ts`). *(Derives from: error prevention; user
+  control and freedom.)*

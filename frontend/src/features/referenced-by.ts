@@ -59,13 +59,14 @@ function renderList(
   entries: ReferencedByEntry[],
   row: Row,
   dismiss: () => void,
+  column: string | undefined,
 ): void {
   if (entries.length === 0) {
     container.replaceChildren(msg("nothing references this table"));
     return;
   }
   container.replaceChildren(
-    ...entries.map((entry) => {
+    ...entries.flatMap((entry): HTMLElement[] => {
       const label = fkTarget(entry);
       const btn = el("button");
       btn.type = "button";
@@ -92,27 +93,97 @@ function renderList(
           navigateWithSeededFilter(near(target, entry.schema, entry.table), clause);
         };
       }
-      return btn;
+      const single = singleColumnButton(target, entry, row, dismiss, column);
+      if (!single) return [btn];
+      // Focus can't open a disabled line's side menu, so its option stays an indented line.
+      if (btn.disabled) return [btn, single];
+      const wrap = el("div", "refby-row");
+      wrap.append(btn, single);
+      return [wrap];
     }),
   );
 }
 
-export function renderReferencedBy(container: HTMLElement, row: Row, dismiss: () => void): void {
+// Beside a composite key: the same drill-in on the clicked column's pair alone.
+// styles.css shows it as a side menu while its row is the open one.
+function singleColumnButton(
+  target: TableRef,
+  entry: ReferencedByEntry,
+  row: Row,
+  dismiss: () => void,
+  column: string | undefined,
+): HTMLButtonElement | null {
+  const pair = entry.columns.length > 1 ? entry.columns.find((c) => c.to === column) : undefined;
+  const value = pair && row[pair.to];
+  if (!pair || value == null) return null;
+  const clause = filterClauses([{ column: pair.from, value }]);
+  const btn = el("button", "refby-entry refby-single");
+  btn.append(el("span", undefined, `only ${pair.from} = ${value}`));
+  btn.type = "button";
+  btn.title = `go to ${fkTarget(entry)} where ${clause}`;
+  btn.onclick = () => {
+    dismiss();
+    navigateWithSeededFilter(near(target, entry.schema, entry.table), clause);
+  };
+  return btn;
+}
+
+// ---- the side menu: one row's is open at a time. The first opens at once; a
+// pointer leaving its row has SWITCH_DELAY_MS to reach the menu, so crossing
+// another row on the way does not swap it. Focus switches at once, and a
+// focused menu stays: hiding it would drop focus to the page. ----
+
+const SWITCH_DELAY_MS = 150;
+const pop = $("refby-pop");
+let openRow: Element | null = null;
+let switchTimer: ReturnType<typeof setTimeout> | undefined;
+
+function setOpenRow(row: Element | null): void {
+  clearTimeout(switchTimer);
+  openRow?.classList.remove("open");
+  openRow = row;
+  if (!row) return;
+  const { left, right } = pop.getBoundingClientRect();
+  row.classList.toggle("more-room-left", left > window.innerWidth - right);
+  row.classList.add("open");
+}
+
+function pointTo(row: Element | null): void {
+  clearTimeout(switchTimer);
+  if (pop.querySelector(".refby-row .refby-single:focus")) return;
+  const next = row ?? pop.querySelector(".refby-row:focus-within");
+  if (next === openRow) return;
+  if (openRow === null) setOpenRow(next);
+  else switchTimer = setTimeout(() => setOpenRow(next), SWITCH_DELAY_MS);
+}
+
+const rowOf = (e: Event) => (e.target as Element).closest(".refby-row");
+pop.addEventListener("pointerover", (e) => {
+  // The pop-up's own edge and scrollbar lie between a row and its menu.
+  if (e.target === pop) clearTimeout(switchTimer);
+  else pointTo(rowOf(e));
+});
+pop.addEventListener("pointerleave", () => pointTo(null));
+pop.addEventListener("focusin", (e) => setOpenRow(rowOf(e)));
+
+// `column` is the clicked cell's; the record view has none.
+export function renderReferencedBy(container: HTMLElement, row: Row, dismiss: () => void, column?: string): void {
   const token = (renderTokens.get(container) ?? 0) + 1;
   renderTokens.set(container, token);
+  setOpenRow(null);
   // Only offered in a table view: a join row has several tables.
   const table = tableInView();
   if (table === null) return;
   const hit = peekReferencedBy(table);
   if (hit) {
-    renderList(container, table, hit, row, dismiss);
+    renderList(container, table, hit, row, dismiss, column);
     return;
   }
   container.replaceChildren(msg("loading…"));
   fetchReferencedBy(table)
     .then((entries) => {
       if (renderTokens.get(container) !== token) return;
-      renderList(container, table, entries, row, dismiss);
+      renderList(container, table, entries, row, dismiss, column);
     })
     .catch((e) => {
       if (renderTokens.get(container) !== token) return;
@@ -125,10 +196,10 @@ returnFocusOnClose($("refby-pop"), () => anchorOf($("refby-pop")));
 // Surface A: anchor the popover to the clicked PK cell (mirror of the
 // FK-cell click). Separate anchor-name from #cell-pop's — both can be
 // resolved from one render pass.
-export function openReferencedByPopover(e: MouseEvent, row: Row): void {
+export function openReferencedByPopover(e: MouseEvent, row: Row, column: string): void {
   const cell = e.currentTarget as HTMLElement;
   anchorPopover($("refby-pop"), "--refby-anchor", cell, sameRowCell(row, cell));
   // `source` puts the pop-up after its cell in Tab order.
   $("refby-pop").showPopover({ source: cell });
-  renderReferencedBy($("refby-pop-list"), row, () => $("refby-pop").hidePopover());
+  renderReferencedBy($("refby-pop-list"), row, () => $("refby-pop").hidePopover(), column);
 }

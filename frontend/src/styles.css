@@ -866,6 +866,35 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
 button.refby-entry { width: 100%; box-sizing: border-box; background: none;
           border: none; font: inherit; color: inherit; text-align: left;
           padding: .3rem .5rem; border-radius: 4px; cursor: pointer; }
+button.refby-single { padding-left: 1.7rem; color: var(--text-muted);
+          overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The one-column drill-in is a side menu where a pointer can hover and the
+   window is wide, and an indented line elsewhere. `fixed` keeps #refby-pop's
+   overflow from clipping it; it starts at that pop-up's edge, clear of its
+   scrollbar. With room on neither side it takes the wider one and shortens. */
+@media (hover: hover) and (width > 45rem) {
+  #refby-pop { anchor-name: --refby-pop; }
+  .refby-row { anchor-name: --refby-row; anchor-scope: --refby-row; }
+  .refby-row > :first-child { display: flex; justify-content: space-between; gap: .75rem; }
+  .refby-row > :first-child::after { content: "⋯" / ""; opacity: .6; }
+  /* minmax(0, …) lets fit-content go below the text's width. */
+  .refby-row > button.refby-single { position: fixed; position-anchor: --refby-row;
+          inset: auto; top: anchor(top); left: anchor(--refby-pop right);
+          position-try-fallbacks: flip-inline, --refby-short-right;
+          display: grid; grid-template-columns: minmax(0, max-content);
+          width: max-content; max-width: 24rem; padding: .3rem .6rem;
+          background: Canvas; color: inherit; border: 1px solid var(--border-strong);
+          box-shadow: 0 4px 16px #0004; }
+  .refby-row.more-room-left > button.refby-single { position-try-fallbacks: flip-inline, --refby-short-left; }
+  .refby-row > button.refby-single > span { overflow: hidden; text-overflow: ellipsis; }
+  /* Not `visibility`: Firefox keeps its old value on a menu in a fallback position. */
+  .refby-row:not(.open) > button.refby-single { display: none; }
+  .refby-row.open > button.refby-entry:first-child:not(:disabled) { background: var(--hover); }
+  /* Opaque over the grid; `:not` outranks the translucent .refby-entry hover below. */
+  .refby-row > button.refby-single:hover:not(:disabled) { background: linear-gradient(var(--hover) 0 0), Canvas; }
+}
+@position-try --refby-short-right { width: fit-content; margin-right: .5rem; }
+@position-try --refby-short-left { left: auto; right: anchor(--refby-pop left); width: fit-content; margin-left: .5rem; }
 button.refby-entry:hover:not(:disabled) { background: var(--hover); }
 button.refby-entry:disabled { opacity: .5; cursor: not-allowed; }
 /* Record dialog: the field list and this section scroll together as one

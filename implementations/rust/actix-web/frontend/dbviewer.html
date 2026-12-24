@@ -895,6 +895,35 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
 button.refby-entry { width: 100%; box-sizing: border-box; background: none;
           border: none; font: inherit; color: inherit; text-align: left;
           padding: .3rem .5rem; border-radius: 4px; cursor: pointer; }
+button.refby-single { padding-left: 1.7rem; color: var(--text-muted);
+          overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The one-column drill-in is a side menu where a pointer can hover and the
+   window is wide, and an indented line elsewhere. `fixed` keeps #refby-pop's
+   overflow from clipping it; it starts at that pop-up's edge, clear of its
+   scrollbar. With room on neither side it takes the wider one and shortens. */
+@media (hover: hover) and (width > 45rem) {
+  #refby-pop { anchor-name: --refby-pop; }
+  .refby-row { anchor-name: --refby-row; anchor-scope: --refby-row; }
+  .refby-row > :first-child { display: flex; justify-content: space-between; gap: .75rem; }
+  .refby-row > :first-child::after { content: "⋯" / ""; opacity: .6; }
+  /* minmax(0, …) lets fit-content go below the text's width. */
+  .refby-row > button.refby-single { position: fixed; position-anchor: --refby-row;
+          inset: auto; top: anchor(top); left: anchor(--refby-pop right);
+          position-try-fallbacks: flip-inline, --refby-short-right;
+          display: grid; grid-template-columns: minmax(0, max-content);
+          width: max-content; max-width: 24rem; padding: .3rem .6rem;
+          background: Canvas; color: inherit; border: 1px solid var(--border-strong);
+          box-shadow: 0 4px 16px #0004; }
+  .refby-row.more-room-left > button.refby-single { position-try-fallbacks: flip-inline, --refby-short-left; }
+  .refby-row > button.refby-single > span { overflow: hidden; text-overflow: ellipsis; }
+  /* Not `visibility`: Firefox keeps its old value on a menu in a fallback position. */
+  .refby-row:not(.open) > button.refby-single { display: none; }
+  .refby-row.open > button.refby-entry:first-child:not(:disabled) { background: var(--hover); }
+  /* Opaque over the grid; `:not` outranks the translucent .refby-entry hover below. */
+  .refby-row > button.refby-single:hover:not(:disabled) { background: linear-gradient(var(--hover) 0 0), Canvas; }
+}
+@position-try --refby-short-right { width: fit-content; margin-right: .5rem; }
+@position-try --refby-short-left { left: auto; right: anchor(--refby-pop left); width: fit-content; margin-left: .5rem; }
 button.refby-entry:hover:not(:disabled) { background: var(--hover); }
 button.refby-entry:disabled { opacity: .5; cursor: not-allowed; }
 /* Record dialog: the field list and this section scroll together as one
@@ -4448,8 +4477,8 @@ function render3() {
   }
 }
 function closeMenu2() {
-  const pop3 = $("refresh-pop");
-  if (pop3.matches(":popover-open")) pop3.hidePopover();
+  const pop4 = $("refresh-pop");
+  if (pop4.matches(":popover-open")) pop4.hidePopover();
   $("refresh-menu-btn").focus();
 }
 function noteInput() {
@@ -5257,15 +5286,15 @@ function nextStartingWith(names, letter, at2) {
 }
 
 // src/features/popover-focus.ts
-function returnFocusOnClose(pop3, opener) {
+function returnFocusOnClose(pop4, opener) {
   let hadFocus = false;
-  pop3.addEventListener("beforetoggle", (e) => {
-    if (e.newState === "closed") hadFocus = pop3.contains(document.activeElement);
+  pop4.addEventListener("beforetoggle", (e) => {
+    if (e.newState === "closed") hadFocus = pop4.contains(document.activeElement);
   });
-  pop3.addEventListener("toggle", (e) => {
+  pop4.addEventListener("toggle", (e) => {
     if (e.newState !== "closed" || !hadFocus) return;
     const at2 = document.activeElement;
-    if (at2 !== document.body && !pop3.contains(at2)) return;
+    if (at2 !== document.body && !pop4.contains(at2)) return;
     const to = opener();
     if (to) to.focus({ preventScroll: true });
     else focusTable({ preventScroll: true });
@@ -6065,23 +6094,23 @@ async function joinWire(def) {
 
 // src/features/grid-anchor.ts
 var anchored = /* @__PURE__ */ new Map();
-function anchorPopover(pop3, name, el2, find2) {
-  const prev = anchored.get(pop3);
+function anchorPopover(pop4, name, el2, find2) {
+  const prev = anchored.get(pop4);
   if (prev) prev.el.style.anchorName = "";
   el2.style.anchorName = name;
-  anchored.set(pop3, { name, el: el2, find: find2 });
+  anchored.set(pop4, { name, el: el2, find: find2 });
 }
-function anchorOf(pop3) {
-  const a = anchored.get(pop3);
+function anchorOf(pop4) {
+  const a = anchored.get(pop4);
   if (!a) return null;
   return a.el.isConnected ? a.el : a.find();
 }
 function followGridAnchors() {
-  for (const [pop3, a] of anchored) {
-    if (!pop3.matches(":popover-open") || a.el.isConnected) continue;
+  for (const [pop4, a] of anchored) {
+    if (!pop4.matches(":popover-open") || a.el.isConnected) continue;
     const next = a.find();
     if (next === null) {
-      pop3.hidePopover();
+      pop4.hidePopover();
       continue;
     }
     next.style.anchorName = a.name;
@@ -6292,13 +6321,13 @@ function msg2(text) {
 function drillInClause(entry, row3) {
   return filterClauses(entry.columns.map((c) => ({ column: c.from, value: row3[c.to] })));
 }
-function renderList(container, target, entries2, row3, dismiss) {
+function renderList(container, target, entries2, row3, dismiss, column) {
   if (entries2.length === 0) {
     container.replaceChildren(msg2("nothing references this table"));
     return;
   }
   container.replaceChildren(
-    ...entries2.map((entry) => {
+    ...entries2.flatMap((entry) => {
       const label2 = fkTarget(entry);
       const btn2 = el("button");
       btn2.type = "button";
@@ -6316,35 +6345,84 @@ function renderList(container, target, entries2, row3, dismiss) {
           navigateWithSeededFilter(near(target, entry.schema, entry.table), clause);
         };
       }
-      return btn2;
+      const single = singleColumnButton(target, entry, row3, dismiss, column);
+      if (!single) return [btn2];
+      if (btn2.disabled) return [btn2, single];
+      const wrap4 = el("div", "refby-row");
+      wrap4.append(btn2, single);
+      return [wrap4];
     })
   );
 }
-function renderReferencedBy(container, row3, dismiss) {
+function singleColumnButton(target, entry, row3, dismiss, column) {
+  const pair = entry.columns.length > 1 ? entry.columns.find((c) => c.to === column) : void 0;
+  const value = pair && row3[pair.to];
+  if (!pair || value == null) return null;
+  const clause = filterClauses([{ column: pair.from, value }]);
+  const btn2 = el("button", "refby-entry refby-single");
+  btn2.append(el("span", void 0, `only ${pair.from} = ${value}`));
+  btn2.type = "button";
+  btn2.title = `go to ${fkTarget(entry)} where ${clause}`;
+  btn2.onclick = () => {
+    dismiss();
+    navigateWithSeededFilter(near(target, entry.schema, entry.table), clause);
+  };
+  return btn2;
+}
+var SWITCH_DELAY_MS = 150;
+var pop3 = $("refby-pop");
+var openRow = null;
+var switchTimer;
+function setOpenRow(row3) {
+  clearTimeout(switchTimer);
+  openRow?.classList.remove("open");
+  openRow = row3;
+  if (!row3) return;
+  const { left, right } = pop3.getBoundingClientRect();
+  row3.classList.toggle("more-room-left", left > window.innerWidth - right);
+  row3.classList.add("open");
+}
+function pointTo(row3) {
+  clearTimeout(switchTimer);
+  if (pop3.querySelector(".refby-row .refby-single:focus")) return;
+  const next = row3 ?? pop3.querySelector(".refby-row:focus-within");
+  if (next === openRow) return;
+  if (openRow === null) setOpenRow(next);
+  else switchTimer = setTimeout(() => setOpenRow(next), SWITCH_DELAY_MS);
+}
+var rowOf = (e) => e.target.closest(".refby-row");
+pop3.addEventListener("pointerover", (e) => {
+  if (e.target === pop3) clearTimeout(switchTimer);
+  else pointTo(rowOf(e));
+});
+pop3.addEventListener("pointerleave", () => pointTo(null));
+pop3.addEventListener("focusin", (e) => setOpenRow(rowOf(e)));
+function renderReferencedBy(container, row3, dismiss, column) {
   const token = (renderTokens.get(container) ?? 0) + 1;
   renderTokens.set(container, token);
+  setOpenRow(null);
   const table2 = tableInView();
   if (table2 === null) return;
   const hit = peekReferencedBy(table2);
   if (hit) {
-    renderList(container, table2, hit, row3, dismiss);
+    renderList(container, table2, hit, row3, dismiss, column);
     return;
   }
   container.replaceChildren(msg2("loading\u2026"));
   fetchReferencedBy(table2).then((entries2) => {
     if (renderTokens.get(container) !== token) return;
-    renderList(container, table2, entries2, row3, dismiss);
+    renderList(container, table2, entries2, row3, dismiss, column);
   }).catch((e) => {
     if (renderTokens.get(container) !== token) return;
     container.replaceChildren(msg2(e.message));
   });
 }
 returnFocusOnClose($("refby-pop"), () => anchorOf($("refby-pop")));
-function openReferencedByPopover(e, row3) {
+function openReferencedByPopover(e, row3, column) {
   const cell = e.currentTarget;
   anchorPopover($("refby-pop"), "--refby-anchor", cell, sameRowCell(row3, cell));
   $("refby-pop").showPopover({ source: cell });
-  renderReferencedBy($("refby-pop-list"), row3, () => $("refby-pop").hidePopover());
+  renderReferencedBy($("refby-pop-list"), row3, () => $("refby-pop").hidePopover(), column);
 }
 
 // src/features/join-form.ts
@@ -7474,7 +7552,7 @@ function buildDiagramGraph(tableNames, keys2) {
     }
     return i;
   };
-  const rowOf = (i, column) => {
+  const rowOf2 = (i, column) => {
     const { columns } = tables[i];
     const at2 = columns.indexOf(column);
     return at2 >= 0 ? at2 : columns.push(column) - 1;
@@ -7486,14 +7564,14 @@ function buildDiagramGraph(tableNames, keys2) {
   for (const several of [true, false]) {
     keys2.forEach((k, i) => {
       if (k.columns.length > 1 !== several) return;
-      for (const c of k.columns) rowOf(ends[i].from, c.from);
-      for (const c of k.columns) rowOf(ends[i].to, c.to);
+      for (const c of k.columns) rowOf2(ends[i].from, c.from);
+      for (const c of k.columns) rowOf2(ends[i].to, c.to);
     });
   }
   const foreignKeys = keys2.map((k, i) => ({
     ...ends[i],
-    fromRows: k.columns.map((c) => rowOf(ends[i].from, c.from)),
-    toRows: k.columns.map((c) => rowOf(ends[i].to, c.to)),
+    fromRows: k.columns.map((c) => rowOf2(ends[i].from, c.from)),
+    toRows: k.columns.map((c) => rowOf2(ends[i].to, c.to)),
     constraint: k.constraint,
     columns: k.columns
   }));
@@ -9119,15 +9197,15 @@ function matchSpans(col, raw) {
 }
 
 // src/features/popover-size.ts
-function holdSize(pop3) {
-  if (!pop3.matches(":popover-open")) return;
-  const { height, width } = getComputedStyle(pop3);
-  pop3.style.minHeight = height;
-  pop3.style.minWidth = width;
+function holdSize(pop4) {
+  if (!pop4.matches(":popover-open")) return;
+  const { height, width } = getComputedStyle(pop4);
+  pop4.style.minHeight = height;
+  pop4.style.minWidth = width;
 }
-function releaseSize(pop3) {
-  pop3.style.minHeight = "";
-  pop3.style.minWidth = "";
+function releaseSize(pop4) {
+  pop4.style.minHeight = "";
+  pop4.style.minWidth = "";
 }
 
 // src/features/table-meta.ts
@@ -10754,7 +10832,7 @@ function buildCell(col, row3, { hidden, meta }, changed = false) {
     cellText.tabIndex = 0;
     const n = meta.referrers;
     cellText.title = n === null ? `${raw} \u2014 what references this row` : `${raw} \u2014 referenced by ${n} ${n === 1 ? "table" : "tables"}`;
-    cellText.onclick = (e) => openReferencedByPopover(e, row3);
+    cellText.onclick = (e) => openReferencedByPopover(e, row3, col.name);
   } else {
     const jsonAtRender = rendersAsJson(col, raw);
     const opens = () => jsonAtRender || cellText.scrollWidth > cellText.clientWidth;
