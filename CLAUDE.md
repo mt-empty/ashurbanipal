@@ -84,7 +84,9 @@ Two kinds of component — `docs/design.md` §3 has the full architecture:
   and `actix-web/`. `docs/feature-backlog/15-core-lib-plus-per-framework-adapter-per-port.md`
   has why.
 
-Before working, read `docs/design.md` for rationale. Before touching the
+Before working, read `docs/design.md` for rationale. Its §10 lists accepted
+trade-offs: don't report one as a risk unless its "Revisit when" condition is
+met or you have new evidence. Before touching the
 frontend, also read `docs/ui-guidelines.md` (behavior, the *why*) and
 `docs/frontend-style-guide.md` (structure, the *shape*). Before "fixing" a
 cross-browser inconsistency, check `docs/browser-quirks.md`: it records the

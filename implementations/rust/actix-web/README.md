@@ -70,6 +70,12 @@ async fn require_admin(
 App::new().service(service(state.clone()).wrap(from_fn(require_admin)))
 ```
 
+To show fewer tables or keep its queries off your app's connections, give the viewer its own pool and database user.
+
+## Response headers
+
+If your service sends a `Content-Security-Policy`, allow inline scripts and inline styles on the viewer's path. If it sends CORS headers, leave them off the viewer's path.
+
 ## MySQL, MariaDB, or SQLite
 
 Turn on the matching feature and use `MySqlSource` or `SqliteSource` instead of `PgPoolSource`:

@@ -32,7 +32,7 @@ design.
 
 - Free-form multi-table queries. A table is browsed on its own, or through
   one structured, server-checked join (`GET /tables/join`, up to four tables,
-  `INNER`/`LEFT` equality joins only, no total count). Surfacing a foreign key
+  `INNER`/`LEFT` equality joins only, counted only when asked). Surfacing a foreign key
   as a clickable UI link that switches tables is not a join — it's two
   sequential single-table queries triggered by a click.
 - Multi-column sort (single column only; multi-column is a future addition).
@@ -143,7 +143,9 @@ binding.
   `SELECT DISTINCT`. Both stay cheap on a large table, at the cost of being
   approximate or empty. Common values are fetched for one column on demand,
   not folded into the row response, because they are only needed when a
-  column's menu opens.
+  column's menu opens. An exact count and a count per value do read the
+  table, so each is a route of its own that runs only when the user asks
+  (`spec/protocol.md` §5.12, §5.13).
 - **One allow-list per level.** `/sources`, `/schemas` and `/tables` each
   return the live set that every other route checks its `source`,
   `schema` or `table` against, and the implicit default resolves within
@@ -368,3 +370,19 @@ cross-environment jump links, etc.)
 are tracked as they come up, one file per idea, under
 `docs/feature-backlog/`, not duplicated here — this section stays the
 stable, agreed-scope list.
+
+## 10. Expected use and accepted trade-offs
+
+Ashurbanipal is an internal tool: a few engineers, and the AI agents they
+point at it, browse a lower environment's database from inside the VPN.
+The choices below fit that use. Each has a real effect, stated here, and a
+condition for revisiting it.
+
+| Choice | Effect | Why it is accepted | Revisit when |
+|---|---|---|---|
+| Queries run on the pool the host passes, with no cap on how many run at once | Enough slow queries together hold every connection until they time out, and the host's own requests wait | The timeout bounds each query, a few people rarely run many slow ones at once, and a host can pass a separate pool | A host's own requests slow down because of the viewer |
+| No cross-origin check | A host that sends permissive CORS headers on every path lets other sites read the viewer's API | Response headers are the host's (§2); each port's README says to leave CORS off the viewer's path | A host must serve the viewer with CORS on |
+| Node, Go and Flask check the page's checksum when the package loads | A mismatch stops the host from starting, even with the viewer disabled | Only a build that alters the package can cause it, and it shows at the first start | A host hits it with an unaltered package |
+| Breaking protocol changes keep version `1` before 1.0 (`spec/protocol.md` §7) | A tab left open across such an upgrade may misbehave with no warning | The page ships with the server, so a reload fixes it | A port reaches 1.0, or a client other than the bundled page exists |
+| Each port is written by hand, for three engines | A shared change is made once per port | AI agents do most of that writing, and the shared fixtures and conformance runs hold the ports to one behaviour (§4.2) | Ports drift despite the fixtures |
+| Joins, counts and the schema diagram go beyond listing rows | Every route is built in every port | Finding a row often means following how tables connect. Each stays read-only and stateless, and is bounded by the query timeout | A feature needs writes, background work or server state |
