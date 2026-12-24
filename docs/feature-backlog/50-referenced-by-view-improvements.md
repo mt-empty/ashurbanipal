@@ -1,11 +1,10 @@
-# Referenced-by view improvements and a row-presence flag
+# Show which referencing tables hold rows for this record
 
-> **Status:** OPEN · **Priority:** P2 · **Area:** frontend, spec, ports, conformance, docs
+> **Status:** OPEN · **Priority:** P2 · **Area:** frontend, docs, e2e
 
-**Ask:** make "what references this row" easier to find, read and use. No
-design is chosen yet, so this story starts with a design round and lists
-what is known to be rough. If the round wants a per-row flag for which
-referrers hold rows, §6 has how to build it.
+**Ask:** in the referenced-by list, show which tables hold rows for the
+record on screen, so the user does not click through to empty tables. §6 has
+how to build it. The other rough edges in §2 are smaller.
 
 ## 1. What exists today
 
@@ -28,12 +27,11 @@ referrers hold rows, §6 has how to build it.
 - **No sign of which referrers hold rows for this record.**
   `users.id = 42` may be referenced by eight tables but have child rows in
   only two. Every entry looks the same, and the user finds an empty one
-  only by clicking through. §6 below builds the flag if the design round
-  wants it. It is the largest open piece of this view.
+  only by clicking through. §6 is the fix.
 - **A flat list of structural entries.** Entries show a table and its
   columns, not the constraint name (§5.9 sends it), the schema (for
   cross-schema referrers it is in the label only), or how many columns pair
-  up. Composite entries read the same as single ones.
+  up.
 - **Two surfaces, one renderer.** The popover and the record-view section
   differ only in container. Whether both are needed, and where the view
   should live (a panel, the record view, the header), is open.
@@ -49,9 +47,6 @@ referrers hold rows, §6 has how to build it.
   per-row summary.
 - Group by referencing table (several constraints from one table), by
   schema, or keep the flat list?
-- Which of the flag in §6 below, a count, or neither belongs in the list?
-  The cost of a count is a full aggregate per entry (`spec/protocol.md`
-  §5.9 reports no row counts, on purpose).
 - Does the PK-cell link stay, change, or move to the header?
 
 ## 4. Touchpoints
@@ -59,14 +54,12 @@ referrers hold rows, §6 has how to build it.
 - `frontend/src/features/referenced-by.ts`, `grid.ts`, `record-view.ts`,
   `lib/column-key.ts`, `features/table-meta.ts`, `styles.css`.
 - A design canvas board before any code (`docs/ui-guidelines.md`).
-- Any wire change is a protocol addition through all five ports and
-  conformance: presence in §6, counts in [[61-count-matching-rows]].
 
 ## 5. What "done" means
 
 - Decided in a design round and recorded here; then the list reads clearly
   for single and composite entries, and the three-browser e2e suite passes.
-- If the round chose the flag: §6.5's checks pass on every port.
+- The checks in §6.3 pass.
 
 ## 6. Row-presence flag
 
@@ -75,99 +68,38 @@ DataGrip show no such flag: they open one referencing table at a time and
 count only on request. Showing every referrer in one flat list is what
 makes a per-entry flag possible here.
 
-### 6.1 A boolean, not a count
+### 6.1 Use the existing data route
 
-One `EXISTS (SELECT 1 FROM <child> WHERE …)` per entry. `EXISTS` stops at
-the first matching row, so it stays cheap even on an unindexed FK column;
-Postgres does not index the referencing side by itself. A `count(*)` per
-entry scans each child table, which is why §5.9 reports no row counts.
-Exact counts are a separate, heavier feature
-([[61-count-matching-rows]] counts one filtered view on a click).
+One `/api/tables/data?limit=1&filter=…` per entry, with the filter its
+click already builds. A returned row means "has rows". No new route, and no
+change in any port.
 
-### 6.2 Wire shape
+Measured 2026-12-24 on Postgres with 9 referencing tables of 300,000 rows
+each and no index on the foreign key, 6 requests at a time: 36–57 ms when
+rows exist, 95–159 ms when none do.
 
-A new route, not a field on §5.9: a field would force the work on every
-list request. One batched request takes the viewed row's values and
-returns one flag per entry.
+A yes or no, not a count: a count reads every matching row
+([[61-count-matching-rows]] counts one table on request).
 
-```
-GET {mount}/api/tables/referenced-by/presence?source=&schema=&table=&key=<col>:<val>[&key=…]
-→ { "presence": [ { "table": "orders", "constraint": "orders_user_id_fkey", "exists": true }, … ] }
-```
+If a real database shows this is too slow, a batched route with one
+`EXISTS` per entry is the next step.
 
-The parameter shape is a sketch. Before adding it, weigh two cheaper
-paths:
+### 6.2 Frontend
 
-- **No spec change:** one `/api/tables/data?limit=1&filter=…` per entry
-  (`limit` clamps to at least 1, §5.4). N requests, but no new route in
-  five ports.
-- **One seam with [[61-count-matching-rows]]:** "exists" is a filtered
-  count capped at 1. Both stories can share one filtered-aggregate method
-  on each port's database seam, and the batch can take §5.4.2 filter ASTs
-  instead of a new `key` syntax.
+- Show the list at once, then mark each entry as its answer arrives. An
+  entry without rows is muted but stays clickable. A failed or timed-out
+  check shows as unknown, not as empty.
+- Limit how many checks run at once. They use the host's own connection
+  pool (`docs/design.md` §10).
+- The answer depends on the row, so it needs its own cache, apart from the
+  list's. A late reply for one row must not mark another
+  (`docs/ui-guidelines.md` R14).
+- The pop-up and the record view share one renderer, so both get the mark.
 
-Notes on the route as sketched:
+### 6.3 Checks
 
-- `key` carries the row's value for every column that appears as a `to`
-  in any entry. An FK can target a unique key, not only the primary key,
-  so this is not always the PK.
-- Each `EXISTS` uses the same `WHERE` as the drill-in: `from = value` per
-  column pair, built by the port's existing §5.4 filter builder. Values
-  are bound, never spliced, and typed comparison works as in §5.4.2. Then
-  `true` means the drill-in returns at least one row.
-- An entry whose `to` value is NULL in this row is already disabled in
-  the UI; report it as `exists: false`.
-- The server reuses §5.9's catalog lookup and privilege gate, then runs
-  all the checks as one statement, `SELECT EXISTS(…) AS e0, EXISTS(…) AS
-  e1, …`, on the operation's one connection (`docs/design.md` §5). One
-  round trip and one timeout bound (`spec/protocol.md` §6), not N of
-  each. Serial `EXISTS` queries would also fail together on Postgres: one
-  timeout aborts the transaction.
-- A timeout gives `exists: null` for every entry, shown as "unknown", not
-  "empty".
-- A referrer the role cannot read follows §5.9's privilege rule
-  (`docs/adapter-decisions.md` §5.9). On MySQL/MariaDB such an entry can
-  still be listed, and it fails the whole statement (1142). The port then
-  falls back to one `EXISTS` per entry, so only that entry reports
-  `exists: null`.
-- `(table, constraint)` is the join key, as in §5.9. On SQLite
-  `constraint` is the synthesized `fk_<id>` label.
-
-### 6.3 Frontend
-
-`referenced-by.ts` renders the list from the structural payload as now,
-then sends one presence request for the viewed row. `exists: false`
-renders muted (for example a "no rows" tag); `null` renders neutral. A
-false entry stays clickable: an empty filtered grid is a valid answer.
-
-- The presence result depends on the row, so it needs its own cache keyed
-  by `(source, schema, table, key values)`, apart from the structural
-  memo.
-- A late reply for row 41 must not paint over row 42
-  (`docs/ui-guidelines.md` R14), and the request shows its own loading
-  and error state (R9).
-- The PK-cell popover and the record-dialog section share one renderer,
-  so both get the flag.
-
-### 6.4 Effort
-
-- `spec/protocol.md` section, `spec/openapi.yaml` path,
-  `frontend/src/features/api-reference.ts` entry.
-- Every port: Rust `core/` (serves axum and actix-web), Go, Node, Flask,
-  Spring Boot. Each mirrors its §5.9 route and reuses its filter builder.
-- The demo gets the route from node-express.
-- A `docs/adapter-decisions.md` row if an engine handles the privilege or
-  timeout case differently from the notes above.
-
-### 6.5 Checks
-
-- Conformance: for every entry of a seeded row, assert that the flag
-  equals "the §5.4 drill-in returns a row". This holds on every seed and
-  needs no seed parity. Every seed has the same rows
-  ([[35-conformance-seed-dialect-parity]]), so a fixed list of true and
-  false entries can also be asserted across engines.
-- e2e: present, absent and unknown, across two rows with different child
-  rows.
+- E2E: an entry with rows, one without, and a failed check, across two
+  records with different referencing rows.
 
 ## 7. Out of scope
 

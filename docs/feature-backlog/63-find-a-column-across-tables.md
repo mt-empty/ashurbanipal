@@ -18,7 +18,8 @@ which the table list cannot show.
 
 ## 2. Cost
 
-Catalog queries only, never a table scan. They are bounded by the
+Catalog queries only, never a table scan. A draft query over 2,000 Postgres
+tables with 10 columns each took about 100 ms (2026-12-24). They are bounded by the
 catalog timeout like every other catalog query (§6). Even a schema with
 thousands of tables answers quickly from the catalog.
 
@@ -49,19 +50,19 @@ entries per load, for a feature used now and then.
 
 - `q` is a bound parameter, never SQL text. `%`, `_` and the escape
   character in `q` are escaped, so they match themselves.
-- Only tables §5.2 lists for this source and schema, gated the same way
-  (on Postgres, `has_table_privilege(…, 'SELECT')` and `relkind = 'r'`).
-  On Postgres, a column the role has no `SELECT` on is left out too
-  (`has_column_privilege`), so the search never names a column the grid
-  would refuse.
+- Only what §5.2 lists for this source and schema, gated the same way:
+  tables, partitioned tables, views and materialized views.
 - Order: exact name matches first, then names that start with `q`, then
   the rest; then by table name and column position.
 - At most **200** entries; `truncated` says more exist.
 - `type` and `key` use the same values as §5.4.1's `columns[]`.
 - Per engine: Postgres `pg_attribute` ⨝ `pg_class`; MySQL/MariaDB
-  `information_schema.columns`; SQLite `sqlite_master` ⨝
-  `pragma_table_info(name)`. Engine differences go in
-  `docs/adapter-decisions.md`.
+  `information_schema.columns`; SQLite `pragma_table_xinfo(name)`,
+  without `hidden` 1, a virtual table's internal column. Engine
+  differences go in `docs/adapter-decisions.md`.
+- On SQLite, join `sqlite_master` to the pragma for tables only. Read the
+  views one at a time and skip any that fail: for a view over a dropped
+  table the pragma raises an error, which would fail the whole join.
 
 ## 4. Behaviour
 
@@ -105,6 +106,8 @@ entries per load, for a feature used now and then.
   match themselves; a table the role cannot read is left out (Postgres
   privilege test, like `table_listing_privileges`); more than 200
   matches sets `truncated`; an empty or 65-character `q` is a 400.
+- On SQLite, a view over a dropped table does not stop the search from
+  finding columns in other tables.
 - An e2e spec: search, open a table from a result, and see the
   truncated footer.
 - The full three-browser e2e suite passes.
@@ -116,6 +119,8 @@ entries per load, for a feature used now and then.
 - **All schemas or the current one.** Joins already cross schemas
   (story 44). Searching every allowed schema is more useful on a
   multi-schema service, but needs a `schema` on each result.
+- **Is `q` required?** Without it, one call could return the whole schema's
+  columns, which helps an AI agent. The 200-entry limit would need a rule.
 - **Search comments too.** Column and table comments often name the
   business term a developer is looking for. Add a toggle later if asked.
 

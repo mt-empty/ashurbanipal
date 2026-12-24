@@ -1,6 +1,6 @@
 # Show the server's release version in the `?` dialog
 
-> **Status:** OPEN · **Priority:** P3 · **Area:** spec, ports, conformance, frontend, docs
+> **Status:** OPEN · **Priority:** P3 · **Area:** frontend, docs
 
 The `?` (API reference) dialog does not say which Ashurbanipal release the
 host runs. Someone reporting a bug, or checking whether a fix has reached
@@ -16,36 +16,32 @@ Raised during story 78 (PR #396).
   change. The page uses it to notice a tab left open across a server
   upgrade (`frontend/src/core/api.ts`). It does not say which release is
   running.
-- Each port is its own package with its own version (`readme.md`).
-- [[80-engine-aware-frontend]] E1 reports the database engine's version.
-  This story reports Ashurbanipal's own.
+- Each port is its own package, and all share one `major.minor` version.
 
 ## What to build
 
-1. **A release header.** Every API response (§5.2–§5.14) carries the port
-   and its release, for example `x-ashurbanipal-release: axum 0.9.0`. A
-   new header is additive under §7, so the protocol stays at 1.
-2. **Read from package metadata.** Each port takes the version from its
-   own package or build metadata, never from a constant kept by hand,
-   which would drift. Go reports a module version only when Ashurbanipal
-   is a dependency, not in the repository's own demo; decide what the
-   header says there.
-3. **A host switch to turn it off.** The exact release makes it easier to
-   match a host against known advisories. The page already sits behind the
-   host's own access control, so the risk is small, but a host may prefer
-   to hide it. Follow the page-compression switch (§5.1).
-4. **Show it in the `?` dialog.** Read the header from a response the page
-   already has; no new request. Show nothing when the header is missing:
-   the switch is off, or the server predates this story.
-5. **Conformance.** The header is present with the agreed shape on every
-   API route, and absent when the switch is off.
+Write the release version into the page when it is built
+(`mise run frontend:build`), and show it in the `?` dialog. No header, no
+host setting and no port change. All ports share one `major.minor` version
+(`docs/publishing-checklist.md`) and serve the same page, so one number is
+right for all of them.
 
-## Open questions
+- Take the version from one place that the release commit already changes.
+- The release commit must then rebuild the page and copy it into every port,
+  or `frontend:build-check` fails.
+- **Limit:** a patch release of a single port does not show, because the page
+  is the same file in every port. The dialog shows `major.minor` only.
 
-- The header's name and value format.
-- Whether the switch defaults to on or off.
+Not chosen: a response header from each port. It would show the port and its
+patch version, but needs a spec change, a setting to hide it, and work in
+five ports.
+
+## What "done" means
+
+- The `?` dialog shows the shared `major.minor` of the last feature release.
+- A check fails when the page's `major.minor` differs from the ports'. A
+  patch release of one port does not fail it.
 
 ## Size
 
-S–M: one header and one setting per port, a small dialog change and one
-conformance case.
+S, frontend and release steps only.

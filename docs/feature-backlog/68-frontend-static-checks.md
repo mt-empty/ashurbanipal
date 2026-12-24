@@ -1,13 +1,11 @@
-# Frontend static checks: wire types, indexed access and import cycles
+# Frontend static checks: wire types and import cycles
 
-> **Status:** PARTIAL · **Priority:** P3 · **Area:** frontend · **Ref:** §3 shipped in PR #388 (Biome `noImportCycles`); §1 and §2 open
+> **Status:** PARTIAL · **Priority:** P3 · **Area:** frontend · **Ref:** §3 shipped in PR #388 (Biome `noImportCycles`); §1 open
 
 Make the frontend's build catch more mistakes before they run: check its
-wire types against `spec/openapi.yaml`, turn on `noUncheckedIndexedAccess`,
-and replace the hand-written import-cycle check with a maintained tool.
+wire types against `spec/openapi.yaml`, and replace the hand-written import-cycle check with a maintained tool.
 
-From story 31, items 1, 4 and 8. Each part can be its own PR. Do part 1
-before part 2 if codegen changes the type surface.
+From story 31, items 1, 4 and 8.
 
 ## 1. `types.ts` ↔ `spec/openapi.yaml`: full wire-type check, or codegen
 
@@ -26,12 +24,10 @@ The e2e mocks have the same drift ([[75-e2e-on-more-ports-engines-and-real-data]
 Fix: generate `types.ts` from `openapi.yaml` at build time, or build the
 check on a real OpenAPI and TypeScript parser.
 
-## 2. `tsconfig` `noUncheckedIndexedAccess`
+## 2. `tsconfig` `noUncheckedIndexedAccess` — not planned
 
-With the flag on, `tsc` reports 171 errors (2026-12-04), most in the join
-parser and builder (`lib/join-dsl.ts`, `features/join-sql.ts`,
-`lib/join-tokens.ts`, `lib/join-draft.ts`) and in node-express's
-`src/join.ts`, which the demo imports.
+The flag reports 329 errors (2026-12-24), up from 171 on 2026-12-04. That is
+a lot of work, and no known bug asks for it.
 
 ## 3. Replace `tools/check-frontend-cycles.sh` — DONE
 
@@ -50,6 +46,5 @@ evaluation order, so it is an accepted gap.
 
 - `frontend:typecheck` fails when a type in `types.ts` drifts from
   `spec/openapi.yaml`.
-- `noUncheckedIndexedAccess` is on, with no errors.
 - ~~The cycle check runs on a maintained tool, skips type-only imports,
   counts re-exports and keeps the `src/demo/` boundary.~~ Done.

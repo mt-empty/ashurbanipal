@@ -1,11 +1,10 @@
-# Engine-aware frontend: engine identity, SQL syntax and per-column facts
+# Copy the current view as SQL
 
-> **Status:** OPEN · **Priority:** P3 · **Area:** frontend, spec, ports, conformance, docs
+> **Status:** OPEN · **Priority:** P3 · **Area:** frontend, docs, e2e
 
-The frontend should know more about the database behind each source:
-which engine and version it is, how to write SQL for it, and how each
-column behaves. This story records what to build and where each fact
-should come from.
+Copy the filtered, sorted table on screen as a `SELECT` in the engine's own
+syntax. This story also records the rule for what the frontend may decide
+from the engine's name.
 
 ## Where things stand
 
@@ -59,41 +58,32 @@ version floor, for four reasons:
 So: decide by engine where the engine alone decides. Where the database
 decides, the backend reports a per-column fact, and the frontend uses it.
 
-## E1. Report the exact engine and version
-
-Send the product (`postgres`, `mysql`, `mariadb`, `sqlite`) and its
-version for each source. `/api/sources` must stay a configuration read,
-so the version comes from a route that already queries the database, or
-from the `SELECT VERSION()` each port already caches. Decide the route and
-the field names in the spec. *Size:* S–M.
-
-## E2. SQL syntax for what the user copies
+## What to build: copy the current view as SQL
 
 Let the user copy the current view as SQL they can paste into `psql`,
 `mysql` or `sqlite3`: the `SELECT` with its `WHERE`, `ORDER BY` and
-`LIMIT`, written in the engine's own syntax (quoting, casts, and `ILIKE`
-on Postgres where MySQL needs `LOWER(…) LIKE` and SQLite plain `LIKE`). This copy is for
-reading and reuse only; the server never runs it. Engine-specific help
-text belongs here too. *Size:* M.
+`LIMIT`, in the engine's own syntax (quoting, casts, and `ILIKE` on Postgres
+where MySQL needs `LOWER(…) LIKE` and SQLite plain `LIKE`). The copy is for
+reading and reuse; the server never runs it.
 
-## E3. Per-column facts from the backend
+- `engine` decides the quoting and the `LIKE` form, and §5.8 already allows
+  it for copied SQL.
+- The casts in the `WHERE` depend on the column. The server compares some
+  columns as text (`spec/protocol.md` §5.4.2), and the copied SQL must do the
+  same: on Postgres `meta = '…'` fails for a `json` or `xml` column, while
+  `meta::text = '…'` works. The column's `class` and `type` from §5.4.1 cover
+  the common cases, with no server change.
+- They don't cover a domain over a domain, or a type the role can't use.
+  Decide whether to accept that, or to have each port report "compared as
+  text" per column.
+- It reuses the quoting of names and strings from
+  [[86-copy-insert-writes-valid-sql]], so do that story first.
+- *Size:* M, frontend only.
 
-Extend §5.4.1's column metadata with what the UI acts on, each read from
-the live catalog:
+## Not planned until something needs it
 
-- how a filter compares the column: in its own type or as text;
-- an enum's labels in declared order, for a picker or autocomplete
-  ([[23-inline-column-type-nullable-default-enum]] already asks for
-  `enum_values`);
-- whether the column can be sorted or grouped, so the UI never offers a
-  request that ends in a 400.
-
-*Size:* M per fact, across five ports, the fixtures and conformance.
-
-## E4. Rewrite §5.8's rule
-
-Replace "a client MUST NOT use `engine`" with the rule above: the engine
-for syntax, labels and help text, per-column facts for behavior. *Size:* S,
-with E1 and E3.
-
-Suggested order: E4 and E1, then E3, then E2.
+- **The exact product and version** (`mariadb`, `8.4.11`): nothing in the
+  page would use them.
+- **Other per-column facts**, such as whether a column can be sorted. When one
+  is needed, add it to the route that owns it, by the rule above. An enum's
+  labels come with [[30-expand-the-structure-view]].

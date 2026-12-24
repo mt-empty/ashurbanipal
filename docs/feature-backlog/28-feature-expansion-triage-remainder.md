@@ -28,8 +28,8 @@ See the discussion that produced this triage.
 - **Shareable filtered-view URL** —
   `docs/feature-backlog/20-persisted-and-shareable-filter-state.md`.
 - **"Show DDL" source viewer** —
-  `docs/feature-backlog/30-show-ddl-source-viewer.md` (split out
-  2026-09-02).
+  `docs/feature-backlog/30-expand-the-structure-view.md`, which covers
+  the same facts in the structure dialog.
 
 ## B. Read-only, lower priority
 

@@ -1,13 +1,22 @@
 # Report unreadable cells and tables outside the data
 
-> **Status:** OPEN · **Priority:** P2 · **Area:** spec, ports, conformance, frontend, docs
+> **Status:** DECLINED · **Area:** spec, ports, conformance, frontend, docs · **Ref:** 2026-12-24 — [77](77-readable-binary-bit-spatial-and-vector-columns.md) §5 takes damaged text; opening a table the role can't read already gives a clear message
 
 Two places in the wire contract hide a failure inside normal-looking data.
 A cell that can't be decoded becomes the string `"<undecodable>"`, and on
 MySQL/MariaDB a table the role can't read is still listed. The UI should
 be able to tell both cases apart from real data.
 
-From story 33, items B4 and B5. Each part can ship on its own.
+From story 33, items B4 and B5. Why not, checked 2026-12-24:
+
+- **Part 1:** only SQLite reaches the marker with real data
+  (`docs/adapter-decisions.md` §5.4.3).
+  [[77-readable-binary-bit-spatial-and-vector-columns]] sends binary columns
+  as hex and shows damaged text with `�` for the bad bytes. No known data then
+  reaches the marker.
+- **Part 2:** clicking such a table shows "you don't have access to
+  <table>" and keeps the current view, on MySQL and MariaDB. Hiding it needs
+  two ways of reading grants, in all five ports.
 
 ## 1. `<undecodable>` is an in-band sentinel (was 33 B4)
 
@@ -38,10 +47,9 @@ alternatives weighed are in `docs/adapter-decisions.md` §5.2/§5.3.
 
 Options:
 - **MySQL:** the `SHOW GRANTS … USING` allow-set. Build it once per
-  operation, or keep it in a catalog cache
-  ([[72-check-how-much-work-each-query-does]], was 33 S4). Apply it only where a
-  table is listed but not read (§5.2/§5.3, §5.4.1, §5.9); data routes keep
-  the 1142 mapping and gain nothing from a pre-check.
+  operation. Apply it only where a table is listed but not read (§5.2/§5.3,
+  §5.4.1, §5.9); data routes keep the 1142 mapping and gain nothing from a
+  pre-check.
 - **MariaDB:** `SHOW GRANTS FOR <role>` per granted role, followed
   recursively, with the same placement.
 - **If the gap stays:** a spec-level flag on §5.2 entries (for example

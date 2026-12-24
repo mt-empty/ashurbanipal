@@ -167,9 +167,8 @@ note) are already cross-engine. The INSERT-copy path was generalised;
   view. Its §4 raw-vs-normalised question is settled here for rendering
   (ship the raw string, bucket it in the frontend); if it adds a popover
   it reuses `columnTypeClass` and the `<code>`-wrapped raw type.
-- `docs/feature-backlog/30-show-ddl-source-viewer.md` §3 — normalised
-  type formatting via Postgres `format_type()`; a different surface, same
-  raw-vs-normalised tension.
+- `docs/feature-backlog/30-expand-the-structure-view.md` — lists each
+  column's raw type in the structure dialog.
 
 ## 8. As shipped
 

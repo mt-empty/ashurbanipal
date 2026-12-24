@@ -1,6 +1,6 @@
 # Inline column type, nullability, default, and enum values
 
-> **Status:** PARTIAL · **Priority:** P3 · **Area:** spec, ports, conformance, frontend · **Ref:** raw type shipped; `nullable`, `default` and `enum_values` open
+> **Status:** SUPERSEDED · **Area:** spec, ports, conformance, frontend · **Ref:** by [30](30-expand-the-structure-view.md); the raw type shipped
 
 Read-only — catalog metadata only.
 

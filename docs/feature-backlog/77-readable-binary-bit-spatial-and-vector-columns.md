@@ -8,13 +8,15 @@ a `BLOB` on SQLite is the usual space-saving practice, and a host that
 follows it can't read its own keys. On MariaDB, one geometry or vector
 column makes the whole table fail to open.
 
-Found by probing every port against tables of these types, 2026-12-06.
+Found by probing every port against tables of these types, 2026-12-06, and
+reproduced on all five ports on 2026-12-24, except the `point` and `vector`
+rows, which step 1 fixed.
 Postgres is not affected: `bytea` already renders as `\x…` hex.
 
 ## 1. What the probe showed
 
-All five ports gave the same result on MySQL. On SQLite, Go and Spring
-differ from Rust and Flask (§5). Node was not run on SQLite.
+All five ports gave the same result on MySQL. On SQLite, Go, Spring and Node
+differ from Rust and Flask (§5).
 
 | Column | MySQL 8.4 | MariaDB 11.8 | SQLite |
 |---|---|---|---|
@@ -28,13 +30,15 @@ differ from Rust and Flask (§5). Node was not run on SQLite.
 | `vector(3)` (MariaDB 11.7+, MySQL 9) | not tested (8.4 has none) | whole table: 500 `database_error` | — |
 | Generated column | listed | listed | **missing** |
 | FTS5 table | — | — | its 5 shadow tables listed as tables |
-| `ANY` column in a `STRICT` table | — | — | class `number` |
 
 What follows from a `null` or a sentinel in a key column:
 - The record view, copy and value counts show `null` for a value that is
   not null. Every binary value groups under one `null` in value counts.
-- A filter on the shown value finds nothing, so following a foreign key to
-  its row, or from a row to its referrers, can't work.
+- On MySQL a filter on the shown value finds nothing, and a `null` key has no
+  link, so a foreign key can't be followed.
+- On MariaDB every byte that isn't valid text becomes `?`, so two different
+  keys can look the same. Following a foreign key then opens the wrong row as
+  well as the right one.
 - A join over a binary foreign key still runs, because the engine compares
   the raw bytes. Its key columns then show as `null`.
 
@@ -59,16 +63,17 @@ other change.
 **Comparisons use the bytes.** Comparing the hex text reads every row:
 `EXPLAIN` shows a full scan on MySQL and MariaDB, where `id = unhex(…)` is
 a primary-key lookup. Following a foreign key sends `=`, so on a large
-table keyed by `binary(16)` every click would scan. Postgres `bytea` scans
-the same way today: it has no typed compare
-(`implementations/rust/core/src/db/postgres.rs:201`).
+table keyed by `binary(16)` every click would scan. Postgres already
+compares `bytea` in its own type and uses the key's index.
 
 So class `binary` becomes a typed class in `spec/protocol.md` §5.4.2, on
 all three engines. Every operator except `LIKE`/`ILIKE` compares the raw
 column with the decoded value:
-- Postgres: `col = decode(substr($n, 3), 'hex')`.
+- Postgres: as today, plus the check of the value form below. `nothex`
+  returns no rows today instead of a 400.
 - MySQL/MariaDB: `col = unhex(substr(?, 3))`.
-- SQLite: `col = unhex(substr(?, 3))`, from 3.41 (§5).
+- SQLite: decode the value in the port and bind the bytes. This uses the
+  key's index, and needs no `unhex()`, which only SQLite 3.41 has.
 
 The value form is `\x` followed by an even number of hex digits, either
 case. Any other value is a 400, as for a number column.
@@ -109,8 +114,9 @@ type casts, including `bit`, `set`, `year`, `inet4`, `inet6` and `uuid`
 ## 4. Bit columns
 
 `bit(n)` renders as raw bytes: control characters for `bit(1)`, `null` or
-`?` for others. A filter on `bit(1)` with the shown `\u0001` returned
-both rows, `0` and `1`.
+`?` for others. A filter on `bit(1)` with the shown value returns both rows,
+`0` and `1`, so the grid's `=` button gives wrong rows. Go on MySQL 8.4 is
+the exception: it returns the right one.
 
 Fix: show `lpad(bin(col + 0), n, '0')`, with `n` read as an integer from
 `COLUMN_TYPE`. `bit(8)` value 5 shows `00000101`, and `bit(1)` shows `1`
@@ -128,30 +134,21 @@ the padded text.
 
 ## 5. SQLite catalog and decode gaps
 
-- **Raise the floor to 3.41.** The floor is 3.25
-  (`docs/adapter-decisions.md`, Supported engine versions). 3.41 brings
-  `pragma_table_xinfo` and generated columns, `pragma_table_list` with
-  `type` and `strict` (3.37), built-in JSON functions (3.38) and `unhex()`
-  (3.41), so no item in this story needs a fallback. Rust, Go, Node and
-  Spring bundle a newer SQLite. Flask uses the Python build's own: the
-  uv-managed Python 3.12 has 3.53.1, Debian 12's system Python 3.40.1.
-  Flask checks `sqlite3.sqlite_version` when it connects and fails with a
-  clear error below 3.41. Its `no such function: json_*` mapping to 400
-  then goes (`docs/adapter-decisions.md`, JSON path conditions).
+The floor stays at SQLite 3.38 (`docs/adapter-decisions.md`, "Supported
+engine versions"). It already has `pragma_table_xinfo` and
+`pragma_table_list`, which the items below use.
+
 - **Generated columns are missing.** `pragma_table_info` leaves them out;
   `pragma_table_xinfo` reports them with `hidden` 2 (virtual) or 3
   (stored). Keep `hidden` 1, a virtual table's hidden column, out.
 - **Shadow tables are listed.** An FTS5 table brings `_config`,
   `_content`, `_data`, `_docsize` and `_idx`. `pragma_table_list` marks
   them `type = 'shadow'`.
-- **`ANY` is class `number`.** In a `STRICT` table, `ANY` has no affinity.
-  It should be `untyped`, like a column with no declared type. In a
-  normal table `ANY` has numeric affinity, so `number` is right there:
-  the check reads `pragma_table_list.strict`.
-- **Go and Spring send undecodable bytes.** They return the bytes with
-  U+FFFD replacement characters where §5.4.3 requires `<undecodable>`.
-  Rust and Flask follow the rule. §2 removes most cases (a `BLOB` column),
-  but a `TEXT` or `ANY` column can still hold invalid bytes.
+- **Damaged text hides the whole value.** SQLite accepts bytes in a `TEXT`
+  or `ANY` column that aren't valid UTF-8. §5.4.3 replaces the whole value
+  with `<undecodable>`, as Rust and Flask do. Go, Spring and Node keep the
+  readable part and show U+FFFD (`�`) for the bad bytes: `caf� ok`. That is
+  the rule to adopt (§8).
 
 ## 6. How other tools handle it
 
@@ -182,8 +179,7 @@ shows as a number, as in the other tools.
 
 ## 8. Decided
 
-- **SQLite floor 3.41** (§5). `docs/adapter-decisions.md` allows raising a
-  floor whenever it makes an adapter simpler.
+- **SQLite floor stays 3.38** (§5): binding bytes removes the need for 3.41.
 - **Binary comparisons use the bytes**, on Postgres too (§2). Only `=`
   and `IN` matter in practice: the UI sends them when it follows a foreign
   key or lists referrers. People rarely search inside binary values, and
@@ -213,14 +209,21 @@ shows as a number, as in the other tools.
   for a breaking change the same way. `spec/protocol.md` §7's text says a
   serialization change bumps the version; aligning the text with practice
   is separate.
-- **Backslash in `LIKE`: left as is, recorded.** A `LIKE` pattern is the
-  user's own, with each engine's native escape: `\` on Postgres and
-  MySQL, none on SQLite. So `%\x0011%` matches only on SQLite, and
-  `%0011%` matches everywhere. Postgres `bytea` behaves this way today.
-  Record it in `docs/adapter-decisions.md` §5.4.2.
-- **Go and Spring `<undecodable>` stays in this story.** A small change in
-  the same SQLite files, covered by the story 74 S3 fixtures once they
-  hold a `TEXT` cell with invalid UTF-8.
+- **Backslash in `LIKE`: left as is, recorded.** `\` is the escape character
+  in a `LIKE` pattern on every engine. So on Postgres `\x0011%` finds
+  nothing, while `\\x0011%` and `%0011%` find the value. Record it in
+  `docs/adapter-decisions.md` §5.4.2.
+- **Damaged text shows `�` for the bad bytes, on every port.** DBeaver does
+  the same: its SQLite driver returns `caf� ok`, and it shows that as is
+  (checked 2026-12-24). The user can still read the rest of the value.
+  - Rust and Flask change; Go, Spring and Node already do it.
+  - It comes after §2. Before that, a SQLite `BLOB` in Rust and Flask would
+    turn from `<undecodable>` into a row of `�`.
+  - Go writes one `�` per bad byte, while other languages may write one for
+    several. The spec should not fix the count, and the fixture should use a
+    single bad byte, such as `x'636166E9206F6B'`.
+  - `<undecodable>` stays only as a fallback for a driver value that isn't
+    text at all. No known data reaches it.
 
 ## Order
 
@@ -233,8 +236,11 @@ tables.
    table. Adds `mysql_types` and a per-column render kind in every port.
 2. §2 binary, with the typed byte comparison.
 3. §4 bit.
-4. §5 SQLite floor and catalog.
-5. §5 Go and Spring `<undecodable>`.
+4. §5 SQLite catalog.
+5. §5 damaged text, in Rust and Flask. Also change `spec/protocol.md` §5.4.3,
+   `spec/openapi.yaml`, the undecodable-bytes notes in
+   `docs/adapter-decisions.md` and its pages, and `P5.4.3-UNDECODABLE-SENTINEL`
+   in `conformance/runner/COVERAGE.md`.
 
 ## What "done" means
 

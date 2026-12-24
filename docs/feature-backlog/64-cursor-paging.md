@@ -1,6 +1,6 @@
 # Cursor paging for tables with a tie-break key
 
-> **Status:** OPEN · **Priority:** P2 · **Area:** spec, ports, conformance, frontend
+> **Status:** OPEN · **Priority:** P3 · **Area:** spec, ports, conformance, frontend
 
 Page a table by "the rows after this row" instead of "skip n rows", for
 every table that has a tie-break key. Tables without one keep offset
@@ -16,6 +16,12 @@ Offset paging has two problems:
 - **Pages shift while data changes.** A row inserted or deleted before
   the current page moves every later row by one, so the next page repeats
   or skips a row.
+
+In practice both are small today. On a 3-million-row Postgres table the
+last page took 456 ms and offset 100,000 took 20 ms (2026-12-24), against a
+5 s timeout. The pager only steps one page of at most 100 rows at a time, so
+only a shared link reaches a deep page. Raise the priority if a real
+table times out or shifting pages cause trouble.
 
 A cursor holds the last row's sort value and tie-break key. The next page
 asks for rows after that point, so it uses the index and does not shift.

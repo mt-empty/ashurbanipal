@@ -1,6 +1,6 @@
 # Run the e2e suite on more ports and engines, against real data
 
-> **Status:** OPEN · **Priority:** P2 · **Area:** e2e, frontend, infra
+> **Status:** OPEN · **Priority:** P3 · **Area:** e2e, frontend, infra
 
 The Playwright suite sees the UI only through axum on Postgres, and often
 through hand-written mocks. Serve it from every port, run a chosen subset
@@ -9,7 +9,8 @@ change real data.
 
 From story 57 (E1, E2, E3, E5).
 
-Suggested order: E2, E5, E1, E3.
+Do E2 and E5: both are small. Leave E1 and E3 until a bug shows that the
+page behaves differently per engine or that a mock has drifted.
 
 ## E2. No port other than axum serves the UI under test
 
@@ -39,7 +40,7 @@ engine, with the seed facts each spec needs.
 
 ## E3. Many specs mock `/api` with hand-written payloads
 
-23 specs use `page.route` or `fulfill`. `cross-engine-types.spec.ts` checks
+30 of the 61 specs use `page.route` or `fulfill`. `cross-engine-types.spec.ts` checks
 MySQL and SQLite rendering from a hand-written payload, not real port
 output. Nothing checks the mocks against `spec/openapi.yaml`, so a mock can
 drift from the wire contract. `problem()`
@@ -62,5 +63,6 @@ each mocked body against the OpenAPI schema in a fixture helper).
 - A smoke spec runs in CI against each port's demo.
 - A helper writes through `DATABASE_URL`, and at least the refresh
   highlight is tested on a real change.
-- A chosen subset of specs runs on SQLite, MySQL and MariaDB in CI.
-- Every mocked `/api` body is validated against `spec/openapi.yaml`.
+- If E1 and E3 are picked up: a chosen subset of specs runs on SQLite, MySQL
+  and MariaDB in CI, and every mocked `/api` body is validated against
+  `spec/openapi.yaml`.

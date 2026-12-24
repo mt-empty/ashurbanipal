@@ -15,7 +15,8 @@ Clicking a composite-FK cell already filters on every column pair. Three gaps re
 
 `findForeignKey` (`frontend/src/lib/join-types.ts`) suggests an `ON` pair
 from single-column `references` only. A composite FK should suggest all its
-pairs (§5.11.1 allows up to 3). Both callers need it: the form
+pairs (§5.11.1 allows up to 3). Today the form leaves both columns at
+"choose column", while a single-column key is filled in. Both callers need it: the form
 (`features/join-form.ts`) and the SQL text (`features/join-sql.ts`). The
 structure lookup is cached per table (`features/structure.ts`).
 
@@ -39,15 +40,12 @@ e2e test needs a mocked response or a seed change.
 - The three gaps closed, with unit tests for `findForeignKey` and the full
   three-browser e2e suite.
 
-## Alternative to weigh first
+## Where the pairs come from
 
-Gaps 1 and 2 extend a frontend workaround: §5.4.1 MUST leave composite FKs
-out, so the frontend rebuilds them from §5.10. Reporting them on the wire
-instead (a table-level `foreign_keys` list with `{from, to}` pairs, the
-§5.10 shape, which §5.11.4 would then carry) gives `fkLink` and
-`findForeignKey` one source, and helps [[27-er-relationship-diagram]] and
-[[50-referenced-by-view-improvements]] too. Cost: spec, five ports and
-conformance, against two frontend patches.
+No wire change is needed. `/api/foreign-keys` (`spec/protocol.md` §5.14)
+returns every key of a schema with its `{from, to}` pairs, and
+`/tables/structure` returns one table's. Do gaps 1 and 3 first; gap 2 is the
+least useful, because the join already shows both tables.
 
 ## Out of scope
 
