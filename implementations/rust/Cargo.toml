@@ -9,7 +9,6 @@ sqlx = { version = "0.9.1", default-features = false, features = [
     "runtime-tokio",
     "tls-rustls-aws-lc-rs",
     "uuid",
-    "chrono",
     "json",
     "derive",
 ] }
