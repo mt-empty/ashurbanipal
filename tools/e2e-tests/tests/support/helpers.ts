@@ -9,7 +9,9 @@ export const SAVED_JOINS_KEY = `ashurbanipal_saved_joins:${APP_PATH}`;
  * Spinners, the refresh-icon spin, the new-row and changed-cell washes and #load-bar outlast
  * the render, so their animations are not waited on. */
 export async function waitForIdle(page: Page) {
-  await expect(page.locator("#data-table")).not.toHaveAttribute("aria-busy", "true");
+  // Not `expect`: each attempt that fails builds an accessibility tree in the page, which on a wide
+  // table blocks Firefox for seconds on a slow runner.
+  await page.locator('#data-table:not([aria-busy="true"])').waitFor({ state: "attached" });
   await expect
     .poll(() =>
       page.evaluate(
