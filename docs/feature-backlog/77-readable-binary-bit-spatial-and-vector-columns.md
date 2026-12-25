@@ -1,6 +1,6 @@
 # Readable binary, bit, spatial and vector columns on MySQL, MariaDB and SQLite
 
-> **Status:** PARTIAL · **Priority:** P1 · **Area:** spec, ports, conformance, docs · **Ref:** step 1 (geometry and vector) shipped in PR #392; step 2 (binary) done; steps 3–5 open
+> **Status:** PARTIAL · **Priority:** P1 · **Area:** spec, ports, conformance, docs · **Ref:** step 1 (geometry and vector) shipped in PR #392; step 2 (binary) in PR #511; steps 3–5 open
 
 Common column types on MySQL, MariaDB and SQLite reach the browser as
 `null`, garbage or an error. Storing a uuid as `BINARY(16)` on MySQL or as
@@ -243,7 +243,7 @@ tables.
 
 1. **Done (PR #392).** §3 geometry and vector: one column failed the whole
    table. Adds `mysql_types` and a per-column render kind in every port.
-2. **Done.** §2 binary, with the typed byte comparison. Adds `binary_keys` and
+2. **Done (PR #511).** §2 binary, with the typed byte comparison. Adds `binary_keys` and
    `binary_refs` to the MySQL and SQLite seeds.
 3. §4 bit.
 4. §5 SQLite catalog.

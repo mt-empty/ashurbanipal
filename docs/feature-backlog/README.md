@@ -32,7 +32,7 @@ Each row links its rationale doc. Status lives in that doc's
 |---|---|---|---|---|
 | [49](49-composite-foreign-keys-in-the-grid.md) | Composite foreign keys in the grid | P3 | frontend | grid and record view shipped (PR #231, #232); 3 gaps open |
 | [68](68-frontend-static-checks.md) | Frontend static checks: wire types and import cycles | P3 | frontend | §3 shipped in PR #388 (Biome `noImportCycles`); §1 open |
-| [77](77-readable-binary-bit-spatial-and-vector-columns.md) | Readable binary, bit, spatial and vector columns on MySQL, MariaDB and SQLite | P1 | spec, ports, conformance, docs | step 1 (geometry and vector) shipped in PR #392; step 2 (binary) done; steps 3–5 open |
+| [77](77-readable-binary-bit-spatial-and-vector-columns.md) | Readable binary, bit, spatial and vector columns on MySQL, MariaDB and SQLite | P1 | spec, ports, conformance, docs | step 1 (geometry and vector) shipped in PR #392; step 2 (binary) in PR #511; steps 3–5 open |
 
 ## Done
 
