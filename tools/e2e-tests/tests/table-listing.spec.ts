@@ -5,6 +5,7 @@ const SEEDED_TABLES = [
   "_conformance_meta",
   "active_users",
   "audit_log",
+  "builtin_types",
   "events",
   "feature_flags",
   "inventory_counts",
@@ -170,7 +171,7 @@ test("an expanded table list stays expanded after a reload, and a collapsed one 
 
 test("a chip pulled up from the hidden part gets a divider only on a line with other chips", async ({ page }) => {
   // At this width users is past line three and lands beside other chips once pulled up.
-  await page.setViewportSize({ width: 480, height: 800 });
+  await page.setViewportSize({ width: 560, height: 800 });
   await gotoApp(page, "#table=users");
   await expect(page.locator('#tables [data-table="users"]')).toBeVisible();
   const pulled = page.locator("#tables li.pulled");

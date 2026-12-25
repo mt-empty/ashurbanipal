@@ -13,6 +13,7 @@ drop schema if exists warehouse cascade;
 drop materialized view if exists order_totals_by_status;
 drop view if exists active_users;
 drop table if exists _conformance_meta cascade;
+drop table if exists builtin_types cascade;
 drop table if exists json_docs cascade;
 drop table if exists typed_samples cascade;
 drop table if exists page_hits cascade;
@@ -251,6 +252,88 @@ create table json_docs (
     id integer primary key,
     doc jsonb,
     doc_json json
+);
+
+-- A column of every built-in type that accepts input, and `xml[]`: each
+-- cell's text must filter back to its row (spec/protocol.md §5.4.2).
+create table builtin_types (
+    id integer primary key,
+    bool_v boolean,
+    bytea_v bytea,
+    char_v "char",
+    name_v name,
+    int8_v int8,
+    int2_v int2,
+    int2vector_v int2vector,
+    int4_v int4,
+    regproc_v regproc,
+    text_v text,
+    oid_v oid,
+    tid_v tid,
+    xid_v xid,
+    cid_v cid,
+    oidvector_v oidvector,
+    json_v json,
+    xml_v xml,
+    xml_array_v xml[],
+    xid8_v xid8,
+    point_v point,
+    lseg_v lseg,
+    path_v path,
+    box_v box,
+    polygon_v polygon,
+    line_v line,
+    circle_v circle,
+    float4_v float4,
+    float8_v float8,
+    money_v money,
+    macaddr_v macaddr,
+    macaddr8_v macaddr8,
+    inet_v inet,
+    cidr_v cidr,
+    aclitem_v aclitem,
+    bpchar_v char(4),
+    varchar_v varchar,
+    date_v date,
+    time_v time,
+    timestamp_v timestamp,
+    timestamptz_v timestamptz,
+    interval_v interval,
+    timetz_v timetz,
+    bit_v bit(3),
+    varbit_v varbit,
+    numeric_v numeric,
+    refcursor_v refcursor,
+    regprocedure_v regprocedure,
+    regoper_v regoper,
+    regoperator_v regoperator,
+    regclass_v regclass,
+    regcollation_v regcollation,
+    regtype_v regtype,
+    regrole_v regrole,
+    regnamespace_v regnamespace,
+    regconfig_v regconfig,
+    regdictionary_v regdictionary,
+    uuid_v uuid,
+    pg_lsn_v pg_lsn,
+    tsvector_v tsvector,
+    tsquery_v tsquery,
+    jsonb_v jsonb,
+    jsonpath_v jsonpath,
+    txid_snapshot_v txid_snapshot,
+    pg_snapshot_v pg_snapshot,
+    int4range_v int4range,
+    int8range_v int8range,
+    numrange_v numrange,
+    tsrange_v tsrange,
+    tstzrange_v tstzrange,
+    daterange_v daterange,
+    int4multirange_v int4multirange,
+    int8multirange_v int8multirange,
+    nummultirange_v nummultirange,
+    tsmultirange_v tsmultirange,
+    tstzmultirange_v tstzmultirange,
+    datemultirange_v datemultirange
 );
 
 -- Conformance sentinel: the runner reads it to check the seed's version and
@@ -53146,6 +53229,10 @@ insert into json_docs (id, doc, doc_json) values
     (5, NULL, NULL),
     (6, '"not json"', '"not json"');
 
+insert into builtin_types values
+    (1, true, '\x00ff', 'a', 'abc', 5, 5, '1 2', 5, 'now', 'abc', 5, '(0,1)', '5', '5', '1 2', '{"a": 1}', '<?xml version="1.0" encoding="UTF-8"?><a>1</a>', '{<a>1</a>}', '5', '(1,2)', '[(1,2),(3,4)]', '((1,2),(3,4))', '(3,4),(1,2)', '((1,2),(3,4))', '{1,2,3}', '<(1,2),3>', 0.1, 0.1, 1234.5::numeric::money, '08:00:2b:01:02:03', '08:00:2b:01:02:03:04:05', '10.0.0.1/8', '10.0.0.0/8', 'pg_monitor=r/pg_monitor', 'ab', 'abc', '2020-01-02', '01:02:03', '2020-01-02 01:02:03', '2020-01-02 01:02:03+00', '1 day 02:00:00', '01:02:03+00', '101', '101', 1.50, 'abc', 'abs(integer)', '||/', '+(integer,integer)', 'pg_class', '"C"', 'integer', 'pg_monitor', 'pg_catalog', 'english', 'simple', 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', '16/B374D848', 'a b', 'a & b', '{"a": 1}', '$.a', '10:20:10,14', '10:20:10,14', '[1,5)', '[1,5)', '[1.5,5)', '[2020-01-01,2020-01-02)', '[2020-01-01,2020-01-02)', '[2020-01-01,2020-01-02)', '{[1,5)}', '{[1,5)}', '{[1.5,5)}', '{[2020-01-01,2020-01-02)}', '{[2020-01-01,2020-01-02)}', '{[2020-01-01,2020-01-02)}'),
+    (2, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+
 insert into warehouse.carriers (name, contact_email, is_active) values
     ('Northwind Freight', 'keira@example.com', true),
     ('BlueDart Logistics', 'maryjane@example.com', true),
@@ -53634,6 +53721,7 @@ analyze inventory_counts;
 analyze page_hits;
 analyze typed_samples;
 analyze json_docs;
+analyze builtin_types;
 analyze warehouse.carriers;
 analyze warehouse.shipments;
 analyze warehouse.shipment_events;
@@ -53645,4 +53733,4 @@ create materialized view order_totals_by_status as
     select status, count(*) as order_count, sum(total_cents) as total_cents from orders group by status;
 analyze order_totals_by_status;
 
-insert into _conformance_meta (seed_version, dialect, checksum, generated_at) values ('17', 'postgres', '155f3424a76fcdc2', TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '0 minutes');
+insert into _conformance_meta (seed_version, dialect, checksum, generated_at) values ('18', 'postgres', '821047ca091a794e', TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '0 minutes');

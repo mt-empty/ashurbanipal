@@ -1,6 +1,6 @@
 # Filtering an xml column returns an error
 
-> **Status:** OPEN · **Priority:** P2 · **Area:** ports, conformance
+> **Status:** DONE · **Area:** ports, conformance · **Ref:** implemented 2026-12-25 (`engine_types::postgres_builtin_types_filter_by_their_own_text`)
 
 On Postgres, `=`, `!=`, `<`, `>`, `<=`, `>=`, `IN` and `BETWEEN` on an `xml`
 column answer 500 `database_error`. The grid's `=` button sends `=`, so

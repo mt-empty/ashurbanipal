@@ -96,8 +96,104 @@ set session sql_mode = @seed_sql_mode;\n\n",
     }
 }
 
-/// Tables of types only one engine has, which a plain cast to text can't
-/// read (spec/protocol.md §5.4.3).
+/// A column of every built-in Postgres type that accepts input, and `xml[]`:
+/// its name, its type and row 1's value. A new Postgres type goes here by hand.
+const BUILTIN_TYPES: [(&str, &str, &str); 76] = [
+    ("bool_v", "boolean", "true"),
+    ("bytea_v", "bytea", r"'\x00ff'"),
+    ("char_v", r#""char""#, "'a'"),
+    ("name_v", "name", "'abc'"),
+    ("int8_v", "int8", "5"),
+    ("int2_v", "int2", "5"),
+    ("int2vector_v", "int2vector", "'1 2'"),
+    ("int4_v", "int4", "5"),
+    ("regproc_v", "regproc", "'now'"),
+    ("text_v", "text", "'abc'"),
+    ("oid_v", "oid", "5"),
+    ("tid_v", "tid", "'(0,1)'"),
+    ("xid_v", "xid", "'5'"),
+    ("cid_v", "cid", "'5'"),
+    ("oidvector_v", "oidvector", "'1 2'"),
+    ("json_v", "json", r#"'{"a": 1}'"#),
+    (
+        "xml_v",
+        "xml",
+        r#"'<?xml version="1.0" encoding="UTF-8"?><a>1</a>'"#,
+    ),
+    ("xml_array_v", "xml[]", "'{<a>1</a>}'"),
+    ("xid8_v", "xid8", "'5'"),
+    ("point_v", "point", "'(1,2)'"),
+    ("lseg_v", "lseg", "'[(1,2),(3,4)]'"),
+    ("path_v", "path", "'((1,2),(3,4))'"),
+    ("box_v", "box", "'(3,4),(1,2)'"),
+    ("polygon_v", "polygon", "'((1,2),(3,4))'"),
+    ("line_v", "line", "'{1,2,3}'"),
+    ("circle_v", "circle", "'<(1,2),3>'"),
+    ("float4_v", "float4", "0.1"),
+    ("float8_v", "float8", "0.1"),
+    ("money_v", "money", "1234.5::numeric::money"),
+    ("macaddr_v", "macaddr", "'08:00:2b:01:02:03'"),
+    ("macaddr8_v", "macaddr8", "'08:00:2b:01:02:03:04:05'"),
+    ("inet_v", "inet", "'10.0.0.1/8'"),
+    ("cidr_v", "cidr", "'10.0.0.0/8'"),
+    ("aclitem_v", "aclitem", "'pg_monitor=r/pg_monitor'"),
+    ("bpchar_v", "char(4)", "'ab'"),
+    ("varchar_v", "varchar", "'abc'"),
+    ("date_v", "date", "'2020-01-02'"),
+    ("time_v", "time", "'01:02:03'"),
+    ("timestamp_v", "timestamp", "'2020-01-02 01:02:03'"),
+    ("timestamptz_v", "timestamptz", "'2020-01-02 01:02:03+00'"),
+    ("interval_v", "interval", "'1 day 02:00:00'"),
+    ("timetz_v", "timetz", "'01:02:03+00'"),
+    ("bit_v", "bit(3)", "'101'"),
+    ("varbit_v", "varbit", "'101'"),
+    ("numeric_v", "numeric", "1.50"),
+    ("refcursor_v", "refcursor", "'abc'"),
+    ("regprocedure_v", "regprocedure", "'abs(integer)'"),
+    ("regoper_v", "regoper", "'||/'"),
+    ("regoperator_v", "regoperator", "'+(integer,integer)'"),
+    ("regclass_v", "regclass", "'pg_class'"),
+    ("regcollation_v", "regcollation", r#"'"C"'"#),
+    ("regtype_v", "regtype", "'integer'"),
+    ("regrole_v", "regrole", "'pg_monitor'"),
+    ("regnamespace_v", "regnamespace", "'pg_catalog'"),
+    ("regconfig_v", "regconfig", "'english'"),
+    ("regdictionary_v", "regdictionary", "'simple'"),
+    ("uuid_v", "uuid", "'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'"),
+    ("pg_lsn_v", "pg_lsn", "'16/B374D848'"),
+    ("tsvector_v", "tsvector", "'a b'"),
+    ("tsquery_v", "tsquery", "'a & b'"),
+    ("jsonb_v", "jsonb", r#"'{"a": 1}'"#),
+    ("jsonpath_v", "jsonpath", "'$.a'"),
+    ("txid_snapshot_v", "txid_snapshot", "'10:20:10,14'"),
+    ("pg_snapshot_v", "pg_snapshot", "'10:20:10,14'"),
+    ("int4range_v", "int4range", "'[1,5)'"),
+    ("int8range_v", "int8range", "'[1,5)'"),
+    ("numrange_v", "numrange", "'[1.5,5)'"),
+    ("tsrange_v", "tsrange", "'[2020-01-01,2020-01-02)'"),
+    ("tstzrange_v", "tstzrange", "'[2020-01-01,2020-01-02)'"),
+    ("daterange_v", "daterange", "'[2020-01-01,2020-01-02)'"),
+    ("int4multirange_v", "int4multirange", "'{[1,5)}'"),
+    ("int8multirange_v", "int8multirange", "'{[1,5)}'"),
+    ("nummultirange_v", "nummultirange", "'{[1.5,5)}'"),
+    (
+        "tsmultirange_v",
+        "tsmultirange",
+        "'{[2020-01-01,2020-01-02)}'",
+    ),
+    (
+        "tstzmultirange_v",
+        "tstzmultirange",
+        "'{[2020-01-01,2020-01-02)}'",
+    ),
+    (
+        "datemultirange_v",
+        "datemultirange",
+        "'{[2020-01-01,2020-01-02)}'",
+    ),
+];
+
+/// Tables of types only one engine has.
 pub fn engine_tables(d: &Dialect) -> Vec<Table> {
     match d.engine {
         Engine::Mysql => vec![table(
@@ -134,11 +230,18 @@ pub fn engine_tables(d: &Dialect) -> Vec<Table> {
             "An `ANY` column of a `STRICT` table keeps each value's storage class,\n\
              with no affinity to convert a compared value.",
         )],
-        Engine::Postgres => Vec::new(),
+        Engine::Postgres => {
+            let mut columns = vec![col("id", Ty::Int).pk()];
+            columns.extend(BUILTIN_TYPES.map(|(name, ty, _)| col(name, Ty::Raw(ty))));
+            vec![table("builtin_types", columns).note(
+                "A column of every built-in type that accepts input, and `xml[]`: each\n\
+                 cell's text must filter back to its row (spec/protocol.md §5.4.2).",
+            )]
+        }
     }
 }
 
-pub fn engine_tables_insert(d: &Dialect) -> &'static str {
+pub fn engine_tables_insert(d: &Dialect) -> String {
     match d.engine {
         Engine::Mysql => "insert into `mysql_types` values\n\
     \x20   (1, ST_GeomFromText('POINT(1 2)', 4326), ST_GeomFromText('LINESTRING(0 0,1 1)')),\n\
@@ -162,14 +265,20 @@ deallocate prepare stmt;\n\
 insert into `long_values` values\n\
     \x20   (1, repeat('x', 300000), repeat('y', 300000)),\n\
     \x20   (2, 'a', 'b'),\n\
-    \x20   (3, null, null);\n\n",
+    \x20   (3, null, null);\n\n"
+            .to_string(),
         Engine::Sqlite => "insert into strict_types values\n\
     \x20   (1, 1),\n\
     \x20   (2, '2'),\n\
     \x20   (3, 1.5),\n\
     \x20   (4, 'abc'),\n\
-    \x20   (5, null);\n\n",
-        Engine::Postgres => "",
+    \x20   (5, null);\n\n"
+            .to_string(),
+        Engine::Postgres => {
+            let values = BUILTIN_TYPES.map(|(_, _, value)| value).join(", ");
+            let nulls = ["null"; BUILTIN_TYPES.len()].join(", ");
+            format!("insert into builtin_types values\n    (1, {values}),\n    (2, {nulls});\n\n")
+        }
     }
 }
 

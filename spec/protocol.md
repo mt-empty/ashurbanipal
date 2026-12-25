@@ -509,9 +509,9 @@ Evaluation rules:
     an index on the column can serve the condition.
     - Postgres: a column whose type is ordered and usable. Ordered means
       an enum; `citext`; a range or multirange in `pg_catalog`; a base type
-      in `pg_catalog` with a default B-tree operator class (its own, or one
-      it is binary-coercible to, as `varchar` is to `text`'s), except the
-      `reg*` OID aliases, `tsquery`, `tsvector` and the planner's
+      in `pg_catalog` with a default B-tree operator class (its own, or that
+      of a type it is implicitly binary-coercible to, as `varchar` is to
+      `text`), except the `reg*` OID aliases, `tsquery`, `tsvector` and the planner's
       statistics types; or
       an array whose element type is one of these. Usable means the role
       has `USAGE` on the type and its schema. A domain column counts as

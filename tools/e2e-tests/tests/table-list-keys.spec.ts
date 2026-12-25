@@ -132,7 +132,8 @@ test("moving down a long list scrolls the panel, not the page", async ({ page })
   await page.keyboard.press("Home");
   const main = page.locator("#main");
   const before = await main.evaluate((m) => m.scrollTop);
-  for (let i = 0; i < 19; i++) await page.keyboard.press("ArrowDown");
+  const tables = await page.locator("#tables [data-table]").count();
+  for (let i = 1; i < tables; i++) await page.keyboard.press("ArrowDown");
   await expect(entry(page, "users")).toBeFocused();
   expect(await main.evaluate((m) => m.scrollTop)).toBe(before);
   const bottom = await entry(page, "users").evaluate((a) => a.getBoundingClientRect().bottom);

@@ -1,8 +1,9 @@
 //! Column types only one engine has: MySQL/MariaDB geometry and vectors,
 //! which a plain cast to text can't read (`spec/protocol.md` §5.4.3), in
-//! `mysql_types`; long text and blob values in `long_values`; and SQLite's
-//! `STRICT` `ANY` column in `strict_types`. The vector column exists only on
-//! servers that have the type.
+//! `mysql_types`; long text and blob values in `long_values`; SQLite's
+//! `STRICT` `ANY` column in `strict_types`; and every built-in Postgres type
+//! in `builtin_types`. The vector column exists only on servers that have the
+//! type.
 
 use crate::assert::{assert_exact, assert_status};
 use crate::backend::Backend;
@@ -360,4 +361,55 @@ async fn sqlite_any_column_of_a_strict_table_is_untyped() {
             &format!("rows where any_v = {value:?}"),
         );
     }
+}
+
+/// P5.4.2-BUILTIN-TYPES: whether Postgres compares a type as itself or as
+/// text, each cell's own text filters back to its row with every comparison op.
+#[tokio::test]
+async fn postgres_builtin_types_filter_by_their_own_text() {
+    let srv = TestServer::spawn().await;
+    if Backend::current() != Backend::Postgres {
+        return;
+    }
+    let resp = srv
+        .client()
+        .get(srv.url("/api/tables/data"))
+        .query(&[("table", "builtin_types"), ("sort", "id")])
+        .send()
+        .await
+        .unwrap();
+    assert_status(&resp, 200, "builtin_types");
+    let body: Value = resp.json().await.unwrap();
+
+    let mut failures = Vec::new();
+    for name in names_but_id(&body) {
+        let cells = column(&body, &name);
+        let [Some(value), None] = cells[..] else {
+            panic!("builtin_types.{name} should hold a value, then a null: {cells:?}");
+        };
+        for (op, operand, want) in [
+            ("=", json!(value), &["1"][..]),
+            ("!=", json!(value), &[]),
+            ("<", json!(value), &[]),
+            (">", json!(value), &[]),
+            ("<=", json!(value), &["1"]),
+            (">=", json!(value), &["1"]),
+            ("IN", json!([value]), &["1"]),
+            ("BETWEEN", json!([value, value]), &["1"]),
+        ] {
+            let ast = json!([{"column": name, "op": op, "value": operand}]);
+            let resp = fetch(&srv, "builtin_types", &ast.to_string()).await;
+            let status = resp.status();
+            let found: Value = resp.json().await.unwrap();
+            if status != 200 {
+                failures.push(format!("{name} {op} {value:?}: {status} {found}"));
+                continue;
+            }
+            let ids: Vec<&str> = column(&found, "id").into_iter().flatten().collect();
+            if ids != want {
+                failures.push(format!("{name} {op} {value:?}: ids {ids:?}, want {want:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

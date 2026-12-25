@@ -98,6 +98,12 @@ for specific coverage:
   columns, plus a `vector` column added at load time on MariaDB 11.7+ and
   MySQL 9. A plain `CAST(… AS CHAR)` can't read these types (§5.4.3);
   `engine_types` checks each cell reads as text and filters back to its row.
+- **`builtin_types`** (Postgres seed only) — a column of every built-in type
+  that accepts input, plus `xml[]`: one row of values and one of nulls. Some
+  compare in their own type and the rest as text (§5.4.2); `engine_types`
+  filters each cell by its own text with every comparison op. The list is
+  written by hand in `tools/seed-gen/src/fixtures.rs`, so a type a new
+  Postgres version adds goes in there.
 - **`other_schema.decoy_items`** — a second Postgres schema with its own
   table, so `current_schema()`-scoping (`spec/protocol.md` §6) is
   falsifiable: `decoy_items` must never appear in `/api/tables`, and
