@@ -1,6 +1,6 @@
 # Copy the current view as SQL
 
-> **Status:** OPEN · **Priority:** P3 · **Area:** frontend, docs, e2e
+> **Status:** DECLINED · **Area:** frontend, docs, e2e · **Ref:** 2026-12-25 — no need for it; the rule for what the page may decide from the engine's name still holds
 
 Copy the filtered, sorted table on screen as a `SELECT` in the engine's own
 syntax. This story also records the rule for what the frontend may decide
@@ -58,7 +58,7 @@ version floor, for four reasons:
 So: decide by engine where the engine alone decides. Where the database
 decides, the backend reports a per-column fact, and the frontend uses it.
 
-## What to build: copy the current view as SQL
+## The declined feature: copy the current view as SQL
 
 Let the user copy the current view as SQL they can paste into `psql`,
 `mysql` or `sqlite3`: the `SELECT` with its `WHERE`, `ORDER BY` and
@@ -76,8 +76,8 @@ reading and reuse; the server never runs it.
 - They don't cover a domain over a domain, or a type the role can't use.
   Decide whether to accept that, or to have each port report "compared as
   text" per column.
-- It reuses the quoting of names and strings from
-  [[86-copy-insert-writes-valid-sql]], so do that story first.
+- It needs each engine's quoting of names and strings
+  ([[86-copy-insert-writes-valid-sql]] §2).
 - *Size:* M, frontend only.
 
 ## Not planned until something needs it

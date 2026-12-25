@@ -1,9 +1,9 @@
 import { $, copyText, disableEnds, el, viewTransition } from "../core/dom.js";
-import { qualifiedTable, state, tableInView, viewKey } from "../core/state.js";
+import { state, tableInView, viewKey } from "../core/state.js";
 import type { Column, ConstraintFk, JoinDef, Row, TableRef } from "../core/types.js";
 import { compositeLabel, refTarget } from "../lib/column-key.js";
 import { eqClause, neClause } from "../lib/filter-dsl.js";
-import { columnTypeClass, formatCellValue, rendersAsJson, warnBadJsonCell } from "../lib/format.js";
+import { formatCellValue, rendersAsJson, warnBadJsonCell } from "../lib/format.js";
 import { recordJson } from "../lib/json-text.js";
 import { copyButton, eqButton, fkLink, keyIcon, typeChip } from "./column-parts.js";
 import { bindCompose, type Wrap } from "./filter-ui.js";
@@ -186,30 +186,12 @@ function recordAsJson(columns: Column[], row: Row): string {
   );
 }
 
-function recordAsInsert(table: TableRef, columns: Column[], row: Row): string {
-  // Identifiers left unquoted — no quote char is portable across all three engines.
-  const target = qualifiedTable(table);
-  const cols = columns.map((c) => c.name).join(", ");
-  const vals = columns.map((c) => sqlLiteral(c, row[c.name])).join(", ");
-  return `INSERT INTO ${target} (${cols})\nVALUES (${vals});`;
-}
-
-// No boolean branch: bools text-cast as true/false on Postgres but 1/0 on
-// MySQL/SQLite, and a quoted string inserts fine into a bool column on all three.
-function sqlLiteral(col: Column, raw: string | null): string {
-  if (raw == null) return "NULL";
-  if (columnTypeClass(col) === "number" && /^-?\d+(\.\d+)?$/.test(raw)) return raw;
-  return `'${raw.replace(/'/g, "''")}'`;
-}
-
 // `rows` is the page as it was when the dialog opened; `def` is the join it
 // was rendered for, which state.view may have moved on from.
 export function openRecordView(columns: Column[], rows: Row[], index: number, def: JoinDef | undefined): void {
-  // Both name one table; a join row has several.
+  // Null for a join row, which has several tables.
   const table = tableInView();
   $("record-referenced-by-wrap").hidden = table === null;
-  const copyInsertBtn = $<HTMLButtonElement>("record-copy-insert");
-  copyInsertBtn.hidden = table === null;
   const copyRowBtn = $<HTMLButtonElement>("record-copy-row");
   const prev = $<HTMLButtonElement>("record-prev");
   const next = $<HTMLButtonElement>("record-next");
@@ -235,10 +217,7 @@ export function openRecordView(columns: Column[], rows: Row[], index: number, de
     disableEnds(prev, next, { atStart: i === 0, atEnd: i === rows.length - 1 });
     prev.onclick = () => show(i - 1);
     next.onclick = () => show(i + 1);
-    if (table !== null) {
-      renderReferencedBy($("record-referenced-by"), row, () => dialog().close());
-      copyInsertBtn.onclick = () => copyText(recordAsInsert(table, columns, row), copyInsertBtn);
-    }
+    if (table !== null) renderReferencedBy($("record-referenced-by"), row, () => dialog().close());
     copyRowBtn.onclick = () => copyText(recordAsJson(columns, row), copyRowBtn);
   };
   show(index);

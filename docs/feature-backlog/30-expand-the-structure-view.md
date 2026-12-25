@@ -68,8 +68,7 @@ extra.
   role may not read it. MySQL and MariaDB return an empty string there, not
   NULL.
 - `generated` is `stored` or `virtual`, and `identity` is `always` or
-  `by_default`. Omitted for any other column. A copied INSERT needs both
-  ([[86-copy-insert-writes-valid-sql]]).
+  `by_default`. Omitted for any other column.
 - A generated column's expression is not a `default`.
 
 ## 4. Per engine

@@ -121,7 +121,6 @@ test("the record dialog groups a joined row by table, under the band's name", as
   await expect(page.locator("#record-dl dt.record-group")).toHaveText(["orders o", "users u"]);
   // Fields carry the column's own name; the group above names the table.
   await expect(page.locator("#record-dl .record-name").first()).toHaveText("id");
-  await expect(page.locator("#record-copy-insert")).toBeHidden();
   await expect(page.locator("#record-referenced-by-wrap")).toBeHidden();
 });
 

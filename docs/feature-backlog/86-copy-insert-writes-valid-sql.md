@@ -1,10 +1,13 @@
 # "SQL INSERT" copies SQL that fails or changes the data
 
-> **Status:** OPEN · **Priority:** P1 · **Area:** frontend, docs, e2e
+> **Status:** DECLINED · **Area:** frontend, docs, e2e · **Ref:** 2026-12-25 — the button is removed instead ([22](22-copy-row-as-insert-statement.md))
 
-The record view's `SQL INSERT` button writes one dialect for every engine
-(`recordAsInsert` in `frontend/src/features/record-view.ts`). On MySQL and
-MariaDB it can change a value without an error.
+The record view's `SQL INSERT` button wrote one dialect for every engine. On
+MySQL and MariaDB it could change a value without an error.
+
+The branch `story-86-insert-fix` has a tested fix for §2's steps 1 and 2 and
+for geometry. It was not merged: the rest of §2 would still be open, and each
+new column type would need its own form.
 
 Reproduced 2026-12-24 by copying from the page and running the SQL.
 
@@ -43,7 +46,7 @@ allows it for copied SQL. So steps 1 and 2 need no server change.
    - **Binary:** write `x'…'` on `mysql` and `sqlite` once story 77 sends hex.
      Postgres accepts the `'\x…'` text as it is.
 
-For an unknown engine, keep today's form.
+For an unknown engine, leave names bare and double only the quotes.
 
 Steps 1 and 2 are one PR, and geometry can join it. Step 3 and the rest of
 step 4 follow the stories they need.
