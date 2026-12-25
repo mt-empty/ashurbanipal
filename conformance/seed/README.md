@@ -15,6 +15,9 @@ mysql ashurbanipal < conformance/seed/seed.mysql.sql
 sqlite3 seed.db < conformance/seed/seed.sqlite.sql
 ```
 
+`mise run conformance:seed-load` loads `seed.mysql.sql` into both
+devcontainer servers, `MYSQL_TEST_URL` and `MARIADB_TEST_URL`.
+
 The MySQL seed also creates the `warehouse` and `other_schema` databases.
 They belong to the whole server, so `warehouse`'s foreign keys point at
 whichever database the seed was loaded into last.

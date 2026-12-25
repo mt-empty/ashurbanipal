@@ -157,6 +157,7 @@ mise run frontend:dev                    # frontend:watch + the Node demo at htt
 mise run conformance:test                # spawns the Rust implementation; set ASHURBANIPAL_CONFORMANCE_URL to target another port's running server
 mise run conformance:seed-gen            # regenerate .devcontainer/db/init/01-seed.sql and conformance/seed/seed{,.mysql,.sqlite}.sql
 mise run conformance:seed-check          # verify all four seed files still match tools/seed-gen's output
+mise run conformance:seed-load           # load the seed into the shared MySQL and MariaDB servers after conformance/seed/VERSION changes; asks first (--yes skips), can break tests running against them
 mise run frontend:test-e2e-install       # one-time Playwright browser install (Chromium/Firefox/WebKit)
 mise run frontend:test-e2e-spec tests/<name>.spec.ts   # rebuild + sync, then one spec on Chromium + Firefox (iterating)
 mise run frontend:test-e2e-quick         # rebuild + sync, then the whole suite on Chromium + Firefox

@@ -10,6 +10,11 @@ dir = "tools/seed-gen"
 description = "verify every committed seed (.devcontainer/db/init/01-seed.sql, conformance/seed/seed.sql, seed.mysql.sql, seed.sqlite.sql) matches tools/seed-gen's current output"
 run = "tools/check-seed-sync.sh"
 
+["conformance:seed-load"]
+description = "load conformance/seed/seed.mysql.sql into the MYSQL_TEST_URL and MARIADB_TEST_URL databases, replacing the seed's tables and each server's `warehouse` and `other_schema` databases"
+confirm = "Replace the seed tables, `warehouse` and `other_schema` on the MYSQL_TEST_URL and MARIADB_TEST_URL servers? Tests running against them can fail."
+run = "tools/load-mysql-seed.sh"
+
 ["conformance:test"]
 description = "run the conformance kit (spawns the Rust implementation by default; set ASHURBANIPAL_CONFORMANCE_URL to target an external implementation instead)"
 run = "cargo test --test conformance"
