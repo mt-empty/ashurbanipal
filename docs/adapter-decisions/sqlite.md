@@ -153,6 +153,11 @@ is.
 
 **Mechanism:** Constant `sqlite` on the `DbSource`.
 
+**Accepted gap:** a cell arrives as text, without its storage class. In a
+column with no declared type, or an `ANY` column of a `STRICT` table, the
+record view's copied `INSERT` stores the number `5` as the text `'5'`. A
+typed column converts it back.
+
 ## §5.2 / §5.3 — table listing & the `table` allow-list
 
 **Mechanism:** `sqlite_master` (`type in ('table', 'view')`) /

@@ -3652,8 +3652,10 @@ function tableLabelOf(ref) {
   return ref.schema !== null && ref.schema !== state.scope.schema ? `${ref.schema}.${ref.table}` : ref.table;
 }
 function qualifiedTable(ref) {
-  const { schema } = ref;
-  return schema && (manySchemas() || state.noDefaultSchema) ? `${schema}.${ref.table}` : ref.table;
+  return qualifiedTablePath(ref).join(".");
+}
+function qualifiedTablePath({ schema, table: table2 }) {
+  return schema && (manySchemas() || state.noDefaultSchema) ? [schema, table2] : [table2];
 }
 function tableEntry(map, table2) {
   const key3 = knownScopeKey(table2);
@@ -3860,8 +3862,11 @@ function settleSource(source, many, engines) {
   state.manySources = many;
   state.sourceEngines = engines;
 }
+function sourceEngine(source) {
+  return source === null ? void 0 : state.sourceEngines[source];
+}
 function noCountsFor(source) {
-  return countsNeverEstimated(source === null ? void 0 : state.sourceEngines[source]);
+  return countsNeverEstimated(sourceEngine(source));
 }
 function settleSchema(schema, schemas, noDefault) {
   state.scope = schema === null ? { kind: "failed", source: state.scope.source, schema } : withSchema(state.scope, schema);
@@ -10149,6 +10154,47 @@ function syncFilterApplied(req) {
 }
 input2.addEventListener("input", render7);
 
+// src/lib/insert-sql.ts
+function quoteSqlName(engine, name) {
+  if (engine === "mysql") return `\`${name.replaceAll("`", "``")}\``;
+  if (engine === "postgres" || engine === "sqlite") return `"${name.replaceAll('"', '""')}"`;
+  return name;
+}
+function quoteSqlText(engine, text) {
+  const quoted2 = text.replaceAll("'", "''");
+  if (engine !== "mysql") return `'${quoted2}'`;
+  return `'${quoted2.replaceAll("\\", "\\\\").replaceAll("\r", "\\r")}'`;
+}
+var MYSQL_GEOMETRY_TYPES = /* @__PURE__ */ new Set([
+  "geometry",
+  "point",
+  "linestring",
+  "polygon",
+  "multipoint",
+  "multilinestring",
+  "multipolygon",
+  "geometrycollection",
+  "geomcollection"
+]);
+function mysqlGeometry(text) {
+  const srid = /^SRID=(\d+);/.exec(text);
+  if (!srid) return `ST_GeomFromText(${quoteSqlText("mysql", text)})`;
+  return `ST_GeomFromText(${quoteSqlText("mysql", text.slice(srid[0].length))}, ${srid[1]})`;
+}
+function insertValue(engine, { type, raw, number }) {
+  if (raw == null) return "NULL";
+  if (number && /^-?\d+(\.\d+)?$/.test(raw)) return raw;
+  if (engine === "mysql" && MYSQL_GEOMETRY_TYPES.has(type.toLowerCase())) return mysqlGeometry(raw);
+  return quoteSqlText(engine, raw);
+}
+function insertStatement(engine, tablePath, fields) {
+  const target = tablePath.map((part) => quoteSqlName(engine, part)).join(".");
+  const names = fields.map((f) => quoteSqlName(engine, f.name)).join(", ");
+  const values = fields.map((f) => insertValue(engine, f)).join(", ");
+  return `INSERT INTO ${target} (${names})
+VALUES (${values});`;
+}
+
 // src/lib/json-text.ts
 function recordJson(fields) {
   if (fields.length === 0) return "{}";
@@ -10574,23 +10620,20 @@ function recordAsJson(columns, row3) {
     })
   );
 }
-function recordAsInsert(table2, columns, row3) {
-  const target = qualifiedTable(table2);
-  const cols = columns.map((c) => c.name).join(", ");
-  const vals = columns.map((c) => sqlLiteral(c, row3[c.name])).join(", ");
-  return `INSERT INTO ${target} (${cols})
-VALUES (${vals});`;
-}
-function sqlLiteral(col, raw) {
-  if (raw == null) return "NULL";
-  if (columnTypeClass(col) === "number" && /^-?\d+(\.\d+)?$/.test(raw)) return raw;
-  return `'${raw.replace(/'/g, "''")}'`;
+function insertFields(columns, row3) {
+  return columns.map((col) => ({
+    name: col.name,
+    type: col.type,
+    raw: row3[col.name],
+    number: columnTypeClass(col) === "number"
+  }));
 }
 function openRecordView(columns, rows3, index, def) {
   const table2 = tableInView();
   $("record-referenced-by-wrap").hidden = table2 === null;
   const copyInsertBtn = $("record-copy-insert");
   copyInsertBtn.hidden = table2 === null;
+  const engine = sourceEngine(state.scope.source);
   const copyRowBtn = $("record-copy-row");
   const prev = $("record-prev");
   const next = $("record-next");
@@ -10617,7 +10660,7 @@ function openRecordView(columns, rows3, index, def) {
     next.onclick = () => show(i + 1);
     if (table2 !== null) {
       renderReferencedBy($("record-referenced-by"), row3, () => dialog4().close());
-      copyInsertBtn.onclick = () => copyText(recordAsInsert(table2, columns, row3), copyInsertBtn);
+      copyInsertBtn.onclick = () => copyText(insertStatement(engine, qualifiedTablePath(table2), insertFields(columns, row3)), copyInsertBtn);
     }
     copyRowBtn.onclick = () => copyText(recordAsJson(columns, row3), copyRowBtn);
   };

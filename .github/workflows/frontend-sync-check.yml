@@ -63,6 +63,31 @@ jobs:
     name: lint, e2e lint + typecheck, api-reference-check, unit tests, and verify frontend/dbviewer.html + vendored copies match frontend/src/
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # For frontend/test/insert-sql.roundtrip.test.ts, which uses temporary tables only.
+    services:
+      mysql:
+        image: mysql:8.4.13
+        env:
+          MYSQL_ROOT_PASSWORD: ashurbanipal
+          MYSQL_DATABASE: ashurbanipal
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -pashurbanipal"
+          --health-interval 2s --health-timeout 5s --health-retries 50
+      mariadb:
+        image: mariadb:11.8.8
+        env:
+          MARIADB_ROOT_PASSWORD: ashurbanipal
+          MARIADB_DATABASE: ashurbanipal
+        ports:
+          - 3307:3306
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 2s --health-timeout 5s --health-retries 50
+    env:
+      MYSQL_TEST_URL: mysql://root:ashurbanipal@127.0.0.1:3306/ashurbanipal
+      MARIADB_TEST_URL: mysql://root:ashurbanipal@127.0.0.1:3307/ashurbanipal
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

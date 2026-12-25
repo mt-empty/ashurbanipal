@@ -43,7 +43,7 @@ src/
                join-tokens, join-types, join-saved, json-tree, list-keys, format, row-diff,
                scope-key, fallback-note, sibling-matrix, diagram-graph / diagram-layout / diagram-route
                (tables and keys → boxes → lines), diagram-reach, diagram-find, json-doc, json-text,
-               table-ref, view-fragment, mount-key, promise-cache, host-refusal, tsv
+               table-ref, view-fragment, mount-key, promise-cache, host-refusal, tsv, insert-sql
   demo/        GitHub Pages demo only: seeds/*.sql (its one data source),
                live/ (PGlite worker + node-express PostgresSource),
                build/ (Node tools), page-shim, wire, siblings

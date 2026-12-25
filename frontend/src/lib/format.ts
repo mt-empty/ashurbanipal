@@ -74,8 +74,8 @@ export function kindLabel(kind: string | undefined): string {
   return kindText(kind).label;
 }
 
-// The page's only engine check (spec/protocol.md §5.8 limits what the engine
-// may decide): SQLite keeps no row estimate, so no count is shown at all.
+// SQLite keeps no row estimate, so no count is shown at all. spec/protocol.md
+// §5.8 limits what the engine may decide.
 export function countsNeverEstimated(engine: string | undefined): boolean {
   return engine === "sqlite";
 }

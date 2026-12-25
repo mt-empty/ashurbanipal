@@ -294,6 +294,11 @@ Every port already tells MariaDB apart with a cached `SELECT VERSION()`, but
 only on the first query. Reporting `mysql` for both keeps `/api/sources` a
 configuration read that never touches the database or fails when it is down.
 
+**Accepted gap:** the record view's copied `INSERT` doubles each backslash
+and writes a carriage return as `\r`, because `engine` can't tell the page
+the server's SQL mode. Run in `NO_BACKSLASH_ESCAPES` mode, it stores two
+backslashes, and `\r` as those two characters (probed on both engines).
+
 ## §5.2 / §5.3 — table listing & the `table` allow-list
 
 **Mechanism:** `list_tables`/`table_counts`/allow-list all from

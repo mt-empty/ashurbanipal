@@ -10,9 +10,10 @@ from the engine's name.
 
 - `/api/sources` sends each source's `engine`: `postgres`, `mysql` or
   `sqlite` (`spec/protocol.md` §5.8). The page stores it
-  (`frontend/src/core/store.ts`, `sourceEngines`) and uses it once, to
+  (`frontend/src/core/store.ts`, `sourceEngines`) and uses it twice: to
   hide row estimates on SQLite (`countsNeverEstimated` in
-  `frontend/src/lib/format.ts`).
+  `frontend/src/lib/format.ts`), and for the copied `INSERT`
+  (`frontend/src/lib/insert-sql.ts`).
 - §5.8 allows `engine` for labels, help text and copied SQL. It forbids
   using `engine` or a column's `type` spelling to decide what a request
   accepts or returns.
@@ -76,8 +77,8 @@ reading and reuse; the server never runs it.
 - They don't cover a domain over a domain, or a type the role can't use.
   Decide whether to accept that, or to have each port report "compared as
   text" per column.
-- It reuses the quoting of names and strings from
-  [[86-copy-insert-writes-valid-sql]], so do that story first.
+- It reuses `quoteSqlName` and `quoteSqlText` from
+  `frontend/src/lib/insert-sql.ts` ([[86-copy-insert-writes-valid-sql]]).
 - *Size:* M, frontend only.
 
 ## Not planned until something needs it

@@ -1,12 +1,13 @@
 # "SQL INSERT" copies SQL that fails or changes the data
 
-> **Status:** OPEN · **Priority:** P1 · **Area:** frontend, docs, e2e
+> **Status:** PARTIAL · **Priority:** P1 · **Area:** frontend, docs, e2e · **Ref:** steps 1 and 2 and geometry done; generated columns, bit, vector and binary open
 
-The record view's `SQL INSERT` button writes one dialect for every engine
-(`recordAsInsert` in `frontend/src/features/record-view.ts`). On MySQL and
-MariaDB it can change a value without an error.
+The record view's `SQL INSERT` button wrote one dialect for every engine. On
+MySQL and MariaDB it could change a value without an error.
+`frontend/src/lib/insert-sql.ts` builds the statement.
 
-Reproduced 2026-12-24 by copying from the page and running the SQL.
+Reproduced 2026-12-24 by copying from the page and running the SQL. The first
+four rows and geometry are fixed.
 
 ## 1. What goes wrong
 
@@ -28,32 +29,38 @@ Reproduced 2026-12-24 by copying from the page and running the SQL.
 `/api/sources` reports each source's `engine`, and `spec/protocol.md` §5.8
 allows it for copied SQL. So steps 1 and 2 need no server change.
 
-1. **Names.** Quote every identifier: backticks on `mysql`, double quotes on
-   `postgres` and `sqlite`. Double the quote character inside a name.
-2. **Backslashes.** On `mysql`, double each backslash in a string. A server
-   in `NO_BACKSLASH_ESCAPES` mode then stores two; record it as a gap.
+1. **Done. Names.** Quote every identifier: backticks on `mysql`, double
+   quotes on `postgres` and `sqlite`. Double the quote character inside a name.
+2. **Done. Backslashes.** On `mysql`, double each backslash in a string. A
+   server in `NO_BACKSLASH_ESCAPES` mode then stores two, a recorded gap
+   (`docs/adapter-decisions/mysql-mariadb.md` §5.8). A carriage return is
+   written as `\r`, because the `mysql` and `mariadb` clients turn a CRLF in
+   piped input into LF.
 3. **Generated and `ALWAYS` identity columns.** Leave them out. Needs the
    `generated` and `identity` fields from [[30-expand-the-structure-view]] §3.
 4. **Values that need their own form.** The column's `type` tells them apart.
-   - **Geometry** on `mysql`: `ST_GeomFromText('…', srid)`. Take the SRID from
+   - **Done. Geometry** on `mysql`: `ST_GeomFromText('…', srid)`. Take the SRID from
      the `SRID=n;` prefix (`spec/protocol.md` §5.4.3); without one it is 0.
    - **Bit** on `mysql`: `b'…'`, once story 77 sends digits.
    - **Vector:** MariaDB needs `VEC_FromText('…')`. MySQL 9 uses another
      function, and `engine` is `mysql` for both. Decide, or record a gap.
    - **Binary:** write `x'…'` on `mysql` and `sqlite` once story 77 sends hex.
-     Postgres accepts the `'\x…'` text as it is.
+     Postgres accepts the `'\x…'` text as it is. Without this, a copied blob
+     is stored as the hex text, with no error, so it goes in the PR that
+     sends hex or right after it.
 
-For an unknown engine, keep today's form.
+For an unknown engine, names stay bare and only quotes are doubled.
 
-Steps 1 and 2 are one PR, and geometry can join it. Step 3 and the rest of
-step 4 follow the stories they need.
+Step 3 and the rest of step 4 follow the stories they need.
 
 ## 3. What "done" means
 
-- Unit tests: each engine's quoting of names, quotes and backslashes.
-- A test runs a copied INSERT on each engine and reads back the same row,
+- Unit tests: each engine's quoting of names, quotes and backslashes
+  (`frontend/test/insert-sql.test.ts`).
+- A test runs a built INSERT on each engine and reads back the same row,
   with a backslash, a quote, JSON and a reserved column name in it. On MySQL
-  and MariaDB it also has a geometry with an SRID.
+  and MariaDB it also has a geometry with an SRID
+  (`frontend/test/insert-sql.roundtrip.test.ts`).
 
 ## 4. Out of scope
 

@@ -1,5 +1,5 @@
 import { expect, test } from "./support/fixtures";
-import { applyFilter, dataWith, gotoApp, openRawJson, recordField, selectTable } from "./support/helpers";
+import { apiCall, applyFilter, dataWith, gotoApp, openRawJson, recordField, selectTable } from "./support/helpers";
 
 test.use({ permissions: ["clipboard-read", "clipboard-write"] });
 
@@ -198,7 +198,7 @@ test("record view's INSERT copy button copies the row as a SQL INSERT", async ({
 
   // The e2e demo has multiple schemas, so the table name is schema-qualified.
   expect(sql).toMatch(
-    /^INSERT INTO (public\.)?orders \(id, user_id, status, total_cents, discount_pct, tags, line_items, created_at\)\nVALUES \(/,
+    /^INSERT INTO ("public"\.)?"orders" \("id", "user_id", "status", "total_cents", "discount_pct", "tags", "line_items", "created_at"\)\nVALUES \(/,
   );
   expect(sql).toContain(`'${id}'`);
   expect(sql).toContain(`'${status}'`);
@@ -206,6 +206,32 @@ test("record view's INSERT copy button copies the row as a SQL INSERT", async ({
   expect(sql).not.toContain(`'${totalCents}'`);
   if (discountPct === "∅") expect(sql).toContain(", NULL, ");
   expect(sql.endsWith(");")).toBe(true);
+});
+
+test("on a MySQL source, the copied INSERT uses backticks and doubles a backslash", async ({ page }) => {
+  // The e2e backend is Postgres, so its source is relabelled; no seed value holds a backslash.
+  await page.route(apiCall("/sources"), async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const source of body.sources) source.engine = "mysql";
+    await route.fulfill({ response, json: body });
+  });
+  await page.route(dataWith("table", "orders"), async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.rows[0].status = "C:\\temp";
+    await route.fulfill({ response, json: body });
+  });
+  await gotoApp(page);
+  await selectTable(page, "orders");
+  await page.locator("#tbody tr").first().locator(".record-btn").click();
+  await expect(page.locator("#record-dialog")).toBeVisible();
+
+  await page.locator("#record-copy-insert").click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain("INSERT INTO ");
+  const sql = await page.evaluate(() => navigator.clipboard.readText());
+  expect(sql).toMatch(/^INSERT INTO (`public`\.)?`orders` \(`id`, `user_id`, /);
+  expect(sql).toContain("'C:\\\\temp'");
 });
 
 test("record view closes via Escape", async ({ page }) => {

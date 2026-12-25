@@ -420,8 +420,12 @@ export function tableLabelOf(ref: TableRef): string {
 // A table name as the user would type it in SQL: schema-qualified only where
 // the bare name could mean another schema's table, or none.
 export function qualifiedTable(ref: TableRef): string {
-  const { schema } = ref;
-  return schema && (manySchemas() || state.noDefaultSchema) ? `${schema}.${ref.table}` : ref.table;
+  return qualifiedTablePath(ref).join(".");
+}
+
+// qualifiedTable's parts, for a caller that quotes each one: the table, after its schema where that is needed.
+export function qualifiedTablePath({ schema, table }: TableRef): string[] {
+  return schema && (manySchemas() || state.noDefaultSchema) ? [schema, table] : [table];
 }
 
 // A table's name only means one table within its source and schema, so the
@@ -721,9 +725,14 @@ export function settleSource(source: string | null, many: boolean, engines: Reco
   state.sourceEngines = engines;
 }
 
+// The database engine /sources reported for `source`; undefined when it is not known.
+export function sourceEngine(source: string | null): string | undefined {
+  return source === null ? undefined : state.sourceEngines[source];
+}
+
 // Whether `source` can never have a table count; false when its engine is unknown.
 export function noCountsFor(source: string | null): boolean {
-  return countsNeverEstimated(source === null ? undefined : state.sourceEngines[source]);
+  return countsNeverEstimated(sourceEngine(source));
 }
 
 // loadSchemas' result: the listed schema to use (null when /schemas failed or

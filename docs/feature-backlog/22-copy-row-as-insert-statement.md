@@ -32,8 +32,8 @@ VALUES (42, 7, 'pending', 1999, '2026-08-01T10:15:00Z');
 
 The frontend only ever sees `col.type` as the connected engine reports it,
 and the three diverge (Postgres `integer`/`boolean`, MySQL
-`int`/`tinyint`, SQLite `INTEGER`/`BOOLEAN` or `""`), so `sqlLiteral`
-(`frontend/src/features/record-view.ts`) does not key off exact type names:
+`int`/`tinyint`, SQLite `INTEGER`/`BOOLEAN` or `""`), so `insertValue`
+(`frontend/src/lib/insert-sql.ts`) does not key off exact number types:
 
 - A value is emitted **bare** only when its column type loosely matches a
   numeric pattern *and* the text-cast value is a clean number
@@ -42,13 +42,12 @@ and the three diverge (Postgres `integer`/`boolean`, MySQL
 - Everything else — including booleans, which text-cast as `true`/`false`
   on Postgres but `1`/`0` on MySQL/SQLite — is a quoted string literal;
   the target column's insert-time cast accepts it on all three engines.
-- Identifiers are spliced unquoted (portable quote characters differ:
-  Postgres/SQLite `"`, MySQL backtick); fine for the simple catalog names
-  a browsing tool surfaces.
+- Identifiers are quoted in the source's own dialect
+  ([[86-copy-insert-writes-valid-sql]] step 1).
 
 ## 4. Open questions / not done
 
-Quoting, backslashes and generated columns are
+Quoting, backslashes, geometry and generated columns are
 [[86-copy-insert-writes-valid-sql]].
 
 - Generated and `ALWAYS` identity columns are copied, so the pasted INSERT
@@ -57,10 +56,3 @@ Quoting, backslashes and generated columns are
 - Multi-row form ("copy all N visible rows as INSERTs"). Not built.
 - Very wide rows / large text cells — copied in full regardless of
   on-screen truncation (matches the cell viewer).
-- **True per-backend dialect** (raised in PR review, `#87`): Postgres
-  `::type` casts, MySQL backtick-quoted identifiers, engine-specific
-  literal forms, instead of the one portable dialect above. Unblocked:
-  [[53-source-engine-field]] added an `engine` field to each
-  `/sources` entry; column-type spellings alone aren't a reliable proxy
-  (the whole reason §3's detection is loose-match + value-shape gated, not
-  type-name-keyed). The page should read it only for quoting and literals.

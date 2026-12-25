@@ -1,9 +1,10 @@
 import { $, copyText, disableEnds, el, viewTransition } from "../core/dom.js";
-import { qualifiedTable, state, tableInView, viewKey } from "../core/state.js";
+import { qualifiedTablePath, sourceEngine, state, tableInView, viewKey } from "../core/state.js";
 import type { Column, ConstraintFk, JoinDef, Row, TableRef } from "../core/types.js";
 import { compositeLabel, refTarget } from "../lib/column-key.js";
 import { eqClause, neClause } from "../lib/filter-dsl.js";
 import { columnTypeClass, formatCellValue, rendersAsJson, warnBadJsonCell } from "../lib/format.js";
+import { type InsertField, insertStatement } from "../lib/insert-sql.js";
 import { recordJson } from "../lib/json-text.js";
 import { copyButton, eqButton, fkLink, keyIcon, typeChip } from "./column-parts.js";
 import { bindCompose, type Wrap } from "./filter-ui.js";
@@ -186,20 +187,13 @@ function recordAsJson(columns: Column[], row: Row): string {
   );
 }
 
-function recordAsInsert(table: TableRef, columns: Column[], row: Row): string {
-  // Identifiers left unquoted — no quote char is portable across all three engines.
-  const target = qualifiedTable(table);
-  const cols = columns.map((c) => c.name).join(", ");
-  const vals = columns.map((c) => sqlLiteral(c, row[c.name])).join(", ");
-  return `INSERT INTO ${target} (${cols})\nVALUES (${vals});`;
-}
-
-// No boolean branch: bools text-cast as true/false on Postgres but 1/0 on
-// MySQL/SQLite, and a quoted string inserts fine into a bool column on all three.
-function sqlLiteral(col: Column, raw: string | null): string {
-  if (raw == null) return "NULL";
-  if (columnTypeClass(col) === "number" && /^-?\d+(\.\d+)?$/.test(raw)) return raw;
-  return `'${raw.replace(/'/g, "''")}'`;
+function insertFields(columns: Column[], row: Row): InsertField[] {
+  return columns.map((col) => ({
+    name: col.name,
+    type: col.type,
+    raw: row[col.name],
+    number: columnTypeClass(col) === "number",
+  }));
 }
 
 // `rows` is the page as it was when the dialog opened; `def` is the join it
@@ -210,6 +204,7 @@ export function openRecordView(columns: Column[], rows: Row[], index: number, de
   $("record-referenced-by-wrap").hidden = table === null;
   const copyInsertBtn = $<HTMLButtonElement>("record-copy-insert");
   copyInsertBtn.hidden = table === null;
+  const engine = sourceEngine(state.scope.source);
   const copyRowBtn = $<HTMLButtonElement>("record-copy-row");
   const prev = $<HTMLButtonElement>("record-prev");
   const next = $<HTMLButtonElement>("record-next");
@@ -237,7 +232,8 @@ export function openRecordView(columns: Column[], rows: Row[], index: number, de
     next.onclick = () => show(i + 1);
     if (table !== null) {
       renderReferencedBy($("record-referenced-by"), row, () => dialog().close());
-      copyInsertBtn.onclick = () => copyText(recordAsInsert(table, columns, row), copyInsertBtn);
+      copyInsertBtn.onclick = () =>
+        copyText(insertStatement(engine, qualifiedTablePath(table), insertFields(columns, row)), copyInsertBtn);
     }
     copyRowBtn.onclick = () => copyText(recordAsJson(columns, row), copyRowBtn);
   };

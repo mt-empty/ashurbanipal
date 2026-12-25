@@ -61,7 +61,7 @@ dir = "tools/bombadil"
 depends = ["frontend:explore-install", "node:install", "frontend:build"]
 
 ["frontend:test-unit"]
-description = "node --test over frontend/test/ — pure-logic units (the DSL parser); no browser"
+description = "node --test over frontend/test/ — pure-logic units (the DSL parser) and the copied INSERT run on each engine (MySQL and MariaDB need MYSQL_TEST_URL, MARIADB_TEST_URL); no browser"
 run = "pnpm run test"
 dir = "frontend"
 depends = ["frontend:install"]
