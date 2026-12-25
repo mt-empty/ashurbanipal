@@ -1414,7 +1414,7 @@ thead tr.bands + tr th { top: var(--band-h); }
 
 <dialog id="record-dialog" closedby="any" aria-labelledby="record-title">
   <div class="dialog-head">
-    <span class="dialog-head-title"><h2 id="record-title">record</h2><button id="record-copy-row" class="copy" aria-label="copy row as JSON" title="copy row as JSON"><span class="copy-icon">⧉</span> JSON</button><button id="record-copy-insert" class="copy" aria-label="copy row as SQL INSERT statement" title="copy row as an INSERT statement"><span class="copy-icon">⧉</span> SQL INSERT</button></span>
+    <span class="dialog-head-title"><h2 id="record-title">record</h2><button id="record-copy-row" class="copy" aria-label="copy row as JSON" title="copy row as JSON"><span class="copy-icon">⧉</span> JSON</button></span>
     <span class="record-nav"><button id="record-prev" class="btn" type="button" aria-label="previous row">‹ previous</button><span id="record-pos"></span><button id="record-next" class="btn" type="button" aria-label="next row">next ›</button></span>
     <form method="dialog"><button type="submit" aria-label="close">✕</button></form>
   </div>
@@ -10574,23 +10574,9 @@ function recordAsJson(columns, row3) {
     })
   );
 }
-function recordAsInsert(table2, columns, row3) {
-  const target = qualifiedTable(table2);
-  const cols = columns.map((c) => c.name).join(", ");
-  const vals = columns.map((c) => sqlLiteral(c, row3[c.name])).join(", ");
-  return `INSERT INTO ${target} (${cols})
-VALUES (${vals});`;
-}
-function sqlLiteral(col, raw) {
-  if (raw == null) return "NULL";
-  if (columnTypeClass(col) === "number" && /^-?\d+(\.\d+)?$/.test(raw)) return raw;
-  return `'${raw.replace(/'/g, "''")}'`;
-}
 function openRecordView(columns, rows3, index, def) {
   const table2 = tableInView();
   $("record-referenced-by-wrap").hidden = table2 === null;
-  const copyInsertBtn = $("record-copy-insert");
-  copyInsertBtn.hidden = table2 === null;
   const copyRowBtn = $("record-copy-row");
   const prev = $("record-prev");
   const next = $("record-next");
@@ -10615,10 +10601,7 @@ function openRecordView(columns, rows3, index, def) {
     disableEnds(prev, next, { atStart: i === 0, atEnd: i === rows3.length - 1 });
     prev.onclick = () => show(i - 1);
     next.onclick = () => show(i + 1);
-    if (table2 !== null) {
-      renderReferencedBy($("record-referenced-by"), row3, () => dialog4().close());
-      copyInsertBtn.onclick = () => copyText(recordAsInsert(table2, columns, row3), copyInsertBtn);
-    }
+    if (table2 !== null) renderReferencedBy($("record-referenced-by"), row3, () => dialog4().close());
     copyRowBtn.onclick = () => copyText(recordAsJson(columns, row3), copyRowBtn);
   };
   show(index);

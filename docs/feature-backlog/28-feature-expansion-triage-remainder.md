@@ -72,8 +72,8 @@ advertised for production, though nothing stops a host enabling it there.
   test data. Insert needs required-column / default handling; delete needs
   FK-cascade awareness in the confirmation.
 - **Duplicate row.** Insert prefilled from an existing row. Read-only only
-  in the "prefill a form / copy an `INSERT`" form (that half is story 22);
-  as an actual insert it belongs here.
+  in the "prefill a form / copy an `INSERT`" form (story 22, declined); as
+  an actual insert it belongs here.
 - **Bulk update / delete with preview.** Highest blast radius. Must show
   the affected-row count from the same `WHERE` before executing, run in one
   transaction, and offer rollback. This is the feature most likely to nuke

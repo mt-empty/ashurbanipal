@@ -1,66 +1,15 @@
 # Copy row as INSERT statement
 
-> **Status:** DONE · **Area:** frontend · **Ref:** shipped 2026-09-02
+> **Status:** DECLINED · **Area:** frontend · **Ref:** shipped 2026-09-02, removed 2026-12-25 — the row's JSON does the job, and correct SQL needs rules for each engine
 
-Shipped as a record-view button (single dialect, quoted string literals).
-Read-only — generates text, executes nothing.
+**What it was:** a `SQL INSERT` button in the record view that copied the row
+as an `INSERT` statement, for a migration, a seed file, a test or another
+database.
 
-## 1. The ask
+**Why it was removed:**
 
-The record / vertical view already has a whole-row-as-JSON copy button
-(`frontend/src/features/record-view.ts`). Add a sibling that copies the row as an
-`INSERT` statement, so a dev can lift a fixture row from one environment
-into a migration, a seed file, a test, or another database.
-
-```sql
-INSERT INTO public.orders (id, customer_id, status, total_cents, created_at)
-VALUES (42, 7, 'pending', 1999, '2026-08-01T10:15:00Z');
-```
-
-## 2. Shape
-
-- Frontend-only if the row data and column list the view already holds are
-  enough — no new endpoint.
-- Column order from the current result set; values rendered per type
-  (quote and escape strings, `NULL` unquoted, JSON/array as a quoted
-  literal, timestamps ISO-8601).
-- Schema-qualify the table name to match how the rest of the UI names it.
-- Fine to also offer a multi-row form ("copy all N visible rows as
-  INSERTs") from the same menu.
-
-## 3. Cross-backend handling (as shipped)
-
-The frontend only ever sees `col.type` as the connected engine reports it,
-and the three diverge (Postgres `integer`/`boolean`, MySQL
-`int`/`tinyint`, SQLite `INTEGER`/`BOOLEAN` or `""`), so `sqlLiteral`
-(`frontend/src/features/record-view.ts`) does not key off exact type names:
-
-- A value is emitted **bare** only when its column type loosely matches a
-  numeric pattern *and* the text-cast value is a clean number
-  (`/^-?\d+(\.\d+)?$/`). The value check catches false type matches (e.g.
-  Postgres `point`) and keeps a digit-only value in a text column quoted.
-- Everything else — including booleans, which text-cast as `true`/`false`
-  on Postgres but `1`/`0` on MySQL/SQLite — is a quoted string literal;
-  the target column's insert-time cast accepts it on all three engines.
-- Identifiers are spliced unquoted (portable quote characters differ:
-  Postgres/SQLite `"`, MySQL backtick); fine for the simple catalog names
-  a browsing tool surfaces.
-
-## 4. Open questions / not done
-
-Quoting, backslashes and generated columns are
-[[86-copy-insert-writes-valid-sql]].
-
-- Generated and `ALWAYS` identity columns are copied, so the pasted INSERT
-  fails. Leaving them out needs the `generated` and `identity` fields from
-  [[30-expand-the-structure-view]] §3.
-- Multi-row form ("copy all N visible rows as INSERTs"). Not built.
-- Very wide rows / large text cells — copied in full regardless of
-  on-screen truncation (matches the cell viewer).
-- **True per-backend dialect** (raised in PR review, `#87`): Postgres
-  `::type` casts, MySQL backtick-quoted identifiers, engine-specific
-  literal forms, instead of the one portable dialect above. Unblocked:
-  [[53-source-engine-field]] added an `engine` field to each
-  `/sources` entry; column-type spellings alone aren't a reliable proxy
-  (the whole reason §3's detection is loose-match + value-shape gated, not
-  type-name-keyed). The page should read it only for quoting and literals.
+- A correct statement needs its own rules per engine and per column type.
+  Without them the SQL failed, or stored a different value with no error
+  ([[86-copy-insert-writes-valid-sql]] §1).
+- The record view also copies the row as JSON. An AI agent can turn that into
+  an `INSERT` that fits the target table. The JSON does not name the table.
