@@ -132,13 +132,9 @@ function matchedIn(doc: Doc, conditions: readonly FilterCondition[]): PathStep[]
   return paths;
 }
 
-// Whether a tree line's path is a member the applied filter matched, for the
-// cell popup's and record view's trees.
-export function matchedPath(col: Column, doc: Doc): ((path: readonly PathStep[]) => boolean) | undefined {
-  const conditions = markableConditions(col);
-  if (conditions.length === 0) return undefined;
-  const matched = new Set(matchedIn(doc, conditions).map((p) => JSON.stringify(p)));
-  return matched.size === 0 ? undefined : (path) => matched.has(JSON.stringify(path));
+// The paths of the members the applied filter matched, for the trees to mark.
+export function matchedPaths(col: Column, doc: Doc): PathStep[][] {
+  return matchedIn(doc, markableConditions(col));
 }
 
 // The parts of a JSON cell's text that the applied filter matched, for the grid's wash.

@@ -40,7 +40,7 @@ import { openRecordView } from "./record-view.js";
 import { openReferencedByPopover } from "./referenced-by.js";
 import { knownCount, onCountChange } from "./row-count.js";
 import { keyDescriptionOf, type TableMeta, tableMeta } from "./table-meta.js";
-import { fillValue, openValueDialog } from "./value-dialog.js";
+import { fillValue, openValueDialog, rowLabel } from "./value-dialog.js";
 import { navigateWithSeededFilter } from "./view-history.js";
 
 // The columns and view the grid last rendered; the columns menu, the counts,
@@ -170,21 +170,21 @@ const rowActionTemplate = $<HTMLTemplateElement>("row-action-template");
 $("cell-pop").addEventListener("click", () => holdSize($("cell-pop")), true);
 returnFocusOnClose($("cell-pop"), () => anchorOf($("cell-pop")));
 
-function showCellPop(e: MouseEvent, text: string, col: Column, row: Row): void {
+function showCellPop(e: MouseEvent, text: string, col: Column, row: Row, openWindow: () => void): void {
   releaseSize($("cell-pop"));
-  fillValue($("cell-pre"), $("cell-json"), text, col, () => $("cell-pop").hidePopover());
+  const act = (run: () => void) => () => {
+    $("cell-pop").hidePopover();
+    run();
+  };
+  fillValue($("cell-pre"), $("cell-json"), text, col, {
+    filterName: filterColumn(col),
+    act,
+    compact: { showAll: openWindow },
+  });
   const cell = e.currentTarget as HTMLElement;
   anchorPopover($("cell-pop"), "--cell-anchor", cell, sameRowCell(row, cell));
   // `source` puts the popup after its cell in Tab order.
   $("cell-pop").showPopover({ source: cell });
-}
-
-// The value window's table and row, when the view is a table with a one-column key.
-function rowLabel(row: Row): string {
-  const table = tableInView();
-  if (!table) return "";
-  const pk = columnsInView.filter((c) => c.key === "pk");
-  return pk.length === 1 ? `${table.table} · row ${row[pk[0].name] ?? ""}` : table.table;
 }
 
 interface CellContext {
@@ -275,11 +275,15 @@ function buildCell(col: Column, row: Row, { hidden, meta }: CellContext, changed
     // scrollWidth > clientWidth is only known after layout, so decide
     // per click rather than per render.
     const opens = () => jsonAtRender || cellText.scrollWidth > cellText.clientWidth;
-    const openWindow = () => openValueDialog(raw, col, rowLabel(row), sameRowCell(row, cellText));
+    const openWindow = () =>
+      openValueDialog(raw, col, {
+        where: rowLabel(tableInView(), columnsInView, row),
+        opener: sameRowCell(row, cellText),
+      });
     cellText.onclick = (e) => {
       if (!opens()) return;
       if (hasModKey(e)) openWindow();
-      else showCellPop(e, raw, col, row);
+      else showCellPop(e, raw, col, row, openWindow);
     };
     // A keyboard-activated click carries no modifier flags, so Ctrl/⌘+Enter is caught here.
     cellText.onkeydown = (e) => {

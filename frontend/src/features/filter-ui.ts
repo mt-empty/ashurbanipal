@@ -79,14 +79,12 @@ export function applyFilter(clause: string): void {
   submitFilter(clause);
 }
 
+/** Wraps a filter action the way its container needs, closing the container first. */
+export type Wrap = (run: () => void) => () => void;
+
 // A click-to-filter button. A plain click replaces the filter with `clauses.eq`;
-// with a key held (compose-keys.ts) it adds to the box's text. `wrap` runs the
-// filter the way the button's container needs (closing it first).
-export function bindCompose(
-  btn: HTMLElement,
-  clauses: ClickClauses,
-  wrap: (run: () => void) => () => void = (run) => run,
-): void {
+// with a key held (compose-keys.ts) it adds to the box's text.
+export function bindCompose(btn: HTMLElement, clauses: ClickClauses, wrap: Wrap = (run) => run): void {
   const go = (mode: ComposeMode | null) => wrap(() => applyFilter(composedText(clauses, mode)))();
   // A keyboard-activated click (detail 0) carries modifier flags in Chromium
   // only, so it always replaces; Shift/⌘/Ctrl+Enter is caught in keydown instead.

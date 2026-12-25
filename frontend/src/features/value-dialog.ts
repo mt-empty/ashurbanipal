@@ -1,43 +1,49 @@
 // ---- value window: one cell's value in a modal, opened by Ctrl/⌘-click on a
-// cell that has a popup. The modal makes the page behind inert, so the
-// browser's own find searches only this value. ----
+// cell that has a popup, or from a value the record view or the popup cuts
+// short. The modal makes the page behind inert, so the browser's own find
+// searches only this value. ----
 
 import { $, copyText, el } from "../core/dom.js";
 import { modKeyLabel } from "../core/platform.js";
-import type { Column } from "../core/types.js";
-import { rendersAsJson, warnBadJsonCell } from "../lib/format.js";
+import type { Column, Row, TableRef } from "../core/types.js";
+import type { Wrap } from "./filter-ui.js";
 import { returnFocusToGrid } from "./grid-anchor.js";
 import { displayName, filterColumn } from "./join-view.js";
-import { jsonLeafActions, jsonTreeOf } from "./record-view.js";
+import { type JsonCellOptions, jsonCellTree } from "./json-cell-tree.js";
 
-// A tree when the value parses (the record view's rule), else plain text. Parse
-// and render share one catch, so a malformed tree build degrades to plain text
-// instead of throwing out of a click handler. `close` runs before a leaf's
-// filter action, so the container is gone when the grid reloads.
-export function fillValue(pre: HTMLElement, tree: HTMLElement, text: string, col: Column, close: () => void): void {
-  let isJson = rendersAsJson(col, text);
-  if (isJson) {
-    try {
-      const wrap = (run: () => void) => () => {
-        close();
-        run();
-      };
-      tree.replaceChildren(jsonTreeOf(col, text, jsonLeafActions(col, filterColumn(col), wrap)));
-    } catch (err) {
-      isJson = false;
-      warnBadJsonCell(col, err);
-    }
-  }
-  pre.hidden = isJson;
-  tree.hidden = !isJson;
-  if (!isJson) pre.textContent = text;
+/** Fills whichever of the two elements fits the value, and hides the other: a tree for JSON, else plain text. */
+export function fillValue(pre: HTMLElement, tree: HTMLElement, text: string, col: Column, opts: JsonCellOptions): void {
+  const drawn = jsonCellTree(col, text, opts);
+  pre.hidden = drawn !== null;
+  tree.hidden = drawn === null;
+  if (drawn) tree.replaceChildren(drawn);
+  else pre.textContent = text;
 }
 
 const dialog = () => $<HTMLDialogElement>("value-dialog");
 
-// `where` names the table and row, or is empty when the view has no single row identity.
-// `findCell` finds the opening cell again if a redraw replaced it.
-export function openValueDialog(text: string, col: Column, where: string, findCell: () => HTMLElement | null): void {
+/** The window's table and row, when the view is a table with a one-column key; empty for a join. */
+export function rowLabel(table: TableRef | null, columns: Column[], row: Row): string {
+  if (!table) return "";
+  const pk = columns.filter((c) => c.key === "pk");
+  return pk.length === 1 ? `${table.table} · row ${row[pk[0].name] ?? ""}` : table.table;
+}
+
+interface ValueOrigin {
+  where: string;
+  // Finds the control that opened the window, again if a redraw replaced it.
+  opener: () => HTMLElement | null;
+  // The record view under the window: its column's filter name, and what closes it before a filter runs.
+  filterName?: string;
+  act?: Wrap;
+}
+
+/** Opens the whole of one cell's value, over the grid or over the record view. */
+export function openValueDialog(
+  text: string,
+  col: Column,
+  { where, opener, filterName = filterColumn(col), act = (run) => run }: ValueOrigin,
+): void {
   $("cell-pop").hidePopover();
   $("value-name").textContent = displayName(col);
   const type = $("value-type");
@@ -47,8 +53,12 @@ export function openValueDialog(text: string, col: Column, where: string, findCe
   $("value-where").hidden = where === "";
   const copy = $("value-copy");
   copy.onclick = () => copyText(text, copy);
-  fillValue($("value-pre"), $("value-json"), text, col, () => dialog().close());
-  returnFocusToGrid(dialog(), findCell);
+  const closeAndRun: Wrap = (run) => () => {
+    dialog().close();
+    act(run)();
+  };
+  fillValue($("value-pre"), $("value-json"), text, col, { act: closeAndRun, filterName });
+  returnFocusToGrid(dialog(), opener);
   dialog().showModal();
 }
 

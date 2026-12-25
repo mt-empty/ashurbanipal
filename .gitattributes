@@ -2,10 +2,17 @@ frontend/dbviewer.html linguist-generated
 implementations/go-nethttp/frontend/dbviewer.html linguist-generated
 implementations/rust/axum/frontend/dbviewer.html linguist-generated
 implementations/rust/actix-web/frontend/dbviewer.html linguist-generated
+implementations/flask-python/ashurbanipal/frontend_sha256.py linguist-generated
+implementations/go-nethttp/frontend_sha256.go linguist-generated
+implementations/node-express/src/frontend-sha256.ts linguist-generated
+implementations/spring-boot-starter/dbviewer.sha256 linguist-generated
+docs/feature-backlog/README.md linguist-generated
 .devcontainer/db/init/01-seed.sql linguist-generated
 conformance/seed/seed.sql linguist-generated
 conformance/seed/seed.mysql.sql linguist-generated
 conformance/seed/seed.sqlite.sql linguist-generated
 **/gradle.lockfile linguist-generated
 mise.lock linguist-generated
+.mise/locks/** linguist-generated
+implementations/go-nethttp/go.sum linguist-generated
 .devcontainer/devcontainer-lock.json linguist-generated

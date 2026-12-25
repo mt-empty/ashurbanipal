@@ -677,8 +677,8 @@ dialog::backdrop { background: var(--backdrop); }
 /* border-box (here and on <dialog> above) keeps padding inside the
    max-height budget — content-box padding let long content overflow the
    dialog and add a second scrollbar around the pre's own. */
-dialog pre, dialog dl { margin: 0; padding: var(--gap-lg); overflow: auto;
-                        max-height: var(--dialog-body-max-h); box-sizing: border-box; }
+dialog pre { overflow: auto; max-height: var(--dialog-body-max-h); }
+dialog pre, dialog dl { margin: 0; padding: var(--gap-lg); box-sizing: border-box; }
 /* Scrollers with nothing else in them to focus take it themselves, so the arrow keys scroll them. */
 :is(dialog, #cell-pop) [tabindex="0"]:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 /* Key icon, name over its type chip, value, then = and copy. */
@@ -692,7 +692,18 @@ dialog dl .key-icon { font-size: .8em; }
 /* The comment, and where a foreign key points, under the value. */
 dialog dl .record-note { display: block; margin-top: .1rem; font-size: .75rem; color: var(--text-muted);
                          font-family: system-ui, sans-serif; white-space: normal; }
-dialog dl dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* A set line height, because with `normal` a fallback font's glyph (∅, an emoji) makes its line taller or shorter
+   than the others. 1.25 is .copy-icon's, so JSON lines with and without buttons match. */
+dialog dl dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.25; }
+/* A long value is cut here and the value window has all of it; JSON gets more lines, since each key takes one.
+   hidden, not clip: focus moving into the cut part still scrolls it into view. */
+.record-value { max-height: 5lh; overflow: hidden; }
+.record-value.json-tree { max-height: 15lh; }
+.record-value.whole { max-height: none; }
+/* Inside the control, where the box's edge can't cut it. */
+.record-value :focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
+dialog dl .record-show-all { margin-top: .25rem; min-height: var(--target); padding: .1rem .45rem; border-radius: 4px; font-size: .8rem;
+                   font-family: system-ui, sans-serif; }
 /* A join row's fields are grouped under the table they came from. */
 dialog dl dt.record-group { grid-column: 1 / -1; color: var(--text-muted); font-size: .75rem;
                            border-bottom: 1px solid var(--rule); padding-top: .5rem; max-width: none;
@@ -705,6 +716,7 @@ dialog dl dd:hover + .record-acts, dialog dl .record-acts:focus-within { opacity
 dialog dl .record-acts:hover { opacity: 1; }
 .record-nav { display: flex; align-items: center; gap: .4rem; margin-left: auto; margin-right: .5rem;
               font-size: .8rem; color: var(--text-muted); }
+#record-pos { text-align: center; font-variant-numeric: tabular-nums; }
 /* On a phone these buttons take a line of their own, so the close button stays in the corner. */
 @media (max-width: 30rem) {
   .dialog-head:has(.record-nav, #diagram-zoom) { flex-wrap: wrap; }
@@ -739,10 +751,13 @@ dialog dl .record-acts:hover { opacity: 1; }
 .json-fold { all: unset; cursor: pointer; flex: none; width: 1rem; text-align: center;
              color: var(--text-muted); transform-origin: 45% 50%; }
 .json-fold::before { content: "▾"; }
-.json-fold:focus-visible { outline: var(--focus-ring); outline-offset: -1px; border-radius: 3px; }
+:is(.json-fold, .json-rest):focus-visible { outline: var(--focus-ring); outline-offset: -1px; border-radius: 3px; }
 .json-node.collapsed > .json-line:first-child .json-fold { transform: rotate(-90deg); }
 /* A folded block's children carry hidden="until-found" (lib/json-tree.ts). */
 .json-node.collapsed > .json-line:last-child { display: none; }
+.json-rest { all: unset; display: inline-flex; align-items: center; min-height: var(--target); cursor: pointer; color: var(--text-muted); text-decoration: underline; text-underline-offset: .15em; }
+/* On a narrow screen the folded label takes a second line instead of squeezing the key. */
+.json-node.collapsed > .json-line:first-child { flex-wrap: wrap; }
 .json-ellipsis { display: none; opacity: .7; }
 .json-node.collapsed .json-ellipsis { display: inline; }
 .json-punct { color: var(--text-muted); }
@@ -926,12 +941,14 @@ button.refby-single { padding-left: 1.7rem; color: var(--text-muted);
 @position-try --refby-short-left { left: auto; right: anchor(--refby-pop left); width: fit-content; margin-left: .5rem; }
 button.refby-entry:hover:not(:disabled) { background: var(--hover); }
 button.refby-entry:disabled { opacity: .5; cursor: not-allowed; }
+/* One size for every record, so previous and next stay under the pointer (R17). */
+#record-dialog { width: 60rem; height: 80dvh; overflow: hidden; }
+#record-dialog[open] { display: flex; flex-direction: column; }
 /* Record dialog: the field list and this section scroll together as one
    region within the dialog's height budget — not two stacked scrollers —
    and the section flows in the same inset column as the fields, set off
    only by the reused section label, no rule. */
-#record-body { overflow: auto; max-height: var(--dialog-body-max-h); }
-#record-dialog #record-dl { max-height: none; }
+#record-body { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; }
 #record-referenced-by-wrap { padding: 0 var(--gap-lg) var(--gap-lg); }
 
 /* Structure dialog: sections scroll together as one region, same shape as
@@ -2320,8 +2337,8 @@ function parseConditions(input3, aliases, columns, renames) {
     if (c === null || !/^[a-zA-Z_]$/.test(c)) throw err("expected a key or an index after ->", start);
     return parseName();
   };
-  const spacesError = (before, at2, stepAt) => {
-    const step = /^(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|'(?:[^']|'')*')/.exec(input3.slice(stepAt));
+  const spacesError = (before, at2, stepAt2) => {
+    const step = /^(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|'(?:[^']|'')*')/.exec(input3.slice(stepAt2));
     return err(`remove the spaces around ->${step ? `: write ${before}->${step[0]}` : ""}`, at2);
   };
   const parseColumn = () => {
@@ -7232,7 +7249,7 @@ function mountJoinSql(onChange) {
       void update2();
     }
   });
-  const startsWith = (ctx) => {
+  const startsWith2 = (ctx) => {
     const partial = ctx.partial.toLowerCase();
     return (name) => name.toLowerCase().startsWith(partial);
   };
@@ -7252,7 +7269,7 @@ function mountJoinSql(onChange) {
       });
     const otherTable = ctx.otherSide ? tableOf(ctx, ctx.otherSide.qualifier) : void 0;
     const other = (otherTable ? cachedColumns(otherTable) ?? [] : []).find((c) => c.name === ctx.otherSide?.column);
-    const starts = startsWith(ctx);
+    const starts = startsWith2(ctx);
     return columns.filter((c) => starts(c.name)).map((c) => {
       const note3 = pairNote(c, other);
       return {
@@ -7293,7 +7310,7 @@ function mountJoinSql(onChange) {
   }
   function schemaRows(ctx) {
     if (!manySchemas()) return [];
-    const starts = startsWith(ctx);
+    const starts = startsWith2(ctx);
     return state.schemas.filter((s) => s !== state.scope.schema && starts(s)).map((s) => ({ label: `${s}.`, insert: `${quoteJoinName(s)}.`, note: "schema" }));
   }
   async function update2() {
@@ -7314,7 +7331,7 @@ function mountJoinSql(onChange) {
           }
         );
       }
-      const starts = startsWith(ctx);
+      const starts = startsWith2(ctx);
       const candidates = (listed2 ?? []).filter((t) => starts(t.name));
       const candidateRefs = candidates.length <= 8 ? candidates.map((t) => refFor({ schema, table: t.name })) : [];
       const missing = distinctRefs([...ctx.declared.map(refFor), ...candidateRefs]).filter((t) => !cachedColumns(t));
@@ -7325,7 +7342,7 @@ function mountJoinSql(onChange) {
       }
       rows3 = [...tableRows(ctx, candidates, schema), ...schema === void 0 ? schemaRows(ctx) : []];
     } else if (ctx.expect === "qualifier") {
-      const starts = startsWith(ctx);
+      const starts = startsWith2(ctx);
       rows3 = ctx.declared.filter((d) => starts(d.name)).map((d) => ({ label: d.name, insert: `${quoteJoinName(d.name)}.`, note: d.name === d.table ? "" : d.table }));
     } else if (ctx.expect === "column") {
       rows3 = await columnRows(ctx).catch(() => []);
@@ -9179,11 +9196,8 @@ function matchedIn(doc, conditions) {
   }
   return paths;
 }
-function matchedPath(col, doc) {
-  const conditions = markableConditions(col);
-  if (conditions.length === 0) return void 0;
-  const matched = new Set(matchedIn(doc, conditions).map((p) => JSON.stringify(p)));
-  return matched.size === 0 ? void 0 : (path) => matched.has(JSON.stringify(path));
+function matchedPaths(col, doc) {
+  return matchedIn(doc, markableConditions(col));
 }
 function matchSpans(col, raw) {
   const conditions = markableConditions(col);
@@ -10211,11 +10225,44 @@ function foldDoc(doc, node = doc.root) {
   const text = doc.text.slice(node.start, node.end);
   return { kind: "scalar", scalar: node.kind === "number" ? "number" : "bool", text, value: text };
 }
-function renderJsonTree(node, opts = {}) {
-  return renderNode(node, null, false, [], opts);
+var MEMBER_LIMIT = 50;
+var OPEN_DEPTH = 2;
+var stepAt = (node, i) => node.entries[i].key ?? i;
+var startsWith = (path, prefix) => path.length >= prefix.length && prefix.every((step, i) => step === path[i]);
+function startsFolded(node, path, matched) {
+  if (path.length < OPEN_DEPTH && node.entries.length <= MEMBER_LIMIT) return false;
+  const drawn2 = node.entries.slice(0, MEMBER_LIMIT).map((_, i) => stepAt(node, i));
+  return !matched.some((m) => m.length > path.length && startsWith(m, path) && drawn2.includes(m[path.length]));
+}
+function sizeText(node) {
+  const n = node.entries.length;
+  const noun = node.open === "[" ? "item" : "key";
+  return `${n.toLocaleString("en")} ${noun}${n === 1 ? "" : "s"}`;
+}
+function firstLines(node, limit) {
+  let left = limit;
+  const take = (n) => {
+    left--;
+    if (n.kind !== "container") return n;
+    const entries2 = [];
+    for (const entry of n.entries) {
+      if (left <= 0) break;
+      entries2.push({ ...entry, node: take(entry.node) });
+    }
+    if (left <= 0) return { ...n, entries: entries2, rest: n.entries.length - entries2.length };
+    left--;
+    return { ...n, entries: entries2 };
+  };
+  return take(node);
+}
+function renderJsonTree(node, opts) {
+  const shown6 = opts.lines === void 0 ? node : firstLines(node, opts.lines);
+  const tree = renderNode(shown6, null, false, [], opts);
+  if (shown6.kind === "container" && shown6.rest !== void 0) tree.classList.add("json-cut");
+  return tree;
 }
 function renderNode(node, prefix, comma, path, opts) {
-  const marked = path.length > 0 && opts.isMatched?.(path) === true;
+  const marked = path.length > 0 && opts.matched.some((m) => m.length === path.length && startsWith(m, path));
   if (node.kind === "scalar") {
     const line = document.createElement("div");
     line.className = marked ? "json-line json-match" : "json-line";
@@ -10243,45 +10290,70 @@ function renderNode(node, prefix, comma, path, opts) {
   }
   const treeNode = document.createElement("div");
   treeNode.className = marked ? "json-node json-match" : "json-node";
-  const fold = document.createElement("button");
-  fold.type = "button";
-  fold.className = "json-fold";
-  fold.setAttribute("aria-expanded", "true");
-  fold.setAttribute("aria-label", "collapse");
   const openLine = document.createElement("div");
   openLine.className = "json-line";
   const openBrace = document.createElement("span");
   openBrace.className = "json-punct";
   openBrace.textContent = node.open;
-  const ellipsis = document.createElement("span");
-  ellipsis.className = "json-ellipsis";
-  ellipsis.textContent = `\u2026${node.close}${comma ? "," : ""}`;
   if (prefix) openLine.append(...prefix);
-  openLine.append(fold, openBrace, ellipsis);
+  openLine.append(openBrace);
   const children = document.createElement("div");
   children.className = "json-children";
-  node.entries.forEach((entry, i) => {
-    const childPrefix = entry.key === void 0 ? null : keyPrefix(entry.key);
-    const step = entry.key ?? i;
-    children.append(renderNode(entry.node, childPrefix, i < node.entries.length - 1, [...path, step], opts));
-  });
-  const setCollapsed = (collapsed) => {
-    treeNode.classList.toggle("collapsed", collapsed);
-    if (collapsed) children.setAttribute("hidden", "until-found");
-    else children.removeAttribute("hidden");
-    fold.setAttribute("aria-expanded", String(!collapsed));
-    fold.setAttribute("aria-label", collapsed ? "expand" : "collapse");
+  const buildMembers = () => {
+    const drawn2 = opts.compact ? node.entries.slice(0, MEMBER_LIMIT) : node.entries;
+    const last = node.entries.length + (node.rest ?? 0) - 1;
+    drawn2.forEach((entry, i) => {
+      const childPrefix = entry.key === void 0 ? null : keyPrefix(entry.key);
+      children.append(renderNode(entry.node, childPrefix, i < last, [...path, stepAt(node, i)], opts));
+    });
+    const rest = node.entries.length - drawn2.length;
+    if (opts.compact && rest > 0) children.append(restLine(rest, opts.compact.showAll));
   };
-  fold.onclick = () => setCollapsed(!treeNode.classList.contains("collapsed"));
-  children.addEventListener("beforematch", () => setCollapsed(false));
-  const closeLine = document.createElement("div");
-  closeLine.className = "json-line";
-  const closeBrace = document.createElement("span");
-  closeBrace.className = "json-punct";
-  closeBrace.textContent = node.close + (comma ? "," : "");
-  closeLine.append(closeBrace);
-  treeNode.append(openLine, children, closeLine);
+  treeNode.append(openLine, children);
+  if (opts.lines !== void 0) buildMembers();
+  else {
+    const fold = document.createElement("button");
+    fold.type = "button";
+    fold.className = "json-fold";
+    const ellipsis = document.createElement("span");
+    ellipsis.className = "json-ellipsis";
+    ellipsis.textContent = `${opts.compact ? `\u2026 ${sizeText(node)}` : "\u2026"}${node.close}${comma ? "," : ""}`;
+    openBrace.before(fold);
+    openBrace.after(ellipsis);
+    const setCollapsed = (collapsed) => {
+      if (!collapsed && children.childElementCount === 0) buildMembers();
+      treeNode.classList.toggle("collapsed", collapsed);
+      if (collapsed) children.setAttribute("hidden", "until-found");
+      else children.removeAttribute("hidden");
+      fold.setAttribute("aria-expanded", String(!collapsed));
+      fold.setAttribute("aria-label", collapsed ? "expand" : "collapse");
+    };
+    fold.onclick = () => setCollapsed(!treeNode.classList.contains("collapsed"));
+    children.addEventListener("beforematch", () => setCollapsed(false));
+    setCollapsed(opts.compact !== void 0 && startsFolded(node, path, opts.matched));
+  }
+  if (node.rest === void 0) {
+    const closeLine = document.createElement("div");
+    closeLine.className = "json-line";
+    const closeBrace = document.createElement("span");
+    closeBrace.className = "json-punct";
+    closeBrace.textContent = node.close + (comma ? "," : "");
+    closeLine.append(closeBrace);
+    treeNode.append(closeLine);
+  }
   return treeNode;
+}
+function restLine(rest, showAll) {
+  const line = document.createElement("div");
+  line.className = "json-line";
+  const more = document.createElement("button");
+  more.type = "button";
+  more.className = "json-rest";
+  more.textContent = `\u2026 ${rest.toLocaleString("en")} more`;
+  more.title = "show the whole value";
+  more.onclick = showAll;
+  line.append(more);
+  return line;
 }
 function keyPrefix(key3) {
   const span = document.createElement("span");
@@ -10296,21 +10368,24 @@ function scalarSpan(node) {
   return span;
 }
 
-// src/features/record-view.ts
-var dialog3 = () => $("record-dialog");
-function recordGroups(columns, def) {
-  return def && columns.some((c) => c.join !== void 0) ? tableGroups(columns, def) : [{ columns }];
+// src/features/json-cell-tree.ts
+function jsonCellTree(col, raw, { filterName: filterName2, act, compact, lines }) {
+  if (!rendersAsJson(col, raw)) return null;
+  try {
+    const doc = scanJson(raw);
+    if (!doc) throw new SyntaxError("not JSON the tree can draw");
+    return renderJsonTree(foldDoc(doc), {
+      leafActions: leafActions(col, filterName2, act),
+      matched: matchedPaths(col, doc),
+      compact,
+      lines
+    });
+  } catch (e) {
+    warnBadJsonCell(col, e);
+    return null;
+  }
 }
-function fieldNote(col, compositeFk) {
-  const where = col.references ? `references ${refTarget(col.references)}` : compositeFk && compositeLabel(compositeFk);
-  return [col.comment, where].filter(Boolean).join(" \xB7 ");
-}
-function jsonTreeOf(col, raw, leafActions) {
-  const doc = scanJson(raw);
-  if (!doc) throw new SyntaxError("not JSON the tree can draw");
-  return renderJsonTree(foldDoc(doc), { leafActions, isMatched: matchedPath(col, doc) });
-}
-function jsonLeafActions(col, filterName2, wrap4) {
+function leafActions(col, filterName2, act) {
   if (col.class !== "json") return void 0;
   return (path, value, scalar) => {
     if (path.length === 0) return [];
@@ -10319,7 +10394,7 @@ function jsonLeafActions(col, filterName2, wrap4) {
     const clauses = reads ? pathClickClauses(filterName2, path, value) : null;
     if (clauses !== null) {
       const eq = eqButton(value === null);
-      bindCompose(eq, clauses, wrap4);
+      bindCompose(eq, clauses, act);
       eq.title = clauses.eq;
       eq.setAttribute("aria-label", `filter by ${clauses.eq}`);
       acts.push(eq);
@@ -10328,30 +10403,112 @@ function jsonLeafActions(col, filterName2, wrap4) {
     return acts;
   };
 }
-function fieldValue(col, raw, row3, { def, meta, act }) {
+
+// src/features/value-dialog.ts
+function fillValue(pre, tree, text, col, opts) {
+  const drawn2 = jsonCellTree(col, text, opts);
+  pre.hidden = drawn2 !== null;
+  tree.hidden = drawn2 === null;
+  if (drawn2) tree.replaceChildren(drawn2);
+  else pre.textContent = text;
+}
+var dialog3 = () => $("value-dialog");
+function rowLabel(table2, columns, row3) {
+  if (!table2) return "";
+  const pk = columns.filter((c) => c.key === "pk");
+  return pk.length === 1 ? `${table2.table} \xB7 row ${row3[pk[0].name] ?? ""}` : table2.table;
+}
+function openValueDialog(text, col, { where, opener, filterName: filterName2 = filterColumn(col), act = (run) => run }) {
+  $("cell-pop").hidePopover();
+  $("value-name").textContent = displayName(col);
+  const type = $("value-type");
+  type.textContent = col.type;
+  type.title = col.type;
+  $("value-where").textContent = where;
+  $("value-where").hidden = where === "";
+  const copy = $("value-copy");
+  copy.onclick = () => copyText(text, copy);
+  const closeAndRun = (run) => () => {
+    dialog3().close();
+    act(run)();
+  };
+  fillValue($("value-pre"), $("value-json"), text, col, { act: closeAndRun, filterName: filterName2 });
+  returnFocusToGrid(dialog3(), opener);
+  dialog3().showModal();
+}
+var kbd = (key3) => el("kbd", void 0, key3);
+$("cell-pop-hint").append(
+  kbd(modKeyLabel),
+  "-click the cell to open it in a window, where ",
+  kbd(modKeyLabel),
+  " ",
+  kbd("F"),
+  " searches only this value"
+);
+
+// src/features/record-view.ts
+var dialog4 = () => $("record-dialog");
+function recordGroups(columns, def) {
+  return def && columns.some((c) => c.join !== void 0) ? tableGroups(columns, def) : [{ columns }];
+}
+function fieldNote(col, compositeFk) {
+  const where = col.references ? `references ${refTarget(col.references)}` : compositeFk && compositeLabel(compositeFk);
+  return [col.comment, where].filter(Boolean).join(" \xB7 ");
+}
+var JSON_LINES = 15;
+var heightOf = (e) => e.getBoundingClientRect().height;
+var showAllButtons = /* @__PURE__ */ new WeakMap();
+var leavesOutLines = (value) => value.querySelector(":scope > .json-cut") !== null;
+var cutWatch = new ResizeObserver((entries2) => {
+  const fields = entries2.map(({ target: value }) => {
+    const box2 = value.parentElement;
+    const cut = leavesOutLines(value) || !!box2 && heightOf(value) > heightOf(box2) + 1;
+    return { box: box2, button: showAllButtons.get(value), cut };
+  });
+  for (const { box: box2, button: button2, cut } of fields) {
+    if (!box2 || !button2 || cut === button2.isConnected) continue;
+    if (cut) box2.after(button2);
+    else button2.remove();
+  }
+});
+function fieldValue(col, raw, row3, ctx) {
+  const { table: table2, columns, def, meta, act } = ctx;
   const dd = el("dd");
-  if (rendersAsJson(col, raw)) {
-    try {
-      dd.appendChild(jsonTreeOf(col, raw, jsonLeafActions(col, filterColumn(col, def), act)));
-      dd.classList.add("json-tree");
-    } catch (e) {
-      warnBadJsonCell(col, e);
-      dd.replaceChildren(formatCellValue(col, raw));
-    }
+  const box2 = el("div", "record-value");
+  const value = el("div");
+  const showAllBtn = el("button", "btn record-show-all", "show all");
+  showAllBtn.type = "button";
+  const filterName2 = filterColumn(col, def);
+  showAllBtn.onclick = () => openValueDialog(raw, col, { where: rowLabel(table2, columns, row3), opener: () => showAllBtn, filterName: filterName2, act });
+  box2.append(value);
+  dd.append(box2);
+  showAllButtons.set(value, showAllBtn);
+  cutWatch.observe(value);
+  box2.onscroll = () => {
+    const by = box2.scrollTop;
+    if (by === 0) return;
+    box2.classList.add("whole");
+    if (!leavesOutLines(value)) showAllBtn.remove();
+    $("record-body").scrollTop += by;
+  };
+  const tree = jsonCellTree(col, raw, { filterName: filterName2, act, lines: JSON_LINES });
+  if (tree) {
+    value.append(tree);
+    box2.classList.add("json-tree");
     return dd;
   }
-  const value = formatCellValue(col, raw);
+  const text = formatCellValue(col, raw);
   const link = fkLink(col, raw, row3, meta);
   if (!link) {
-    dd.appendChild(value);
+    value.append(text);
     return dd;
   }
   const btn2 = el("button", "fk-cell record-link");
   btn2.type = "button";
   btn2.title = link.title;
-  btn2.appendChild(value);
+  btn2.appendChild(text);
   btn2.onclick = act(() => navigateWithSeededFilter(link.target, link.clause));
-  dd.appendChild(btn2);
+  value.append(btn2);
   return dd;
 }
 function nullValue() {
@@ -10437,31 +10594,36 @@ function openRecordView(columns, rows3, index, def) {
   const copyRowBtn = $("record-copy-row");
   const prev = $("record-prev");
   const next = $("record-next");
+  const pos = $("record-pos");
+  pos.style.minWidth = `${`${rows3.length} of ${rows3.length}`.length}ch`;
   const view = viewKey(state.view);
   const ctx = {
+    table: table2,
+    columns,
     def,
     meta: tableMeta(table2),
     act: (run) => () => {
-      dialog3().close();
+      dialog4().close();
       if (viewKey(state.view) === view) run();
     }
   };
   const show = (i) => {
     const row3 = rows3[i];
+    cutWatch.disconnect();
     $("record-dl").replaceChildren(...buildRecordEntries(columns, row3, ctx));
-    $("record-pos").textContent = `${i + 1} of ${rows3.length}`;
+    pos.textContent = `${i + 1} of ${rows3.length}`;
     disableEnds(prev, next, { atStart: i === 0, atEnd: i === rows3.length - 1 });
     prev.onclick = () => show(i - 1);
     next.onclick = () => show(i + 1);
     if (table2 !== null) {
-      renderReferencedBy($("record-referenced-by"), row3, () => dialog3().close());
+      renderReferencedBy($("record-referenced-by"), row3, () => dialog4().close());
       copyInsertBtn.onclick = () => copyText(recordAsInsert(table2, columns, row3), copyInsertBtn);
     }
     copyRowBtn.onclick = () => copyText(recordAsJson(columns, row3), copyRowBtn);
   };
   show(index);
-  returnFocusToGrid(dialog3(), sameRowRecordButton(rows3[index]));
-  const open2 = () => dialog3().showModal();
+  returnFocusToGrid(dialog4(), sameRowRecordButton(rows3[index]));
+  const open2 = () => dialog4().showModal();
   viewTransition(open2).catch((e) => console.warn("ashurbanipal: opening the record view failed", e));
 }
 
@@ -10622,50 +10784,6 @@ filterInput2.addEventListener("input", () => {
   if (!dropIfEdited() && phase === "idle") render8();
 });
 
-// src/features/value-dialog.ts
-function fillValue(pre, tree, text, col, close) {
-  let isJson = rendersAsJson(col, text);
-  if (isJson) {
-    try {
-      const wrap4 = (run) => () => {
-        close();
-        run();
-      };
-      tree.replaceChildren(jsonTreeOf(col, text, jsonLeafActions(col, filterColumn(col), wrap4)));
-    } catch (err) {
-      isJson = false;
-      warnBadJsonCell(col, err);
-    }
-  }
-  pre.hidden = isJson;
-  tree.hidden = !isJson;
-  if (!isJson) pre.textContent = text;
-}
-var dialog4 = () => $("value-dialog");
-function openValueDialog(text, col, where, findCell) {
-  $("cell-pop").hidePopover();
-  $("value-name").textContent = displayName(col);
-  const type = $("value-type");
-  type.textContent = col.type;
-  type.title = col.type;
-  $("value-where").textContent = where;
-  $("value-where").hidden = where === "";
-  const copy = $("value-copy");
-  copy.onclick = () => copyText(text, copy);
-  fillValue($("value-pre"), $("value-json"), text, col, () => dialog4().close());
-  returnFocusToGrid(dialog4(), findCell);
-  dialog4().showModal();
-}
-var kbd = (key3) => el("kbd", void 0, key3);
-$("cell-pop-hint").append(
-  kbd(modKeyLabel),
-  "-click the cell to open it in a window, where ",
-  kbd(modKeyLabel),
-  " ",
-  kbd("F"),
-  " searches only this value"
-);
-
 // src/features/grid.ts
 var columnsInView2 = [];
 var viewInGrid = null;
@@ -10762,18 +10880,20 @@ var jsonCells = /* @__PURE__ */ new WeakSet();
 var rowActionTemplate = $("row-action-template");
 $("cell-pop").addEventListener("click", () => holdSize($("cell-pop")), true);
 returnFocusOnClose($("cell-pop"), () => anchorOf($("cell-pop")));
-function showCellPop(e, text, col, row3) {
+function showCellPop(e, text, col, row3, openWindow) {
   releaseSize($("cell-pop"));
-  fillValue($("cell-pre"), $("cell-json"), text, col, () => $("cell-pop").hidePopover());
+  const act = (run) => () => {
+    $("cell-pop").hidePopover();
+    run();
+  };
+  fillValue($("cell-pre"), $("cell-json"), text, col, {
+    filterName: filterColumn(col),
+    act,
+    compact: { showAll: openWindow }
+  });
   const cell = e.currentTarget;
   anchorPopover($("cell-pop"), "--cell-anchor", cell, sameRowCell(row3, cell));
   $("cell-pop").showPopover({ source: cell });
-}
-function rowLabel(row3) {
-  const table2 = tableInView();
-  if (!table2) return "";
-  const pk = columnsInView2.filter((c) => c.key === "pk");
-  return pk.length === 1 ? `${table2.table} \xB7 row ${row3[pk[0].name] ?? ""}` : table2.table;
 }
 function washedJson(col, raw) {
   const spans = raw.trim() === raw ? matchSpans(col, raw) : [];
@@ -10836,11 +10956,14 @@ function buildCell(col, row3, { hidden, meta }, changed = false) {
   } else {
     const jsonAtRender = rendersAsJson(col, raw);
     const opens = () => jsonAtRender || cellText.scrollWidth > cellText.clientWidth;
-    const openWindow = () => openValueDialog(raw, col, rowLabel(row3), sameRowCell(row3, cellText));
+    const openWindow = () => openValueDialog(raw, col, {
+      where: rowLabel(tableInView(), columnsInView2, row3),
+      opener: sameRowCell(row3, cellText)
+    });
     cellText.onclick = (e) => {
       if (!opens()) return;
       if (hasModKey(e)) openWindow();
-      else showCellPop(e, raw, col, row3);
+      else showCellPop(e, raw, col, row3, openWindow);
     };
     cellText.onkeydown = (e) => {
       if (e.key !== "Enter" || !hasModKey(e) || !opens()) return;

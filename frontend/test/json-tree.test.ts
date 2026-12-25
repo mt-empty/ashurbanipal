@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { scanJson } from "../src/lib/json-doc.ts";
-import { foldDoc, type JsonNode } from "../src/lib/json-tree.ts";
+import { firstLines, foldDoc, type JsonNode, startsFolded } from "../src/lib/json-tree.ts";
 
 // The pure shape fold behind renderJsonTree; inspection-affordances.spec.ts covers the DOM walk.
 // renderNode consumes every field verbatim, so these assertions pin the rendered text and
@@ -101,4 +101,61 @@ test("negative, exponent and long-decimal numbers show the text as stored", () =
   // More digits than a double holds.
   assert.equal(text("0.1000000000000000055511151231257827"), "0.1000000000000000055511151231257827");
   assert.equal((entriesOf(folded("[1.10]"))[0].node as { value: string }).value, "1.10");
+});
+
+const container = (text: string) => {
+  const node = folded(text);
+  assert.ok(node.kind === "container");
+  return node;
+};
+const listOf = (n: number) => container(JSON.stringify(Array.from({ length: n }, (_, i) => i)));
+
+test("a compact tree folds the third level and below", () => {
+  const node = container('{"a": 1}');
+  assert.equal(startsFolded(node, [], []), false);
+  assert.equal(startsFolded(node, ["a"], []), false);
+  assert.equal(startsFolded(node, ["a", "b"], []), true);
+  assert.equal(startsFolded(node, ["a", 0, "b"], []), true);
+});
+
+test("a compact tree folds a container of more than 50 members at any level", () => {
+  assert.equal(startsFolded(listOf(50), [], []), false);
+  assert.equal(startsFolded(listOf(51), [], []), true);
+  assert.equal(startsFolded(listOf(51), ["a"], []), true);
+});
+
+test("a container that holds a matched member starts open, if that member would be drawn", () => {
+  const deep = container('{"os": "18.2"}');
+  const path = ["client", "device"];
+  assert.equal(startsFolded(deep, path, [["client", "device", "os"]]), false);
+  // The container itself, a sibling, and a like-named member elsewhere are not inside it.
+  assert.equal(startsFolded(deep, path, [["client", "device"]]), true);
+  assert.equal(startsFolded(deep, path, [["client", "app"]]), true);
+  assert.equal(startsFolded(deep, path, [["server", "device", "os"]]), true);
+  // A list draws its first 50, so a match further on stays behind the fold.
+  assert.equal(startsFolded(listOf(60), [], [[49]]), false);
+  assert.equal(startsFolded(listOf(60), [], [[50]]), true);
+});
+
+// The lines a tree draws for a node, as text.
+function linesOf(node: JsonNode, comma = ""): string[] {
+  if (node.kind === "scalar") return [node.text + comma];
+  if (node.kind === "empty") return [node.open + node.close + comma];
+  const last = node.entries.length + (node.rest ?? 0) - 1;
+  const members = node.entries.flatMap((e, i) => linesOf(e.node, i < last ? "," : ""));
+  return [node.open, ...members, ...(node.rest === undefined ? [node.close + comma] : [])];
+}
+
+test("firstLines keeps exactly the first lines of the whole tree, at every limit", () => {
+  const node = folded('{"a": [1, 2, {"b": [3]}], "c": {}, "d": {"e": null}}');
+  const all = linesOf(node);
+  for (let limit = 1; limit <= all.length + 1; limit++) {
+    const cut = firstLines(node, limit);
+    assert.deepEqual(linesOf(cut), all.slice(0, limit), `limit ${limit}`);
+    assert.equal(cut.kind === "container" && cut.rest !== undefined, limit < all.length, `limit ${limit}`);
+  }
+});
+
+test("firstLines leaves a value of one line alone", () => {
+  for (const text of ["1", "[]", "null"]) assert.deepEqual(firstLines(folded(text), 1), folded(text));
 });
