@@ -13,8 +13,9 @@ use super::{
 };
 use crate::filter::{FilterOp, ValueForm};
 use crate::join::{
-    self, group_unique_keys, tie_break_keys, ColMeta, ColumnClass, Dialect, IlikeStyle, JoinData,
-    JoinOpts, JoinSpec, KeyPart, Labels, PageShape, Render, TableMeta, TypedCompare, UniqueKey,
+    self, group_unique_keys, tie_break_keys, BoundValue, ColMeta, ColumnClass, Dialect, IlikeStyle,
+    JoinData, JoinOpts, JoinSpec, KeyPart, Labels, PageShape, Render, TableMeta, TypedCompare,
+    UniqueKey,
 };
 
 /// Selects fork-specific query timeout syntax (`spec/protocol.md` §6).
@@ -56,12 +57,27 @@ fn render(column: &str, render: Render) -> String {
         ),
         Render::MariadbVector => format!("VEC_ToText({column})"),
         Render::MysqlVector => format!("VECTOR_TO_STRING({column})"),
+        // CHAR(92) is `\`, which a literal can't spell in every sql_mode. HEX
+        // gives NULL past max_allowed_packet.
+        Render::Hex => format!(
+            "CASE WHEN {column} IS NOT NULL THEN COALESCE(CONCAT(CHAR(92 USING utf8mb4), 'x', \
+             LOWER(HEX({column}))), '<undecodable>') END"
+        ),
     };
     format!("CAST({text} AS CHAR)")
 }
 
+/// Whether an `information_schema.COLUMNS.DATA_TYPE` holds bytes.
+fn is_binary(data_type: &str) -> bool {
+    matches!(
+        data_type.to_ascii_lowercase().as_str(),
+        "binary" | "varbinary" | "tinyblob" | "blob" | "mediumblob" | "longblob"
+    )
+}
+
 /// The types a plain `CAST(… AS CHAR)` can't read: MariaDB refuses them
-/// (error 4079) and MySQL returns NULL (`spec/protocol.md` §5.4.3).
+/// (error 4079) or replaces bytes with `?`, and MySQL returns NULL
+/// (`spec/protocol.md` §5.4.3).
 fn column_render(data_type: &str, variant: Variant) -> Render {
     match data_type.to_ascii_lowercase().as_str() {
         "geometry" | "point" | "linestring" | "polygon" | "multipoint" | "multilinestring"
@@ -71,6 +87,7 @@ fn column_render(data_type: &str, variant: Variant) -> Render {
             Variant::MySql => Render::MysqlVector,
         },
         "float" | "double" => Render::MysqlFloat,
+        _ if is_binary(data_type) => Render::Hex,
         _ => Render::Cast,
     }
 }
@@ -193,6 +210,7 @@ fn typed_compare(data_type: &str, column_type: &str) -> Option<TypedCompare> {
         "date" => (ValueForm::MysqlDate, None),
         "datetime" | "timestamp" => (ValueForm::MysqlDatetime, None),
         "time" => (ValueForm::MysqlTime, None),
+        _ if is_binary(data_type) => (ValueForm::Hex, None),
         _ => return None,
     };
     Some(TypedCompare {
@@ -201,6 +219,7 @@ fn typed_compare(data_type: &str, column_type: &str) -> Option<TypedCompare> {
         int_cast: None,
         bool_words: column_type.to_ascii_lowercase().starts_with("tinyint(1)"),
         inf_words: false,
+        binds_bytes: form == ValueForm::Hex,
     })
 }
 
@@ -248,9 +267,6 @@ fn column_class(data_type: &str, column_type: &str) -> ColumnClass {
     }
     match data_type.to_ascii_lowercase().as_str() {
         "char" | "varchar" | "tinytext" | "text" | "mediumtext" | "longtext" => ColumnClass::Text,
-        "binary" | "varbinary" | "tinyblob" | "blob" | "mediumblob" | "longblob" => {
-            ColumnClass::Binary
-        }
         "uuid" => ColumnClass::Uuid,
         "enum" => ColumnClass::Enum(column_type.to_string()),
         "json" => ColumnClass::Json,
@@ -702,7 +718,7 @@ impl MySqlSource {
 async fn fetch_count(
     tx: &mut Transaction<'_, MySql>,
     sql: String,
-    values: Vec<String>,
+    values: Vec<BoundValue>,
     table: &str,
 ) -> Result<i64, DbError> {
     let filtered = !values.is_empty();
@@ -722,7 +738,7 @@ async fn fetch_count(
 async fn fetch_value_counts(
     tx: &mut Transaction<'_, MySql>,
     sql: String,
-    values: Vec<String>,
+    values: Vec<BoundValue>,
     table: &str,
 ) -> Result<ValueCounts, DbError> {
     let filtered = !values.is_empty();

@@ -316,6 +316,7 @@ internal fun bindParams(ps: java.sql.PreparedStatement, params: List<Any?>) {
             is Long -> ps.setLong(i + 1, param)
             is Int -> ps.setInt(i + 1, param)
             is String -> ps.setString(i + 1, param)
+            is ByteArray -> ps.setBytes(i + 1, param)
             null -> ps.setNull(i + 1, java.sql.Types.NULL)
             else -> ps.setObject(i + 1, param)
         }

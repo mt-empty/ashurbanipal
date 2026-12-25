@@ -10,7 +10,7 @@ import tools.jackson.databind.JsonNode
 class FilterValidatorFixtureTest {
     private val root: JsonNode = CatalogFixture.read("filter-builder-tests.json")
 
-    private data class Outcome(val where: String? = null, val values: List<String>? = null, val error: String? = null)
+    private data class Outcome(val where: String? = null, val values: List<Any>? = null, val error: String? = null)
 
     /** Structural kinds all fail the parse before any schema access, so they compare as one. */
     private fun kind(k: String): String = if (k == "unknown_column" || k == "invalid_value") k else STRUCTURAL
@@ -23,7 +23,7 @@ class FilterValidatorFixtureTest {
         val want = case["expect"][engine.name] ?: return null
         want["error"]?.let { return Outcome(error = kind(it.asText())) }
         val where = want.text("where").let { if (it.isEmpty()) it else " where " + normalizePlaceholders(it) }
-        return Outcome(where, want["values"].strings())
+        return Outcome(where, want["values"].fixtureValues())
     }
 
     private fun run(engine: CatalogFixture.Engine, table: TableMeta, case: JsonNode): Outcome {
@@ -38,7 +38,7 @@ class FilterValidatorFixtureTest {
         }
         return try {
             val where = tableWhereClause(conditions, table, engine.dialect)
-            Outcome(where.sql, where.values)
+            Outcome(where.sql, asFixtureValues(where.values))
         } catch (e: NotAllowedException) {
             Outcome(error = e.kind.code)
         } catch (_: FilterException) {

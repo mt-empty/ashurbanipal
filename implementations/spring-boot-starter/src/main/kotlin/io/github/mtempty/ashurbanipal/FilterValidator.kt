@@ -6,6 +6,7 @@ import tools.jackson.databind.JsonNode
 import tools.jackson.databind.ObjectMapper
 import tools.jackson.module.kotlin.jacksonMapperBuilder
 import tools.jackson.module.kotlin.readValue
+import java.util.HexFormat
 
 const val MAX_CONDITIONS = 10
 
@@ -250,6 +251,9 @@ enum class ValueForm(val description: String) {
 
     /** `true` or `false` in any case, or `1` or `0`, on every engine. */
     BOOLEAN("true, false, 1 or 0"),
+
+    /** `\x` and an even number of hex digits, on every engine. */
+    HEX("hex bytes such as \\x00ff"),
     ;
 
     fun accepts(v: String): Boolean = when (this) {
@@ -266,8 +270,13 @@ enum class ValueForm(val description: String) {
         PG_TIME -> PG_TIME_RE.matches(v)
         PG_TIME_TZ -> PG_TIME_TZ_RE.matches(v)
         BOOLEAN -> boolWord(v) != null || v == "1" || v == "0"
+        HEX -> hexBytes(v) != null
     }
 }
+
+/** The bytes of a [ValueForm.HEX] value; null for any other. */
+internal fun hexBytes(v: String): ByteArray? =
+    if (HEX_RE.matches(v)) HexFormat.of().parseHex(v, 2, v.length) else null
 
 /** `1` or `0` for a value of `true` or `false` in any case. */
 internal fun boolWord(v: String): String? = when {
@@ -290,6 +299,7 @@ private val PG_INFINITY_RE = Regex("-?infinity", RegexOption.IGNORE_CASE)
 private val TIME_RE = Regex("([01][0-9]|2[0-3])$CLOCK_TAIL")
 private val PG_TIME_RE = Regex(PG_CLOCK)
 private val PG_TIME_TZ_RE = Regex(PG_CLOCK + TZ_OFFSET)
+private val HEX_RE = Regex("\\\\x([0-9a-fA-F]{2})*")
 private val DATE_RE = Regex("([0-9]{4,7})-([0-9]{2})-([0-9]{2})")
 
 /**
@@ -332,7 +342,8 @@ internal val MYSQL_BAD_VALUE_SQLSTATES = setOf("22003", "22007", "22008", "22021
 internal val POSTGRES_BAD_VALUE_SQLSTATES =
     MYSQL_BAD_VALUE_SQLSTATES + setOf("22000", "22015", "22023", "22P02", "22P05", "54000")
 
-data class WhereClause(val sql: String, val values: List<String>)
+/** Each of [values] is a string, or a `ByteArray` where [TypedCompare.bindsBytes]. */
+data class WhereClause(val sql: String, val values: List<Any>)
 
 /** Validates filter JSON ASTs (`spec/protocol.md` §5.4.2); the frontend parses DSL text (`spec/filter-dsl.md`). */
 class FilterValidator {

@@ -3,7 +3,7 @@
 //! engine by nature.
 
 use crate::dialect::{Dialect, Engine};
-use crate::model::{col, table, Table, Ty};
+use crate::model::{col, refs, table, Table, Ty};
 use crate::value::{Rows, V};
 
 const TYPED_SAMPLES_NOTE: &str =
@@ -193,43 +193,95 @@ const BUILTIN_TYPES: [(&str, &str, &str); 76] = [
     ),
 ];
 
-/// Tables of types only one engine has.
-pub fn engine_tables(d: &Dialect) -> Vec<Table> {
-    match d.engine {
-        Engine::Mysql => vec![table(
-            "mysql_types",
-            vec![
-                col("id", Ty::Int).pk(),
-                col("point_v", Ty::Raw("point")),
-                col("geometry_v", Ty::Raw("geometry")),
-            ],
+/// `binary_keys` and `binary_refs`: a binary key, its value column and a
+/// foreign key to it, each of its engine's own type.
+fn binary_tables(key: &'static str, digest: &'static str, reference: &'static str) -> [Table; 2] {
+    [
+        table(
+            "binary_keys",
+            vec![col("id", Ty::Raw(key)).pk(), col("digest", Ty::Raw(digest))],
         )
+        .without_rowid()
         .note(
-            "Types `CAST(… AS CHAR)` can't read: MariaDB refuses them, MySQL returns\n\
-             NULL. MariaDB 11.7+ and MySQL 9 also get a `vector_v` column, added at\n\
-             load time so the seed still loads on older servers.",
+            "Binary keys, as a UUID is often stored. The ids starting `fe` and `ff`\n\
+             are not valid text, and one digest is empty.",
         ),
         table(
-            "long_values",
+            "binary_refs",
             vec![
                 col("id", Ty::Int).pk(),
-                col("longtext_v", Ty::Raw("longtext")),
-                col("longblob_v", Ty::Raw("longblob")),
+                col("key_id", Ty::Raw(reference)).fk(refs("binary_keys")),
             ],
-        )
-        .note(
-            "A value larger than MySQL's sort buffer, which a sort on the whole\n\
+        ),
+    ]
+}
+
+/// The rows of [`binary_tables`]; `q` quotes an identifier.
+fn binary_tables_insert(q: &str) -> String {
+    format!(
+        "insert into {q}binary_keys{q} values\n\
+    \x20   (X'00112233445566778899aabbccddeeff', X'00ff61'),\n\
+    \x20   (X'a0eebc999c0b4ef8bb6d6bb9bd380a11', X''),\n\
+    \x20   (X'c3289f0fa2b14d5e8f70615243342500', null),\n\
+    \x20   (X'fefefefefefefefefefefefefefefe01', X'616263'),\n\
+    \x20   (X'ffffffffffffffffffffffffffffff01', X'616263');\n\
+insert into {q}binary_refs{q} values\n\
+    \x20   (1, X'00112233445566778899aabbccddeeff'),\n\
+    \x20   (2, X'00112233445566778899aabbccddeeff'),\n\
+    \x20   (3, X'fefefefefefefefefefefefefefefe01'),\n\
+    \x20   (4, X'ffffffffffffffffffffffffffffff01'),\n\
+    \x20   (5, null);\n\n"
+    )
+}
+
+/// Tables of types only one engine has, and binary keys where the engine has
+/// no built-in text form for bytes.
+pub fn engine_tables(d: &Dialect) -> Vec<Table> {
+    match d.engine {
+        Engine::Mysql => {
+            let mut tables = vec![
+                table(
+                    "mysql_types",
+                    vec![
+                        col("id", Ty::Int).pk(),
+                        col("point_v", Ty::Raw("point")),
+                        col("geometry_v", Ty::Raw("geometry")),
+                    ],
+                )
+                .note(
+                    "Types `CAST(… AS CHAR)` can't read: MariaDB refuses them, MySQL returns\n\
+             NULL. MariaDB 11.7+ and MySQL 9 also get a `vector_v` column, added at\n\
+             load time so the seed still loads on older servers.",
+                ),
+                table(
+                    "long_values",
+                    vec![
+                        col("id", Ty::Int).pk(),
+                        col("longtext_v", Ty::Raw("longtext")),
+                        col("longblob_v", Ty::Raw("longblob")),
+                    ],
+                )
+                .note(
+                    "A value larger than MySQL's sort buffer, which a sort on the whole\n\
              value can't hold (error 1038).",
-        )],
-        Engine::Sqlite => vec![table(
-            "strict_types",
-            vec![col("id", Ty::Int).pk(), col("any_v", Ty::Raw("ANY"))],
-        )
-        .strict()
-        .note(
-            "An `ANY` column of a `STRICT` table keeps each value's storage class,\n\
+                ),
+            ];
+            tables.extend(binary_tables("binary(16)", "varbinary(32)", "binary(16)"));
+            tables
+        }
+        Engine::Sqlite => {
+            let mut tables = vec![table(
+                "strict_types",
+                vec![col("id", Ty::Int).pk(), col("any_v", Ty::Raw("ANY"))],
+            )
+            .strict()
+            .note(
+                "An `ANY` column of a `STRICT` table keeps each value's storage class,\n\
              with no affinity to convert a compared value.",
-        )],
+            )];
+            tables.extend(binary_tables("BLOB", "VARBINARY(32)", "BINARY(16)"));
+            tables
+        }
         Engine::Postgres => {
             let mut columns = vec![col("id", Ty::Int).pk()];
             columns.extend(BUILTIN_TYPES.map(|(name, ty, _)| col(name, Ty::Raw(ty))));
@@ -243,7 +295,8 @@ pub fn engine_tables(d: &Dialect) -> Vec<Table> {
 
 pub fn engine_tables_insert(d: &Dialect) -> String {
     match d.engine {
-        Engine::Mysql => "insert into `mysql_types` values\n\
+        Engine::Mysql => {
+            "insert into `mysql_types` values\n\
     \x20   (1, ST_GeomFromText('POINT(1 2)', 4326), ST_GeomFromText('LINESTRING(0 0,1 1)')),\n\
     \x20   (2, ST_GeomFromText('POINT(3 4)'), null),\n\
     \x20   (3, null, null);\n\
@@ -266,14 +319,19 @@ insert into `long_values` values\n\
     \x20   (1, repeat('x', 300000), repeat('y', 300000)),\n\
     \x20   (2, 'a', 'b'),\n\
     \x20   (3, null, null);\n\n"
-            .to_string(),
-        Engine::Sqlite => "insert into strict_types values\n\
+                .to_string()
+                + &binary_tables_insert("`")
+        }
+        Engine::Sqlite => {
+            "insert into strict_types values\n\
     \x20   (1, 1),\n\
     \x20   (2, '2'),\n\
     \x20   (3, 1.5),\n\
     \x20   (4, 'abc'),\n\
     \x20   (5, null);\n\n"
-            .to_string(),
+                .to_string()
+                + &binary_tables_insert("")
+        }
         Engine::Postgres => {
             let values = BUILTIN_TYPES.map(|(_, _, value)| value).join(", ");
             let nulls = ["null"; BUILTIN_TYPES.len()].join(", ");

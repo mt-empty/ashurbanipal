@@ -467,7 +467,7 @@ async fn unknown_column_rejection_is_a_400() {
 // from the unfiltered table rather than pinned.
 
 /// Every row matching `filter` ("" for none), paging past the page cap.
-async fn all_rows(
+pub(crate) async fn all_rows(
     srv: &TestServer,
     table: &str,
     filter: &serde_json::Value,
@@ -631,8 +631,8 @@ async fn temporal_ranges() {
 }
 
 /// A value that does not fit a typed column is a 400, never a silent
-/// coercion (`'abc'` as 0) or a 5xx. Where the check is skipped (SQLite) it
-/// is still never a 5xx.
+/// coercion (`'abc'` as 0) or a 5xx. Where the check is skipped (SQLite, but
+/// for a binary column) it is still never a 5xx.
 #[tokio::test]
 async fn a_value_that_does_not_fit_a_typed_column_is_invalid_filter() {
     let srv = TestServer::spawn().await;

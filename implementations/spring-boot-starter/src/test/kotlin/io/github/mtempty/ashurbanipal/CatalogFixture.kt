@@ -3,6 +3,7 @@ package io.github.mtempty.ashurbanipal
 import tools.jackson.databind.JsonNode
 import tools.jackson.databind.ObjectMapper
 import java.io.File
+import java.util.HexFormat
 
 /** Engine-native catalogs from `spec/fixtures/catalogs.json`, shared by the join and filter fixture runners (schema: `spec/fixtures/README.md`). */
 internal object CatalogFixture {
@@ -55,6 +56,7 @@ internal object CatalogFixture {
                 type = declared.ifEmpty { "unknown" },
                 columnClass = columnClass,
                 compare = sqliteTypedCompare(columnClass),
+                render = sqliteColumnRender(columnClass),
             )
         },
     )
@@ -77,6 +79,13 @@ internal fun JsonNode.text(key: String): String = this[key]?.asText() ?: ""
 internal fun JsonNode.items(): List<JsonNode> = (0 until size()).map { get(it) }
 
 internal fun JsonNode.strings(): List<String> = items().map { it.asText() }
+
+/** A fixture's `values`: a string is bound as text, `{"hex": "00ff"}` as those bytes, which stay an object here to compare by content. */
+internal fun JsonNode.fixtureValues(): List<Any> = items().map { if (it.isObject) mapOf("hex" to it.text("hex")) else it.asText() }
+
+/** A statement's bound values in the shape of [fixtureValues]. */
+internal fun asFixtureValues(values: List<Any>): List<Any> =
+    values.map { if (it is ByteArray) mapOf("hex" to HexFormat.of().formatHex(it)) else it }
 
 /** The fixtures' placeholders are `\$n` (Postgres) or `?`; this port binds positional `?` everywhere. */
 internal fun normalizePlaceholders(sql: String): String = sql.replace(Regex("\\$\\d+"), "?")

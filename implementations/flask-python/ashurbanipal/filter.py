@@ -398,7 +398,16 @@ type ValueForm = Literal[
     "pg-time",
     "pg-timetz",
     "boolean",  # true or false in any case, or 1 or 0, on every engine
+    "hex",  # \x and an even number of hex digits, on every engine
 ]
+
+_HEX_RE = re.compile(r"\\x((?:[0-9a-fA-F]{2})*)")
+
+
+def hex_bytes(v: str) -> bytes | None:
+    """The bytes of a `hex` form value; None for any other."""
+    m = _HEX_RE.fullmatch(v)
+    return None if m is None else bytes.fromhex(m[1])
 
 
 def bool_word(v: str) -> str | None:
@@ -490,6 +499,8 @@ def form_accepts(form: ValueForm, v: str) -> bool:
             return _PG_TIME_TZ_RE.fullmatch(v) is not None
         case "boolean":
             return bool_word(v) is not None or v in ("1", "0")
+        case "hex":
+            return hex_bytes(v) is not None
 
 
 _TIMESTAMP_FORM = "a date such as 2016-01-31, optionally with a time such as 10:30:00"
@@ -511,4 +522,5 @@ def describe_form(form: ValueForm) -> str:
         "pg-time": "a time such as 10:30 or 10:30:00.5",
         "pg-timetz": "a time such as 10:30, optionally with an offset such as +02:00",
         "boolean": "true, false, 1 or 0",
+        "hex": r"hex bytes such as \x00ff",
     }[form]

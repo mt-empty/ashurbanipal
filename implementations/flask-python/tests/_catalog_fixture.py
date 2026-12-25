@@ -12,7 +12,7 @@ from typing import Any
 from ashurbanipal.db import mysql as mysql_db
 from ashurbanipal.db import postgres as pg_db
 from ashurbanipal.db import sqlite as sqlite_db
-from ashurbanipal.join import ColMeta, Dialect, TableMeta, UniqueKey, tie_break_keys
+from ashurbanipal.join import BoundValue, ColMeta, Dialect, TableMeta, UniqueKey, tie_break_keys
 
 FIXTURES_DIR = Path(__file__).resolve().parents[3] / "spec" / "fixtures"
 CATALOGS = json.loads((FIXTURES_DIR / "catalogs.json").read_text())["catalogs"]
@@ -58,6 +58,7 @@ def _sqlite_column(c: dict[str, Any]) -> ColMeta:
         type_name=c["declared"] or "unknown",
         column_class=cls,
         compare=sqlite_db.typed_compare(cls),
+        render=sqlite_db.column_render(cls),
     )
 
 
@@ -91,3 +92,8 @@ _PLACEHOLDER_RE = re.compile(r"\$\d+|\?")
 def native_placeholders(engine: Engine, sql: str) -> str:
     """Fixture SQL uses `$N` (Postgres) or `?` placeholders; swap each for the dialect's own."""
     return _PLACEHOLDER_RE.sub(lambda _m: engine.dialect.placeholder, sql)
+
+
+def bound_values(values: list[str | dict[str, str]]) -> list[BoundValue]:
+    """A fixture's `values`: a string is bound as text, `{"hex": "00ff"}` as those bytes."""
+    return [v if isinstance(v, str) else bytes.fromhex(v["hex"]) for v in values]

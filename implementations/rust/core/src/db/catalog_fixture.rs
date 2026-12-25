@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use serde_json::Value;
 
 use super::Ident;
-use crate::join::{self, ColMeta, Dialect, TableMeta, UniqueKey};
+use crate::join::{self, BoundValue, ColMeta, Dialect, TableMeta, UniqueKey};
 
 const CATALOGS: &str = include_str!("../../../../../spec/fixtures/catalogs.json");
 
@@ -61,6 +61,22 @@ pub(crate) fn tables(engine: &Engine, catalog: &Value) -> HashMap<String, TableM
                 columns,
             };
             (key.clone(), meta)
+        })
+        .collect()
+}
+
+/// A fixture's `values`: a string is bound as text, `{"hex": "00ff"}` as bytes.
+pub(crate) fn bound_values(values: &Value) -> Vec<BoundValue> {
+    values
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| match v.as_str() {
+            Some(text) => BoundValue::Text(text.to_string()),
+            None => {
+                let hex = v["hex"].as_str().expect("a string or a hex value");
+                BoundValue::Bytes(crate::filter::hex_bytes(&format!("\\x{hex}")).unwrap())
+            }
         })
         .collect()
 }

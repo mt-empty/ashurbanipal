@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { FilterError, NOT_ALLOWED_CODE, NotAllowedError } from "../src/errors.js";
 import { parseFilter } from "../src/filter.js";
-import { PAGE_FIRST_PARAM, type TableMeta, tableWhereClause } from "../src/join.js";
-import { type Engine, engineCatalog, engines, readFixture } from "./catalog-fixture.js";
+import { type BoundValue, PAGE_FIRST_PARAM, type TableMeta, tableWhereClause } from "../src/join.js";
+import { boundValues, type Engine, engineCatalog, engines, type FixtureValue, readFixture } from "./catalog-fixture.js";
 
 // Consumes spec/fixtures/filter-builder-tests.json (schema: spec/fixtures/README.md).
 
 interface Outcome {
   where?: string;
-  values?: string[];
+  values?: BoundValue[];
   error?: string;
 }
 
@@ -17,7 +17,7 @@ interface FixtureCase {
   table: string;
   conditions?: unknown;
   raw?: string;
-  expect?: Record<string, Outcome>;
+  expect?: Record<string, { where?: string; values?: FixtureValue[]; error?: string }>;
   expect_error?: string;
 }
 
@@ -37,7 +37,7 @@ function expected(c: FixtureCase, engine: string): Outcome | undefined {
   if (c.expect_error !== undefined) return { error: kind(c.expect_error) };
   const want = c.expect?.[engine];
   if (want?.error !== undefined) return { error: kind(want.error) };
-  return want && { ...want, where: want.where && ` where ${want.where}` };
+  return want && { where: want.where && ` where ${want.where}`, values: boundValues(want.values ?? []) };
 }
 
 function runCase(engine: Engine, table: TableMeta, c: FixtureCase): Outcome {

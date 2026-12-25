@@ -12,7 +12,7 @@ const FIXTURES: &str = include_str!("../../../../../spec/fixtures/filter-builder
 
 /// `(where clause, values)`, or the rejection's kind. Structural kinds all
 /// fail the parse before any schema access, so they compare as one.
-type Outcome = Result<(String, Vec<String>), String>;
+type Outcome = Result<(String, Vec<join::BoundValue>), String>;
 
 const STRUCTURAL: &str = "structural";
 
@@ -53,12 +53,7 @@ fn expected(case: &Value, engine: &str) -> Option<Outcome> {
     if let Some(k) = e.get("error") {
         return Some(Err(kind(k.as_str().unwrap())));
     }
-    let values = e["values"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|s| s.as_str().unwrap().to_string())
-        .collect();
+    let values = catalog_fixture::bound_values(&e["values"]);
     let clause = match e["where"].as_str().unwrap() {
         "" => String::new(),
         fragment => format!(" where {fragment}"),

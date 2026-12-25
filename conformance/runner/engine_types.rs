@@ -1,14 +1,15 @@
 //! Column types only one engine has: MySQL/MariaDB geometry and vectors,
 //! which a plain cast to text can't read (`spec/protocol.md` §5.4.3), in
 //! `mysql_types`; long text and blob values in `long_values`; SQLite's
-//! `STRICT` `ANY` column in `strict_types`; and every built-in Postgres type
-//! in `builtin_types`. The vector column exists only on servers that have the
-//! type.
+//! `STRICT` `ANY` column in `strict_types`; every built-in Postgres type in
+//! `builtin_types`; and bytes, in `inventory_counts.photo` on every engine and
+//! in the keys of `binary_keys` and `binary_refs`. The vector column exists only
+//! on servers that have the type.
 
-use crate::assert::{assert_exact, assert_status};
+use crate::assert::{assert_exact, assert_problem_code, assert_status};
 use crate::backend::Backend;
 use crate::common::TestServer;
-use crate::filter_dsl::fetch;
+use crate::filter_dsl::{all_rows, fetch};
 use serde_json::{json, Value};
 
 async fn mysql_types(srv: &TestServer) -> Value {
@@ -251,7 +252,8 @@ async fn mysql_long_text_and_blob_sort_and_count() {
             "on": [{"left": {"join": 0, "column": "id"}, "right": "id"}]
         }]
     });
-    for name in ["longtext_v", "longblob_v"] {
+    // The blob's cells are hex: `\x` and two digits a byte.
+    for (name, short, long) in [("longtext_v", 1, 300_000), ("longblob_v", 4, 600_002)] {
         for (order, want) in [("asc", ["2", "1"]), ("desc", ["1", "2"])] {
             let resp = srv
                 .client()
@@ -302,7 +304,7 @@ async fn mysql_long_text_and_blob_sort_and_count() {
             .collect();
         assert_exact(
             lengths,
-            vec![(None, 1), (Some(1), 1), (Some(300_000), 1)],
+            vec![(None, 1), (Some(short), 1), (Some(long), 1)],
             &format!("value counts of long_values.{name}, by value length"),
         );
     }
@@ -412,4 +414,211 @@ async fn postgres_builtin_types_filter_by_their_own_text() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The ids of `rows`, sorted.
+fn sorted_ids(rows: &[Value]) -> Vec<&str> {
+    let mut ids: Vec<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// P5.4.3-BINARY: on every engine a binary cell reads as `\x` and lowercase
+/// hex digits, and its text finds exactly the rows its bytes match, with every
+/// op and in either digit case. Hex text sorts as its bytes do, so the
+/// unfiltered cells give the expected rows.
+#[tokio::test]
+async fn binary_cells_read_as_hex_and_filter_by_their_bytes() {
+    let srv = TestServer::spawn().await;
+    let mut columns = vec![("inventory_counts", "photo")];
+    if Backend::current().engine_tables().contains(&"binary_keys") {
+        columns.extend([
+            ("binary_keys", "id"),
+            ("binary_keys", "digest"),
+            ("binary_refs", "key_id"),
+        ]);
+    }
+    let mut failures = Vec::new();
+    for (table, column) in columns {
+        let body: Value = fetch(&srv, table, "").await.json().await.unwrap();
+        let class = body["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == column)
+            .map(|c| c["class"].clone());
+        assert_exact(class, Some(json!("binary")), &format!("{table}.{column}"));
+
+        let all = all_rows(&srv, table, &Value::Null).await;
+        let mut cells: Vec<&str> = all.iter().filter_map(|r| r[column].as_str()).collect();
+        cells.sort_unstable();
+        cells.dedup();
+        assert!(cells.len() > 1, "{table}.{column} has too few values");
+        for cell in &cells {
+            let digits = cell.strip_prefix("\\x");
+            assert!(
+                digits.is_some_and(|d| d.len() % 2 == 0
+                    && d.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))),
+                "{table}.{column}: {cell:?} is not `\\x` and lowercase hex bytes"
+            );
+        }
+
+        for value in cells.into_iter().take(5) {
+            let upper = format!("\\x{}", value[2..].to_uppercase());
+            let starts = &value[..value.len().min(4)];
+            type Matches<'a> = &'a dyn Fn(&str) -> bool;
+            let cases: [(&str, Value, Matches); 10] = [
+                ("=", json!(value), &|c| c == value),
+                ("=", json!(upper), &|c| c == value),
+                ("!=", json!(value), &|c| c != value),
+                ("<", json!(value), &|c| c < value),
+                (">", json!(value), &|c| c > value),
+                ("<=", json!(value), &|c| c <= value),
+                (">=", json!(value), &|c| c >= value),
+                ("IN", json!([value, "\\xee"]), &|c| c == value),
+                ("BETWEEN", json!([value, value]), &|c| c == value),
+                // `\` escapes the next pattern character.
+                ("LIKE", json!(format!("\\{starts}%")), &|c| {
+                    c.starts_with(starts)
+                }),
+            ];
+            for (op, operand, matches) in cases {
+                let ast = json!([{"column": column, "op": op, "value": operand}]);
+                let want: Vec<Value> = all
+                    .iter()
+                    .filter(|r| r[column].as_str().is_some_and(matches))
+                    .cloned()
+                    .collect();
+                let got = all_rows(&srv, table, &ast).await;
+                if sorted_ids(&got) != sorted_ids(&want) {
+                    failures.push(format!(
+                        "{table}.{column} {op} {operand}: ids {:?}, want {:?}",
+                        sorted_ids(&got),
+                        sorted_ids(&want)
+                    ));
+                }
+            }
+        }
+
+        // A client's mistake on every engine, SQLite included.
+        for value in ["abc", "\\x0", "\\xzz", "\\X00", "00ff", ""] {
+            let ast = json!([{"column": column, "op": "=", "value": value}]);
+            assert_problem_code(
+                fetch(&srv, table, &ast.to_string()).await,
+                400,
+                "invalid_filter",
+                &format!("{table}.{column} = {value:?}"),
+            )
+            .await;
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// P5.4.3-BINARY: a binary foreign key names its target, each reference's
+/// text opens its one row there, the two tables join on it, and it sorts and
+/// value-counts by its bytes: two keys that are not valid text stay apart.
+#[tokio::test]
+async fn a_binary_foreign_key_links_joins_sorts_and_counts() {
+    let srv = TestServer::spawn().await;
+    if !Backend::current().engine_tables().contains(&"binary_refs") {
+        return;
+    }
+    const KEYS: [&str; 5] = [
+        "\\x00112233445566778899aabbccddeeff",
+        "\\xa0eebc999c0b4ef8bb6d6bb9bd380a11",
+        "\\xc3289f0fa2b14d5e8f70615243342500",
+        "\\xfefefefefefefefefefefefefefefe01",
+        "\\xffffffffffffffffffffffffffffff01",
+    ];
+    let get = async |path: &str, query: &[(&str, &str)]| -> Value {
+        let resp = srv.client().get(srv.url(path)).query(query).send().await;
+        let resp = resp.unwrap();
+        assert_status(&resp, 200, &format!("{path} {query:?}"));
+        resp.json().await.unwrap()
+    };
+
+    let keys = get("/api/tables/data", &[("table", "binary_keys")]).await;
+    assert_exact(
+        column(&keys, "id"),
+        KEYS.map(Some).to_vec(),
+        "binary_keys.id in key order",
+    );
+    assert_exact(
+        column(&keys, "digest"),
+        vec![
+            Some("\\x00ff61"),
+            Some("\\x"),
+            None,
+            Some("\\x616263"),
+            Some("\\x616263"),
+        ],
+        "binary_keys.digest",
+    );
+
+    let refs = get("/api/tables/data", &[("table", "binary_refs")]).await;
+    let key_id = refs["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "key_id")
+        .unwrap();
+    assert_exact(
+        &key_id["references"],
+        &json!({"table": "binary_keys", "column": "id"}),
+        "binary_refs.key_id references",
+    );
+    let targets = [
+        Some(KEYS[0]),
+        Some(KEYS[0]),
+        Some(KEYS[3]),
+        Some(KEYS[4]),
+        None,
+    ];
+    assert_exact(column(&refs, "key_id"), targets.to_vec(), "binary_refs");
+    for target in targets.into_iter().flatten() {
+        let ast = json!([{"column": "id", "op": "=", "value": target}]);
+        let found = all_rows(&srv, "binary_keys", &ast).await;
+        assert_exact(sorted_ids(&found), vec![target], "the row a link opens");
+    }
+
+    let join = json!({
+        "table": "binary_refs",
+        "joins": [{
+            "type": "inner", "table": "binary_keys",
+            "on": [{"left": {"join": 0, "column": "key_id"}, "right": "id"}]
+        }]
+    });
+    for (order, want) in [
+        ("asc", ["1", "2", "3", "4"]),
+        ("desc", ["4", "3", "1", "2"]),
+    ] {
+        let extra = [
+            ("sort", "id".to_string()),
+            ("sort_join", "1".to_string()),
+            ("order", order.to_string()),
+        ];
+        let body = crate::join::ok_body(&srv, &join, &extra).await;
+        let id = crate::join::label(&body, 0, "id");
+        let mut got = column(&body, &id);
+        // The two rows of one key tie, and a tie's order is not the point here.
+        let start = if order == "asc" { 0 } else { 2 };
+        got[start..start + 2].sort_unstable();
+        assert_exact(got, want.map(Some).to_vec(), &format!("joined, {order}"));
+    }
+    let filter = json!([{"join": 1, "column": "id", "op": "=", "value": KEYS[4]}]);
+    let body = crate::join::ok_body(&srv, &join, &[("filter", filter.to_string())]).await;
+    let id = crate::join::label(&body, 0, "id");
+    assert_exact(column(&body, &id), vec![Some("4")], "join filtered by key");
+
+    let counts = get(
+        "/api/tables/value-counts",
+        &[("table", "binary_refs"), ("column", "key_id")],
+    )
+    .await;
+    assert_exact(
+        counted(&counts),
+        expected_counts(targets.to_vec()),
+        "value counts of binary_refs.key_id",
+    );
 }

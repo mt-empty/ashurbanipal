@@ -1,6 +1,7 @@
 package ashurbanipal
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -79,6 +80,29 @@ func fixtureString(c map[string]any, key string) string {
 func fixtureCollation(c map[string]any) *string {
 	if s, ok := c["collation"].(string); ok {
 		return &s
+	}
+	return nil
+}
+
+// fixtureValues are the values a statement binds: a string as text, and
+// {"hex": "00ff"} as those bytes.
+type fixtureValues []any
+
+func (v *fixtureValues) UnmarshalJSON(b []byte) error {
+	var raw []any
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	*v = make(fixtureValues, len(raw))
+	for i, item := range raw {
+		if m, ok := item.(map[string]any); ok {
+			decoded, err := hex.DecodeString(fixtureString(m, "hex"))
+			if err != nil {
+				return err
+			}
+			item = decoded
+		}
+		(*v)[i] = item
 	}
 	return nil
 }

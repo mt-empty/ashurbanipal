@@ -6,7 +6,7 @@ import json
 from typing import Any
 
 import pytest
-from _catalog_fixture import CATALOGS, ENGINES, FIXTURES_DIR, TABLES, Engine, native_placeholders
+from _catalog_fixture import CATALOGS, ENGINES, FIXTURES_DIR, TABLES, Engine, bound_values, native_placeholders
 
 from ashurbanipal import filter as filter_module
 from ashurbanipal.db import BadJoin, DbError
@@ -56,7 +56,7 @@ def _expected(engine: Engine, case: dict[str, Any]) -> dict[str, Any] | None:
     want = case["expect"].get(engine.name)
     if want is None or "error" in want:
         return want
-    return {**want, "sql": native_placeholders(engine, want["sql"])}
+    return {**want, "sql": native_placeholders(engine, want["sql"]), "values": bound_values(want["values"])}
 
 
 PARAMS = [

@@ -116,8 +116,9 @@ Each entry in `cases`:
   - `unknown_column` — structurally valid AST, column fails the schema
     allow-list (builder stage).
   - `invalid_value` — the builder's own 400 `invalid_filter` on a known
-    column: a `path` on a column whose class is not `json`, or a
-    `value_column` pair that cannot be compared (builder stage).
+    column: a `path` on a column whose class is not `json`, a
+    `value_column` pair that cannot be compared, or a `binary` value that
+    does not have its form (builder stage).
   - `malformed`, `bad_op`, `bad_logic`, `missing_value`,
     `unexpected_value`, `bad_value` (wrong value shape for the op: an
     array where a string belongs, or a bad `IN`/`BETWEEN` list),
@@ -134,7 +135,7 @@ Each entry in `cases`:
 
   **Or** `expect` — one entry per engine the case applies to, either
   `{"error": "invalid_value"}` (the column compares typed there and a value
-  does not match its class's form; SQLite skips the check) or:
+  does not match its class's form; SQLite checks only `binary`) or:
   - `where` — the fragment after ` where `, exactly as built: the engine's
     identifier quoting and casts, a text comparison's cast on the column, a
     typed comparison's cast (or none) on the placeholder, and its native
@@ -148,7 +149,8 @@ Each entry in `cases`:
     case must build the same `where` as `path-plain-keys`.
   - `values` — the bind values, in placeholder order, including each
     path step (Postgres) or the path string, once per placeholder
-    (MySQL, SQLite).
+    (MySQL, SQLite). A string is bound as text; `{"hex": "00ff"}` is bound
+    as those bytes.
 
   An engine missing from `expect` doesn't run the case (no such column
   there). A case whose table is `synthetic` in `catalogs.json` runs only in
@@ -184,7 +186,7 @@ Each entry in `cases`:
     Postgres) substitutes it before comparing; everything else is
     normative.
   - `values` — the filter's bind values in placeholder order (limit and
-    offset are not listed).
+    offset are not listed), written as in `filter-builder-tests.json`.
   - `labels` — the response column labels, in order (§5.11.4).
 
   An engine missing from `expect` doesn't run the case (no such table

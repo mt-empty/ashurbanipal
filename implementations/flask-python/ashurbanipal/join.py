@@ -46,6 +46,7 @@ from .filter import (
     condition_values,
     describe_form,
     form_accepts,
+    hex_bytes,
     load_json,
     map_items,
 )
@@ -247,6 +248,10 @@ def enum_class(identity: str) -> ColumnClass:
 _INF_BOUND = {"Inf": "1e999", "-Inf": "-1e999"}
 
 
+# A filter value as a statement binds it: bytes where `TypedCompare.binds_bytes`.
+type BoundValue = str | bytes
+
+
 @dataclass(frozen=True)
 class TypedCompare:
     """How a filter compares a column in its own type (`spec/protocol.md`
@@ -255,8 +260,9 @@ class TypedCompare:
     column's catalog type quoted as identifiers (None binds it bare)."""
 
     form: ValueForm | None
-    """None skips the value check: SQLite does not enforce column types, and a
-    Postgres type outside the hardcoded table reads the value itself."""
+    """None skips the value check: SQLite does not enforce column types (only
+    its hex values are checked), and a Postgres type outside the hardcoded
+    table reads the value itself."""
     cast: str | None = None
     int_cast: str | None = None
     """The target for a whole number that fits 64 bits, so an integer column
@@ -266,6 +272,9 @@ class TypedCompare:
     inf_words: bool = False
     """The column renders an infinity as `Inf` or `-Inf`, which SQLite does not
     read as a number, so those are bound as `1e999` and `-1e999`."""
+    binds_bytes: bool = False
+    """A `hex` form value is decoded and bound as its bytes, so the column's
+    index serves it; Postgres decodes its own."""
 
     def bound(self, value: str) -> str:
         """The value as bound: `true` and `false` become `1` and `0` where
@@ -304,6 +313,8 @@ def typed_class(t: TypedCompare | None) -> ColumnClass | None:
             return TIME
         case "boolean":
             return BOOLEAN
+        case "hex":
+            return BINARY
         case _:
             assert_never(t.form)
 
@@ -319,6 +330,9 @@ class CellRender(Enum):
     # MySQL FLOAT/DOUBLE, whose plain cast MySQL sizes too short for the
     # digits it prints, so a plan that buffers the text cuts it.
     MYSQL_FLOAT = "mysql-float"
+    # MySQL/MariaDB and SQLite bytes: \x and lowercase hex digits, as Postgres
+    # prints bytea.
+    HEX = "hex"
 
     @property
     def orders_by_text(self) -> bool:
@@ -839,11 +853,11 @@ def _check_typed_values(col: ColMeta, cond: Condition) -> None:
 type _Term = tuple[Condition, str, ColMeta, str | None]
 
 
-def _filter_sql(terms: Sequence[_Term | Group[_Term]], d: Dialect) -> tuple[str, list[str]]:
+def _filter_sql(terms: Sequence[_Term | Group[_Term]], d: Dialect) -> tuple[str, list[BoundValue]]:
     """The items joined by their logic, without `where`, and the values in
     placeholder order. Each term is a condition, its column as SQL, and that
     column's metadata; a group's are in parentheses."""
-    values: list[str] = []
+    values: list[BoundValue] = []
     clause = ""
     for i, item in enumerate(terms):
         if isinstance(item, Group):
@@ -859,7 +873,7 @@ def _filter_sql(terms: Sequence[_Term | Group[_Term]], d: Dialect) -> tuple[str,
     return clause, values
 
 
-def _term_sql(term: _Term, d: Dialect, values: list[str]) -> str:
+def _term_sql(term: _Term, d: Dialect, values: list[BoundValue]) -> str:
     """One condition's SQL, before any NOT; its values are appended to `values`."""
     cond, expr, col, rhs = term
     if isinstance(cond, ColumnComparison):
@@ -902,11 +916,18 @@ def _term_sql(term: _Term, d: Dialect, values: list[str]) -> str:
         inner = f"{lhs} IN ({', '.join(ph_for(v) for v in cond.value)})"
     else:
         inner = f"{lhs} BETWEEN {ph_for(cond.value[0])} AND {ph_for(cond.value[1])}"
-    values.extend(typed.bound(v) if typed is not None else v for v in condition_values(cond))
+    values.extend(_bound_value(typed, v) for v in condition_values(cond))
     return inner
 
 
-def table_where_clause(conditions: list[FilterItem], table: TableMeta, d: Dialect) -> tuple[str, list[str]]:
+def _bound_value(typed: TypedCompare | None, value: str) -> BoundValue:
+    if typed is None:
+        return value
+    data = hex_bytes(value) if typed.binds_bytes else None
+    return typed.bound(value) if data is None else data
+
+
+def table_where_clause(conditions: list[FilterItem], table: TableMeta, d: Dialect) -> tuple[str, list[BoundValue]]:
     """The data route's ` where …` ("" without conditions) and its values, with
     each condition's column checked against the live catalog's columns
     (`spec/protocol.md` §5.4.2)."""
@@ -927,7 +948,7 @@ def table_where_clause(conditions: list[FilterItem], table: TableMeta, d: Dialec
     return (f" where {clause}" if clause else ""), values
 
 
-def build_select(plan: JoinPlan, d: Dialect) -> tuple[str, list[str]]:
+def build_select(plan: JoinPlan, d: Dialect) -> tuple[str, list[BoundValue]]:
     """Renders `<select list> from … limit … offset …` (no leading `select`,
     so MySQL can wrap it in its timeout hint) and the filter values in
     placeholder order. Bind the values first, then limit, then offset. A page
@@ -996,7 +1017,7 @@ def _key_first_select(
     return f"{_select_list(plan, d)} from {page}{joins}{resort}"
 
 
-def build_count(plan: JoinPlan, d: Dialect) -> tuple[str, list[str]]:
+def build_count(plan: JoinPlan, d: Dialect) -> tuple[str, list[BoundValue]]:
     """Renders `count(*) from …` (no leading `select`, as `build_select`)
     over the same joins and filter, and the filter values in placeholder
     order (`spec/protocol.md` §5.12.2)."""
@@ -1010,7 +1031,7 @@ VALUE_COUNTS_LIMIT = 25
 
 def build_table_value_counts(
     table: TableMeta, from_: str, column: str, conditions: list[FilterItem], d: Dialect
-) -> tuple[str, list[str]]:
+) -> tuple[str, list[BoundValue]]:
     """Renders the value-counts statement over one table's rows (no leading
     `select`, as `build_count`); `from_` is the table's quoted name, and
     `column` is checked against `table` like a filter column."""
@@ -1028,7 +1049,7 @@ def _value_counts_sql(d: Dialect, col: ColMeta, expr: str, from_where: str) -> s
     return d.value_counts(_order_expr(d, expr, col.render), text_tie, sort_tie, value, from_where)
 
 
-def build_value_counts(plan: JoinPlan, d: Dialect, pos: int, column: str) -> tuple[str, list[str]]:
+def build_value_counts(plan: JoinPlan, d: Dialect, pos: int, column: str) -> tuple[str, list[BoundValue]]:
     """Renders the value-counts statement over a join's rows, grouped by
     `column` of the table at `pos` (`spec/protocol.md` §5.13.2)."""
     if pos < 0 or pos >= len(plan.tables):
@@ -1049,7 +1070,7 @@ def _from_item(plan: JoinPlan, d: Dialect, pos: int) -> str:
     return f"{d.quote(t.schema)}.{name} t{pos}" if t.schema is not None else f"{name} t{pos}"
 
 
-def _join_from_where(plan: JoinPlan, d: Dialect) -> tuple[str, list[str]]:
+def _join_from_where(plan: JoinPlan, d: Dialect) -> tuple[str, list[BoundValue]]:
     """`from … [join … on …]… [where …]`, shared by the page and the count."""
 
     def alias(pos: int, col: int) -> str:

@@ -34,10 +34,23 @@ rather than emitting `""`.
 page's rows in a subquery and casting outside it, as on Postgres, made no
 difference (measured on SQLite 3.40).
 
-**Undecodable bytes.** SQLite is dynamically typed, so `CAST(blob AS TEXT)`
-passes raw bytes through unchanged — a genuinely non-UTF-8 BLOB reaches the
-Python driver's decode step and must be caught there (`sqlite.py`'s
-`text_factory`).
+**Binary columns** (class `binary`, §5.11) are `CASE WHEN col IS NOT NULL
+THEN '\x' || lower(hex(col)) END`: `hex(NULL)` is an empty string.
+
+**Accepted gaps:** the column's declared type decides, not each cell's stored
+type, because one column then has one form, which a filter can check.
+
+- Text or a number stored in a `BLOB` column shows as the hex of its text
+  (`abc` as `\x616263`), and `=` on that hex finds no row, since text never
+  equals bytes. A `STRICT` table refuses such a value.
+- Bytes stored in a column of another class, such as `UUID` or one with no
+  declared type, keep the plain cast (below). A host that stores ids as bytes
+  should declare the column `BLOB`, `BINARY(16)` or `VARBINARY(16)`.
+
+**Undecodable bytes.** `CAST(col AS TEXT)` passes stored bytes through
+unchanged, so bytes that are not UTF-8 in a column that is not `binary` reach
+the driver. Rust and Flask (`sqlite.py`'s `text_factory`) show
+`<undecodable>`; Go, Node and Spring show `�` for the bad bytes.
 
 ## §5.4.2 — filter operator mapping (`ILIKE`)
 
@@ -72,7 +85,10 @@ around.
 **Conversions for `number`, `float`, `temporal` and `time`:** none; every
 value is bound bare.
 
-Values are not form-checked (`spec/protocol.md` §5.4.2): SQLite does not
+**`binary`:** the value is decoded by the port and bound as bytes, which uses
+the column's index. `unhex()` needs SQLite 3.41.
+
+Other values are not form-checked (`spec/protocol.md` §5.4.2): SQLite does not
 enforce column types, so a `STRING` column (number affinity) can hold text and
 a `DATETIME` column epoch integers. Bound bare, the column's affinity converts
 a value that reads as a number, so `9 < 10` and `1.00 = 1`; any other value
@@ -274,7 +290,8 @@ KEY` is the rowid alias and has no index entry. `method` is always `btree`.
 
 **Mechanism:** The declared type, matched case-insensitively. Recognised names
 first: `uuid` → `uuid`; `boolean`, `bool` → `boolean`; `date`, `datetime`,
-`timestamp` → `temporal`; `time` → `time`; `json`, `jsonb` → `json`.
+`timestamp` → `temporal`; `time` → `time`; `json`, `jsonb` → `json`; `binary`,
+`varbinary` → `binary`, which the rules below would make `number`.
 
 Then SQLite's own affinity rules: contains `INT` → `number`; contains `CHAR`,
 `CLOB` or `TEXT` → `text`; contains `BLOB` → `binary`; contains `REAL`, `FLOA`
@@ -308,7 +325,8 @@ multi-query operation.
 `k` keeps; `value is null` first so NULL sorts last.
 
 Every storage class groups. In a column with no affinity, integer `1` and text
-`'1'` are two groups that both render as `1` (accepted gap).
+`'1'` are two groups that both render as `1` (accepted gap). So are the bytes
+`x'61'` and the text `a` in a `BLOB` column, both `\x61`.
 
 Before SQLite 3.52, a `REAL` that needs 16 or 17 digits does not filter back
 to its rows (§5.4.2).

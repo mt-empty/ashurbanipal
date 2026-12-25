@@ -224,7 +224,7 @@ const flatValues = (ast: WireCondition[]): string[] =>
   ast.flatMap((c) => (c.value === undefined ? [] : Array.isArray(c.value) ? c.value : [c.value]));
 
 // Is `sub` an in-order subsequence of `all`?
-const subsequence = (sub: string[], all: string[]): boolean => {
+const subsequence = (sub: string[], all: (string | Buffer)[]): boolean => {
   let i = 0;
   for (const v of all) if (v === sub[i]) i++;
   return i === sub.length;

@@ -520,9 +520,10 @@ Evaluation rules:
       so an enum orders by its declared labels. `number`, `float`,
       `temporal` and `time` columns use the conversions in
       `docs/adapter-decisions.md`.
-    - MySQL/MariaDB and SQLite: a `number`, `float`, `temporal` or `time`
-      column, and on SQLite a `boolean` column, converted as
-      `docs/adapter-decisions.md` records.
+    - MySQL/MariaDB and SQLite: a `number`, `float`, `temporal`, `time` or
+      `binary` column, and on SQLite a `boolean` column, converted as
+      `docs/adapter-decisions.md` records. A `binary` value is decoded and
+      bound as bytes.
   - **Bare** (MySQL/MariaDB) — a `text`-class column (`char`, `varchar`,
     `*text`), an `ENUM` or a `SET` whose character set is `utf8mb4`, and a
     MariaDB `UUID` column, are compared as stored, with the value bound
@@ -567,15 +568,15 @@ Evaluation rules:
   - An engine that cannot evaluate a path (SQLite built without JSON
     functions) → 400 `invalid_filter`, never a 5xx.
 - Before binding, every value compared typed on a `number`, `float`,
-  `temporal`, `time` or `boolean` column MUST match its class's form below; otherwise
-  → 400 `invalid_filter`, whose `title` names the column and the expected
-  form. On Postgres a value for any other typed column is read by the
+  `temporal`, `time`, `boolean` or `binary` column MUST match its class's
+  form below; otherwise → 400 `invalid_filter`, whose `title` names the
+  column and the expected form. On Postgres a value for any other typed column is read by the
   engine, which rejects one its type cannot read (SQLSTATE `22P02`), and
   that is reported as below. The check makes engines agree: some would
   otherwise coerce a bad value silently (`'abc'` as `0`). On SQLite,
-  which does not enforce column types, the check MUST be skipped: a
-  stored value need not match its column's declared type, so a cell's own
-  text must still filter back to its row.
+  which does not enforce column types, the check MUST be skipped for every
+  class but `binary`: a stored value need not match its column's declared
+  type, so a cell's own text must still filter back to its row.
   - `number`: an optional sign, at most 35 digits, then optionally `.`
     and at most 30 digits (`-12`, `0.5`, `+3.25`). No exponent, `NaN` or
     infinity.
@@ -591,6 +592,8 @@ Evaluation rules:
   - `boolean`: `true` or `false` in any case, or `1` or `0`. Postgres
     reads other spellings (`yes`, `on`, `t`), and they → 400 all the same,
     so every engine takes the same values.
+  - `binary`: `\x` followed by an even number of hex digits in either
+    case (`\x00ff`), or by none for an empty value.
   - A time-zone offset (`Z`, `±HH`, `±HHMM`, `±HH:MM` or `±HH:MM:SS`)
     MAY end a value with a time part only on a column whose type carries
     a time zone (Postgres `timestamptz`, `timetz`), and is honored there;
@@ -646,6 +649,11 @@ rendering, i.e. the result of casting the column to text *in the query*).
 SQL `NULL` is JSON `null`. A value that cannot be decoded as text MUST be
 replaced by the sentinel string `"<undecodable>"` rather than failing the
 request.
+
+A `binary`-class value (§5.11.2) renders as `\x` followed by its bytes in
+lowercase hex, two digits each: `\x00ff61`, or `\x` when it is empty. That
+is Postgres's `hex` output for `bytea`. On MySQL and MariaDB, a value whose
+hex does not fit in `max_allowed_packet` is `"<undecodable>"`.
 
 A type the engine's plain cast can't read MUST NOT fail the request: the
 query uses that engine's text function instead. Each engine's list of such

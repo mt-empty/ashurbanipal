@@ -10,6 +10,8 @@ pragma foreign_keys = off;
 
 drop view if exists active_users;
 drop table if exists _conformance_meta;
+drop table if exists binary_refs;
+drop table if exists binary_keys;
 drop table if exists strict_types;
 drop table if exists json_docs;
 drop table if exists typed_samples;
@@ -231,6 +233,18 @@ create table strict_types (
     id INTEGER primary key not null,
     any_v ANY
 ) strict;
+
+-- Binary keys, as a UUID is often stored. The ids starting `fe` and `ff`
+-- are not valid text, and one digest is empty.
+create table binary_keys (
+    id BLOB primary key not null,
+    digest VARBINARY(32)
+) without rowid;
+
+create table binary_refs (
+    id INTEGER primary key not null,
+    key_id BINARY(16) references binary_keys(id)
+);
 
 -- Conformance sentinel: the runner reads it to check the seed's version and
 -- dialect. Never analyzed: its row is inserted last, after the analyze pass.
@@ -53077,6 +53091,19 @@ insert into strict_types values
     (4, 'abc'),
     (5, null);
 
+insert into binary_keys values
+    (X'00112233445566778899aabbccddeeff', X'00ff61'),
+    (X'a0eebc999c0b4ef8bb6d6bb9bd380a11', X''),
+    (X'c3289f0fa2b14d5e8f70615243342500', null),
+    (X'fefefefefefefefefefefefefefefe01', X'616263'),
+    (X'ffffffffffffffffffffffffffffff01', X'616263');
+insert into binary_refs values
+    (1, X'00112233445566778899aabbccddeeff'),
+    (2, X'00112233445566778899aabbccddeeff'),
+    (3, X'fefefefefefefefefefefefefefefe01'),
+    (4, X'ffffffffffffffffffffffffffffff01'),
+    (5, null);
+
 -- Refreshes the row estimates; feature_flags is left out: the
 -- never-analyzed fixture.
 analyze users;
@@ -53096,8 +53123,10 @@ analyze page_hits;
 analyze typed_samples;
 analyze json_docs;
 analyze strict_types;
+analyze binary_keys;
+analyze binary_refs;
 
 -- /api/tables lists views with their kind (spec §5.2); a view keeps no row estimate.
 create view active_users as select id, email, full_name from users where is_active;
 
-insert into _conformance_meta (seed_version, dialect, checksum, generated_at) values ('18', 'sqlite', 'a00a8272b753e771', datetime('2026-07-19 00:00:00', '-0 minutes'));
+insert into _conformance_meta (seed_version, dialect, checksum, generated_at) values ('19', 'sqlite', '098ae5b6333847af', datetime('2026-07-19 00:00:00', '-0 minutes'));

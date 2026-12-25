@@ -237,8 +237,9 @@ private val INF_BOUND = mapOf("Inf" to "1e999", "-Inf" to "-1e999")
  */
 data class TypedCompare(
     /**
-     * Null skips the value check: SQLite does not enforce column types, and a
-     * Postgres type outside the hardcoded table reads the value itself.
+     * Null skips the value check: SQLite does not enforce column types (only
+     * its hex values are checked), and a Postgres type outside the hardcoded
+     * table reads the value itself.
      */
     val form: ValueForm?,
     val cast: String? = null,
@@ -251,11 +252,16 @@ data class TypedCompare(
     val boolWords: Boolean = false,
     /** The column renders an infinity as `Inf` or `-Inf`, which SQLite does not read as a number, so those are bound as `1e999` and `-1e999`. */
     val infWords: Boolean = false,
+    /** A [ValueForm.HEX] value is decoded and bound as its bytes, so the column's index serves it; Postgres decodes its own. */
+    val bindsBytes: Boolean = false,
 ) {
     /** The value as bound: `true` and `false` become `1` and `0` where [boolWords], and `Inf` and `-Inf` become `1e999` and `-1e999` where [infWords]. */
     fun bound(value: String): String = boolWord(value)?.takeIf { boolWords }
         ?: INF_BOUND[value]?.takeIf { infWords }
         ?: value
+
+    /** The value a statement binds: its bytes where [bindsBytes], else its [bound] text. */
+    fun boundValue(value: String): Any = hexBytes(value).takeIf { bindsBytes } ?: bound(value)
 
     /** The cast target for one bound value. */
     fun castFor(value: String): String? =
@@ -275,6 +281,7 @@ internal fun typedClass(t: TypedCompare?): ColumnClass? = when (t?.form) {
         ColumnClass.TEMPORAL
     ValueForm.MYSQL_TIME, ValueForm.PG_TIME, ValueForm.PG_TIME_TZ -> ColumnClass.TIME
     ValueForm.BOOLEAN -> ColumnClass.BOOLEAN
+    ValueForm.HEX -> ColumnClass.BINARY
 }
 
 /** The values a column can hold, as its catalog lists them (MySQL `ENUM`); [foldCase]: its collation ignores case. */
@@ -308,6 +315,9 @@ enum class CellRender {
 
     /** MySQL FLOAT/DOUBLE, whose plain cast MySQL sizes too short for the digits it prints, so a plan that buffers the text cuts it. */
     MYSQL_FLOAT,
+
+    /** MySQL/MariaDB and SQLite bytes: `\x` and lowercase hex digits, as Postgres prints `bytea`. */
+    HEX,
     ;
 
     /** MySQL 9 restricts what a `vector` compares with, so sort and value counts use its text. */
@@ -662,13 +672,13 @@ private class FilterTerm(
 )
 
 /** The items joined by their logic, without `where`, and the values in placeholder order. */
-private fun filterSql(terms: List<Resolved<FilterTerm>>, d: JoinDialect): Pair<String, List<String>> {
-    val values = mutableListOf<String>()
+private fun filterSql(terms: List<Resolved<FilterTerm>>, d: JoinDialect): Pair<String, List<Any>> {
+    val values = mutableListOf<Any>()
     return itemsSql(terms, d, values) to values
 }
 
 /** One array of items, a group's in parentheses, each wrapped and joined by its logic. */
-private fun itemsSql(terms: List<Resolved<FilterTerm>>, d: JoinDialect, values: MutableList<String>): String {
+private fun itemsSql(terms: List<Resolved<FilterTerm>>, d: JoinDialect, values: MutableList<Any>): String {
     val clause = StringBuilder()
     terms.forEachIndexed { i, item ->
         val (logic, not, inner) = when (item) {
@@ -682,7 +692,7 @@ private fun itemsSql(terms: List<Resolved<FilterTerm>>, d: JoinDialect, values: 
 }
 
 /** One condition's SQL, before any NOT; its values are appended to [values]. */
-private fun termSql(t: FilterTerm, d: JoinDialect, values: MutableList<String>): String {
+private fun termSql(t: FilterTerm, d: JoinDialect, values: MutableList<Any>): String {
     val cond = t.cond
     if (t.rhs != null) return "${t.expr} ${opSqlKeyword(cond.op)} ${t.rhs}"
     val items = cond.items()
@@ -708,7 +718,7 @@ private fun termSql(t: FilterTerm, d: JoinDialect, values: MutableList<String>):
         "LIKE" -> "$lhs LIKE ${ph(items[0])}${d.likeEscape}"
         else -> "$lhs ${opSqlKeyword(cond.op)} ${ph(items[0])}"
     }
-    values.addAll(if (typed == null) items else items.map(typed::bound))
+    values.addAll(if (typed == null) items else items.map(typed::boundValue))
     return inner
 }
 
@@ -762,7 +772,7 @@ internal fun joinOrderKeys(tables: List<TableMeta>, ons: List<List<Triple<Int, I
  * cut before it is rendered is a subquery `s` of order terms `k<n>`, sorted
  * again outside it ([PageShape]).
  */
-internal fun buildJoinSelect(plan: JoinPlan, d: JoinDialect): Pair<String, List<String>> {
+internal fun buildJoinSelect(plan: JoinPlan, d: JoinDialect): Pair<String, List<Any>> {
     val limit = " limit ? offset ?"
     val (fromWhere, values) = joinFromWhere(plan, d)
     val keys = joinOrderKeys(plan.tables, plan.ons)
@@ -822,7 +832,7 @@ private fun keyFirstSelect(plan: JoinPlan, d: JoinDialect, terms: List<Pair<Int,
  * the same joins and filter, and the filter values in placeholder order
  * (`spec/protocol.md` §5.12.2).
  */
-internal fun buildJoinCount(plan: JoinPlan, d: JoinDialect): Pair<String, List<String>> {
+internal fun buildJoinCount(plan: JoinPlan, d: JoinDialect): Pair<String, List<Any>> {
     val (fromWhere, values) = joinFromWhere(plan, d)
     return "count(*) $fromWhere" to values
 }
@@ -841,7 +851,7 @@ internal fun buildTableValueCounts(
     column: String,
     conditions: List<FilterItem>?,
     d: JoinDialect,
-): Pair<String, List<String>> {
+): Pair<String, List<Any>> {
     val col = table.columns[table.index(column)]
     val where = conditions?.let { tableWhereClause(it, table, d) } ?: WhereClause("", emptyList())
     return valueCountsSql(d, col, d.quote(col.name), "from $from${where.sql}") to where.values
@@ -859,7 +869,7 @@ private fun valueCountsSql(d: JoinDialect, col: ColMeta, expr: String, fromWhere
 }
 
 /** Renders the value-counts statement over a join's rows, grouped by [column] of the table at [pos] (`spec/protocol.md` §5.13.2). */
-internal fun buildJoinValueCounts(plan: JoinPlan, d: JoinDialect, pos: Int, column: String): Pair<String, List<String>> {
+internal fun buildJoinValueCounts(plan: JoinPlan, d: JoinDialect, pos: Int, column: String): Pair<String, List<Any>> {
     if (pos < 0 || pos >= plan.tables.size) throw BadParameterException("column_join: position $pos is not in the join")
     val idx = plan.tables[pos].index(column)
     val (fromWhere, values) = joinFromWhere(plan, d)
@@ -877,7 +887,7 @@ private fun fromItem(plan: JoinPlan, d: JoinDialect, pos: Int): String {
 }
 
 /** `from … [join … on …]… [where …]`, shared by the page and the count. */
-private fun joinFromWhere(plan: JoinPlan, d: JoinDialect): Pair<String, List<String>> {
+private fun joinFromWhere(plan: JoinPlan, d: JoinDialect): Pair<String, List<Any>> {
     fun alias(pos: Int, col: Int) = joinAlias(plan, d, pos, col)
     fun fromItem(pos: Int) = fromItem(plan, d, pos)
 

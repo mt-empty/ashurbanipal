@@ -16,12 +16,12 @@ if TYPE_CHECKING:
 
 from ..filter import PATTERN_OPS, PathStep
 from ..join import (
-    BINARY,
     JSON,
     OTHER,
     TEXT,
     UUID,
     VALUE_COUNTS_LIMIT,
+    BoundValue,
     CellRender,
     ColMeta,
     ColumnClass,
@@ -172,6 +172,13 @@ def _render(column: str, render: CellRender) -> str:
             text = f"VEC_ToText({column})"
         case CellRender.MYSQL_VECTOR:
             text = f"VECTOR_TO_STRING({column})"
+        case CellRender.HEX:
+            # CHAR(92) is \, which a literal can't spell in every sql_mode.
+            # HEX gives NULL past max_allowed_packet.
+            text = (
+                f"CASE WHEN {column} IS NOT NULL THEN COALESCE(CONCAT(CHAR(92 USING utf8mb4), 'x', "
+                f"LOWER(HEX({column}))), '<undecodable>') END"
+            )
         case _:
             assert_never(render)
     return f"CAST({text} AS CHAR)"
@@ -192,6 +199,9 @@ _GEOMETRY_TYPES = frozenset(
 )
 
 
+_BINARY_TYPES = frozenset({"binary", "varbinary", "tinyblob", "blob", "mediumblob", "longblob"})
+
+
 def sorts_by_prefix(data_type: str) -> bool:
     """A text or blob, which MySQL sorts by its whole value. json is left out:
     a prefix would sort it as text."""
@@ -209,8 +219,8 @@ def sorts_by_prefix(data_type: str) -> bool:
 
 def column_render(data_type: str, mariadb: bool) -> CellRender:
     """The rendering for the types a plain `CAST(… AS CHAR)` can't read:
-    MariaDB refuses them (error 4079) and MySQL returns NULL
-    (`spec/protocol.md` §5.4.3)."""
+    MariaDB refuses them (error 4079) or replaces bytes with `?`, and MySQL
+    returns NULL (`spec/protocol.md` §5.4.3)."""
     dt = data_type.lower()
     if dt in _GEOMETRY_TYPES:
         return CellRender.WKT
@@ -218,6 +228,8 @@ def column_render(data_type: str, mariadb: bool) -> CellRender:
         return CellRender.MARIADB_VECTOR if mariadb else CellRender.MYSQL_VECTOR
     if dt in ("float", "double"):
         return CellRender.MYSQL_FLOAT
+    if dt in _BINARY_TYPES:
+        return CellRender.HEX
     return CellRender.CAST
 
 
@@ -292,6 +304,8 @@ def typed_compare(data_type: str, column_type: str) -> TypedCompare | None:
     if t in ("tinyint", "smallint", "mediumint", "int", "integer", "bigint", "decimal", "numeric"):
         bool_words = column_type.lower().startswith("tinyint(1)")
         return TypedCompare("mysql-decimal", "DECIMAL(65,30)", bool_words=bool_words)
+    if t in _BINARY_TYPES:
+        return TypedCompare("hex", binds_bytes=True)
     return {
         "float": TypedCompare("mysql-float", "FLOAT"),
         "double": TypedCompare("mysql-float", "DOUBLE"),
@@ -332,8 +346,6 @@ def column_class(data_type: str, column_type: str) -> ColumnClass:
     t = data_type.lower()
     if t in ("char", "varchar", "tinytext", "text", "mediumtext", "longtext"):
         return TEXT
-    if t in ("binary", "varbinary", "tinyblob", "blob", "mediumblob", "longblob"):
-        return BINARY
     if t == "uuid":
         return UUID
     if t == "enum":
@@ -781,7 +793,7 @@ class MySqlSource(DbSource):
 
     @staticmethod
     def _fetch_value_counts(
-        conn: pymysql.connections.Connection, cur: Any, sql: str, values: list[str], table: str
+        conn: pymysql.connections.Connection, cur: Any, sql: str, values: list[BoundValue], table: str
     ) -> ValueCounts:
         """Runs a value-counts statement, reading each value as query_join reads a cell."""
         use_unicode, conn.use_unicode = conn.use_unicode, False

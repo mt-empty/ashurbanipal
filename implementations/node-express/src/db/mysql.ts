@@ -94,7 +94,10 @@ export function mysqlRender(c: string, render?: CellRender): string {
         ? `VEC_ToText(${c})`
         : render === "mysql-vector"
           ? `VECTOR_TO_STRING(${c})`
-          : c;
+          : render === "hex"
+            ? // CHAR(92) is `\`, which a literal can't spell in every sql_mode. HEX gives NULL past max_allowed_packet.
+              `CASE WHEN ${c} IS NOT NULL THEN COALESCE(CONCAT(CHAR(92 USING utf8mb4), 'x', LOWER(HEX(${c}))), '<undecodable>') END`
+            : c;
   return `CAST(${text} AS CHAR)`;
 }
 
@@ -111,6 +114,9 @@ const GEOMETRY_TYPES = new Set([
   "geomcollection",
 ]);
 
+/** Types of bytes: a plain `CAST(… AS CHAR)` gives NULL on MySQL and `?` for each bad byte on MariaDB (spec/protocol.md §5.4.3). */
+const BINARY_TYPES = new Set(["binary", "varbinary", "tinyblob", "blob", "mediumblob", "longblob"]);
+
 /** A text or blob, which MySQL sorts by its whole value; `json` is left out, as a prefix would sort it as text. */
 export function mysqlSortsByPrefix(dataType: string): boolean {
   return /^(tiny|medium|long)?(text|blob)$/i.test(dataType);
@@ -121,6 +127,7 @@ export function mysqlColumnRender(dataType: string, mariadb: boolean): CellRende
   if (GEOMETRY_TYPES.has(dt)) return "wkt";
   if (dt === "vector") return mariadb ? "mariadb-vector" : "mysql-vector";
   if (dt === "float" || dt === "double") return "mysql-float";
+  if (BINARY_TYPES.has(dt)) return "hex";
   return undefined;
 }
 
@@ -187,6 +194,7 @@ export const JOIN_DIALECT: JoinDialect = {
  * docs/adapter-decisions.md §5.4.2. A tinyint(1) is MySQL's BOOLEAN.
  */
 export function mysqlTypedCompare(dataType: string, columnType: string): TypedCompare | undefined {
+  if (BINARY_TYPES.has(dataType.toLowerCase())) return { form: "hex", bindsBytes: true };
   switch (dataType.toLowerCase()) {
     case "tinyint":
     case "smallint":
@@ -263,13 +271,6 @@ export function mysqlColumnClass(dataType: string, columnType: string): ColumnCl
     case "mediumtext":
     case "longtext":
       return { kind: "text" };
-    case "binary":
-    case "varbinary":
-    case "tinyblob":
-    case "blob":
-    case "mediumblob":
-    case "longblob":
-      return { kind: "binary" };
     case "uuid":
       return { kind: "uuid" };
     case "enum":

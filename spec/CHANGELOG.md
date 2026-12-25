@@ -282,3 +282,15 @@ they are now a 400.
 its `schema`, as Postgres already did for other schemas. An engine may no
 longer leave them out; it must leave out a table its catalog hides from the
 role. `schema` was always allowed on an entry, so v1 stands.
+
+A `binary` column (§5.4.3) on MySQL/MariaDB and SQLite renders as `\x` and
+lowercase hex, as Postgres already renders `bytea`. Before, bytes that are
+not valid text were `null` on MySQL, held `?` on MariaDB and were
+`"<undecodable>"` or held `�` on SQLite, and a blob holding text showed that
+text. A filter (§5.4.2) compares such a column by its bytes, for every op
+except `LIKE`/`ILIKE`, and on every engine a value that is not `\x` and an
+even number of hex digits is a 400 `invalid_filter`; SQLite checks values
+for this class only. A SQLite column declared `BINARY` or `VARBINARY` is now
+class `binary`, not `number`. Changing what a cell and a filter return is not
+additive, so this lands under §7's alpha exception, with every port and the
+conformance runner changed together.

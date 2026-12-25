@@ -85,14 +85,20 @@ before reading the rows back. A keyless table or view, or a join with a
 selected keyless table, keeps one statement. MariaDB 11.8 took as long
 either way, since its scan already dominated.
 
-**Undecodable bytes.** MySQL/MariaDB sanitize a `VARBINARY`/`BLOB` column's
-`CAST(... AS CHAR)` *server-side*, before the client ever sees it — and the
-two forks diverge: MySQL returns SQL `NULL` for the cast (observed, not just
-documented — `1300 Invalid utf8mb4 character string` warning), MariaDB
-substitutes `?` per invalid byte and still returns a valid string. Neither
-engine's driver-level decode step is actually reachable with invalid bytes as
-a result, so `mysql.py`'s per-cell decode/sentinel guard is defense-in-depth
-(parity with `mysql.rs`), not a fix for a live-reproducible crash there.
+**Binary columns** (`binary`, `varbinary` and the `*blob` types) are `CASE
+WHEN col IS NOT NULL THEN COALESCE(CONCAT(CHAR(92 USING utf8mb4), 'x',
+LOWER(HEX(col))), '<undecodable>') END`, inside `CAST(… AS CHAR)`. A plain
+cast loses the value: for bytes that are not valid text MySQL returns NULL and
+MariaDB puts `?` for each bad byte. `CHAR(92 …)` is `\`, since a `'\\x'`
+literal is two backslashes under `NO_BACKSLASH_ESCAPES`. Without the outer
+cast, MySQL 8.4 refuses a `LIKE` on the expression (error 1267).
+
+**Undecodable bytes.** `HEX` gives NULL when its result does not fit in
+`max_allowed_packet`, so a binary value of half that size or more shows
+`<undecodable>` instead of looking like a NULL: 32 MB at MySQL's default,
+8 MB at MariaDB's (accepted gap; probed on MySQL 8.4 and MariaDB 11.8). No
+other cell reaches a driver with invalid bytes, so the ports' decode guards
+are defense in depth.
 
 ## §5.4.2 — filter operator mapping (`ILIKE`)
 
@@ -159,6 +165,10 @@ compares a `TIME` column unequal to an equal prepared `CAST(? AS TIME)`, so
 temporal values are bound bare; both engines then convert the string to the
 column's own type. A `TINYINT(1)` boolean is a `number` column that also takes
 `true` and `false` (see "Boolean values in a filter comparison").
+
+**`binary`:** the value is decoded by the port and bound as bytes, so the
+column's index serves `=` and `IN`: 2 of 20,000 rows examined through each
+port's driver, on both engines. A comparison on the hex text reads every row.
 
 Without the form check MySQL reads `'abc'` as `0` and MariaDB returns true for
 `'2016-13-45'` (probed). The forms also take what MySQL renders beyond the

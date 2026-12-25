@@ -181,6 +181,13 @@
           ],
           "unique_keys": [{"name": "json_docs_pkey", "primary": true, "columns": ["id"]}]
         },
+        "public.inventory_counts": {
+          "columns": [
+            {"name": "id", "data_type": "bigint", "udt_schema": "pg_catalog", "udt_name": "int8", "is_enum": false, "typed": true, "type": "bigint"},
+            {"name": "photo", "data_type": "bytea", "udt_schema": "pg_catalog", "udt_name": "bytea", "is_enum": false, "typed": true, "type": "bytea"}
+          ],
+          "unique_keys": [{"name": "inventory_counts_pkey", "primary": true, "columns": ["id"]}]
+        },
         "warehouse.carriers": {
           "columns": [
             {"name": "id", "data_type": "bigint", "udt_schema": "pg_catalog", "udt_name": "int8", "is_enum": false, "typed": true, "type": "bigint"},
@@ -437,6 +444,27 @@
           ],
           "unique_keys": [{"name": "PRIMARY", "primary": true, "columns": ["id"]}]
         },
+        "ashurbanipal.inventory_counts": {
+          "columns": [
+            {"name": "id", "data_type": "bigint", "column_type": "bigint"},
+            {"name": "photo", "data_type": "longblob", "column_type": "longblob"}
+          ],
+          "unique_keys": [{"name": "PRIMARY", "primary": true, "columns": ["id"]}]
+        },
+        "ashurbanipal.binary_keys": {
+          "columns": [
+            {"name": "id", "data_type": "binary", "column_type": "binary(16)"},
+            {"name": "digest", "data_type": "varbinary", "column_type": "varbinary(32)"}
+          ],
+          "unique_keys": [{"name": "PRIMARY", "primary": true, "columns": ["id"]}]
+        },
+        "ashurbanipal.binary_refs": {
+          "columns": [
+            {"name": "id", "data_type": "int", "column_type": "int"},
+            {"name": "key_id", "data_type": "binary", "column_type": "binary(16)"}
+          ],
+          "unique_keys": [{"name": "PRIMARY", "primary": true, "columns": ["id"]}]
+        },
         "warehouse.carriers": {
           "columns": [
             {"name": "id", "data_type": "bigint", "column_type": "bigint"},
@@ -621,6 +649,18 @@
             {"name": "id", "declared": "INTEGER"},
             {"name": "doc", "declared": "JSON"}
           ],
+          "unique_keys": [{"name": "", "primary": true, "columns": ["id"]}]
+        },
+        "main.inventory_counts": {
+          "columns": [{"name": "id", "declared": "INTEGER"}, {"name": "photo", "declared": "BLOB"}],
+          "unique_keys": [{"name": "", "primary": true, "columns": ["id"]}]
+        },
+        "main.binary_keys": {
+          "columns": [{"name": "id", "declared": "BLOB"}, {"name": "digest", "declared": "VARBINARY(32)"}],
+          "unique_keys": [{"name": "", "primary": true, "columns": ["id"]}]
+        },
+        "main.binary_refs": {
+          "columns": [{"name": "id", "declared": "INTEGER"}, {"name": "key_id", "declared": "BINARY(16)"}],
           "unique_keys": [{"name": "", "primary": true, "columns": ["id"]}]
         },
         "main.collated": {

@@ -1,6 +1,6 @@
 # Readable binary, bit, spatial and vector columns on MySQL, MariaDB and SQLite
 
-> **Status:** PARTIAL · **Priority:** P1 · **Area:** spec, ports, conformance, docs · **Ref:** step 1 (geometry and vector) shipped in PR #392; steps 2–5 open
+> **Status:** PARTIAL · **Priority:** P1 · **Area:** spec, ports, conformance, docs · **Ref:** step 1 (geometry and vector) shipped in PR #392; step 2 (binary) done; steps 3–5 open
 
 Common column types on MySQL, MariaDB and SQLite reach the browser as
 `null`, garbage or an error. Storing a uuid as `BINARY(16)` on MySQL or as
@@ -10,7 +10,7 @@ column makes the whole table fail to open.
 
 Found by probing every port against tables of these types, 2026-12-06, and
 reproduced on all five ports on 2026-12-24, except the `point` and `vector`
-rows, which step 1 fixed.
+rows, which step 1 fixed. Step 2 fixed the binary rows.
 Postgres is not affected: `bytea` already renders as `\x…` hex.
 
 ## 1. What the probe showed
@@ -47,11 +47,12 @@ What follows from a `null` or a sentinel in a key column:
 Cast class `binary` to the same text Postgres gives `bytea`: `\x`
 followed by lowercase hex.
 
-- MySQL/MariaDB: `concat(char(92 using utf8mb4), 'x', lower(hex(col)))`.
-  A `'\\x'` literal is not safe: under a host's `NO_BACKSLASH_ESCAPES` it
-  gives `\\x`. The result is `utf8mb4` on both engines (probed).
-- SQLite: `'\x' || lower(hex(col))`, only for a column of class `binary`.
-  SQLite has no backslash escapes.
+- MySQL/MariaDB: `HEX`, with `CHAR(92)` for the backslash. A `'\\x'` literal
+  is not safe: under a host's `NO_BACKSLASH_ESCAPES` it gives `\\x`.
+- SQLite: `hex`, only for a column of class `binary`, which now includes a
+  column declared `BINARY(n)` or `VARBINARY(n)`; both counted as `number`.
+- The exact expressions, with the NULL and size cases, are in
+  `docs/adapter-decisions/mysql-mariadb.md` and `sqlite.md`, §5.4.3.
 
 A `blob` that holds UTF-8 text, readable today, turns to hex too, as
 `bytea` does on Postgres. A 16-byte value reads as a uuid without dashes.
@@ -71,9 +72,9 @@ all three engines. Every operator except `LIKE`/`ILIKE` compares the raw
 column with the decoded value:
 - Postgres: as today, plus the check of the value form below. `nothex`
   returns no rows today instead of a 400.
-- MySQL/MariaDB: `col = unhex(substr(?, 3))`.
-- SQLite: decode the value in the port and bind the bytes. This uses the
-  key's index, and needs no `unhex()`, which only SQLite 3.41 has.
+- MySQL/MariaDB and SQLite: decode the value in the port and bind the bytes.
+  This uses the key's index on each engine, and needs no `unhex()`, which
+  only SQLite 3.41 has.
 
 The value form is `\x` followed by an even number of hex digits, either
 case. Any other value is a 400, as for a number column.
@@ -209,9 +210,17 @@ shows as a number, as in the other tools.
   for a breaking change the same way. `spec/protocol.md` §7's text says a
   serialization change bumps the version; aligning the text with practice
   is separate.
+- **SQLite: the declared type decides, not each cell.** Text in a `BLOB`
+  column shows as hex that `=` can't find, and bytes in a `UUID` or untyped
+  column stay unreadable. A check on every cell would cover both, but a host
+  rarely mixes the two in one column, or stores bytes under those types.
+  Recorded in `docs/adapter-decisions/sqlite.md` §5.4.3.
+- **Postgres `bytea_output = 'escape'`: not overridden.** It is the format
+  from before Postgres 9.0. Recorded in `docs/adapter-decisions/postgres.md`
+  §5.4.3.
 - **Backslash in `LIKE`: left as is, recorded.** `\` is the escape character
   in a `LIKE` pattern on every engine. So on Postgres `\x0011%` finds
-  nothing, while `\\x0011%` and `%0011%` find the value. Record it in
+  nothing, while `\\x0011%` and `%0011%` find the value. Recorded in
   `docs/adapter-decisions.md` §5.4.2.
 - **Damaged text shows `�` for the bad bytes, on every port.** DBeaver does
   the same: its SQLite driver returns `caf� ok`, and it shows that as is
@@ -234,7 +243,8 @@ tables.
 
 1. **Done (PR #392).** §3 geometry and vector: one column failed the whole
    table. Adds `mysql_types` and a per-column render kind in every port.
-2. §2 binary, with the typed byte comparison.
+2. **Done.** §2 binary, with the typed byte comparison. Adds `binary_keys` and
+   `binary_refs` to the MySQL and SQLite seeds.
 3. §4 bit.
 4. §5 SQLite catalog.
 5. §5 damaged text, in Rust and Flask. Also change `spec/protocol.md` §5.4.3,

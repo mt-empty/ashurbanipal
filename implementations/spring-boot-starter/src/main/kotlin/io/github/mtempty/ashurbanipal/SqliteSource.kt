@@ -43,7 +43,10 @@ private fun <T> query(conn: Connection, sql: String, params: List<Any?> = emptyL
 
 internal val SQLITE_DIALECT = JoinDialect(
     quote = ::quoteIdent,
-    render = { c, _ -> "CAST($c AS TEXT)" },
+    // hex(NULL) is an empty string, hence the CASE.
+    render = { c, render ->
+        if (render == CellRender.HEX) "CASE WHEN $c IS NOT NULL THEN '\\x' || lower(hex($c)) END" else "CAST($c AS TEXT)"
+    },
     castParam = { ph, target -> "CAST($ph AS $target)" },
     ilike = "like",
     likeEscape = " ESCAPE '\\'",
@@ -66,17 +69,21 @@ internal val SQLITE_DIALECT = JoinDialect(
 
 /**
  * The typed filter comparison for a column class (`spec/protocol.md` §5.4.2).
- * A stored value need not match its declared type, so values are not
- * checked; bound bare, the column's affinity compares a value that reads as
- * a number numerically and anything else as text.
+ * A stored value need not match its declared type, so only a binary column's
+ * values are checked; bound bare, any other column's affinity compares a value
+ * that reads as a number numerically and anything else as text.
  */
 internal fun sqliteTypedCompare(columnClass: ColumnClass): TypedCompare? = when (columnClass) {
     ColumnClass.NUMBER -> TypedCompare(form = null, boolWords = true, infWords = true)
     ColumnClass.BOOLEAN -> TypedCompare(form = null, boolWords = true)
     ColumnClass.FLOAT -> TypedCompare(form = null, infWords = true)
     ColumnClass.TEMPORAL, ColumnClass.TIME -> TypedCompare(form = null)
+    ColumnClass.BINARY -> TypedCompare(ValueForm.HEX, bindsBytes = true)
     else -> null
 }
+
+internal fun sqliteColumnRender(columnClass: ColumnClass): CellRender =
+    if (columnClass == ColumnClass.BINARY) CellRender.HEX else CellRender.CAST
 
 /** Recognised names first, then SQLite's own affinity rules (`docs/adapter-decisions.md` §5.11). */
 internal fun sqliteColumnClass(declared: String, strict: Boolean = false): ColumnClass {
@@ -90,6 +97,7 @@ internal fun sqliteColumnClass(declared: String, strict: Boolean = false): Colum
         base == "DATE" || base == "DATETIME" || base.startsWith("TIMESTAMP") -> ColumnClass.TEMPORAL
         base == "TIME" -> ColumnClass.TIME
         base == "JSON" || base == "JSONB" -> ColumnClass.JSON
+        base == "BINARY" || base == "VARBINARY" -> ColumnClass.BINARY
         "INT" in upper -> ColumnClass.NUMBER
         "CHAR" in upper || "CLOB" in upper || "TEXT" in upper -> ColumnClass.TEXT
         "BLOB" in upper -> ColumnClass.BINARY
@@ -168,6 +176,7 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
                 type = declared.ifEmpty { "unknown" },
                 columnClass = columnClass,
                 compare = sqliteTypedCompare(columnClass),
+                render = sqliteColumnRender(columnClass),
                 key = columnKey(col, pk, fkColumns),
                 references = fkColumns[col],
             )

@@ -118,8 +118,9 @@ pub enum TrailingLikeEscape {
 pub enum TypedValueCheck {
     /// Postgres and MySQL/MariaDB: a value that does not fit is a 400.
     Enforced,
-    /// SQLite: a stored value need not match its declared type, so the
-    /// check is skipped and a bad value simply matches what it matches.
+    /// SQLite: a stored value need not match its declared type, so the check
+    /// is skipped for every class but `binary` and a bad value simply matches
+    /// what it matches.
     Skipped,
 }
 
@@ -249,11 +250,11 @@ impl Backend {
         }
     }
 
-    /// Base tables only this engine's seed has: types other engines lack.
+    /// Base tables this engine's seed has and Postgres's or another's lacks.
     pub fn engine_tables(self) -> &'static [&'static str] {
         match self {
-            Backend::Mysql => &["mysql_types", "long_values"],
-            Backend::Sqlite => &["strict_types"],
+            Backend::Mysql => &["mysql_types", "long_values", "binary_keys", "binary_refs"],
+            Backend::Sqlite => &["strict_types", "binary_keys", "binary_refs"],
             Backend::Postgres => &["builtin_types"],
         }
     }

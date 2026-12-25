@@ -39,9 +39,13 @@ therefore pick the page's rows from raw columns in a subquery, then cast those
 rows outside it and order them again by the same keys.
 
 **Undecodable bytes.** Postgres never reaches the `"<undecodable>"` sentinel:
-`bytea::text` renders as a hex-encoded (`\x...`) string, always valid ASCII,
-and Postgres enforces UTF-8 validity for `text`/`varchar` storage directly, so
-`postgres.py`'s guard is the same kind of defense-in-depth as MySQL/MariaDB's.
+`bytea::text` is always valid ASCII, and Postgres enforces UTF-8 validity for
+`text`/`varchar` storage directly, so the guards are defense in depth.
+
+**Accepted gap:** a server, role or database set to `bytea_output = 'escape'`,
+the format from before Postgres 9.0, shows `\000\377a` where the default shows
+`\x00ff61`. A filter on that text is a 400 that names the hex form; a filter on
+the hex finds the row. The ports do not set `bytea_output` themselves.
 
 ## §5.4.2 — filter operator mapping (`ILIKE`)
 
@@ -115,8 +119,8 @@ A bad-value error (SQLSTATE `22000`, `22P02`, `22003`, `22007`, `22008`,
 `22015`, `22021`, `22023`, `22025`, `22P05`, `54000`) in a filtered query is a
 400; any other class-22 error is not the filter's. `22000` is a range whose
 lower bound exceeds its upper, `22015` an interval out of range, `22023` a
-`bytea` with an odd number of hex digits and `54000` an array value with more
-than 6 dimensions.
+`bytea[]` item with an odd number of hex digits and `54000` an array value with
+more than 6 dimensions.
 
 **Postgres, every other ordered type.** Each port works out one flag per
 column, `typed`, from the catalog, for the §5.4.2 rule. A domain counts as its
@@ -144,8 +148,10 @@ a 26-digit number and malformed dates, ranges and hex raised only class 22
 The flag also needs `has_schema_privilege` and `has_type_privilege` `USAGE` on
 the type, since the cast names it (`42501` otherwise). With the flag, the
 value is cast to `"udt_schema"."udt_name"`, spliced from the catalog row
-through the identifier quoting, with no form check: the type's own input
-function rejects a bad value, which maps to 400 `invalid_filter`.
+through the identifier quoting. Only `boolean` and `bytea` have a form check
+(`bytea` would also read its escape format, `abc` as three bytes); for any
+other type its own input function rejects a bad value, which maps to 400
+`invalid_filter`.
 
 Quoted, `"bit"` and `"bpchar"` carry no length, unlike the bare keywords `bit`
 and `char` (length 1), so a longer value is compared whole rather than
