@@ -13,4 +13,6 @@ conformance/seed/seed.mysql.sql linguist-generated
 conformance/seed/seed.sqlite.sql linguist-generated
 **/gradle.lockfile linguist-generated
 mise.lock linguist-generated
+.mise/locks/** linguist-generated
+implementations/go-nethttp/go.sum linguist-generated
 .devcontainer/devcontainer-lock.json linguist-generated
