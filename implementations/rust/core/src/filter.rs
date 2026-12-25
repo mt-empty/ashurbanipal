@@ -489,14 +489,13 @@ pub enum ValueForm {
 
 /// The bytes of a [`ValueForm::Hex`] value; `None` for any other.
 pub fn hex_bytes(v: &str) -> Option<Vec<u8>> {
-    let digits = v.strip_prefix("\\x")?.as_bytes();
-    if digits.len() % 2 != 0 {
+    let (pairs, []) = v.strip_prefix("\\x")?.as_bytes().as_chunks::<2>() else {
         return None;
-    }
+    };
     let nibble = |b: u8| (b as char).to_digit(16).map(|n| n as u8);
-    digits
-        .chunks_exact(2)
-        .map(|pair| Some(nibble(pair[0])? << 4 | nibble(pair[1])?))
+    pairs
+        .iter()
+        .map(|&[hi, lo]| Some(nibble(hi)? << 4 | nibble(lo)?))
         .collect()
 }
 
