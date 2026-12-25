@@ -126,9 +126,11 @@ are limited to `pg_catalog`'s, plus enums and `citext`, because an extension's
 input function may raise any SQLSTATE (PostGIS `geometry` raises `XX000`).
 
 Within `pg_catalog`, a default B-tree class of the type's own or of a type it
-is binary-coercible to (`varchar` and `char(n)` use `text_ops` and
+is implicitly binary-coercible to (`varchar` and `char(n)` use `text_ops` and
 `bpchar_ops`) leaves out what has no ordering (`json`, `xml`, `jsonpath`, the
-geometric types, `aclitem`, `cid`, `xid`, `refcursor`, `txid_snapshot`).
+geometric types, `aclitem`, `cid`, `xid`, `refcursor`, `txid_snapshot`). The
+cast must be implicit (`castcontext = 'i'`): `xml` casts to `text` without a
+function too, but only on assignment, so `xml = xml` finds no operator.
 
 Four more are left out by name, since their input is not a plain parse: the
 `reg*` OID aliases look names up (`42P01`, `42704`, `42883`), `tsquery` and

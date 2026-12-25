@@ -34,8 +34,8 @@ class AshurbanipalIntegrationTest : AshurbanipalHttpTestBase() {
         val body = getJson("/api/tables")
         val names = (body["tables"] as Iterable<JsonNode>).map { "${it["name"].asText()}:${it["kind"].asText()}" }
         val expected = listOf(
-            "_conformance_meta:table", "active_users:view", "audit_log:table", "events:table",
-            "feature_flags:table", "inventory_counts:table", "inventory_locations:table", "json_docs:table",
+            "_conformance_meta:table", "active_users:view", "audit_log:table", "builtin_types:table",
+            "events:table", "feature_flags:table", "inventory_counts:table", "inventory_locations:table", "json_docs:table",
             "order_extra:table", "order_totals_by_status:materialized_view", "orders:table", "page_hits:table",
             "payments:table", "products:table", "reviews:table", "saved_reports:table", "sessions:table",
             "support_tickets:table", "typed_samples:table", "users:table",

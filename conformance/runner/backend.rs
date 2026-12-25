@@ -254,7 +254,7 @@ impl Backend {
         match self {
             Backend::Mysql => &["mysql_types", "long_values"],
             Backend::Sqlite => &["strict_types"],
-            Backend::Postgres => &[],
+            Backend::Postgres => &["builtin_types"],
         }
     }
 

@@ -117,7 +117,8 @@ private val READABLE_COLUMNS_SQL = """select a.attname::text as name,
          or exists (select 1 from pg_cast k
                     join pg_opclass oc on oc.opcintype = k.casttarget and oc.opcdefault
                     join pg_am am on am.oid = oc.opcmethod and am.amname = 'btree'
-                    where k.castsource = e.oid and k.castmethod = 'b') as element_ordered,
+                    where k.castsource = e.oid and k.castmethod = 'b'
+                      and k.castcontext = 'i') as element_ordered,
        has_type_privilege(x.oid, 'USAGE')
          and has_schema_privilege(x.typnamespace, 'USAGE') as usable,
        format_type(a.atttypid, a.atttypmod) as type_name,
@@ -163,7 +164,7 @@ internal data class PgColumnType(
     val sqlName: String,
     /** [base], or its element type when [base] is an array. */
     val element: PgType,
-    /** [element] has a default B-tree class, of its own or of a type it is binary-coercible to. */
+    /** [element] has a default B-tree class, of its own or of a type it is implicitly binary-coercible to. */
     val elementOrdered: Boolean,
     /** The role may name [base] in a cast: `USAGE` on the type and its schema. */
     val usable: Boolean,

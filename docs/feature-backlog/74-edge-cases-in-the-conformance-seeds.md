@@ -26,8 +26,8 @@ reserved word and non-ASCII letters; emoji and CJK values; a table that
 references itself; paging a table without a primary key. All gave the right
 rows.
 
-S2's sweep over every built-in type is the most useful of them: it found
-[[85-xml-filters-return-an-error]].
+S2's sweep over every built-in type found [[85-xml-filters-return-an-error]],
+which added it on Postgres as `builtin_types`.
 
 ## 1. Fixture coverage by seed
 
@@ -38,7 +38,7 @@ that needs it. "n/a" means the engine has no such thing. `shop.sql` and
 | Fixture | `shop.sql` | `tracker.sql` | `seed.sql` (Postgres) | `seed.mysql.sql` | `seed.sqlite.sql` |
 |---|---|---|---|---|---|
 | json / jsonb | jsonb | jsonb | jsonb | json | `JSON` (declared; stored as text) |
-| Arrays | — | — | `text[]` only (`orders.tags`) | n/a (`orders.tags` is json) | n/a (`orders.tags` is JSON text) |
+| Arrays | — | — | `text[]` (`orders.tags`), `xml[]` (`builtin_types`) | n/a (`orders.tags` is json) | n/a (`orders.tags` is JSON text) |
 | Enum | — | — (text + check) | 4 enum types (`seed.sql:54`) | 4 native `ENUM` columns | n/a |
 | uuid | yes | yes | yes | `char(36)` | `TEXT` |
 | bytea / blob | — | — | thin: `inventory_counts.photo`, 10 bytes max | thin: `longblob`, same rows | thin: `BLOB`, same rows |
@@ -46,7 +46,7 @@ that needs it. "n/a" means the engine has no such thing. `shop.sql` and
 | Timestamp with zone | yes | yes | yes | `timestamp(6)` (`typed_samples`) | n/a |
 | Timestamp without zone | — | — | `typed_samples` | `datetime` | `DATETIME` (declared; stored as text) |
 | time | — | — | `time`, `timetz` (`typed_samples`) | `time(6)` (`typed_samples`) | `TIME` (`typed_samples`) |
-| interval, xml, geometric, money, range, bit | — | — | — | — | — |
+| interval, xml, geometric, money, range, bit | — | — | `builtin_types` | geometry (`mysql_types`) | — |
 | Generated (computed) column | — | — | — | — | — |
 | Domain (over enum or json) | — | — | — | n/a | n/a |
 | Explicit column collation | — | — | — | — | — |
@@ -90,8 +90,8 @@ was not loaded into a server.
 `temporal` and `time` on `typed_samples`. No runner file names `boolean`,
 `binary` (columns missing or too thin). No seed has a domain, so the case where `type`
 and `enum_type` differ (spec §5.4.1) is untested. No seed has an explicit
-collation or a type without ordering, so `P5.11-COLLATION` and
-`P5.4-UNSORTABLE` are left to port tests
+collation, and no test sorts `builtin_types`' unordered types, so
+`P5.11-COLLATION` and `P5.4-UNSORTABLE` are left to port tests
 (`conformance/runner/COVERAGE.md:264-265`). *Why it matters:* `class`
 drives the join check and the UI's type-aware rendering. *Size:* M.
 
