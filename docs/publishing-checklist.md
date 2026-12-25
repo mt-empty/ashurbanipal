@@ -1,10 +1,7 @@
 # Publishing checklist
 
-Status (2026-12-24): all six packaged ports are live on their registries and,
-since the 0.3.0 reset, share one `major.minor` version line. The table below
-is staged at 0.19.0 ahead of tagging; each port goes live when its
-`<prefix>-v0.19.0` tag is pushed (0.18.0 was the last release to reach every
-registry).
+All six packaged ports are live on their registries and share one
+`major.minor` version line.
 
 This doc governs *distribution* — whether a port's artifact can leave this repo
 and install from a public registry. `PORTING.md` governs *correctness*
@@ -54,6 +51,22 @@ dependency bump, a language-idiom bugfix, a published-README correction): bump
 only that port's patch component and tag only that port; the others don't move.
 The next feature release re-aligns everyone at `.0`.
 
+For a feature release, type `/release` in Claude Code, or run the same three
+tasks by hand:
+
+1. `mise run release:prepare X.Y.0` on a clean branch at `origin/main`. It
+   does steps 1 and 2 below for every port, sets the **Latest** column, runs
+   `docs:check-versions --fix`, and compares the schema-check settings. It ends
+   with a list of changes that the generated notes may miss. Add those by hand,
+   then merge the result as `chore(release): X.Y.0 across all seven ports`.
+2. `mise run release:tag X.Y.0` prints the tags it would push. Add `--push` to
+   do steps 4 and 5 for every port. It waits for the core to reach crates.io
+   before it tags the two adapters. If it stops, run it again.
+3. `mise run release:watch X.Y.0` reports each port until all seven are on
+   their registries and have a GitHub Release.
+
+A patch release has no task: follow the steps below by hand.
+
 Before tagging anything, in the same release commit: set the **Latest** column
 of the "What's published" table above to the target version, run
 `mise run docs:check-versions --fix` to propagate it into the hardcoded version
@@ -64,8 +77,10 @@ against those strings and against the highest matching git tag.
 Before you tag, check that each `*-publish.yml` schema check has the same
 `with:` settings as that port's conformance workflow. They can drift. If a
 publish fails before the registry step, fix it on `main`, delete the remote tag
-(`git push origin :refs/tags/<tag>`), and tag the fix commit. Re-running the
-failed job does not help, because it uses the workflow from the tagged commit.
+(`git push origin :refs/tags/<tag>`) and the local one (`git tag -d <tag>`), and
+tag the fix commit: `mise run release:tag X.Y.0 <commit> --push`, which puts
+every tag still to push on that commit. Re-running the failed job does not help,
+because it uses the workflow from the tagged commit.
 
 Dependabot is configured to leave published minimums alone (`PORTING.md`,
 "Host dependencies"). Before a release, check open advisories against them.

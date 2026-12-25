@@ -1,0 +1,14 @@
+# release:* — a feature release (X.Y.0) of every port. The /release skill runs
+# these; docs/publishing-checklist.md, "Cutting a release", has the procedure.
+
+["release:prepare"]
+description = "set every port's version, lock file, changelog section and ledger row to X.Y.0, and list changes the notes may miss; commits nothing"
+run = "tools/release.sh prepare"
+
+["release:tag"]
+description = "print the X.Y.0 tags still to push, on the release commit or a later one named after the version; --push signs and pushes them in order, which can't be undone"
+run = "tools/release.sh tag"
+
+["release:watch"]
+description = "print each port's X.Y.0 publish state when it changes, until all are live or one fails"
+run = "tools/release.sh watch"
