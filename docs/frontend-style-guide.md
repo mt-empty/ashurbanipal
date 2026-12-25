@@ -29,7 +29,7 @@ src/
   index.html   styles.css
   bootstrap/   main, controller, reload, table-focus, boot-prefetch
   features/    grid, grid-anchor, grid-lock, row-count, column-widths, sticky-header, filter-ui, filter-highlight, filter-applied, compose-keys,
-               value-counts, copy-menu, json-path, popover-size,
+               value-counts, copy-menu, json-path, json-cell-tree, popover-size,
                scope-select (source/schema selectors), table-chips, table-list-keys, tables-panel, view-history, record-view,
                referenced-by, structure, table-meta, column-parts, siblings, auto-refresh, load-bar, view-notice,
                api-reference, theme, value-dialog, mod-hints,

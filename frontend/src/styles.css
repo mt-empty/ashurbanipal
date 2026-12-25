@@ -648,8 +648,8 @@ dialog::backdrop { background: var(--backdrop); }
 /* border-box (here and on <dialog> above) keeps padding inside the
    max-height budget — content-box padding let long content overflow the
    dialog and add a second scrollbar around the pre's own. */
-dialog pre, dialog dl { margin: 0; padding: var(--gap-lg); overflow: auto;
-                        max-height: var(--dialog-body-max-h); box-sizing: border-box; }
+dialog pre { overflow: auto; max-height: var(--dialog-body-max-h); }
+dialog pre, dialog dl { margin: 0; padding: var(--gap-lg); box-sizing: border-box; }
 /* Scrollers with nothing else in them to focus take it themselves, so the arrow keys scroll them. */
 :is(dialog, #cell-pop) [tabindex="0"]:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 /* Key icon, name over its type chip, value, then = and copy. */
@@ -663,7 +663,18 @@ dialog dl .key-icon { font-size: .8em; }
 /* The comment, and where a foreign key points, under the value. */
 dialog dl .record-note { display: block; margin-top: .1rem; font-size: .75rem; color: var(--text-muted);
                          font-family: system-ui, sans-serif; white-space: normal; }
-dialog dl dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* A set line height, because with `normal` a fallback font's glyph (∅, an emoji) makes its line taller or shorter
+   than the others. 1.25 is .copy-icon's, so JSON lines with and without buttons match. */
+dialog dl dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.25; }
+/* A long value is cut here and the value window has all of it; JSON gets more lines, since each key takes one.
+   hidden, not clip: focus moving into the cut part still scrolls it into view. */
+.record-value { max-height: 5lh; overflow: hidden; }
+.record-value.json-tree { max-height: 15lh; }
+.record-value.whole { max-height: none; }
+/* Inside the control, where the box's edge can't cut it. */
+.record-value :focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
+dialog dl .record-show-all { margin-top: .25rem; min-height: var(--target); padding: .1rem .45rem; border-radius: 4px; font-size: .8rem;
+                   font-family: system-ui, sans-serif; }
 /* A join row's fields are grouped under the table they came from. */
 dialog dl dt.record-group { grid-column: 1 / -1; color: var(--text-muted); font-size: .75rem;
                            border-bottom: 1px solid var(--rule); padding-top: .5rem; max-width: none;
@@ -676,6 +687,7 @@ dialog dl dd:hover + .record-acts, dialog dl .record-acts:focus-within { opacity
 dialog dl .record-acts:hover { opacity: 1; }
 .record-nav { display: flex; align-items: center; gap: .4rem; margin-left: auto; margin-right: .5rem;
               font-size: .8rem; color: var(--text-muted); }
+#record-pos { text-align: center; font-variant-numeric: tabular-nums; }
 /* On a phone these buttons take a line of their own, so the close button stays in the corner. */
 @media (max-width: 30rem) {
   .dialog-head:has(.record-nav, #diagram-zoom) { flex-wrap: wrap; }
@@ -710,10 +722,13 @@ dialog dl .record-acts:hover { opacity: 1; }
 .json-fold { all: unset; cursor: pointer; flex: none; width: 1rem; text-align: center;
              color: var(--text-muted); transform-origin: 45% 50%; }
 .json-fold::before { content: "▾"; }
-.json-fold:focus-visible { outline: var(--focus-ring); outline-offset: -1px; border-radius: 3px; }
+:is(.json-fold, .json-rest):focus-visible { outline: var(--focus-ring); outline-offset: -1px; border-radius: 3px; }
 .json-node.collapsed > .json-line:first-child .json-fold { transform: rotate(-90deg); }
 /* A folded block's children carry hidden="until-found" (lib/json-tree.ts). */
 .json-node.collapsed > .json-line:last-child { display: none; }
+.json-rest { all: unset; display: inline-flex; align-items: center; min-height: var(--target); cursor: pointer; color: var(--text-muted); text-decoration: underline; text-underline-offset: .15em; }
+/* On a narrow screen the folded label takes a second line instead of squeezing the key. */
+.json-node.collapsed > .json-line:first-child { flex-wrap: wrap; }
 .json-ellipsis { display: none; opacity: .7; }
 .json-node.collapsed .json-ellipsis { display: inline; }
 .json-punct { color: var(--text-muted); }
@@ -897,12 +912,14 @@ button.refby-single { padding-left: 1.7rem; color: var(--text-muted);
 @position-try --refby-short-left { left: auto; right: anchor(--refby-pop left); width: fit-content; margin-left: .5rem; }
 button.refby-entry:hover:not(:disabled) { background: var(--hover); }
 button.refby-entry:disabled { opacity: .5; cursor: not-allowed; }
+/* One size for every record, so previous and next stay under the pointer (R17). */
+#record-dialog { width: 60rem; height: 80dvh; overflow: hidden; }
+#record-dialog[open] { display: flex; flex-direction: column; }
 /* Record dialog: the field list and this section scroll together as one
    region within the dialog's height budget — not two stacked scrollers —
    and the section flows in the same inset column as the fields, set off
    only by the reused section label, no rule. */
-#record-body { overflow: auto; max-height: var(--dialog-body-max-h); }
-#record-dialog #record-dl { max-height: none; }
+#record-body { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; }
 #record-referenced-by-wrap { padding: 0 var(--gap-lg) var(--gap-lg); }
 
 /* Structure dialog: sections scroll together as one region, same shape as

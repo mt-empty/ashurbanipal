@@ -142,9 +142,15 @@ should block on.
   aesthetic and minimalist design, and plain performance.)*
 - **R8 — Truncation always has an escape hatch.** Anything visually capped
   (cell width, long text) must have a discoverable way to see the full
-  value — today that's the click-to-expand popover. A future truncation
-  point that doesn't wire this up is a bug, not a style choice. *(Derives
-  from: visibility of system status, user control and freedom.)*
+  value. A cut-off grid cell has its click-to-expand popover. The record view
+  cuts text at 5 lines and JSON at 15, and "show all" opens the value window
+  over it. JSON has no folds there, so a click in a field never changes its
+  height. In the popover, large or deep JSON starts folded, and a list draws its
+  first 50 members, then a line that opens the value window. That window starts
+  with nothing folded or left out, so the browser's find reaches the whole
+  value. A future truncation point that doesn't wire this up is a bug, not a
+  style choice. *(Derives from: visibility of system status, user control and
+  freedom.)*
 - **R9 — Every async action reports its own status.** Loading, success, and
   error are all visible states — not just error. A fetch that outlasts a
   short delay shows a progress bar on the grid's top edge with the old rows
@@ -239,8 +245,10 @@ should block on.
 - **R17 — An open pop-up never shrinks.** A click inside a pop-up can make
   it grow but never smaller, and a list keeps one width in every state, so
   nothing moves under the pointer. The next open starts at its natural
-  size again (`features/popover-size.ts`). *(Derives from: consistency and
-  standards; a target that moves under the pointer invites a misclick.)*
+  size again (`features/popover-size.ts`). The record dialog keeps one size
+  for every record, so previous and next stay under the pointer while the
+  user clicks through rows. *(Derives from: consistency and standards; a target
+  that moves under the pointer invites a misclick.)*
 - **R18 — A held key changes what a click does, and the icon says so
   first.** Holding Shift, ⌘/Ctrl or both turns a click-to-filter `=` into
   `&` (AND), `|` (OR) or `≠` (AND !=) (`features/compose-keys.ts`). The

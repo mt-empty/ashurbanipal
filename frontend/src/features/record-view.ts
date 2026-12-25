@@ -2,18 +2,17 @@ import { $, copyText, disableEnds, el, viewTransition } from "../core/dom.js";
 import { qualifiedTable, state, tableInView, viewKey } from "../core/state.js";
 import type { Column, ConstraintFk, JoinDef, Row, TableRef } from "../core/types.js";
 import { compositeLabel, refTarget } from "../lib/column-key.js";
-import { eqClause, neClause, pathClickClauses } from "../lib/filter-dsl.js";
+import { eqClause, neClause } from "../lib/filter-dsl.js";
 import { columnTypeClass, formatCellValue, rendersAsJson, warnBadJsonCell } from "../lib/format.js";
-import { scanJson } from "../lib/json-doc.js";
 import { recordJson } from "../lib/json-text.js";
-import { foldDoc, type LeafActions, renderJsonTree } from "../lib/json-tree.js";
 import { copyButton, eqButton, fkLink, keyIcon, typeChip } from "./column-parts.js";
-import { bindCompose } from "./filter-ui.js";
+import { bindCompose, type Wrap } from "./filter-ui.js";
 import { returnFocusToGrid, sameRowRecordButton } from "./grid-anchor.js";
 import { columnKey, displayName, filterColumn, tableGroups } from "./join-view.js";
-import { matchedPath, numberFilterable } from "./json-path.js";
+import { jsonCellTree } from "./json-cell-tree.js";
 import { renderReferencedBy } from "./referenced-by.js";
 import { keyDescriptionOf, type TableMeta, tableMeta } from "./table-meta.js";
+import { openValueDialog, rowLabel } from "./value-dialog.js";
 import { navigateWithSeededFilter } from "./view-history.js";
 
 // ---- record / vertical view: one already-fetched row as a stacked
@@ -29,9 +28,11 @@ function recordGroups(columns: Column[], def: JoinDef | undefined): { label?: st
 // What the dialog was opened for. `act` wraps a field's click: it closes the
 // dialog, and runs only while that view is still the one in state.
 interface RecordContext {
+  table: TableRef | null;
+  columns: Column[];
   def: JoinDef | undefined;
   meta: TableMeta | undefined;
-  act: (run: () => void) => () => void;
+  act: Wrap;
 }
 
 // The muted line under a field: its comment, and where a foreign key points.
@@ -40,67 +41,74 @@ function fieldNote(col: Column, compositeFk: ConstraintFk | undefined): string {
   return [col.comment, where].filter(Boolean).join(" · ");
 }
 
-// A cell's JSON as a tree, with the members the applied filter matched marked.
-// Throws on text it can't scan (not JSON, or nested past the scan's depth cap);
-// the callers fall back to plain text.
-export function jsonTreeOf(col: Column, raw: string, leafActions?: LeafActions): HTMLElement {
-  const doc = scanJson(raw);
-  if (!doc) throw new SyntaxError("not JSON the tree can draw");
-  return renderJsonTree(foldDoc(doc), { leafActions, isMatched: matchedPath(col, doc) });
-}
+// As many as styles.css `.record-value.json-tree` has room for.
+const JSON_LINES = 15;
 
-// The `=` and ⧉ on each leaf of a class json column's tree; only that class takes
-// a path. `wrap` runs the filter the way the tree's container needs (closing it first).
-export function jsonLeafActions(
-  col: Column,
-  filterName: string,
-  wrap: (run: () => void) => () => void,
-): LeafActions | undefined {
-  if (col.class !== "json") return undefined;
-  return (path, value, scalar) => {
-    // A lone top-level value filters from the field's own =, on the column's text.
-    if (path.length === 0) return [];
-    const acts: Node[] = [];
-    const reads = scalar !== "number" || value === null || numberFilterable(value);
-    const clauses = reads ? pathClickClauses(filterName, path, value) : null;
-    if (clauses !== null) {
-      const eq = eqButton(value === null);
-      bindCompose(eq, clauses, wrap);
-      eq.title = clauses.eq;
-      eq.setAttribute("aria-label", `filter by ${clauses.eq}`);
-      acts.push(eq);
-    }
-    if (value !== null) acts.push(copyButton(value));
-    return acts;
-  };
-}
+const heightOf = (e: Element) => e.getBoundingClientRect().height;
 
-function fieldValue(col: Column, raw: string, row: Row, { def, meta, act }: RecordContext): HTMLElement {
+// Each field's button by its value. Added only when needed: a hidden one's label would still be part of the field's text.
+const showAllButtons = new WeakMap<Element, HTMLButtonElement>();
+
+const leavesOutLines = (value: Element) => value.querySelector(":scope > .json-cut") !== null;
+
+// Adds a field's "show all" button while part of its value is missing: lines the tree left out, or a value
+// taller than its box (styles.css `.record-value` has the line limits), which changes as the window resizes.
+const cutWatch = new ResizeObserver((entries) => {
+  // Every read before the first write: a write between two reads lays the whole list out again.
+  const fields = entries.map(({ target: value }) => {
+    const box = value.parentElement;
+    // Layout heights, not scrollHeight, which counts glyphs that reach past their line. A pixel of slack for rounding.
+    const cut = leavesOutLines(value) || (!!box && heightOf(value) > heightOf(box) + 1);
+    return { box, button: showAllButtons.get(value), cut };
+  });
+  for (const { box, button, cut } of fields) {
+    if (!box || !button || cut === button.isConnected) continue;
+    if (cut) box.after(button);
+    else button.remove();
+  }
+});
+
+function fieldValue(col: Column, raw: string, row: Row, ctx: RecordContext): HTMLElement {
+  const { table, columns, def, meta, act } = ctx;
   const dd = el("dd");
-  if (rendersAsJson(col, raw)) {
-    try {
-      // Parse and render share one catch: a malformed tree build degrades
-      // to plain text the same as unparseable JSON.
-      dd.appendChild(jsonTreeOf(col, raw, jsonLeafActions(col, filterColumn(col, def), act)));
-      dd.classList.add("json-tree");
-    } catch (e) {
-      warnBadJsonCell(col, e);
-      dd.replaceChildren(formatCellValue(col, raw));
-    }
+  const box = el("div", "record-value");
+  const value = el("div");
+  const showAllBtn = el("button", "btn record-show-all", "show all");
+  showAllBtn.type = "button";
+  const filterName = filterColumn(col, def);
+  showAllBtn.onclick = () =>
+    openValueDialog(raw, col, { where: rowLabel(table, columns, row), opener: () => showAllBtn, filterName, act });
+  box.append(value);
+  dd.append(box);
+  showAllButtons.set(value, showAllBtn);
+  cutWatch.observe(value);
+  // Focus or the browser's find scrolls a cut box to what it reached, and the user can't scroll it back.
+  // So the limit goes, and the list scrolls by as much to keep that line in place.
+  box.onscroll = () => {
+    const by = box.scrollTop;
+    if (by === 0) return;
+    box.classList.add("whole");
+    if (!leavesOutLines(value)) showAllBtn.remove();
+    $("record-body").scrollTop += by;
+  };
+  const tree = jsonCellTree(col, raw, { filterName, act, lines: JSON_LINES });
+  if (tree) {
+    value.append(tree);
+    box.classList.add("json-tree");
     return dd;
   }
-  const value = formatCellValue(col, raw);
+  const text = formatCellValue(col, raw);
   const link = fkLink(col, raw, row, meta);
   if (!link) {
-    dd.appendChild(value);
+    value.append(text);
     return dd;
   }
   const btn = el("button", "fk-cell record-link");
   btn.type = "button";
   btn.title = link.title;
-  btn.appendChild(value);
+  btn.appendChild(text);
   btn.onclick = act(() => navigateWithSeededFilter(link.target, link.clause));
-  dd.appendChild(btn);
+  value.append(btn);
   return dd;
 }
 
@@ -205,8 +213,13 @@ export function openRecordView(columns: Column[], rows: Row[], index: number, de
   const copyRowBtn = $<HTMLButtonElement>("record-copy-row");
   const prev = $<HTMLButtonElement>("record-prev");
   const next = $<HTMLButtonElement>("record-next");
+  // Its longest text's width, so the buttons beside it stay put from 9 to 10.
+  const pos = $("record-pos");
+  pos.style.minWidth = `${`${rows.length} of ${rows.length}`.length}ch`;
   const view = viewKey(state.view);
   const ctx: RecordContext = {
+    table,
+    columns,
     def,
     meta: tableMeta(table),
     act: (run) => () => {
@@ -216,8 +229,9 @@ export function openRecordView(columns: Column[], rows: Row[], index: number, de
   };
   const show = (i: number) => {
     const row = rows[i];
+    cutWatch.disconnect();
     $("record-dl").replaceChildren(...buildRecordEntries(columns, row, ctx));
-    $("record-pos").textContent = `${i + 1} of ${rows.length}`;
+    pos.textContent = `${i + 1} of ${rows.length}`;
     disableEnds(prev, next, { atStart: i === 0, atEnd: i === rows.length - 1 });
     prev.onclick = () => show(i - 1);
     next.onclick = () => show(i + 1);

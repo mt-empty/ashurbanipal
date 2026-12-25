@@ -1,12 +1,12 @@
 # Bounded long values in the record view, and stable previous/next
 
-> **Status:** OPEN · **Priority:** P1 · **Area:** frontend, e2e
+> **Status:** DONE · **Area:** frontend, docs, e2e · **Ref:** implemented 2026-12-24 (`record-long-values.spec.ts`)
 
 **Ask:** a long JSON, `jsonb` or text value should not take over the record
 dialog, and the previous/next buttons should stay where they are while the
 user pages through rows. This is item 12 of the 2026-11-02 critique, widened
 by the user on 2026-11-04: the same problem exists for plain text, and the
-buttons move. Parked, with the other column-UX items, until picked up.
+buttons move.
 
 **Measured** 2026-12-24 in Chromium at 1280×800, on a row with 54,000
 characters of text and a 2,000-element JSON array:
@@ -19,7 +19,7 @@ The value window (Ctrl/⌘-click a grid cell) already shows one full value, so
 the record view does not have to. It builds every JSON node too: 14,017 for
 the same value.
 
-## 1. What exists today
+## 1. Before this story
 
 - `renderJsonTree` (`frontend/src/lib/json-tree.ts`) builds every node
   expanded. The record view does it for each JSON column when the dialog
@@ -48,25 +48,28 @@ the same value.
   of a single value so it cannot take the dialog.
 - **Previous/next must not move** between rows.
 
-## 3. Open questions (settle before building)
+## 3. Decisions
 
-- **How is a long value bounded?** A fixed `max-height` with its own scroll,
-  a "show more" toggle, or a line clamp with the full value in the cell
-  popover. A nested scroll area inside a scrolling dialog is awkward on touch.
-- **What counts as long?** A line count, a character count, or a height. One
-  rule for text and for the JSON tree, or two.
-- **How are the buttons held still?** Options: a fixed dialog height, so only
-  the content scrolls; pin the dialog to the top of the viewport so it grows
-  downward; or move the buttons out of the dialog's flow (a footer bar that is
-  always at the bottom). The first two also fix the width if a minimum is set.
-- **Does the JSON tree remember what the user expanded** when they page to the
-  next row, or reset to the default?
-- **Rendering cost.** A collapsed container should not build its children
-  until opened, or the DOM cost of a large array stays.
+- **The buttons are held still by one dialog size** for every record. Only the
+  fields scroll, and empty space under a short record is fine.
+- **A long value is cut:** text at 5 lines, JSON at 15. "show all" appears only
+  when something is cut, and opens the value window over the record. Closing it
+  returns to the same record.
+- **JSON in the record has no folds.** "show all" is the only control, so no
+  click in a field moves the fields below it. Only the first 15 lines are in
+  the page, and a cut list has no closing bracket, so it doesn't look complete.
+- **The height limit goes away** once focus or the browser's find reaches the cut
+  part of a field.
+- **The cell popover keeps folds.** A folded container has no children in the page
+  until it is opened. Then it draws the first 50, and a "… 1,950 more" line that
+  opens the value window. One that holds a member the filter matched starts open,
+  so the highlight shows.
+- **The value window folds nothing at first**, so the browser's find reaches the
+  whole value.
 
 ## 4. Touchpoints
 
-- `frontend/src/lib/json-tree.ts` (collapse rule, lazy children), its unit
+- `frontend/src/lib/json-tree.ts` (collapse rule, lazy children, first lines), its unit
   tests.
 - `frontend/src/features/record-view.ts`, `styles.css` (value bound, dialog
   size and position, `.record-nav`).
@@ -82,7 +85,7 @@ the same value.
 - E2E: the previous and next buttons keep the same position (compare their
   bounding boxes) across rows of different heights, on all three browsers.
 - A 2,000-element array opens without building thousands of nodes.
-- Unit tests for the collapse rule; the full three-browser e2e suite passes.
+- Unit tests for the collapse rule and the line cut; the full three-browser e2e suite passes.
 
 ## 6. Out of scope
 
