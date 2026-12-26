@@ -391,14 +391,15 @@ def test_join_column_classes() -> None:
 
 def test_types_cast_cannot_read_get_their_own_rendering() -> None:
     from ashurbanipal.db.mysql import _render, column_render
-    from ashurbanipal.join import CellRender
+    from ashurbanipal.join import BitsRender, CellRender
 
     for dt in ("geometry", "point", "geomcollection", "geometrycollection", "MULTIPOLYGON"):
-        assert column_render(dt, mariadb=False) == CellRender.WKT, dt
-        assert column_render(dt, mariadb=True) == CellRender.WKT, dt
-    assert column_render("vector", mariadb=True) == CellRender.MARIADB_VECTOR
-    assert column_render("vector", mariadb=False) == CellRender.MYSQL_VECTOR
-    assert column_render("bit", mariadb=False) == CellRender.CAST
+        assert column_render(dt, dt, mariadb=False) == CellRender.WKT, dt
+        assert column_render(dt, dt, mariadb=True) == CellRender.WKT, dt
+    assert column_render("vector", "vector(3)", mariadb=True) == CellRender.MARIADB_VECTOR
+    assert column_render("vector", "vector(3)", mariadb=False) == CellRender.MYSQL_VECTOR
+    for column_type, width in {"bit(1)": 1, "bit(64)": 64, "bit": 64, "bit(0)": 64}.items():
+        assert column_render("bit", column_type, mariadb=False) == BitsRender(width), column_type
     assert _render("`v`", CellRender.MARIADB_VECTOR) == "CAST(VEC_ToText(`v`) AS CHAR)"
     assert _render("`v`", CellRender.MYSQL_VECTOR) == "CAST(VECTOR_TO_STRING(`v`) AS CHAR)"
 

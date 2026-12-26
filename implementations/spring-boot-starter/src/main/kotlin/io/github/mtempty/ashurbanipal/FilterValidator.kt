@@ -234,6 +234,9 @@ enum class ValueForm(val description: String) {
     /** Hours up to ±838. */
     MYSQL_TIME("a time such as 10:30 or -100:00:00"),
 
+    /** For a `BIT` column. */
+    MYSQL_BITS("1 to 64 binary digits such as 101"),
+
     /** Any number of digits, `NaN` or `±Infinity`. */
     PG_NUMERIC("a decimal number such as -12, 0.5 or NaN"),
     PG_FLOAT("a number such as 0.5, 1.5e-3 or Infinity"),
@@ -271,6 +274,7 @@ enum class ValueForm(val description: String) {
         PG_TIME_TZ -> PG_TIME_TZ_RE.matches(v)
         BOOLEAN -> boolWord(v) != null || v == "1" || v == "0"
         HEX -> hexBytes(v) != null
+        MYSQL_BITS -> MYSQL_BITS_RE.matches(v)
     }
 }
 
@@ -291,6 +295,7 @@ private const val PG_CLOCK = "(([01][0-9]|2[0-3])$CLOCK_TAIL|24:00(:00(\\.0{1,6}
 private const val TZ_OFFSET = "(Z|[+-][0-9]{2}([0-9]{2}|:[0-9]{2}(:[0-9]{2})?)?)?"
 private val MYSQL_DECIMAL_RE = Regex("[+-]?[0-9]{1,35}(\\.[0-9]{1,30})?")
 private val MYSQL_FLOAT_RE = Regex("[+-]?[0-9]{1,35}(\\.[0-9]{1,30})?([eE][+-]?[0-9]{1,3})?")
+private val MYSQL_BITS_RE = Regex("[01]{1,64}")
 private val MYSQL_TIME_RE = Regex("-?([0-9]{2,3})$CLOCK_TAIL")
 private val PG_NUMERIC_RE = Regex("[+-]?[0-9]+(\\.[0-9]+)?")
 private val PG_FLOAT_RE = Regex("[+-]?[0-9]+(\\.[0-9]+)?([eE][+-]?[0-9]{1,3})?")

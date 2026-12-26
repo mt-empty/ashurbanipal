@@ -384,12 +384,14 @@ describe("mysqlEnumLabels", () => {
 describe("mysqlColumnRender", () => {
   it("gives the types CAST cannot read their own rendering", () => {
     for (const dt of ["geometry", "point", "geomcollection", "geometrycollection", "MULTIPOLYGON"]) {
-      expect(mysqlColumnRender(dt, false)).toBe("wkt");
-      expect(mysqlColumnRender(dt, true)).toBe("wkt");
+      expect(mysqlColumnRender(dt, dt, false)).toBe("wkt");
+      expect(mysqlColumnRender(dt, dt, true)).toBe("wkt");
     }
-    expect(mysqlColumnRender("vector", true)).toBe("mariadb-vector");
-    expect(mysqlColumnRender("vector", false)).toBe("mysql-vector");
-    expect(mysqlColumnRender("bit", false)).toBeUndefined();
+    expect(mysqlColumnRender("vector", "vector(3)", true)).toBe("mariadb-vector");
+    expect(mysqlColumnRender("vector", "vector(3)", false)).toBe("mysql-vector");
+    for (const [columnType, bits] of Object.entries({ "bit(1)": 1, "bit(64)": 64, bit: 64, "bit(0)": 64 })) {
+      expect(mysqlColumnRender("bit", columnType, false)).toEqual({ bits });
+    }
     expect(mysqlRender("`v`", "mariadb-vector")).toBe("CAST(VEC_ToText(`v`) AS CHAR)");
     expect(mysqlRender("`v`", "mysql-vector")).toBe("CAST(VECTOR_TO_STRING(`v`) AS CHAR)");
   });

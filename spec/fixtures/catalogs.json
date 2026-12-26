@@ -451,6 +451,15 @@
           ],
           "unique_keys": [{"name": "PRIMARY", "primary": true, "columns": ["id"]}]
         },
+        "ashurbanipal.mysql_types": {
+          "columns": [
+            {"name": "id", "data_type": "int", "column_type": "int"},
+            {"name": "bit1_v", "data_type": "bit", "column_type": "bit(1)"},
+            {"name": "bit8_v", "data_type": "bit", "column_type": "bit(8)"},
+            {"name": "bit64_v", "data_type": "bit", "column_type": "bit(64)"}
+          ],
+          "unique_keys": [{"name": "PRIMARY", "primary": true, "columns": ["id"]}]
+        },
         "ashurbanipal.binary_keys": {
           "columns": [
             {"name": "id", "data_type": "binary", "column_type": "binary(16)"},

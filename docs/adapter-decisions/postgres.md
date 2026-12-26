@@ -155,9 +155,11 @@ other type its own input function rejects a bad value, which maps to 400
 
 Quoted, `"bit"` and `"bpchar"` carry no length, unlike the bare keywords `bit`
 and `char` (length 1), so a longer value is compared whole rather than
-truncated (probed). A `citext` column compares without case, a `char(n)`
-column ignores trailing spaces, an enum orders by its labels and a `uuid`
-ignores case, as each type's own operators do.
+truncated (probed). A bit string's length is part of its value: on a `bit(8)`
+column `= '101'` misses `00000101`, which MySQL and MariaDB match. A `citext`
+column compares without case, a `char(n)` column ignores trailing spaces, an
+enum orders by its labels and a `uuid` ignores case, as each type's own
+operators do.
 
 **Accepted gap:** a `citext` column compares without case only when the
 extension's schema is on the connection's `search_path`. Without it Postgres

@@ -470,6 +470,8 @@ pub enum ValueForm {
     MysqlDatetime,
     /// Hours up to ±838.
     MysqlTime,
+    /// 1 to 64 binary digits, for a `BIT` column.
+    MysqlBits,
     /// Any number of digits, `NaN` or `±Infinity`.
     PgNumeric,
     PgFloat,
@@ -519,6 +521,9 @@ impl ValueForm {
             Self::MysqlDate => mysql_date(b),
             Self::MysqlDatetime => timestamp(b, mysql_date, time),
             Self::MysqlTime => mysql_time(b),
+            Self::MysqlBits => {
+                (1..=64).contains(&b.len()) && b.iter().all(|c| matches!(c, b'0' | b'1'))
+            }
             Self::PgNumeric => pg_special_number(b) || decimal(b, false) == Some(b.len()),
             Self::PgFloat => pg_special_number(b) || float(b, false),
             Self::PgDate => pg_infinity(b) || pg_date_bc(b, |d, bc| date(d, true, bc)),
@@ -553,6 +558,7 @@ impl ValueForm {
                 "a date such as 2016-01-31, optionally with a time such as 10:30:00"
             }
             Self::MysqlTime => "a time such as 10:30 or -100:00:00",
+            Self::MysqlBits => "1 to 64 binary digits such as 101",
             Self::PgNumeric => "a decimal number such as -12, 0.5 or NaN",
             Self::PgFloat => "a number such as 0.5, 1.5e-3 or Infinity",
             Self::PgDate => "a date such as 2016-01-31, 0044-03-15 BC or infinity",

@@ -1,6 +1,6 @@
 # Readable binary, bit, spatial and vector columns on MySQL, MariaDB and SQLite
 
-> **Status:** PARTIAL · **Priority:** P1 · **Area:** spec, ports, conformance, docs · **Ref:** step 1 (geometry and vector) shipped in PR #392; step 2 (binary) in PR #511; steps 3–5 open
+> **Status:** PARTIAL · **Priority:** P1 · **Area:** spec, ports, conformance, docs · **Ref:** step 1 (geometry and vector) shipped in PR #392; steps 2 (binary) in PR #511 and 3 (bit) in PR #512; steps 4–5 open
 
 Common column types on MySQL, MariaDB and SQLite reach the browser as
 `null`, garbage or an error. Storing a uuid as `BINARY(16)` on MySQL or as
@@ -10,7 +10,8 @@ column makes the whole table fail to open.
 
 Found by probing every port against tables of these types, 2026-12-06, and
 reproduced on all five ports on 2026-12-24, except the `point` and `vector`
-rows, which step 1 fixed. Step 2 fixed the binary rows.
+rows, which step 1 fixed. Step 2 fixed the binary rows and step 3
+the `bit` rows.
 Postgres is not affected: `bytea` already renders as `\x…` hex.
 
 ## 1. What the probe showed
@@ -126,12 +127,13 @@ or `0`. Adminer and phpMyAdmin show the same digits without the padding.
 **Comparisons use the number.** Comparing the padded text fails in two
 ways (probed on MySQL 8.4 and MariaDB 11.8): `= '101'` finds nothing, and
 `> '100'` misses `00000101`, because text order needs equal width. So
-class `bit` is typed in `spec/protocol.md` §5.4.2. Every operator except
+a `BIT` column is typed in `spec/protocol.md` §5.4.2. Every operator except
 `LIKE`/`ILIKE` compares `col` with `cast(conv(?, 2, 10) as unsigned)`. The
 value form is 1 to 64 binary digits, padded or not: `101` and `00000101`
 both find value 5, ranges compare as numbers, and an index on the column
 is used. Any other value, such as a decimal `5`, is a 400. `LIKE` matches
-the padded text.
+the padded text. A `bit(1)` also takes `true` and `false`, since Hibernate
+stores a Java boolean as one on MySQL.
 
 ## 5. SQLite catalog and decode gaps
 
@@ -201,6 +203,10 @@ shows as a number, as in the other tools.
     reads every row. `LIKE` renders every blob as hex, and on a large
     table it can hit the statement timeout (`query_timeout`).
 - **Bit values: padded to the declared width, compared as numbers** (§4).
+- **`BIT` keeps class `other`**, as `bit` has on Postgres. A class decides
+  joins and column comparisons, not how a filter compares a value. A `bit`
+  class would only add joining or comparing two bit columns, and `101` equals
+  `00000101` on MySQL but not on Postgres.
 - **Uncastable types: a fixed list, with a conformance test.** The
   MariaDB list is closed (§3). A general guard would need a probe query
   per unknown type. CI on `main` runs MySQL 9 and MariaDB 12, so a seed
@@ -245,7 +251,7 @@ tables.
    table. Adds `mysql_types` and a per-column render kind in every port.
 2. **Done (PR #511).** §2 binary, with the typed byte comparison. Adds `binary_keys` and
    `binary_refs` to the MySQL and SQLite seeds.
-3. §4 bit.
+3. **Done (PR #512).** §4 bit. Adds three `bit` columns to `mysql_types`.
 4. §5 SQLite catalog.
 5. §5 damaged text, in Rust and Flask. Also change `spec/protocol.md` §5.4.3,
    `spec/openapi.yaml`, the undecodable-bytes notes in

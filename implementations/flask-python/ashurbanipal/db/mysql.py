@@ -21,10 +21,12 @@ from ..join import (
     TEXT,
     UUID,
     VALUE_COUNTS_LIMIT,
+    BitsRender,
     BoundValue,
     CellRender,
     ColMeta,
     ColumnClass,
+    ColumnRender,
     Dialect,
     EnumLabels,
     JoinData,
@@ -154,7 +156,7 @@ def _json_path(expr: str, path: tuple[PathStep, ...], ph: str) -> tuple[str, lis
     return sql, [p, p]
 
 
-def _render(column: str, render: CellRender) -> str:
+def _render(column: str, render: ColumnRender) -> str:
     # ST_AsWKT and VEC_ToText return utf8mb3; the outer cast reads every
     # rendering in the connection's character set, as a plain cell is.
     match render:
@@ -179,6 +181,8 @@ def _render(column: str, render: CellRender) -> str:
                 f"CASE WHEN {column} IS NOT NULL THEN COALESCE(CONCAT(CHAR(92 USING utf8mb4), 'x', "
                 f"LOWER(HEX({column}))), '<undecodable>') END"
             )
+        case BitsRender(width):
+            text = f"LPAD(BIN({column} + 0), {width}, '0')"
         case _:
             assert_never(render)
     return f"CAST({text} AS CHAR)"
@@ -217,7 +221,15 @@ def sorts_by_prefix(data_type: str) -> bool:
     }
 
 
-def column_render(data_type: str, mariadb: bool) -> CellRender:
+def _bit_width(column_type: str) -> int:
+    """The `n` of a `bit(n)` `COLUMN_TYPE`; 64, the widest, if it can't be read,
+    since `LPAD` cuts longer text."""
+    m = re.fullmatch(r"bit\(([0-9]+)\)", column_type)
+    width = int(m[1]) if m else 64
+    return width if 1 <= width <= 64 else 64
+
+
+def column_render(data_type: str, column_type: str, mariadb: bool) -> ColumnRender:
     """The rendering for the types a plain `CAST(… AS CHAR)` can't read:
     MariaDB refuses them (error 4079) or replaces bytes with `?`, and MySQL
     returns NULL (`spec/protocol.md` §5.4.3)."""
@@ -228,6 +240,8 @@ def column_render(data_type: str, mariadb: bool) -> CellRender:
         return CellRender.MARIADB_VECTOR if mariadb else CellRender.MYSQL_VECTOR
     if dt in ("float", "double"):
         return CellRender.MYSQL_FLOAT
+    if dt == "bit":
+        return BitsRender(_bit_width(column_type))
     if dt in _BINARY_TYPES:
         return CellRender.HEX
     return CellRender.CAST
@@ -262,10 +276,19 @@ def _value_counts(group: str, _text_tie: str | None, sort_tie: str | None, value
     )
 
 
+# A BIT column's cast target, which _cast_param spells: not an SQL type, so no
+# other column's cast can be read as binary digits.
+_BIT_DIGITS = "bit digits"
+
+
+def _cast_param(ph: str, target: str) -> str:
+    return f"CAST(CONV({ph}, 2, 10) AS UNSIGNED)" if target == _BIT_DIGITS else f"CAST({ph} AS {target})"
+
+
 _JOIN_DIALECT = Dialect(
     quote=_quote_ident,
     render=_render,
-    cast_param=lambda ph, target: f"CAST({ph} AS {target})",
+    cast_param=_cast_param,
     placeholder="%s",
     ilike="lowered-like",
     compares_bare=_compares_bare,
@@ -299,13 +322,16 @@ def _select_errors(table: str, filtered: bool) -> Iterator[None]:
 def typed_compare(data_type: str, column_type: str) -> TypedCompare | None:
     """The typed filter comparison for an `information_schema.COLUMNS.DATA_TYPE`
     and `COLUMN_TYPE` (`spec/protocol.md` §5.4.2); the casts are in
-    `docs/adapter-decisions.md` §5.4.2. A `tinyint(1)` is MySQL's `BOOLEAN`."""
+    `docs/adapter-decisions.md` §5.4.2. A `tinyint(1)` is MySQL's `BOOLEAN`,
+    and some frameworks store a boolean as `bit(1)`."""
     t = data_type.lower()
     if t in ("tinyint", "smallint", "mediumint", "int", "integer", "bigint", "decimal", "numeric"):
         bool_words = column_type.lower().startswith("tinyint(1)")
         return TypedCompare("mysql-decimal", "DECIMAL(65,30)", bool_words=bool_words)
     if t in _BINARY_TYPES:
         return TypedCompare("hex", binds_bytes=True)
+    if t == "bit":
+        return TypedCompare("mysql-bits", _BIT_DIGITS, bool_words=column_type.lower() == "bit(1)")
     return {
         "float": TypedCompare("mysql-float", "FLOAT"),
         "double": TypedCompare("mysql-float", "DOUBLE"),
@@ -672,7 +698,7 @@ class MySqlSource(DbSource):
                 column_class=JSON if name in json_columns else column_class(data_type, column_type),
                 compare=None if name in json_columns else typed_compare(data_type, column_type),
                 labels=enum_labels(data_type, column_type, collation or None),
-                render=column_render(data_type, variant == _MARIADB),
+                render=column_render(data_type, column_type, variant == _MARIADB),
                 sorts_by_prefix=sorts_by_prefix(data_type),
                 collation=collation or None,
                 key=column_key(name, pk_columns, fk_columns),

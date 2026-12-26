@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -86,7 +87,7 @@ func mysqlComparesBare(col colMeta, op string) bool {
 var mysqlJoinDialect = joinDialect{
 	quote:        quoteIdentMySQL,
 	render:       mysqlRender,
-	castParam:    func(p, target string) string { return "CAST(" + p + " AS " + target + ")" },
+	castParam:    mysqlCastParam,
 	numbered:     false,
 	ilike:        ilikeLoweredLike,
 	comparesBare: mysqlComparesBare,
@@ -110,6 +111,17 @@ var mysqlJoinDialect = joinDialect{
 	},
 }
 
+// mysqlBitDigits is a BIT column's cast target, which mysqlCastParam spells:
+// not an SQL type, so no other column's cast can be read as binary digits.
+const mysqlBitDigits = "bit digits"
+
+func mysqlCastParam(p, target string) string {
+	if target == mysqlBitDigits {
+		return "CAST(CONV(" + p + ", 2, 10) AS UNSIGNED)"
+	}
+	return "CAST(" + p + " AS " + target + ")"
+}
+
 // mysqlSortsByPrefix reports a text or blob, which MySQL sorts by its whole
 // value. json is left out: a prefix would sort it as text.
 func mysqlSortsByPrefix(dataType string) bool {
@@ -123,6 +135,9 @@ func mysqlSortsByPrefix(dataType string) bool {
 // mysqlRender: ST_AsWKT and VEC_ToText return utf8mb3; the outer cast reads
 // every rendering in the connection's character set, as a plain cell is.
 func mysqlRender(c string, r cellRender) string {
+	if r < 0 { // renderMySQLBits
+		return fmt.Sprintf("CAST(LPAD(BIN(%s + 0), %d, '0') AS CHAR)", c, -r)
+	}
 	text := c
 	switch r {
 	case renderMySQLFloat:
@@ -144,10 +159,20 @@ func mysqlRender(c string, r cellRender) string {
 	return "CAST(" + text + " AS CHAR)"
 }
 
+// mysqlBitWidth is the n of a bit(n) COLUMN_TYPE; 64, the widest, if it can't
+// be read, since LPAD cuts longer text.
+func mysqlBitWidth(columnType string) int {
+	digits := strings.TrimSuffix(strings.TrimPrefix(columnType, "bit("), ")")
+	if n, err := strconv.Atoi(digits); err == nil && n >= 1 && n <= 64 {
+		return n
+	}
+	return 64
+}
+
 // mysqlColumnRender picks a rendering for the types a plain CAST(… AS CHAR)
 // can't read: MariaDB refuses them (error 4079) or replaces bytes with ?, and
 // MySQL returns NULL (spec/protocol.md §5.4.3).
-func mysqlColumnRender(dataType string, variant mysqlVariant) cellRender {
+func mysqlColumnRender(dataType, columnType string, variant mysqlVariant) cellRender {
 	switch strings.ToLower(dataType) {
 	case "geometry", "point", "linestring", "polygon", "multipoint", "multilinestring",
 		"multipolygon", "geometrycollection", "geomcollection":
@@ -159,6 +184,8 @@ func mysqlColumnRender(dataType string, variant mysqlVariant) cellRender {
 		return renderMySQLVector
 	case "float", "double":
 		return renderMySQLFloat
+	case "bit":
+		return renderMySQLBits(mysqlBitWidth(columnType))
 	case "binary", "varbinary", "tinyblob", "blob", "mediumblob", "longblob":
 		return renderHex
 	}
@@ -194,6 +221,9 @@ func mysqlTypedCompare(dataType, columnType string) *typedCompare {
 		return &typedCompare{form: formMysqlDatetime, cast: ""}
 	case "time":
 		return &typedCompare{form: formMysqlTime, cast: ""}
+	case "bit":
+		// Some frameworks store a boolean as bit(1).
+		return &typedCompare{form: formMysqlBits, cast: mysqlBitDigits, boolWords: strings.EqualFold(columnType, "bit(1)")}
 	case "binary", "varbinary", "tinyblob", "blob", "mediumblob", "longblob":
 		return &typedCompare{form: formHex, bindsBytes: true}
 	}
@@ -478,7 +508,7 @@ func (c *MySQLSource) tableMeta(ctx context.Context, tx queryer, variant mysqlVa
 		// column_type keeps what data_type drops: tinyint(1), int unsigned, an enum's members.
 		col := colMeta{
 			name: name, typeName: columnType, class: mysqlColumnClass(dataType, columnType),
-			render: mysqlColumnRender(dataType, variant), compare: mysqlTypedCompare(dataType, columnType), comment: comment,
+			render: mysqlColumnRender(dataType, columnType, variant), compare: mysqlTypedCompare(dataType, columnType), comment: comment,
 			sortsByPrefix: mysqlSortsByPrefix(dataType),
 		}
 		if jsonColumns[name] {

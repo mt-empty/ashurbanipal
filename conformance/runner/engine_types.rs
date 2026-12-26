@@ -1,5 +1,5 @@
-//! Column types only one engine has: MySQL/MariaDB geometry and vectors,
-//! which a plain cast to text can't read (`spec/protocol.md` §5.4.3), in
+//! Column types only one engine has: MySQL/MariaDB geometry, vectors and
+//! `BIT`, which a plain cast to text can't read (`spec/protocol.md` §5.4.3), in
 //! `mysql_types`; long text and blob values in `long_values`; SQLite's
 //! `STRICT` `ANY` column in `strict_types`; every built-in Postgres type in
 //! `builtin_types`; and bytes, in `inventory_counts.photo` on every engine and
@@ -70,8 +70,8 @@ async fn mysql_geometry_and_vector_cells_read_as_text() {
     }
 }
 
-/// P5.4.3-ENGINE-TYPES: each geometry and vector cell's text filters back
-/// to its row, value counts group them by value, and each column sorts.
+/// P5.4.3-ENGINE-TYPES: each `mysql_types` cell's text filters back to its
+/// row, value counts group them by value, and each column sorts.
 #[tokio::test]
 async fn mysql_geometry_and_vector_text_filters_and_counts() {
     let srv = TestServer::spawn().await;
@@ -133,6 +133,107 @@ async fn mysql_geometry_and_vector_text_filters_and_counts() {
     }
 }
 
+/// P5.4.3-BIT: a `BIT(n)` cell reads as its `n` binary digits, and sorts and
+/// compares as a number, so its digits find it padded or not; `LIKE` matches
+/// the padded digits, a one-bit column takes `true` and `false`, and any
+/// other value is a 400.
+#[tokio::test]
+async fn mysql_bit_cells_read_as_digits_and_compare_as_numbers() {
+    let srv = TestServer::spawn().await;
+    if Backend::current() != Backend::Mysql {
+        return;
+    }
+    let body = mysql_types(&srv).await;
+    let ones = "1".repeat(64);
+    let two = format!("{:064b}", 2);
+    for (name, cells) in [
+        ("bit1_v", ["1", "0"]),
+        ("bit8_v", ["00000101", "10000001"]),
+        ("bit64_v", [ones.as_str(), two.as_str()]),
+    ] {
+        let want = vec![Some(cells[0]), Some(cells[1]), None];
+        assert_exact(column(&body, name), want, name);
+    }
+
+    for (name, ascending) in [
+        ("bit1_v", ["2", "1"]),
+        ("bit8_v", ["1", "2"]),
+        ("bit64_v", ["2", "1"]),
+    ] {
+        for order in ["asc", "desc"] {
+            let resp = srv
+                .client()
+                .get(srv.url("/api/tables/data"))
+                .query(&[("table", "mysql_types"), ("sort", name), ("order", order)])
+                .send()
+                .await
+                .unwrap();
+            assert_status(&resp, 200, &format!("sort by {name} {order}"));
+            let sorted: Value = resp.json().await.unwrap();
+            let mut got = column(&sorted, "id");
+            // Row 3 is null, whose place is the tie-break tests' concern.
+            got.retain(|id| *id != Some("3"));
+            let mut want = ascending.map(Some).to_vec();
+            if order == "desc" {
+                want.reverse();
+            }
+            assert_exact(got, want, &format!("ids sorted by {name} {order}"));
+        }
+    }
+
+    let mut failures = Vec::new();
+    for (name, op, value, want) in [
+        ("bit8_v", "=", json!("101"), &["1"][..]),
+        ("bit8_v", "=", json!("00000101"), &["1"]),
+        ("bit8_v", "=", json!("0000000000101"), &["1"]),
+        ("bit8_v", "=", json!("111111111"), &[]),
+        ("bit8_v", "!=", json!("101"), &["2"]),
+        ("bit8_v", ">", json!("100"), &["1", "2"]),
+        ("bit8_v", "<", json!("10000001"), &["1"]),
+        ("bit8_v", ">=", json!("110"), &["2"]),
+        ("bit8_v", "<=", json!("101"), &["1"]),
+        ("bit8_v", "IN", json!(["101", "10000001"]), &["1", "2"]),
+        ("bit8_v", "BETWEEN", json!(["0", "101"]), &["1"]),
+        ("bit8_v", "LIKE", json!("0000%"), &["1"]),
+        ("bit8_v", "LIKE", json!("101"), &[]),
+        ("bit64_v", ">", json!("10"), &["1"]),
+        ("bit64_v", "=", json!("10"), &["2"]),
+        ("bit1_v", "=", json!("true"), &["1"]),
+        ("bit1_v", "=", json!("FALSE"), &["2"]),
+        ("bit1_v", "!=", json!("true"), &["2"]),
+        ("bit1_v", "IN", json!(["True", "0"]), &["1", "2"]),
+    ] {
+        let ast = json!([{"column": name, "op": op, "value": value}]);
+        let resp = fetch(&srv, "mysql_types", &ast.to_string()).await;
+        let status = resp.status();
+        let found: Value = resp.json().await.unwrap();
+        let rows = found["rows"].as_array().map_or(&[][..], Vec::as_slice);
+        if status != 200 || sorted_ids(rows) != want {
+            failures.push(format!("{name} {op} {value}: {status} {found}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    let too_long = "0".repeat(65);
+    for (name, value) in [
+        ("bit8_v", "5"),
+        ("bit8_v", "abc"),
+        ("bit8_v", ""),
+        ("bit8_v", "true"),
+        ("bit1_v", "2"),
+        ("bit64_v", too_long.as_str()),
+    ] {
+        let ast = json!([{"column": name, "op": "=", "value": value}]);
+        assert_problem_code(
+            fetch(&srv, "mysql_types", &ast.to_string()).await,
+            400,
+            "invalid_filter",
+            &format!("{name} = {value:?}"),
+        )
+        .await;
+    }
+}
+
 fn names_but_id(body: &Value) -> Vec<String> {
     body["columns"]
         .as_array()
@@ -169,8 +270,8 @@ fn expected_counts(cells: Vec<Option<&str>>) -> Vec<(Option<String>, u64)> {
     map.into_iter().collect()
 }
 
-/// P5.4.3-ENGINE-TYPES: through a join, on either side, each geometry and
-/// vector column reads the same text, value-counts by it and sorts.
+/// P5.4.3-ENGINE-TYPES: through a join, on either side, each `mysql_types`
+/// column reads the same text, value-counts by it and sorts.
 #[tokio::test]
 async fn mysql_geometry_and_vector_read_as_text_through_a_join() {
     let srv = TestServer::spawn().await;

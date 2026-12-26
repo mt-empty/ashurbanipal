@@ -99,8 +99,8 @@ for specific coverage:
   times; SQLite int64 limits and `REAL` extremes. Each seed declares its
   own columns. `filter_dsl::a_typed_cells_own_text_filters_back_to_its_row`
   filters every cell by its own text and expects its row back.
-- **`mysql_types`** (MySQL/MariaDB seed only) — `point` and `geometry`
-  columns, plus a `vector` column added at load time on MariaDB 11.7+ and
+- **`mysql_types`** (MySQL/MariaDB seed only) — `point`, `geometry` and
+  `bit` columns, plus a `vector` column added at load time on MariaDB 11.7+ and
   MySQL 9. A plain `CAST(… AS CHAR)` can't read these types (§5.4.3);
   `engine_types` checks each cell reads as text and filters back to its row.
 - **`binary_keys`** / **`binary_refs`** (MySQL/MariaDB and SQLite seeds

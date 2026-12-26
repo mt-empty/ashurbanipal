@@ -521,9 +521,10 @@ Evaluation rules:
       `temporal` and `time` columns use the conversions in
       `docs/adapter-decisions.md`.
     - MySQL/MariaDB and SQLite: a `number`, `float`, `temporal`, `time` or
-      `binary` column, and on SQLite a `boolean` column, converted as
-      `docs/adapter-decisions.md` records. A `binary` value is decoded and
-      bound as bytes.
+      `binary` column, on SQLite a `boolean` column, and on MySQL/MariaDB a
+      `BIT` column, converted as `docs/adapter-decisions.md` records. A
+      `binary` value is decoded and bound as bytes. A `BIT` column compares
+      as a number, so `101` and `00000101` match the same rows.
   - **Bare** (MySQL/MariaDB) — a `text`-class column (`char`, `varchar`,
     `*text`), an `ENUM` or a `SET` whose character set is `utf8mb4`, and a
     MariaDB `UUID` column, are compared as stored, with the value bound
@@ -568,12 +569,13 @@ Evaluation rules:
   - An engine that cannot evaluate a path (SQLite built without JSON
     functions) → 400 `invalid_filter`, never a 5xx.
 - Before binding, every value compared typed on a `number`, `float`,
-  `temporal`, `time`, `boolean` or `binary` column MUST match its class's
-  form below; otherwise → 400 `invalid_filter`, whose `title` names the
-  column and the expected form. On Postgres a value for any other typed column is read by the
-  engine, which rejects one its type cannot read (SQLSTATE `22P02`), and
-  that is reported as below. The check makes engines agree: some would
-  otherwise coerce a bad value silently (`'abc'` as `0`). On SQLite,
+  `temporal`, `time`, `boolean` or `binary` column, or a MySQL/MariaDB `BIT`
+  column, MUST match its form below; otherwise → 400 `invalid_filter`,
+  whose `title` names the column and the expected form. On Postgres a value
+  for any other typed column is read by the engine, which rejects one its
+  type cannot read (SQLSTATE `22P02`), and that is reported as below. The
+  check makes engines agree: some would otherwise coerce a bad value
+  silently (`'abc'` as `0`). On SQLite,
   which does not enforce column types, the check MUST be skipped for every
   class but `binary`: a stored value need not match its column's declared
   type, so a cell's own text must still filter back to its row.
@@ -594,6 +596,8 @@ Evaluation rules:
     so every engine takes the same values.
   - `binary`: `\x` followed by an even number of hex digits in either
     case (`\x00ff`), or by none for an empty value.
+  - MySQL/MariaDB `BIT`: 1 to 64 binary digits, padded with zeros or not
+    (`101`). They are never read as a decimal number: `10` is 2.
   - A time-zone offset (`Z`, `±HH`, `±HHMM`, `±HH:MM` or `±HH:MM:SS`)
     MAY end a value with a time part only on a column whose type carries
     a time zone (Postgres `timestamptz`, `timetz`), and is honored there;
@@ -612,9 +616,9 @@ Evaluation rules:
     operation (`DateStyle` ISO), whatever the server's default, so a
     cell's text has one of these forms.
 - Where an engine reads `TRUE` and `FALSE` as `1` and `0` (a MySQL/MariaDB
-  `tinyint(1)` column, its `BOOLEAN`; a SQLite `number` or `boolean`
-  column), a value of `true` or `false` in any case compared typed there
-  MUST be bound as `1` or `0`, and the `number` form check accepts it.
+  `tinyint(1)` column, its `BOOLEAN`, or `bit(1)` column; a SQLite `number`
+  or `boolean` column), a value of `true` or `false` in any case compared
+  typed there MUST be bound as `1` or `0`, and the form check accepts it.
 - On MySQL/MariaDB a value compared by a comparison op against an `ENUM`
   column MUST be one of its labels, matched ignoring case where the
   column's collation ends in `_ci`, or `''`, which the engine stores for a
@@ -661,11 +665,14 @@ types is in `docs/adapter-decisions.md`. On MySQL and MariaDB:
 - A geometry renders as WKT, prefixed `SRID=n;` when its SRID isn't 0
   (EWKT): `SRID=4326;POINT(1 2)`.
 - A vector renders as its bracketed list of numbers.
+- A `BIT(n)` renders as its `n` binary digits: `00000101` for 5 in a
+  `BIT(8)`.
 
 Postgres and SQLite have no such type: PostGIS `geometry`, the built-in
 geometric types and pgvector's `vector` read through the plain cast.
 
-A filter or value count on such a column compares the same text.
+A filter on such a column compares the same text, except a `BIT` column's
+(§5.4.2). Value counts group by the column itself (§5.13.1).
 
 A port that returns JSON numbers for numeric columns is **non-conformant**
 — the frontend's type-aware rendering keys off column *type metadata*

@@ -63,6 +63,7 @@ fn render(column: &str, render: Render) -> String {
             "CASE WHEN {column} IS NOT NULL THEN COALESCE(CONCAT(CHAR(92 USING utf8mb4), 'x', \
              LOWER(HEX({column}))), '<undecodable>') END"
         ),
+        Render::MysqlBits(width) => format!("LPAD(BIN({column} + 0), {width}, '0')"),
     };
     format!("CAST({text} AS CHAR)")
 }
@@ -75,10 +76,20 @@ fn is_binary(data_type: &str) -> bool {
     )
 }
 
+/// The `n` of a `bit(n)` `COLUMN_TYPE`; 64, the widest, if it can't be read,
+/// since `LPAD` cuts longer text.
+fn bit_width(column_type: &str) -> u8 {
+    column_type
+        .strip_prefix("bit(")
+        .and_then(|rest| rest.strip_suffix(')')?.parse().ok())
+        .filter(|n| (1..=64).contains(n))
+        .unwrap_or(64)
+}
+
 /// The types a plain `CAST(… AS CHAR)` can't read: MariaDB refuses them
 /// (error 4079) or replaces bytes with `?`, and MySQL returns NULL
 /// (`spec/protocol.md` §5.4.3).
-fn column_render(data_type: &str, variant: Variant) -> Render {
+fn column_render(data_type: &str, column_type: &str, variant: Variant) -> Render {
     match data_type.to_ascii_lowercase().as_str() {
         "geometry" | "point" | "linestring" | "polygon" | "multipoint" | "multilinestring"
         | "multipolygon" | "geometrycollection" | "geomcollection" => Render::Wkt,
@@ -87,13 +98,21 @@ fn column_render(data_type: &str, variant: Variant) -> Render {
             Variant::MySql => Render::MysqlVector,
         },
         "float" | "double" => Render::MysqlFloat,
+        "bit" => Render::MysqlBits(bit_width(column_type)),
         _ if is_binary(data_type) => Render::Hex,
         _ => Render::Cast,
     }
 }
 
+/// A `BIT` column's cast target, which `cast_param` spells: not an SQL type,
+/// so no other column's cast can be read as binary digits.
+const BIT_DIGITS: &str = "bit digits";
+
 fn cast_param(placeholder: &str, target: &str) -> String {
-    format!("CAST({placeholder} AS {target})")
+    match target {
+        BIT_DIGITS => format!("CAST(CONV({placeholder}, 2, 10) AS UNSIGNED)"),
+        _ => format!("CAST({placeholder} AS {target})"),
+    }
 }
 
 /// Only `JSON_EXTRACT` takes a bound path; the `CASE` maps a JSON `null` to
@@ -200,7 +219,8 @@ const MARIADB_JSON_COLUMNS_SQL: &str = "constraint_name from information_schema.
 
 /// The typed filter comparison for an `information_schema.COLUMNS.DATA_TYPE`
 /// and `COLUMN_TYPE` (`spec/protocol.md` §5.4.2); the casts are in
-/// `docs/adapter-decisions.md` §5.4.2. A `tinyint(1)` is MySQL's `BOOLEAN`.
+/// `docs/adapter-decisions.md` §5.4.2. A `tinyint(1)` is MySQL's `BOOLEAN`,
+/// and some frameworks store a boolean as `bit(1)`.
 fn typed_compare(data_type: &str, column_type: &str) -> Option<TypedCompare> {
     let (form, cast) = match data_type.to_ascii_lowercase().as_str() {
         "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint" | "decimal"
@@ -210,6 +230,7 @@ fn typed_compare(data_type: &str, column_type: &str) -> Option<TypedCompare> {
         "date" => (ValueForm::MysqlDate, None),
         "datetime" | "timestamp" => (ValueForm::MysqlDatetime, None),
         "time" => (ValueForm::MysqlTime, None),
+        "bit" => (ValueForm::MysqlBits, Some(BIT_DIGITS)),
         _ if is_binary(data_type) => (ValueForm::Hex, None),
         _ => return None,
     };
@@ -217,7 +238,9 @@ fn typed_compare(data_type: &str, column_type: &str) -> Option<TypedCompare> {
         form: Some(form),
         cast: cast.map(std::borrow::Cow::Borrowed),
         int_cast: None,
-        bool_words: column_type.to_ascii_lowercase().starts_with("tinyint(1)"),
+        bool_words: ["tinyint(1)", "bit(1)"]
+            .iter()
+            .any(|t| column_type.to_ascii_lowercase().starts_with(t)),
         inf_words: false,
         binds_bytes: form == ValueForm::Hex,
     })
@@ -579,7 +602,7 @@ impl MySqlSource {
                 let labels = enum_labels(&data_type, &column_type, collation.as_deref());
                 let (key, references) = column_key(&name, pk_columns.contains(&name), &fk_columns);
                 ColMeta {
-                    render: column_render(&data_type, variant),
+                    render: column_render(&data_type, &column_type, variant),
                     sorts_by_prefix: sorts_by_prefix(&data_type),
                     class,
                     compare,
@@ -2269,13 +2292,20 @@ mod tests {
             "geometrycollection",
             "MULTIPOLYGON",
         ] {
-            assert_eq!(column_render(dt, Variant::MySql), Wkt, "{dt}");
-            assert_eq!(column_render(dt, Variant::MariaDb), Wkt, "{dt}");
+            assert_eq!(column_render(dt, dt, Variant::MySql), Wkt, "{dt}");
+            assert_eq!(column_render(dt, dt, Variant::MariaDb), Wkt, "{dt}");
         }
-        assert_eq!(column_render("vector", Variant::MariaDb), MariadbVector);
-        assert_eq!(column_render("vector", Variant::MySql), MysqlVector);
-        assert_eq!(column_render("bit", Variant::MySql), Cast);
-        assert_eq!(column_render("double", Variant::MariaDb), MysqlFloat);
+        let vector = |variant| column_render("vector", "vector(3)", variant);
+        assert_eq!(vector(Variant::MariaDb), MariadbVector);
+        assert_eq!(vector(Variant::MySql), MysqlVector);
+        for (column_type, width) in [("bit(1)", 1), ("bit(64)", 64), ("bit", 64), ("bit(0)", 64)] {
+            let got = column_render("bit", column_type, Variant::MySql);
+            assert_eq!(got, MysqlBits(width), "{column_type}");
+        }
+        assert_eq!(
+            column_render("double", "double", Variant::MariaDb),
+            MysqlFloat
+        );
         assert_eq!(render("`d`", MysqlFloat), "CAST(`d` AS CHAR(257))");
         assert_eq!(
             render("`v`", MariadbVector),
@@ -2407,7 +2437,7 @@ mod tests {
             name: Ident::for_test(s("name")),
             type_name: s("column_type").to_string(),
             class: column_class(s("data_type"), s("column_type")),
-            render: column_render(s("data_type"), Variant::MySql),
+            render: column_render(s("data_type"), s("column_type"), Variant::MySql),
             sorts_by_prefix: sorts_by_prefix(s("data_type")),
             compare: typed_compare(s("data_type"), s("column_type")),
             labels: enum_labels(

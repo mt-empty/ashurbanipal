@@ -46,7 +46,7 @@ that needs it. "n/a" means the engine has no such thing. `shop.sql` and
 | Timestamp with zone | yes | yes | yes | `timestamp(6)` (`typed_samples`) | n/a |
 | Timestamp without zone | — | — | `typed_samples` | `datetime` | `DATETIME` (declared; stored as text) |
 | time | — | — | `time`, `timetz` (`typed_samples`) | `time(6)` (`typed_samples`) | `TIME` (`typed_samples`) |
-| interval, xml, geometric, money, range, bit | — | — | `builtin_types` | geometry (`mysql_types`) | — |
+| interval, xml, geometric, money, range, bit | — | — | `builtin_types` | geometry, bit (`mysql_types`) | — |
 | Generated (computed) column | — | — | — | — | — |
 | Domain (over enum or json) | — | — | — | n/a | n/a |
 | Explicit column collation | — | — | — | — | — |
@@ -97,7 +97,7 @@ drives the join check and the UI's type-aware rendering. *Size:* M.
 
 ### S3. MySQL and SQLite seeds miss engine-specific types
 
-`seed.mysql.sql` has no `SET`, no `YEAR`, `BIT` or generated column (`typed_samples` covers `TIMESTAMP`,
+`seed.mysql.sql` has no `SET`, no `YEAR` or generated column (`typed_samples` covers `TIMESTAMP`,
 `TIME` and `unsigned`), no MariaDB `uuid`, and no 4-byte UTF-8 text (the
 case `utf8mb4` exists for). `seed.sqlite.sql` declares `INTEGER`, `REAL`,
 `TEXT`, `NUMERIC`, `DATE`, `DATETIME`, `TIME`, `JSON` and `BLOB`, plus a
@@ -111,7 +111,7 @@ with a non-UTF-8 value so a cast to text can't pass by chance:
 - A uuid stored as bytes, as primary key and as FK target: `binary(16)` on
   MySQL, `BLOB` in a `WITHOUT ROWID` table on SQLite. **Added** as
   `binary_keys` and `binary_refs`, with a non-UTF-8 `varbinary`.
-- MySQL: `bit(1)` and `bit(8)`, a `point` with
+- MySQL: `bit(1)` and `bit(8)` (**added** to `mysql_types`), a `point` with
   an SRID; `vector` on MariaDB 11.7+ and MySQL 9 only, so the seed still
   loads on MySQL 8.4. The `SRID` column attribute is MySQL-only: use a
   plain `point` column holding `ST_GeomFromText(…, 4326)`, which keeps

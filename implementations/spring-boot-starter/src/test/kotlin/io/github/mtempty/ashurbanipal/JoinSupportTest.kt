@@ -204,12 +204,14 @@ class JoinSupportTest {
     @Test
     fun `types CAST cannot read get their own rendering`() {
         for (dt in listOf("geometry", "point", "geomcollection", "geometrycollection", "MULTIPOLYGON")) {
-            assertEquals(CellRender.WKT, mysqlColumnRender(dt, Variant.MYSQL), dt)
-            assertEquals(CellRender.WKT, mysqlColumnRender(dt, Variant.MARIADB), dt)
+            assertEquals(CellRender.WKT, mysqlColumnRender(dt, dt, Variant.MYSQL), dt)
+            assertEquals(CellRender.WKT, mysqlColumnRender(dt, dt, Variant.MARIADB), dt)
         }
-        assertEquals(CellRender.MARIADB_VECTOR, mysqlColumnRender("vector", Variant.MARIADB))
-        assertEquals(CellRender.MYSQL_VECTOR, mysqlColumnRender("vector", Variant.MYSQL))
-        assertEquals(CellRender.CAST, mysqlColumnRender("bit", Variant.MYSQL))
+        assertEquals(CellRender.MARIADB_VECTOR, mysqlColumnRender("vector", "vector(3)", Variant.MARIADB))
+        assertEquals(CellRender.MYSQL_VECTOR, mysqlColumnRender("vector", "vector(3)", Variant.MYSQL))
+        for ((columnType, width) in mapOf("bit(1)" to 1, "bit(64)" to 64, "bit" to 64, "bit(0)" to 64)) {
+            assertEquals(BitsRender(width), mysqlColumnRender("bit", columnType, Variant.MYSQL), columnType)
+        }
         assertEquals("CAST(VEC_ToText(`v`) AS CHAR)", mysqlRender("`v`", CellRender.MARIADB_VECTOR))
         assertEquals("CAST(VECTOR_TO_STRING(`v`) AS CHAR)", mysqlRender("`v`", CellRender.MYSQL_VECTOR))
     }

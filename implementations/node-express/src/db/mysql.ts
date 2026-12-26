@@ -87,6 +87,7 @@ export function quoteIdentMysql(ident: string): string {
 export function mysqlRender(c: string, render?: CellRender): string {
   // 257 characters: a sign, a DOUBLE(255,30)'s 255 digits and the point.
   if (render === "mysql-float") return `CAST(${c} AS CHAR(257))`;
+  if (typeof render === "object") return `CAST(LPAD(BIN(${c} + 0), ${render.bits}, '0') AS CHAR)`;
   const text =
     render === "wkt"
       ? `CASE WHEN ST_SRID(${c}) = 0 THEN ST_AsWKT(${c}) ELSE CONCAT('SRID=', ST_SRID(${c}), ';', ST_AsWKT(${c})) END`
@@ -122,11 +123,18 @@ export function mysqlSortsByPrefix(dataType: string): boolean {
   return /^(tiny|medium|long)?(text|blob)$/i.test(dataType);
 }
 
-export function mysqlColumnRender(dataType: string, mariadb: boolean): CellRender | undefined {
+/** The `n` of a `bit(n)` COLUMN_TYPE; 64, the widest, if it can't be read, since LPAD cuts longer text. */
+function bitWidth(columnType: string): number {
+  const n = Number(/^bit\((\d+)\)$/.exec(columnType)?.[1]);
+  return n >= 1 && n <= 64 ? n : 64;
+}
+
+export function mysqlColumnRender(dataType: string, columnType: string, mariadb: boolean): CellRender | undefined {
   const dt = dataType.toLowerCase();
   if (GEOMETRY_TYPES.has(dt)) return "wkt";
   if (dt === "vector") return mariadb ? "mariadb-vector" : "mysql-vector";
   if (dt === "float" || dt === "double") return "mysql-float";
+  if (dt === "bit") return { bits: bitWidth(columnType) };
   if (BINARY_TYPES.has(dt)) return "hex";
   return undefined;
 }
@@ -150,10 +158,16 @@ function mysqlComparesBare(col: ColMeta, op: string): boolean {
   }
 }
 
+/**
+ * A BIT column's cast target, which `castParam` spells: not an SQL type, so no
+ * other column's cast can be read as binary digits.
+ */
+const BIT_DIGITS = "bit digits";
+
 export const JOIN_DIALECT: JoinDialect = {
   quote: quoteIdentMysql,
   render: mysqlRender,
-  castParam: (p, target) => `CAST(${p} AS ${target})`,
+  castParam: (p, target) => (target === BIT_DIGITS ? `CAST(CONV(${p}, 2, 10) AS UNSIGNED)` : `CAST(${p} AS ${target})`),
   page: "key-first",
   numbered: false,
   ilike: "lowered-like",
@@ -191,7 +205,8 @@ export const JOIN_DIALECT: JoinDialect = {
 /**
  * The typed filter comparison for an information_schema.COLUMNS.DATA_TYPE and
  * COLUMN_TYPE (spec/protocol.md §5.4.2); the casts are in
- * docs/adapter-decisions.md §5.4.2. A tinyint(1) is MySQL's BOOLEAN.
+ * docs/adapter-decisions.md §5.4.2. A tinyint(1) is MySQL's BOOLEAN, and some
+ * frameworks store a boolean as bit(1).
  */
 export function mysqlTypedCompare(dataType: string, columnType: string): TypedCompare | undefined {
   if (BINARY_TYPES.has(dataType.toLowerCase())) return { form: "hex", bindsBytes: true };
@@ -207,6 +222,8 @@ export function mysqlTypedCompare(dataType: string, columnType: string): TypedCo
       return columnType.toLowerCase().startsWith("tinyint(1)")
         ? { form: "mysql-decimal", cast: "DECIMAL(65,30)", boolWords: true }
         : { form: "mysql-decimal", cast: "DECIMAL(65,30)" };
+    case "bit":
+      return { form: "mysql-bits", cast: BIT_DIGITS, boolWords: columnType.toLowerCase() === "bit(1)" };
     case "float":
       return { form: "mysql-float", cast: "FLOAT" };
     case "double":
@@ -619,7 +636,7 @@ export class MySqlSource implements DbSource {
         (r.collation_name as string | null) ?? undefined,
       );
       if (labels) col.labels = labels;
-      const render = mysqlColumnRender(r.data_type as string, variant === "mariadb");
+      const render = mysqlColumnRender(r.data_type as string, r.column_type as string, variant === "mariadb");
       if (render) col.render = render;
       if (mysqlSortsByPrefix(r.data_type as string)) col.sortsByPrefix = true;
       if (r.collation_name) col.collation = r.collation_name as string;

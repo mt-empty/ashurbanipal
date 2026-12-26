@@ -332,6 +332,8 @@ func classOfForm(f valueForm) (columnClass, bool) {
 		return classBoolean, true
 	case formHex:
 		return classBinary, true
+	case formMysqlBits:
+		return classOther, true
 	}
 	return columnClass{}, false
 }
@@ -458,6 +460,10 @@ const (
 	// digits, as Postgres prints bytea.
 	renderHex
 )
+
+// renderMySQLBits is a MySQL/MariaDB BIT(n) column: its n binary digits.
+// Negative, so it is none of the constants above.
+func renderMySQLBits(n int) cellRender { return cellRender(-n) }
 
 // ordersByText reports a render whose raw column MySQL 9 won't sort or
 // group, so sort and value counts use its text.
@@ -1081,7 +1087,11 @@ func checkTypedValues(col colMeta, c Condition) error {
 		}
 		_, word := boolWord(v)
 		if !col.compare.form.accepts(v) && !(col.compare.boolWords && word) {
-			return filterErr("value %q for column %q must be %s", v, col.name, col.compare.form.describe())
+			want := col.compare.form.describe()
+			if col.compare.boolWords {
+				want += ", or true or false"
+			}
+			return filterErr("value %q for column %q must be %s", v, col.name, want)
 		}
 	}
 	return nil

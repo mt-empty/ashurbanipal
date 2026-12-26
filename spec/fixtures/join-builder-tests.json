@@ -1562,6 +1562,22 @@
           "labels": ["id"]
         }
       }
+    },
+    {
+      "name": "bit-reads-as-digits-and-filters-as-a-number",
+      "join": {
+        "table": "mysql_types",
+        "joins": [{"type": "inner", "table": "mysql_types", "on": [{"left": {"join": 0, "column": "id"}, "right": "id"}]}],
+        "columns": [{"join": 1, "column": "bit8_v"}]
+      },
+      "filter": [{"join": 1, "column": "bit1_v", "op": "=", "value": "true"}],
+      "expect": {
+        "mysql": {
+          "sql": "CAST(LPAD(BIN(t1.`bit8_v` + 0), 8, '0') AS CHAR) as c0 from (select t1.`id` as r1_0, t0.`id` as k0 from `ashurbanipal`.`mysql_types` t0 inner join `ashurbanipal`.`mysql_types` t1 on t1.`id` = t0.`id` where (t1.`bit1_v` = CAST(CONV(?, 2, 10) AS UNSIGNED)) order by t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`mysql_types` t1 on t1.`id` = s.r1_0 order by s.k0 asc",
+          "values": ["1"],
+          "labels": ["bit8_v"]
+        }
+      }
     }
   ]
 }
