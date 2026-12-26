@@ -311,3 +311,10 @@ foreign key from or to one, or to a virtual table, is not reported (§5.4.1,
 §5.9, §5.14); §5.10 still lists it. Leaving a table or a key out is not
 additive, so this lands under §7's alpha exception, with every port and the
 conformance runner changed together.
+
+A text value holding bytes that are not valid UTF-8 (§5.4.3) keeps its
+readable part, with U+FFFD for the bad bytes: `caf� ok`. Before, a port could
+replace the whole value with `"<undecodable>"`, which stays for a value that
+cannot be read as text at all. Changing what a cell returns is not additive,
+so this lands under §7's alpha exception, with every port and the conformance
+runner changed together.

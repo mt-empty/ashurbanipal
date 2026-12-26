@@ -2,7 +2,8 @@
 //! `BIT`, which a plain cast to text can't read (`spec/protocol.md` §5.4.3), in
 //! `mysql_types`; long text and blob values in `long_values`; SQLite's
 //! `STRICT` `ANY` column in `strict_types`, its generated columns in
-//! `generated_columns` and its FTS5 table, `search_docs`; every built-in Postgres type in
+//! `generated_columns`, its FTS5 table, `search_docs`, and text that is not
+//! valid UTF-8 in `damaged_text`; every built-in Postgres type in
 //! `builtin_types`; and bytes, in `inventory_counts.photo` on every engine and
 //! in the keys of `binary_keys` and `binary_refs`. The vector column exists only
 //! on servers that have the type.
@@ -569,6 +570,48 @@ async fn sqlite_fts5_table_hides_its_shadow_tables_and_hidden_columns() {
         let resp = fetch(&srv, &table, "").await;
         assert_problem_code(resp, 400, "unknown_table", &table).await;
     }
+}
+
+/// P5.4.3-DAMAGED-TEXT: a byte that is not valid UTF-8 reads as U+FFFD, in a
+/// page and in value counts, and the text around it is kept and can be found
+/// with `LIKE`.
+#[tokio::test]
+async fn sqlite_damaged_text_keeps_its_readable_part() {
+    let srv = TestServer::spawn().await;
+    if Backend::current() != Backend::Sqlite {
+        return;
+    }
+    let ast = json!([{"column": "note", "op": "LIKE", "value": "caf%"}]);
+    let resp = fetch(&srv, "damaged_text", &ast.to_string()).await;
+    assert_status(&resp, 200, "damaged_text where note LIKE caf%");
+    let page: Value = resp.json().await.unwrap();
+    let resp = srv
+        .client()
+        .get(srv.url("/api/tables/value-counts"))
+        .query(&[("table", "damaged_text"), ("column", "note")])
+        .send()
+        .await
+        .unwrap();
+    assert_status(&resp, 200, "value counts of damaged_text.note");
+    let counts: Value = resp.json().await.unwrap();
+
+    let cells = column(&page, "note");
+    let [Some("café ok"), Some(damaged)] = cells[..] else {
+        panic!("damaged_text.note should hold a good value, then a damaged one: {cells:?}");
+    };
+    // How many U+FFFD stand for the bad bytes is up to the server.
+    let marks = damaged
+        .strip_prefix("caf")
+        .and_then(|rest| rest.strip_suffix(" ok"));
+    assert!(
+        marks.is_some_and(|m| !m.is_empty() && m.chars().all(|c| c == char::REPLACEMENT_CHARACTER)),
+        "damaged_text.note: {damaged:?}"
+    );
+    assert_exact(
+        counted(&counts),
+        expected_counts(cells),
+        "value counts of damaged_text.note",
+    );
 }
 
 /// P5.4.2-BUILTIN-TYPES: whether Postgres compares a type as itself or as

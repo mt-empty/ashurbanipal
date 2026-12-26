@@ -8,7 +8,7 @@ from __future__ import annotations
 from ashurbanipal.db.postgres import _LenientTextLoader
 
 
-def test_invalid_utf8_bytes_become_the_undecodable_sentinel() -> None:
+def test_invalid_utf8_bytes_become_replacement_characters() -> None:
     loader = _LenientTextLoader(oid=25)
-    assert loader.load(b"\xff\xfe bad bytes") == "<undecodable>"
+    assert loader.load(b"caf\xe9 ok") == "caf\ufffd ok"
     assert loader.load(b"fine") == "fine"

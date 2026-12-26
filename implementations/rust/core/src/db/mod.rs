@@ -95,22 +95,20 @@ pub struct ValueCounts {
 }
 
 impl ValueCounts {
-    /// From `(value, count, group count, row total)` rows, the value read as
-    /// [`row_to_json`] reads a cell; no rows is no groups.
+    /// From `(value, count, group count, row total)` rows, the value read by
+    /// [`read_cell`]; no rows is no groups.
     pub(crate) fn from_rows<R>(rows: &[R]) -> Result<Self, DbError>
     where
         R: sqlx::Row,
         usize: sqlx::ColumnIndex<R>,
         for<'r> Option<String>: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+        for<'r> Option<Vec<u8>>: sqlx::Decode<'r, R::Database>,
         for<'r> i64: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
     {
         let mut out = Self::default();
         for row in rows {
-            let value = row
-                .try_get::<Option<String>, _>(0)
-                .unwrap_or_else(|_| Some("<undecodable>".to_string()));
             out.values.push(ValueCount {
-                value,
+                value: read_cell(row, 0),
                 count: row.try_get(1)?,
             });
             out.group_count = row.try_get(2)?;
@@ -710,8 +708,27 @@ where
     }
 }
 
-/// One result row as JSON, every column read as text; a value the driver
-/// can't decode as text becomes `"<undecodable>"`.
+/// One cell as text, or `None` for NULL. Bytes that are not valid UTF-8 read as
+/// U+FFFD, and a value the driver can't give as bytes either as
+/// `"<undecodable>"` (`spec/protocol.md` §5.4.3).
+fn read_cell<R>(row: &R, i: usize) -> Option<String>
+where
+    R: sqlx::Row,
+    usize: sqlx::ColumnIndex<R>,
+    for<'r> Option<String>: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    for<'r> Option<Vec<u8>>: sqlx::Decode<'r, R::Database>,
+{
+    if let Ok(text) = row.try_get::<Option<String>, _>(i) {
+        return text;
+    }
+    // Unchecked, because Postgres does not count `text` as a byte type.
+    match row.try_get_unchecked::<Option<Vec<u8>>, _>(i) {
+        Ok(bytes) => bytes.map(|b| String::from_utf8_lossy(&b).into_owned()),
+        Err(_) => Some("<undecodable>".to_string()),
+    }
+}
+
+/// One result row as JSON, every column read by [`read_cell`].
 pub(crate) fn row_to_json<'a, R>(
     row: &R,
     names: impl ExactSizeIterator<Item = &'a str>,
@@ -720,17 +737,12 @@ where
     R: sqlx::Row,
     usize: sqlx::ColumnIndex<R>,
     for<'r> Option<String>: sqlx::Decode<'r, R::Database> + sqlx::Type<R::Database>,
+    for<'r> Option<Vec<u8>>: sqlx::Decode<'r, R::Database>,
 {
-    let mut map = serde_json::Map::with_capacity(names.len());
-    for (i, name) in names.enumerate() {
-        let value = match row.try_get::<Option<String>, _>(i) {
-            Ok(Some(text)) => serde_json::Value::String(text),
-            Ok(None) => serde_json::Value::Null,
-            Err(_) => serde_json::Value::String("<undecodable>".to_string()),
-        };
-        map.insert(name.to_string(), value);
-    }
-    map
+    names
+        .enumerate()
+        .map(|(i, name)| (name.to_string(), read_cell(row, i).into()))
+        .collect()
 }
 
 /// A column's `key` and `references`; a PK column keeps its FK reference.

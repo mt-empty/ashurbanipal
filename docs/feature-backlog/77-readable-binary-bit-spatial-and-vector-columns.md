@@ -1,6 +1,6 @@
 # Readable binary, bit, spatial and vector columns on MySQL, MariaDB and SQLite
 
-> **Status:** PARTIAL · **Priority:** P1 · **Area:** spec, ports, conformance, docs · **Ref:** step 1 (geometry and vector) shipped in PR #392; steps 2 (binary) in PR #511, 3 (bit) in PR #512 and 4 (SQLite catalog) in PR #513; step 5 open
+> **Status:** DONE · **Area:** spec, ports, conformance, docs · **Ref:** PR #392 (geometry and vector), PR #511 (binary), PR #512 (bit), PR #513 (SQLite catalog) and step 5 (damaged text)
 
 Common column types on MySQL, MariaDB and SQLite reach the browser as
 `null`, garbage or an error. Storing a uuid as `BINARY(16)` on MySQL or as
@@ -11,7 +11,7 @@ column makes the whole table fail to open.
 Found by probing every port against tables of these types, 2026-12-06, and
 reproduced on all five ports on 2026-12-24, except the `point` and `vector`
 rows, which step 1 fixed. Step 2 fixed the binary rows, step 3 the `bit`
-rows, and step 4 the generated column and FTS5 rows.
+rows, step 4 the generated column and FTS5 rows, and step 5 damaged text (§5).
 Postgres is not affected: `bytea` already renders as `\x…` hex.
 
 ## 1. What the probe showed
@@ -244,6 +244,9 @@ shows as a number, as in the other tools.
     single bad byte, such as `x'636166E9206F6B'`.
   - `<undecodable>` stays only as a fallback for a driver value that isn't
     text at all. No known data reaches it.
+  - `=` on the shown text finds no row, since the stored bytes differ, and
+    values that differ only in their bad bytes are separate value-counts
+    entries. Recorded in `docs/adapter-decisions/sqlite.md` §5.4.3.
 
 ## Order
 
@@ -255,12 +258,10 @@ literal rows appended to seed-gen so the RNG draw order doesn't shift.
 2. **Done (PR #511).** §2 binary, with the typed byte comparison. Adds `binary_keys` and
    `binary_refs` to the MySQL and SQLite seeds.
 3. **Done (PR #512).** §4 bit. Adds three `bit` columns to `mysql_types`.
-4. **Done.** §5 SQLite catalog. Adds `generated_columns` and `search_docs` to the
+4. **Done (PR #513).** §5 SQLite catalog. Adds `generated_columns` and `search_docs` to the
    SQLite seed.
-5. §5 damaged text, in Rust and Flask. Also change `spec/protocol.md` §5.4.3,
-   `spec/openapi.yaml`, the undecodable-bytes notes in
-   `docs/adapter-decisions.md` and its pages, and `P5.4.3-UNDECODABLE-SENTINEL`
-   in `conformance/runner/COVERAGE.md`.
+5. **Done.** §5 damaged text, in Rust and Flask. Adds `damaged_text` to the
+   SQLite seed.
 
 ## What "done" means
 

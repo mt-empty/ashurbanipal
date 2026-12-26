@@ -30,9 +30,6 @@ def one_row(cur: _Fetches) -> tuple[Any, ...]:
 # Bounds catalog queries (`spec/protocol.md` §6).
 CATALOG_TIMEOUT_SECS = 5
 
-# Stands in for a value the driver can't decode as text (`spec/protocol.md` §5.4.3).
-UNDECODABLE = "<undecodable>"
-
 
 class KeyKind(StrEnum):
     PK = "pk"

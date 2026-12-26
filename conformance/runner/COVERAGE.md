@@ -166,7 +166,8 @@ Out of scope for this runner — see [Explicitly out of scope](#explicitly-out-o
 | `P5.4.3-ENGINE-TYPES` | A MySQL/MariaDB geometry reads as WKT (`SRID=n;` prefixed when the SRID isn't 0) and a vector as its list; neither fails the table; each cell's text filters back to its row, value-counts by it and sorts, on a table and on either side of a join | `engine_types::mysql_geometry_and_vector_cells_read_as_text`, `engine_types::mysql_geometry_and_vector_text_filters_and_counts`, `engine_types::mysql_geometry_and_vector_read_as_text_through_a_join` |
 | `P5.4.3-BIT` | A MySQL/MariaDB `BIT(n)` cell reads as its `n` binary digits, and sorts and compares as a number, so its digits find it padded or not; `LIKE` matches the padded digits; `bit(1)` takes `true` and `false`; any other value → 400 `invalid_filter` | `engine_types::mysql_bit_cells_read_as_digits_and_compare_as_numbers`, and the `P5.4.3-ENGINE-TYPES` tests that filter, count, sort and join every `mysql_types` column |
 | `P5.4.3-BINARY` | On every engine a binary cell reads as `\x` and lowercase hex digits; its text, in either digit case, compares as bytes with every op but `LIKE`/`ILIKE`; a value of another form → 400 `invalid_filter`; a binary foreign key links, joins, sorts and value-counts by its bytes | `engine_types::binary_cells_read_as_hex_and_filter_by_their_bytes`, `engine_types::a_binary_foreign_key_links_joins_sorts_and_counts` |
-| `P5.4.3-UNDECODABLE-SENTINEL` | Undecodable value → `"<undecodable>"` sentinel | **gap** — see [Known gaps](#known-gaps) |
+| `P5.4.3-DAMAGED-TEXT` | Bytes in a text value that are not valid UTF-8 read as U+FFFD, in a page and in value counts, and the rest of the value is kept (SQLite only: no other engine sends such text) | `engine_types::sqlite_damaged_text_keeps_its_readable_part` |
+| `P5.4.3-UNDECODABLE-SENTINEL` | A value that can't be read as text at all → `"<undecodable>"` sentinel | **gap** — see [Known gaps](#known-gaps) |
 
 ### §5.4.4 `total_approx`
 
@@ -380,11 +381,9 @@ Not covered here, because each needs infrastructure beyond a seed file and
 HTTP assertions:
 
 - **§5.4.3 undecodable-value sentinel (`P5.4.3-UNDECODABLE-SENTINEL`).**
-  Every seeded column decodes cleanly via `column::text`; provoking
-  `DbError`'s undecodable path would need data that is valid at the
-  Postgres level but fails Rust's UTF-8 text decode, which isn't
-  something a portable `seed.sql` can reliably encode across
-  implementations.
+  Only a MySQL/MariaDB binary value whose hex does not fit in
+  `max_allowed_packet` reaches it: 32 MB at MySQL's default, too large for a
+  seed file.
 - **§1 a source is resolved once per operation, never drifting mid-request
   across a multi-query response (`P1-SOURCE-RESOLVED-ONCE`).** A single
   response must never mix data from two sources under concurrent load, the way

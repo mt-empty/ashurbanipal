@@ -259,6 +259,7 @@ impl Backend {
                 "binary_keys",
                 "binary_refs",
                 "generated_columns",
+                "damaged_text",
                 "search_docs",
             ],
             Backend::Postgres => &["builtin_types"],

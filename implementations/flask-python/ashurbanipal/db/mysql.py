@@ -52,7 +52,6 @@ from ..join import (
 )
 from . import (
     CATALOG_TIMEOUT_SECS,
-    UNDECODABLE,
     BadJoin,
     ColumnPair,
     ColumnRef,
@@ -135,13 +134,8 @@ def _timed_select(variant: str, timeout_secs: int, body: str) -> str:
 
 
 def _decode_cell(value: bytes | None, encoding: str) -> str | None:
-    """Decode per cell so invalid bytes do not abort results (`spec/protocol.md` §5.4.3)."""
-    if value is None:
-        return None
-    try:
-        return value.decode(encoding)
-    except UnicodeDecodeError:
-        return UNDECODABLE
+    """One cell as text, with U+FFFD for bytes that are not valid (`spec/protocol.md` §5.4.3)."""
+    return None if value is None else value.decode(encoding, errors="replace")
 
 
 def _json_path(expr: str, path: tuple[PathStep, ...], ph: str) -> tuple[str, list[str]]:
