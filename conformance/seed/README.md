@@ -18,7 +18,7 @@ sqlite3 seed.db < conformance/seed/seed.sqlite.sql
 ```
 
 `mise run conformance:seed-load` loads `seed.mysql.sql` into both
-devcontainer servers, `MYSQL_TEST_URL` and `MARIADB_TEST_URL`.
+servers, `MYSQL_TEST_URL` and `MARIADB_TEST_URL`.
 
 The MySQL seed also creates the `warehouse` and `other_schema` databases.
 They belong to the whole server, so `warehouse`'s foreign keys point at
@@ -51,6 +51,27 @@ the generator's output.
 
 Deterministic (fixed RNG seed): regenerating without source changes
 produces byte-identical output.
+
+## A worktree's own databases
+
+The devcontainer's servers are shared by every checkout, so loading a seed
+there changes the data under the others. `mise run db:up` starts Postgres,
+MySQL and MariaDB for one worktree, loaded with that worktree's seed, and
+writes their addresses to `.env.databases.local`. Every `mise` task in the
+worktree then uses them.
+
+- **Fresh set:** run `db:up` again, for example after you change the seed or
+  the devcontainer restarts. The data is in memory, so a stopped container
+  has lost it.
+- **Remove:** `mise run db:down`. `db:up` also removes the sets of worktrees
+  that no longer exist.
+- **Outside `mise`:** a command such as `cargo test` still uses the shared
+  servers. Run `mise exec -- cargo test` instead.
+- **An address you set yourself:** `DATABASE_URL=… mise run …` turns the file
+  off for that command, so set `MYSQL_TEST_URL` and `MARIADB_TEST_URL` as well
+  if it needs them.
+- **In the main checkout:** worktrees with no set of their own use that one,
+  because `mise` also reads the folders above.
 
 ## Sentinel: `_conformance_meta`
 

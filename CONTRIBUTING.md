@@ -4,6 +4,8 @@
 
 1. Open the repository in its devcontainer. It starts Postgres, MySQL and
    MariaDB, and sets `DATABASE_URL`, `MYSQL_TEST_URL` and `MARIADB_TEST_URL`.
+   To work in several worktrees at once, give each its own databases with
+   `mise run db:up` (`conformance/seed/README.md`).
 2. Turn on the git hooks once per clone:
 
    ```sh

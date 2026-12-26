@@ -15,6 +15,11 @@ uv = "latest"
 # the specs above stay loose. Keeps CI and every clone on the same bytes.
 lockfile = true
 
+# A worktree's own databases (`mise run db:up`) replace only the devcontainer's shared address, so
+# a DATABASE_URL set by hand wins. `env.` instead of `get_env` would see the main checkout's set.
+[env]
+_.file = "{% if '@db:' in get_env(name='DATABASE_URL', default='') %}.env.databases.local{% endif %}"
+
 [task_config]
 # mise-tasks/ is already a default search dir; naming it here makes the
 # per-layer split visible from this file.
