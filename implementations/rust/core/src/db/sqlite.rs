@@ -10,9 +10,10 @@ use super::{
     QueryOpts, ReferencedBy, SchemaListing, Structure, TableData, TableInfo, TableKind,
     ValueCounts, ValueCountsOpts, CATALOG_TIMEOUT_SECS,
 };
+use crate::filter::ValueForm;
 use crate::join::{
-    self, group_unique_keys, tie_break_keys, ColMeta, ColumnClass, Dialect, IlikeStyle, JoinData,
-    JoinOpts, JoinSpec, KeyPart, PageShape, Render, TableMeta, TypedCompare, UniqueKey,
+    self, group_unique_keys, tie_break_keys, BoundValue, ColMeta, ColumnClass, Dialect, IlikeStyle,
+    JoinData, JoinOpts, JoinSpec, KeyPart, PageShape, Render, TableMeta, TypedCompare, UniqueKey,
 };
 
 /// SQLite's only schema for a single database file.
@@ -284,10 +285,12 @@ fn partial_index_predicate(sql: &str) -> Option<String> {
 }
 
 /// The typed filter comparison for a column class (`spec/protocol.md`
-/// §5.4.2). A stored value need not match its declared type, so values are
-/// not checked; bound bare, the column's affinity compares a value that
-/// reads as a number numerically and anything else as text.
+/// §5.4.2). A stored value need not match its declared type, so only a
+/// binary column's values are checked; bound bare, any other column's
+/// affinity compares a value that reads as a number numerically and anything
+/// else as text.
 fn typed_compare(class: &ColumnClass) -> Option<TypedCompare> {
+    let binary = *class == ColumnClass::Binary;
     matches!(
         class,
         ColumnClass::Number
@@ -295,13 +298,15 @@ fn typed_compare(class: &ColumnClass) -> Option<TypedCompare> {
             | ColumnClass::Float
             | ColumnClass::Temporal
             | ColumnClass::Time
+            | ColumnClass::Binary
     )
     .then_some(TypedCompare {
-        form: None,
+        form: binary.then_some(ValueForm::Hex),
         cast: None,
         int_cast: None,
         bool_words: matches!(class, ColumnClass::Number | ColumnClass::Boolean),
         inf_words: matches!(class, ColumnClass::Number | ColumnClass::Float),
+        binds_bytes: binary,
     })
 }
 
@@ -320,6 +325,7 @@ fn column_class(declared: &str, strict: bool) -> ColumnClass {
         "DATE" | "DATETIME" => return ColumnClass::Temporal,
         "TIME" => return ColumnClass::Time,
         "JSON" | "JSONB" => return ColumnClass::Json,
+        "BINARY" | "VARBINARY" => return ColumnClass::Binary,
         _ if base.starts_with("TIMESTAMP") => return ColumnClass::Temporal,
         _ => {}
     }
@@ -336,8 +342,21 @@ fn column_class(declared: &str, strict: bool) -> ColumnClass {
     }
 }
 
-fn render(column: &str, _render: Render) -> String {
-    format!("CAST({column} AS TEXT)")
+// `hex(NULL)` is an empty string.
+fn render(column: &str, render: Render) -> String {
+    match render {
+        Render::Hex => {
+            format!("CASE WHEN {column} IS NOT NULL THEN '\\x' || lower(hex({column})) END")
+        }
+        _ => format!("CAST({column} AS TEXT)"),
+    }
+}
+
+fn column_render(class: &ColumnClass) -> Render {
+    match class {
+        ColumnClass::Binary => Render::Hex,
+        _ => Render::Cast,
+    }
 }
 
 fn cast_param(placeholder: &str, target: &str) -> String {
@@ -422,7 +441,7 @@ async fn table_meta(
             let (key, references) = column_key(&name, pk_columns.contains(&name), &fk_columns);
             let class = column_class(&declared, strict);
             ColMeta {
-                render: Render::Cast,
+                render: column_render(&class),
                 sorts_by_prefix: false,
                 compare: typed_compare(&class),
                 class,
@@ -452,7 +471,7 @@ async fn table_meta(
 async fn fetch_count(
     conn: &mut sqlx::SqliteConnection,
     sql: String,
-    values: Vec<String>,
+    values: Vec<BoundValue>,
 ) -> Result<i64, DbError> {
     // AssertSqlSafe: callers build sql from catalog-validated identifiers,
     // generated aliases and hardcoded operator fragments; all values are bound.
@@ -467,7 +486,7 @@ async fn fetch_count(
 async fn fetch_value_counts(
     conn: &mut sqlx::SqliteConnection,
     sql: String,
-    values: Vec<String>,
+    values: Vec<BoundValue>,
 ) -> Result<ValueCounts, DbError> {
     // AssertSqlSafe: callers build sql from catalog-validated identifiers,
     // generated aliases and hardcoded fragments; all values are bound.
@@ -1981,8 +2000,8 @@ mod tests {
                 declared.to_string()
             },
             compare: typed_compare(&class),
+            render: column_render(&class),
             class,
-            render: Render::Cast,
             sorts_by_prefix: false,
             collation: None,
             labels: None,

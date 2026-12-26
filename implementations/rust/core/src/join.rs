@@ -256,6 +256,7 @@ impl ColumnClass {
             | ValueForm::PgTimestampTz => ColumnClass::Temporal,
             ValueForm::MysqlTime | ValueForm::PgTime | ValueForm::PgTimeTz => ColumnClass::Time,
             ValueForm::Boolean => ColumnClass::Boolean,
+            ValueForm::Hex => ColumnClass::Binary,
         }
     }
 }
@@ -266,14 +267,23 @@ impl Serialize for ColumnClass {
     }
 }
 
+/// A filter value as a statement binds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BoundValue {
+    Text(String),
+    /// Where [`TypedCompare::binds_bytes`].
+    Bytes(Vec<u8>),
+}
+
 /// How a filter compares a column in its own type (`spec/protocol.md`
 /// §5.4.2): the form a value must have, and the engine's cast target for the
 /// bound value, from a hardcoded per-engine table or, on Postgres, the
 /// column's catalog type quoted as identifiers (`None` binds it bare).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypedCompare {
-    /// `None` skips the value check: SQLite does not enforce column types,
-    /// and a Postgres type outside the hardcoded table reads the value itself.
+    /// `None` skips the value check: SQLite does not enforce column types
+    /// (only its hex values are checked), and a Postgres type outside the
+    /// hardcoded table reads the value itself.
     pub form: Option<ValueForm>,
     pub cast: Option<Cow<'static, str>>,
     /// The target for a whole number that fits 64 bits, so an integer
@@ -285,6 +295,9 @@ pub struct TypedCompare {
     /// The column renders an infinity as `Inf` or `-Inf`, which SQLite does
     /// not read as a number, so those are bound as `1e999` and `-1e999`.
     pub inf_words: bool,
+    /// A [`ValueForm::Hex`] value is decoded and bound as its bytes, so the
+    /// column's index serves it; Postgres decodes its own.
+    pub binds_bytes: bool,
 }
 
 impl TypedCompare {
@@ -331,6 +344,9 @@ pub enum Render {
     MariadbVector,
     /// MySQL 9 `vector`.
     MysqlVector,
+    /// MySQL/MariaDB and SQLite bytes: `\x` and lowercase hex digits, as
+    /// Postgres prints `bytea`.
+    Hex,
     /// MySQL `FLOAT`/`DOUBLE`, whose plain cast MySQL sizes too short for
     /// the 17 digits it prints, so a plan that buffers the text cuts it.
     MysqlFloat,
@@ -1140,10 +1156,10 @@ fn filter_sql(
     items: &[FilterItem<FilterTerm>],
     d: &Dialect,
     first_param: usize,
-) -> (String, Vec<String>) {
+) -> (String, Vec<BoundValue>) {
     let mut next_param = first_param;
     let mut values = Vec::new();
-    let clause = items_sql(items, d, &mut |value: String| {
+    let clause = items_sql(items, d, &mut |value: BoundValue| {
         values.push(value);
         if d.numbered {
             next_param += 1;
@@ -1159,7 +1175,7 @@ fn filter_sql(
 fn items_sql(
     items: &[FilterItem<FilterTerm>],
     d: &Dialect,
-    bind: &mut dyn FnMut(String) -> String,
+    bind: &mut dyn FnMut(BoundValue) -> String,
 ) -> String {
     let mut clause = String::new();
     for (i, item) in items.iter().enumerate() {
@@ -1183,7 +1199,7 @@ fn items_sql(
 }
 
 /// One condition's SQL, before any `NOT`.
-fn term_sql(t: &FilterTerm, d: &Dialect, bind: &mut dyn FnMut(String) -> String) -> String {
+fn term_sql(t: &FilterTerm, d: &Dialect, bind: &mut dyn FnMut(BoundValue) -> String) -> String {
     if let Some(rhs) = &t.rhs {
         return format!("{} {} {rhs}", t.expr, crate::db::op_sql(t.op));
     }
@@ -1194,14 +1210,17 @@ fn term_sql(t: &FilterTerm, d: &Dialect, bind: &mut dyn FnMut(String) -> String)
         .as_ref()
         .filter(|c| t.path.is_none() && !t.op.is_pattern() && !c.names_zero_date(items));
     let lhs = match (t.path, typed) {
-        (Some(path), _) => (d.json_path)(&t.expr, path, bind),
+        (Some(path), _) => (d.json_path)(&t.expr, path, &mut |v| bind(BoundValue::Text(v))),
         (None, Some(_)) => t.expr.clone(),
         (None, None) if (d.compares_bare)(t.col, t.op) => t.expr.clone(),
         (None, None) => (d.render)(&t.expr, t.col.render),
     };
     let mut placeholder = |value: &str| {
         let value = typed.map_or(value, |c| c.bound(value));
-        let p = bind(value.to_string());
+        let bytes = typed
+            .filter(|c| c.binds_bytes)
+            .and_then(|_| crate::filter::hex_bytes(value));
+        let p = bind(bytes.map_or_else(|| BoundValue::Text(value.to_string()), BoundValue::Bytes));
         match typed.and_then(|c| c.cast_for(value)) {
             Some(target) => (d.cast_param)(&p, target),
             None => p,
@@ -1243,7 +1262,7 @@ pub(crate) fn table_where_clause(
     table: &TableMeta,
     d: &Dialect,
     first_param: usize,
-) -> Result<(String, Vec<String>), DbError> {
+) -> Result<(String, Vec<BoundValue>), DbError> {
     // Defends the SQL boundary when a caller bypasses filter::parse.
     check_items(conditions, true).map_err(|e| DbError::FilterParse(e.0))?;
     let terms = FilterItem::try_map_all(conditions, &mut |at, c| {
@@ -1288,7 +1307,7 @@ pub enum IlikeStyle {
 /// and filter values start at `$3`; otherwise bind filter values first,
 /// then limit, then offset. A page cut before it is rendered is a subquery
 /// `s` of order terms `k{n}`, sorted again outside it ([`PageShape`]).
-pub fn build_select(plan: &Plan, d: &Dialect) -> (String, Vec<String>) {
+pub fn build_select(plan: &Plan, d: &Dialect) -> (String, Vec<BoundValue>) {
     let limit = if d.numbered {
         " limit $1 offset $2"
     } else {
@@ -1417,7 +1436,7 @@ fn key_first_select(
 /// Builds `count(*) from …` (no leading `select`, as [`build_select`]) over
 /// the same joins and filter, and returns the filter values in placeholder
 /// order (`spec/protocol.md` §5.12.2).
-pub fn build_count(plan: &Plan, d: &Dialect) -> (String, Vec<String>) {
+pub fn build_count(plan: &Plan, d: &Dialect) -> (String, Vec<BoundValue>) {
     let (from_where, values) = from_where(plan, d, COUNT_FIRST_PARAM);
     (format!("count(*) {from_where}"), values)
 }
@@ -1434,7 +1453,7 @@ pub(crate) fn build_table_value_counts(
     column: &str,
     conditions: &[FilterItem],
     d: &Dialect,
-) -> Result<(String, Vec<String>), DbError> {
+) -> Result<(String, Vec<BoundValue>), DbError> {
     let col = &table.columns[column_index(table, column)?];
     let column = (d.quote)(&col.name);
     let (where_clause, values) = table_where_clause(conditions, table, d, COUNT_FIRST_PARAM)?;
@@ -1477,7 +1496,7 @@ pub fn build_value_counts(
     d: &Dialect,
     pos: usize,
     column: &str,
-) -> Result<(String, Vec<String>), DbError> {
+) -> Result<(String, Vec<BoundValue>), DbError> {
     let table = plan.tables.get(pos).ok_or_else(|| {
         DbError::BadParameter(format!("column_join: position {pos} is not in the join"))
     })?;
@@ -1505,7 +1524,7 @@ fn from_item(plan: &Plan, d: &Dialect, pos: usize) -> String {
 }
 
 /// `from … [join … on …]… [where …]`, shared by the page and the count.
-fn from_where(plan: &Plan, d: &Dialect, first_param: usize) -> (String, Vec<String>) {
+fn from_where(plan: &Plan, d: &Dialect, first_param: usize) -> (String, Vec<BoundValue>) {
     let alias = |pos: usize, col: usize| join_alias(plan, d, pos, col);
     let from_item = |pos: usize| from_item(plan, d, pos);
     let mut sql = format!("from {}", from_item(0));
@@ -1685,6 +1704,7 @@ mod tests {
                 compare: Some(TypedCompare {
                     bool_words: false,
                     inf_words: false,
+                    binds_bytes: false,
                     form: Some(ValueForm::MysqlDate),
                     cast: None,
                     int_cast: None,

@@ -1541,6 +1541,27 @@
           "labels": ["id"]
         }
       }
+    },
+    {
+      "name": "binary-key-reads-as-hex-and-filters-by-bytes",
+      "join": {
+        "table": "binary_refs",
+        "joins": [{"type": "inner", "table": "binary_keys", "on": [{"left": {"join": 0, "column": "key_id"}, "right": "id"}]}],
+        "columns": [{"join": 1, "column": "id"}]
+      },
+      "filter": [{"join": 1, "column": "digest", "op": "=", "value": "\\x00ff61"}],
+      "expect": {
+        "mysql": {
+          "sql": "CAST(CASE WHEN t1.`id` IS NOT NULL THEN COALESCE(CONCAT(CHAR(92 USING utf8mb4), 'x', LOWER(HEX(t1.`id`))), '<undecodable>') END AS CHAR) as c0 from (select t1.`id` as r1_0, t0.`id` as k0 from `ashurbanipal`.`binary_refs` t0 inner join `ashurbanipal`.`binary_keys` t1 on t1.`id` = t0.`key_id` where (t1.`digest` = ?) order by t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`binary_keys` t1 on t1.`id` = s.r1_0 order by s.k0 asc",
+          "values": [{"hex": "00ff61"}],
+          "labels": ["id"]
+        },
+        "sqlite": {
+          "sql": "CASE WHEN t1.\"id\" IS NOT NULL THEN '\\x' || lower(hex(t1.\"id\")) END as c0 from \"binary_refs\" t0 inner join \"binary_keys\" t1 on t1.\"id\" = t0.\"key_id\" where (t1.\"digest\" = ?) order by t0.\"id\" asc, t1.\"id\" asc limit ? offset ?",
+          "values": [{"hex": "00ff61"}],
+          "labels": ["id"]
+        }
+      }
     }
   ]
 }

@@ -72,6 +72,9 @@ internal fun mysqlRender(c: String, render: CellRender): String {
             "ELSE CONCAT('SRID=', ST_SRID($c), ';', ST_AsWKT($c)) END"
         CellRender.MARIADB_VECTOR -> "VEC_ToText($c)"
         CellRender.MYSQL_VECTOR -> "VECTOR_TO_STRING($c)"
+        // CHAR(92) is `\`, which a literal can't spell in every sql_mode. HEX gives NULL past max_allowed_packet.
+        CellRender.HEX -> "CASE WHEN $c IS NOT NULL THEN " +
+            "COALESCE(CONCAT(CHAR(92 USING utf8mb4), 'x', LOWER(HEX($c))), '<undecodable>') END"
     }
     return "CAST($text AS CHAR)"
 }
@@ -86,13 +89,19 @@ internal fun mysqlSortsByPrefix(dataType: String): Boolean = dataType.lowercase(
     "tinytext", "text", "mediumtext", "longtext", "tinyblob", "blob", "mediumblob", "longblob",
 )
 
-/** The types a plain `CAST(… AS CHAR)` can't read: MariaDB refuses them (error 4079) and MySQL returns NULL (`spec/protocol.md` §5.4.3). */
+private val BINARY_TYPES = setOf("binary", "varbinary", "tinyblob", "blob", "mediumblob", "longblob")
+
+/**
+ * The types a plain `CAST(… AS CHAR)` can't read: MariaDB refuses them (error
+ * 4079) or replaces bytes with `?`, and MySQL returns NULL (`spec/protocol.md` §5.4.3).
+ */
 internal fun mysqlColumnRender(dataType: String, variant: Variant): CellRender {
     val dt = dataType.lowercase()
     return when {
         dt in GEOMETRY_TYPES -> CellRender.WKT
         dt == "vector" -> if (variant == Variant.MARIADB) CellRender.MARIADB_VECTOR else CellRender.MYSQL_VECTOR
         dt == "float" || dt == "double" -> CellRender.MYSQL_FLOAT
+        dt in BINARY_TYPES -> CellRender.HEX
         else -> CellRender.CAST
     }
 }
@@ -156,6 +165,7 @@ internal fun mysqlTypedCompare(dataType: String, columnType: String): TypedCompa
     "date" -> TypedCompare(ValueForm.MYSQL_DATE)
     "datetime", "timestamp" -> TypedCompare(ValueForm.MYSQL_DATETIME)
     "time" -> TypedCompare(ValueForm.MYSQL_TIME)
+    in BINARY_TYPES -> TypedCompare(ValueForm.HEX, bindsBytes = true)
     else -> null
 }
 
@@ -198,7 +208,6 @@ private const val MARIADB_JSON_COLUMNS_SQL =
 internal fun mysqlColumnClass(dataType: String, columnType: String): ColumnClass =
     typedClass(mysqlTypedCompare(dataType, columnType)) ?: when (dataType.lowercase()) {
         "char", "varchar", "tinytext", "text", "mediumtext", "longtext" -> ColumnClass.TEXT
-        "binary", "varbinary", "tinyblob", "blob", "mediumblob", "longblob" -> ColumnClass.BINARY
         "uuid" -> ColumnClass.UUID
         "enum" -> ColumnClass.enum(columnType)
         "json" -> ColumnClass.JSON
@@ -543,7 +552,7 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
         scanCount(timedSelect(variant, queryTimeoutSecs, body), values, spec.table)
     }
 
-    private fun scanCount(sql: String, values: List<String>, table: String): Long = try {
+    private fun scanCount(sql: String, values: List<Any>, table: String): Long = try {
         query(dataSource, sql, values) { rs -> rs.getLong(1) }.single()
     } catch (e: SQLException) {
         throw mapSelectError(e, table, values.isNotEmpty())
@@ -575,7 +584,7 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
         scanValueCounts(timedSelect(variant, queryTimeoutSecs, body), values, spec.table)
     }
 
-    private fun scanValueCounts(sql: String, values: List<String>, table: String): ValueCounts = try {
+    private fun scanValueCounts(sql: String, values: List<Any>, table: String): ValueCounts = try {
         valueCountsOf(query(dataSource, sql, values) { rs -> valueCountRow(rs) })
     } catch (e: SQLException) {
         throw mapSelectError(e, table, values.isNotEmpty())

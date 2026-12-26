@@ -11,7 +11,7 @@ import {
 } from "../src/db/mysql.js";
 import { pgColumnClass, pgColumnCompare, JOIN_DIALECT as pgDialect } from "../src/db/postgres.js";
 import { sqliteColumnClass, JOIN_DIALECT as sqliteDialect, sqliteTypedCompare } from "../src/db/sqlite.js";
-import { type ColMeta, type JoinDialect, type TableMeta, tieBreakKeys } from "../src/join.js";
+import { type BoundValue, type ColMeta, type JoinDialect, type TableMeta, tieBreakKeys } from "../src/join.js";
 
 // Engine-native catalogs from spec/fixtures/catalogs.json, shared by the join
 // and filter fixture runners (schema: spec/fixtures/README.md).
@@ -20,6 +20,13 @@ const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", ".
 
 export function readFixture<T>(name: string): T {
   return JSON.parse(readFileSync(join(fixturesDir, name), "utf8")) as T;
+}
+
+/** A value a fixture's statement binds: a string as text, `{hex}` as those bytes. */
+export type FixtureValue = string | { hex: string };
+
+export function boundValues(values: FixtureValue[]): BoundValue[] {
+  return values.map((v) => (typeof v === "string" ? v : Buffer.from(v.hex, "hex")));
 }
 
 type CatalogColumn = Record<string, string | boolean>;
@@ -102,7 +109,12 @@ export const engines: Engine[] = [
       const declared = str(c, "declared");
       const cls = sqliteColumnClass(declared);
       return withOptional(
-        { name: str(c, "name"), type: declared || "unknown", class: cls },
+        {
+          name: str(c, "name"),
+          type: declared || "unknown",
+          class: cls,
+          ...withRender(cls.kind === "binary" ? "hex" : undefined),
+        },
         sqliteTypedCompare(cls),
         undefined,
       );

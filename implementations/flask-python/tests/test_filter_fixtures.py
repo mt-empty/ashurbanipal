@@ -6,7 +6,7 @@ import json
 from typing import Any
 
 import pytest
-from _catalog_fixture import CATALOGS, ENGINES, FIXTURES_DIR, TABLES, Engine, native_placeholders
+from _catalog_fixture import CATALOGS, ENGINES, FIXTURES_DIR, TABLES, Engine, bound_values, native_placeholders
 
 from ashurbanipal import filter as filter_module
 from ashurbanipal.db import FilterParseError, NotAllowed
@@ -34,7 +34,7 @@ def _expected(engine: Engine, case: dict[str, Any]) -> dict[str, Any] | None:
     if "error" in want:
         return {"error": _kind(want["error"])}
     where = want["where"] and f" where {native_placeholders(engine, want['where'])}"
-    return {**want, "where": where}
+    return {"where": where, "values": bound_values(want["values"])}
 
 
 def _run(engine: Engine, case: dict[str, Any]) -> dict[str, Any]:

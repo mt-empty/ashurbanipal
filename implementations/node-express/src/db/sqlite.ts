@@ -223,7 +223,9 @@ async function keyMetadata(
 
 export const JOIN_DIALECT: JoinDialect = {
   quote: quoteIdent,
-  render: (expr) => `CAST(${expr} AS TEXT)`,
+  // hex(NULL) is an empty string, hence the CASE.
+  render: (expr, render) =>
+    render === "hex" ? `CASE WHEN ${expr} IS NOT NULL THEN '\\x' || lower(hex(${expr})) END` : `CAST(${expr} AS TEXT)`,
   castParam: (p, target) => `CAST(${p} AS ${target})`,
   page: "plain",
   numbered: false,
@@ -251,14 +253,15 @@ export const JOIN_DIALECT: JoinDialect = {
 
 /**
  * The typed filter comparison for a column class (spec/protocol.md §5.4.2).
- * A stored value need not match its declared type, so values are not
- * checked; bound bare, the column's affinity compares a value that reads as
- * a number numerically and anything else as text.
+ * A stored value need not match its declared type, so only a binary column's
+ * values are checked; bound bare, any other column's affinity compares a value
+ * that reads as a number numerically and anything else as text.
  */
 export function sqliteTypedCompare(cls: ColumnClass): TypedCompare | undefined {
   if (cls.kind === "number") return { boolWords: true, infWords: true };
   if (cls.kind === "boolean") return { boolWords: true };
   if (cls.kind === "float") return { infWords: true };
+  if (cls.kind === "binary") return { form: "hex", bindsBytes: true };
   return ["temporal", "time"].includes(cls.kind) ? {} : undefined;
 }
 
@@ -275,6 +278,7 @@ export function sqliteColumnClass(declared: string, strict = false): ColumnClass
   if (base === "DATE" || base === "DATETIME" || base.startsWith("TIMESTAMP")) return { kind: "temporal" };
   if (base === "TIME") return { kind: "time" };
   if (base === "JSON" || base === "JSONB") return { kind: "json" };
+  if (base === "BINARY" || base === "VARBINARY") return { kind: "binary" };
   if (upper.includes("INT")) return { kind: "number" };
   if (upper.includes("CHAR") || upper.includes("CLOB") || upper.includes("TEXT")) return { kind: "text" };
   if (upper.includes("BLOB")) return { kind: "binary" };
@@ -311,6 +315,7 @@ async function tableMeta(db: Database, table: string): Promise<TableMeta> {
     };
     const compare = sqliteTypedCompare(col.class);
     if (compare) col.compare = compare;
+    if (col.class.kind === "binary") col.render = "hex";
     applyKeys(col, pkColumns, fkColumns);
     return col;
   });

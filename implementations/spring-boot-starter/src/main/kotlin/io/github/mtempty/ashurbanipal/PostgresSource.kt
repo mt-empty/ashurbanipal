@@ -61,7 +61,12 @@ internal fun pgTypedCompare(dataType: String): TypedCompare? = when (dataType) {
  */
 internal fun pgColumnCompare(dataType: String, udtSchema: String, udtName: String, typed: Boolean): TypedCompare? =
     pgTypedCompare(dataType) ?: if (typed) {
-        TypedCompare(ValueForm.BOOLEAN.takeIf { dataType == "boolean" }, "${quoteIdent(udtSchema)}.${quoteIdent(udtName)}")
+        val form = when (dataType) {
+            "boolean" -> ValueForm.BOOLEAN
+            "bytea" -> ValueForm.HEX
+            else -> null
+        }
+        TypedCompare(form, "${quoteIdent(udtSchema)}.${quoteIdent(udtName)}")
     } else {
         null
     }
@@ -638,7 +643,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
         scanCount("select $body", values, spec.table)
     }
 
-    private fun scanCount(sql: String, values: List<String>, table: String): Long = try {
+    private fun scanCount(sql: String, values: List<Any>, table: String): Long = try {
         jdbcTemplate.queryForObject(sql, Long::class.java, *values.toTypedArray()) ?: 0L
     } catch (e: DataAccessException) {
         throw mapSelectError(e, table, null, values.isNotEmpty())
@@ -667,7 +672,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
         scanValueCounts("select $body", values, spec.table, column)
     }
 
-    private fun scanValueCounts(sql: String, values: List<String>, table: String, column: String): ValueCounts = try {
+    private fun scanValueCounts(sql: String, values: List<Any>, table: String, column: String): ValueCounts = try {
         valueCountsOf(jdbcTemplate.query(sql, RowMapper { rs, _ -> valueCountRow(rs) }, *values.toTypedArray()))
     } catch (e: DataAccessException) {
         val sqlState = (e.mostSpecificCause as? SQLException)?.sqlState

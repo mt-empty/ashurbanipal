@@ -385,7 +385,16 @@ export type ValueForm =
   | "pg-time"
   | "pg-timetz"
   /** `true` or `false` in any case, or `1` or `0`, on every engine. */
-  | "boolean";
+  | "boolean"
+  /** `\x` and an even number of hex digits, on every engine. */
+  | "hex";
+
+const HEX = /^\\x(?:[0-9a-fA-F]{2})*$/;
+
+/** The bytes of a `hex` form value; undefined for any other. */
+export function hexBytes(v: string): Buffer | undefined {
+  return HEX.test(v) ? Buffer.from(v.slice(2), "hex") : undefined;
+}
 
 /** `1` or `0` for a value of `true` or `false` in any case. */
 export function boolWord(v: string): "1" | "0" | undefined {
@@ -481,6 +490,9 @@ export function formAccepts(form: ValueForm, v: string): boolean {
       return PG_TIME_TZ_RE.test(v);
     case "boolean":
       return boolWord(v) !== undefined || v === "1" || v === "0";
+    case "hex":
+      // Not hexBytes: the Pages demo runs this in a browser, whose Buffer shim has no `from`.
+      return HEX.test(v);
   }
 }
 
@@ -512,5 +524,7 @@ export function describeForm(form: ValueForm): string {
       return "a time such as 10:30, optionally with an offset such as +02:00";
     case "boolean":
       return "true, false, 1 or 0";
+    case "hex":
+      return "hex bytes such as \\x00ff";
   }
 }

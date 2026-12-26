@@ -19,9 +19,9 @@ type filterFixtureCase struct {
 }
 
 type filterFixtureOutcome struct {
-	Where  string   `json:"where"`
-	Values []string `json:"values"`
-	Error  string   `json:"error"`
+	Where  string        `json:"where"`
+	Values fixtureValues `json:"values"`
+	Error  string        `json:"error"`
 }
 
 // Structural kinds all fail the parse before any schema access, so they compare as one.
@@ -53,7 +53,7 @@ func runFilterFixtureCase(t *testing.T, e fixtureEngine, table tableMeta, tc fil
 	switch {
 	case err == nil:
 		if values == nil {
-			values = []string{}
+			values = []any{}
 		}
 		return filterFixtureOutcome{Where: where, Values: values}
 	case errors.As(err, &notAllowed):

@@ -17,6 +17,7 @@ import {
   describeForm,
   type FilterItem,
   formAccepts,
+  hexBytes,
   isGroup,
   mapItems,
   opIsPattern,
@@ -228,8 +229,9 @@ function comparesWith(a: ColumnClass, b: ColumnClass): boolean {
  */
 export interface TypedCompare {
   /**
-   * Absent skips the value check: SQLite does not enforce column types, and a
-   * Postgres type outside the hardcoded table reads the value itself.
+   * Absent skips the value check: SQLite does not enforce column types (only
+   * its hex values are checked), and a Postgres type outside the hardcoded
+   * table reads the value itself.
    */
   form?: ValueForm;
   cast?: string;
@@ -242,7 +244,15 @@ export interface TypedCompare {
   boolWords?: boolean;
   /** The column renders an infinity as `Inf` or `-Inf`, which SQLite does not read as a number, so those are bound as `1e999` and `-1e999`. */
   infWords?: boolean;
+  /**
+   * A `hex` form value is decoded and bound as its bytes, so the column's
+   * index serves it; Postgres decodes its own.
+   */
+  bindsBytes?: boolean;
 }
+
+/** A filter value as a statement binds it: bytes where {@link TypedCompare.bindsBytes}. */
+export type BoundValue = string | Buffer;
 
 const INF_BOUND: Record<string, string> = { Inf: "1e999", "-Inf": "-1e999" };
 
@@ -294,6 +304,8 @@ export function typedClass(t: TypedCompare | undefined): ColumnClass | undefined
       return { kind: "time" };
     case "boolean":
       return { kind: "boolean" };
+    case "hex":
+      return { kind: "binary" };
     default:
       return undefined;
   }
@@ -322,9 +334,11 @@ function namesZeroDate(t: TypedCompare | undefined, values: readonly string[]): 
 /**
  * How a column is read as text when the dialect's plain cast can't
  * (spec/protocol.md §5.4.3): `wkt` is MySQL/MariaDB geometry, prefixed
- * `SRID=n;` when the SRID isn't 0; the vectors are each fork's `vector`.
+ * `SRID=n;` when the SRID isn't 0; the vectors are each fork's `vector`;
+ * `hex` is MySQL/MariaDB and SQLite bytes, `\x` and lowercase hex digits as
+ * Postgres prints `bytea`.
  */
-export type CellRender = "wkt" | "mariadb-vector" | "mysql-vector" | "mysql-float";
+export type CellRender = "wkt" | "mariadb-vector" | "mysql-vector" | "mysql-float" | "hex";
 
 /** MySQL 9 restricts what a `vector` compares with, so sort and value counts use its text. */
 function ordersByText(render: CellRender | undefined): boolean {
@@ -756,10 +770,10 @@ function filterSql(
   terms: FilterItem<FilterTerm>[],
   d: JoinDialect,
   firstParam: number,
-): { clause: string; values: string[] } {
-  const values: string[] = [];
+): { clause: string; values: BoundValue[] } {
+  const values: BoundValue[] = [];
   let next = firstParam;
-  const bind = (v: string): string => {
+  const bind = (v: BoundValue): string => {
     values.push(v);
     return d.numbered ? `$${next++}` : "?";
   };
@@ -767,7 +781,7 @@ function filterSql(
 }
 
 /** One array of items, a group's in parentheses, each wrapped and joined by its logic. */
-function itemsSql(terms: FilterItem<FilterTerm>[], d: JoinDialect, bind: (v: string) => string): string {
+function itemsSql(terms: FilterItem<FilterTerm>[], d: JoinDialect, bind: (v: BoundValue) => string): string {
   let clause = "";
   terms.forEach((item, i) => {
     const { logic, not } = isGroup(item) ? item : item.cond;
@@ -779,14 +793,14 @@ function itemsSql(terms: FilterItem<FilterTerm>[], d: JoinDialect, bind: (v: str
 }
 
 /** One condition's SQL, before any NOT. */
-function termSql({ cond, expr, col, rhs }: FilterTerm, d: JoinDialect, bind: (v: string) => string): string {
+function termSql({ cond, expr, col, rhs }: FilterTerm, d: JoinDialect, bind: (v: BoundValue) => string): string {
   if (rhs !== undefined) return `${expr} ${opSql(cond.op)} ${rhs}`;
   const items = valueItems(cond);
   const typed =
     cond.path !== undefined || opIsPattern(cond.op) || namesZeroDate(col.compare, items) ? undefined : col.compare;
   const placeholder = (value: string): string => {
     const v = typed ? bound(typed, value) : value;
-    const p = bind(v);
+    const p = bind((typed?.bindsBytes && hexBytes(v)) || v);
     const target = typed && castFor(typed, v);
     return target ? d.castParam(p, target) : p;
   };
@@ -826,7 +840,7 @@ export function tableWhereClause(
   table: TableMeta,
   d: JoinDialect,
   firstParam: number,
-): { where: string; values: string[] } {
+): { where: string; values: BoundValue[] } {
   // Defends the SQL boundary when a caller bypasses parseFilter.
   checkItems(conditions);
   const terms = mapItems(conditions, (cond, at): FilterTerm => {
@@ -876,7 +890,7 @@ export function joinOrderKeys(tables: TableMeta[], ons: [number, number, number]
  * before it is rendered is a subquery `s` of order terms `k<n>`, sorted again
  * outside it ({@link PageShape}).
  */
-export function buildJoinSelect(plan: JoinPlan, d: JoinDialect): { body: string; values: string[] } {
+export function buildJoinSelect(plan: JoinPlan, d: JoinDialect): { body: string; values: BoundValue[] } {
   const same = (a: [number, number], b: [number, number]): boolean => a[0] === b[0] && a[1] === b[1];
   const limit = d.numbered ? " limit $1 offset $2" : " limit ? offset ?";
   const { sql: fromWhere, values } = joinFromWhere(plan, d, PAGE_FIRST_PARAM);
@@ -952,7 +966,7 @@ function keyFirstSelect(
  * over the same joins and filter, and the filter values in placeholder order
  * (spec/protocol.md §5.12.2).
  */
-export function buildJoinCount(plan: JoinPlan, d: JoinDialect): { body: string; values: string[] } {
+export function buildJoinCount(plan: JoinPlan, d: JoinDialect): { body: string; values: BoundValue[] } {
   const { sql, values } = joinFromWhere(plan, d, COUNT_FIRST_PARAM);
   return { body: `count(*) as n ${sql}`, values };
 }
@@ -976,7 +990,7 @@ export function buildTableValueCounts(
   column: string,
   conditions: FilterItem[],
   d: JoinDialect,
-): { body: string; values: string[] } {
+): { body: string; values: BoundValue[] } {
   const col = table.columns[columnIndex(table, column)];
   const { where, values } = tableWhereClause(conditions, table, d, COUNT_FIRST_PARAM);
   return { body: valueCountsSql(d, col, d.quote(col.name), `from ${from}${where}`), values };
@@ -999,7 +1013,7 @@ export function buildJoinValueCounts(
   d: JoinDialect,
   pos: number,
   column: string,
-): { body: string; values: string[] } {
+): { body: string; values: BoundValue[] } {
   if (!Number.isInteger(pos) || pos < 0 || pos >= plan.tables.length) {
     throw new BadParamError(`column_join: position ${pos} is not in the join`);
   }
@@ -1019,7 +1033,7 @@ function fromItem(plan: JoinPlan, d: JoinDialect, pos: number): string {
 }
 
 /** `from … [join … on …]… [where …]`, shared by the page and the count. */
-function joinFromWhere(plan: JoinPlan, d: JoinDialect, firstParam: number): { sql: string; values: string[] } {
+function joinFromWhere(plan: JoinPlan, d: JoinDialect, firstParam: number): { sql: string; values: BoundValue[] } {
   const alias = (pos: number, col: number): string => joinAlias(plan, d, pos, col);
   let sql = `from ${fromItem(plan, d, 0)}`;
   plan.left.forEach((isLeft, i) => {

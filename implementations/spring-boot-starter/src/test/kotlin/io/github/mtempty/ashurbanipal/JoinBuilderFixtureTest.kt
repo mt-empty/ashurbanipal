@@ -12,7 +12,7 @@ class JoinBuilderFixtureTest {
 
     private data class Outcome(
         val sql: String? = null,
-        val values: List<String>? = null,
+        val values: List<Any>? = null,
         val labels: List<String>? = null,
         val error: String? = null,
     )
@@ -39,7 +39,7 @@ class JoinBuilderFixtureTest {
             }
             val plan = planJoin(spec, metas, opts)
             val (sql, values) = buildJoinSelect(plan, engine.dialect)
-            Outcome(sql = sql, values = values, labels = plan.labels)
+            Outcome(sql = sql, values = asFixtureValues(values), labels = plan.labels)
         } catch (e: RuntimeException) {
             Outcome(error = requestProblemCode(e))
         }
@@ -49,7 +49,7 @@ class JoinBuilderFixtureTest {
         case["expect_error"]?.let { return Outcome(error = it.asText()) }
         val want = case["expect"][engine.name] ?: return null
         want["error"]?.let { return Outcome(error = it.asText()) }
-        return Outcome(normalizePlaceholders(want.text("sql")), want["values"].strings(), want["labels"].strings())
+        return Outcome(normalizePlaceholders(want.text("sql")), want["values"].fixtureValues(), want["labels"].strings())
     }
 
     @TestFactory

@@ -330,6 +330,8 @@ func classOfForm(f valueForm) (columnClass, bool) {
 		return classTime, true
 	case formBoolean:
 		return classBoolean, true
+	case formHex:
+		return classBinary, true
 	}
 	return columnClass{}, false
 }
@@ -349,7 +351,7 @@ func typedClass(t *typedCompare) (columnClass, bool) {
 // bare).
 type typedCompare struct {
 	// form is formNone where the value is not checked: SQLite does not enforce column
-	// types, and Postgres reads its other types, boolean aside, itself.
+	// types, and Postgres reads its other types, boolean and bytea aside, itself.
 	form valueForm
 	cast string
 	// intCast is the target for a whole number that fits 64 bits, so an
@@ -361,6 +363,9 @@ type typedCompare struct {
 	// infWords: the column renders an infinity as Inf or -Inf, which SQLite
 	// does not read as a number, so those are bound as 1e999 and -1e999.
 	infWords bool
+	// bindsBytes: a formHex value is decoded and bound as its bytes, so the
+	// column's index serves it; Postgres decodes its own.
+	bindsBytes bool
 }
 
 // bound is the value as bound: true and false become 1 and 0 where
@@ -449,6 +454,9 @@ const (
 	// renderMySQLFloat is MySQL FLOAT/DOUBLE, whose plain cast MySQL sizes too
 	// short for the digits it prints, so a plan that buffers the text cuts it.
 	renderMySQLFloat
+	// renderHex is MySQL/MariaDB and SQLite bytes: \x and lowercase hex
+	// digits, as Postgres prints bytea.
+	renderHex
 )
 
 // ordersByText reports a render whose raw column MySQL 9 won't sort or
@@ -1091,12 +1099,13 @@ type filterTerm struct {
 }
 
 // filterSQL joins the items by their logic, without "where", and returns
-// the values in placeholder order. Numbered placeholders start at
+// the values in placeholder order, each a string or, where
+// typedCompare.bindsBytes, a []byte. Numbered placeholders start at
 // firstParam.
-func filterSQL(terms []filterTerm, d joinDialect, firstParam int) (string, []string) {
-	var values []string
+func filterSQL(terms []filterTerm, d joinDialect, firstParam int) (string, []any) {
+	var values []any
 	next := firstParam
-	bind := func(v string) string {
+	bind := func(v any) string {
 		values = append(values, v)
 		if !d.numbered {
 			return "?"
@@ -1109,7 +1118,7 @@ func filterSQL(terms []filterTerm, d joinDialect, firstParam int) (string, []str
 
 // itemsSQL renders one array of items, a group's in parentheses, each
 // wrapped and joined by its logic.
-func itemsSQL(terms []filterTerm, d joinDialect, bind func(string) string) string {
+func itemsSQL(terms []filterTerm, d joinDialect, bind func(any) string) string {
 	var clause strings.Builder
 	for i, t := range terms {
 		c := t.cond
@@ -1136,7 +1145,7 @@ func itemsSQL(terms []filterTerm, d joinDialect, bind func(string) string) strin
 }
 
 // termSQL renders one condition, before any NOT.
-func termSQL(t filterTerm, d joinDialect, bind func(string) string) string {
+func termSQL(t filterTerm, d joinDialect, bind func(any) string) string {
 	c := t.cond
 	if t.rhs != "" {
 		return t.expr + " " + opSQL(c.Op) + " " + t.rhs
@@ -1152,21 +1161,25 @@ func termSQL(t filterTerm, d joinDialect, bind func(string) string) string {
 	var lhs string
 	switch {
 	case c.Path != nil:
-		lhs = d.jsonPath(t.expr, c.Path, bind)
+		lhs = d.jsonPath(t.expr, c.Path, func(v string) string { return bind(v) })
 	case typed != nil, d.comparesBare != nil && d.comparesBare(t.col, c.Op):
 		lhs = t.expr
 	default:
 		lhs = d.render(t.expr, t.col.render)
 	}
 	placeholder := func(v string) string {
-		if typed != nil {
-			v = typed.bound(v)
+		if typed == nil {
+			return bind(v)
+		}
+		v = typed.bound(v)
+		if typed.bindsBytes {
+			if b, ok := hexBytes(v); ok {
+				return bind(b)
+			}
 		}
 		p := bind(v)
-		if typed != nil {
-			if target := typed.castFor(v); target != "" {
-				return d.castParam(p, target)
-			}
+		if target := typed.castFor(v); target != "" {
+			return d.castParam(p, target)
 		}
 		return p
 	}
@@ -1212,7 +1225,7 @@ const (
 // conditions) and its values, with each condition's column checked against
 // the live catalog's columns (spec/protocol.md §5.4.2). firstParam is
 // pageFirstParam or countFirstParam.
-func tableWhereClause(conditions []Condition, table tableMeta, d joinDialect, firstParam int) (string, []string, error) {
+func tableWhereClause(conditions []Condition, table tableMeta, d joinDialect, firstParam int) (string, []any, error) {
 	// Defends the SQL boundary when a caller bypasses ParseFilter.
 	if err := checkConditions(conditions, true); err != nil {
 		return "", nil, err
@@ -1270,7 +1283,7 @@ func tableWhereClause(conditions []Condition, table tableMeta, d joinDialect, fi
 // offset; others bind filter values first, then limit, then offset. A page
 // cut before it is rendered is a subquery s of order terms k<n>, sorted again
 // outside it (pageShape).
-func buildJoinSelect(p *joinPlan, d joinDialect) (string, []string) {
+func buildJoinSelect(p *joinPlan, d joinDialect) (string, []any) {
 	limit := " limit ? offset ?"
 	if d.numbered {
 		limit = " limit $1 offset $2"
@@ -1359,7 +1372,7 @@ func keyFirstSelect(p *joinPlan, d joinDialect, terms [][2]int, fromWhere, order
 // buildJoinCount renders "count(*) from …" (no leading select, as
 // buildJoinSelect) over the same joins and filter, and the filter values in
 // placeholder order (spec/protocol.md §5.12.2).
-func buildJoinCount(p *joinPlan, d joinDialect) (string, []string) {
+func buildJoinCount(p *joinPlan, d joinDialect) (string, []any) {
 	fromWhere, values := joinFromWhere(p, d, countFirstParam)
 	return "count(*) " + fromWhere, values
 }
@@ -1371,7 +1384,7 @@ const valueCountsLimit = 25
 // buildTableValueCounts renders the value-counts statement over one table's
 // rows (no leading select, as buildJoinCount); from is the table's quoted
 // name, and column is checked against table like a filter column.
-func buildTableValueCounts(table tableMeta, from, column string, conditions []Condition, d joinDialect) (string, []string, error) {
+func buildTableValueCounts(table tableMeta, from, column string, conditions []Condition, d joinDialect) (string, []any, error) {
 	idx, err := table.index(column)
 	if err != nil {
 		return "", nil, err
@@ -1405,7 +1418,7 @@ func valueCountsSQL(d joinDialect, col colMeta, expr, fromWhere string) string {
 
 // buildJoinValueCounts renders the value-counts statement over a join's
 // rows, grouped by column of the table at pos (spec/protocol.md §5.13.2).
-func buildJoinValueCounts(p *joinPlan, d joinDialect, pos int, column string) (string, []string, error) {
+func buildJoinValueCounts(p *joinPlan, d joinDialect, pos int, column string) (string, []any, error) {
 	if pos < 0 || pos >= len(p.tables) {
 		return "", nil, &BadParamError{Reason: fmt.Sprintf("column_join: position %d is not in the join", pos)}
 	}
@@ -1432,7 +1445,7 @@ func fromItem(p *joinPlan, d joinDialect, pos int) string {
 
 // joinFromWhere renders "from … [join … on …]… [where …]", shared by the
 // page and the count.
-func joinFromWhere(p *joinPlan, d joinDialect, firstParam int) (string, []string) {
+func joinFromWhere(p *joinPlan, d joinDialect, firstParam int) (string, []any) {
 	alias := func(pos, col int) string { return joinAlias(p, d, pos, col) }
 	var sb strings.Builder
 	sb.WriteString("from " + fromItem(p, d, 0))

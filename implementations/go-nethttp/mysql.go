@@ -135,13 +135,18 @@ func mysqlRender(c string, r cellRender) string {
 		text = "VEC_ToText(" + c + ")"
 	case renderMySQLVector:
 		text = "VECTOR_TO_STRING(" + c + ")"
+	case renderHex:
+		// CHAR(92) is \, which a literal can't spell in every sql_mode. HEX
+		// gives NULL past max_allowed_packet.
+		text = "CASE WHEN " + c + " IS NOT NULL THEN COALESCE(CONCAT(CHAR(92 USING utf8mb4), 'x', " +
+			"LOWER(HEX(" + c + "))), '<undecodable>') END"
 	}
 	return "CAST(" + text + " AS CHAR)"
 }
 
 // mysqlColumnRender picks a rendering for the types a plain CAST(… AS CHAR)
-// can't read: MariaDB refuses them (error 4079) and MySQL returns NULL
-// (spec/protocol.md §5.4.3).
+// can't read: MariaDB refuses them (error 4079) or replaces bytes with ?, and
+// MySQL returns NULL (spec/protocol.md §5.4.3).
 func mysqlColumnRender(dataType string, variant mysqlVariant) cellRender {
 	switch strings.ToLower(dataType) {
 	case "geometry", "point", "linestring", "polygon", "multipoint", "multilinestring",
@@ -154,6 +159,8 @@ func mysqlColumnRender(dataType string, variant mysqlVariant) cellRender {
 		return renderMySQLVector
 	case "float", "double":
 		return renderMySQLFloat
+	case "binary", "varbinary", "tinyblob", "blob", "mediumblob", "longblob":
+		return renderHex
 	}
 	return renderCast
 }
@@ -187,6 +194,8 @@ func mysqlTypedCompare(dataType, columnType string) *typedCompare {
 		return &typedCompare{form: formMysqlDatetime, cast: ""}
 	case "time":
 		return &typedCompare{form: formMysqlTime, cast: ""}
+	case "binary", "varbinary", "tinyblob", "blob", "mediumblob", "longblob":
+		return &typedCompare{form: formHex, bindsBytes: true}
 	}
 	return nil
 }
@@ -250,8 +259,6 @@ func mysqlColumnClass(dataType, columnType string) columnClass {
 	switch strings.ToLower(dataType) {
 	case "char", "varchar", "tinytext", "text", "mediumtext", "longtext":
 		return classText
-	case "binary", "varbinary", "tinyblob", "blob", "mediumblob", "longblob":
-		return classBinary
 	case "uuid":
 		return classUUID
 	case "enum":
@@ -704,14 +711,10 @@ func (c *MySQLSource) ValueCountsJoin(ctx context.Context, schema *string, spec 
 	return c.scanValueCounts(ctx, tx, timedSelect(variant, c.timeoutSec, body), values, spec.Table)
 }
 
-func (c *MySQLSource) scanValueCounts(ctx context.Context, tx *sql.Tx, query string, values []string, table string) (ValueCounts, error) {
-	args := make([]interface{}, len(values))
-	for i, v := range values {
-		args[i] = v
-	}
+func (c *MySQLSource) scanValueCounts(ctx context.Context, tx *sql.Tx, query string, values []any, table string) (ValueCounts, error) {
 	queryCtx, cancel := c.bounded(ctx)
 	defer cancel()
-	rows, err := tx.QueryContext(queryCtx, query, args...)
+	rows, err := tx.QueryContext(queryCtx, query, values...)
 	if err != nil {
 		return ValueCounts{}, mapSelectDeniedMySQL(err, table, len(values) > 0)
 	}
@@ -727,15 +730,11 @@ func (c *MySQLSource) scanValueCounts(ctx context.Context, tx *sql.Tx, query str
 	return out, nil
 }
 
-func (c *MySQLSource) scanCount(ctx context.Context, tx *sql.Tx, query string, values []string, table string) (int64, error) {
-	args := make([]interface{}, len(values))
-	for i, v := range values {
-		args[i] = v
-	}
+func (c *MySQLSource) scanCount(ctx context.Context, tx *sql.Tx, query string, values []any, table string) (int64, error) {
 	queryCtx, cancel := c.bounded(ctx)
 	defer cancel()
 	var n int64
-	if err := tx.QueryRowContext(queryCtx, query, args...).Scan(&n); err != nil {
+	if err := tx.QueryRowContext(queryCtx, query, values...).Scan(&n); err != nil {
 		return 0, mapSelectDeniedMySQL(err, table, len(values) > 0)
 	}
 	if err := tx.Commit(); err != nil {

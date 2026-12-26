@@ -13,6 +13,8 @@ drop database if exists `other_schema`;
 drop database if exists `warehouse`;
 drop view if exists active_users;
 drop table if exists `_conformance_meta`;
+drop table if exists `binary_refs`;
+drop table if exists `binary_keys`;
 drop table if exists `long_values`;
 drop table if exists `mysql_types`;
 drop table if exists `json_docs`;
@@ -278,6 +280,19 @@ create table `long_values` (
     `id` int primary key,
     `longtext_v` longtext,
     `longblob_v` longblob
+);
+
+-- Binary keys, as a UUID is often stored. The ids starting `fe` and `ff`
+-- are not valid text, and one digest is empty.
+create table `binary_keys` (
+    `id` binary(16) primary key,
+    `digest` varbinary(32)
+);
+
+create table `binary_refs` (
+    `id` int primary key,
+    `key_id` binary(16),
+    constraint `binary_refs_key_id_fkey` foreign key (`key_id`) references `binary_keys`(`id`)
 );
 
 -- Conformance sentinel: the runner reads it to check the seed's version and
@@ -53190,6 +53205,19 @@ insert into `long_values` values
     (2, 'a', 'b'),
     (3, null, null);
 
+insert into `binary_keys` values
+    (X'00112233445566778899aabbccddeeff', X'00ff61'),
+    (X'a0eebc999c0b4ef8bb6d6bb9bd380a11', X''),
+    (X'c3289f0fa2b14d5e8f70615243342500', null),
+    (X'fefefefefefefefefefefefefefefe01', X'616263'),
+    (X'ffffffffffffffffffffffffffffff01', X'616263');
+insert into `binary_refs` values
+    (1, X'00112233445566778899aabbccddeeff'),
+    (2, X'00112233445566778899aabbccddeeff'),
+    (3, X'fefefefefefefefefefefefefefefe01'),
+    (4, X'ffffffffffffffffffffffffffffff01'),
+    (5, null);
+
 insert into `warehouse`.`carriers` (`id`, `name`, `contact_email`, `is_active`) values
     (1, 'Northwind Freight', 'keira@example.com', true),
     (2, 'BlueDart Logistics', 'maryjane@example.com', true),
@@ -53662,9 +53690,9 @@ insert into `warehouse`.`users` (`id`, `username`, `shift`) values
 
 -- Refreshes the row estimates; feature_flags is left out: the
 -- never-analyzed fixture.
-analyze table `users`, `orders`, `order_extra`, `products`, `events`, `sessions`, `reviews`, `support_tickets`, `payments`, `audit_log`, `saved_reports`, `inventory_locations`, `inventory_counts`, `page_hits`, `typed_samples`, `json_docs`, `mysql_types`, `long_values`, `warehouse`.`carriers`, `warehouse`.`shipments`, `warehouse`.`shipment_events`, `warehouse`.`users`;
+analyze table `users`, `orders`, `order_extra`, `products`, `events`, `sessions`, `reviews`, `support_tickets`, `payments`, `audit_log`, `saved_reports`, `inventory_locations`, `inventory_counts`, `page_hits`, `typed_samples`, `json_docs`, `mysql_types`, `long_values`, `binary_keys`, `binary_refs`, `warehouse`.`carriers`, `warehouse`.`shipments`, `warehouse`.`shipment_events`, `warehouse`.`users`;
 
 -- /api/tables lists views with their kind (spec §5.2); a view keeps no row estimate.
 create view active_users as select id, email, full_name from users where is_active;
 
-insert into `_conformance_meta` (seed_version, dialect, checksum, generated_at) values ('18', 'mysql', '8b3fb03df434beb4', TIMESTAMP('2026-07-19 00:00:00') - INTERVAL 0 MINUTE);
+insert into `_conformance_meta` (seed_version, dialect, checksum, generated_at) values ('19', 'mysql', '5da8a33d71098c04', TIMESTAMP('2026-07-19 00:00:00') - INTERVAL 0 MINUTE);

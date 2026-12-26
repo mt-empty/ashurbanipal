@@ -97,12 +97,11 @@ drives the join check and the UI's type-aware rendering. *Size:* M.
 
 ### S3. MySQL and SQLite seeds miss engine-specific types
 
-`seed.mysql.sql` has no `SET`, no `YEAR`,
-`BINARY`, `BIT` or generated column (`typed_samples` covers `TIMESTAMP`,
+`seed.mysql.sql` has no `SET`, no `YEAR`, `BIT` or generated column (`typed_samples` covers `TIMESTAMP`,
 `TIME` and `unsigned`), no MariaDB `uuid`, and no 4-byte UTF-8 text (the
 case `utf8mb4` exists for). `seed.sqlite.sql` declares `INTEGER`, `REAL`,
 `TEXT`, `NUMERIC`, `DATE`, `DATETIME`, `TIME`, `JSON` and `BLOB`, plus a
-`STRICT` table with an `ANY` column: no `WITHOUT ROWID` table. The MySQL seed leaves out the expression index because
+`STRICT` table with an `ANY` column. The MySQL seed leaves out the expression index because
 MariaDB has none, though MySQL 8.0.13+ has them
 (`docs/adapter-decisions.md:404`). Add each one as a capability of the
 engine in `tools/seed-gen/src/dialect.rs`.
@@ -110,8 +109,9 @@ engine in `tools/seed-gen/src/dialect.rs`.
 [[77-readable-binary-bit-spatial-and-vector-columns]] needs these, each
 with a non-UTF-8 value so a cast to text can't pass by chance:
 - A uuid stored as bytes, as primary key and as FK target: `binary(16)` on
-  MySQL, `BLOB` in a `WITHOUT ROWID` table on SQLite.
-- MySQL: a non-UTF-8 `varbinary`, `bit(1)` and `bit(8)`, a `point` with
+  MySQL, `BLOB` in a `WITHOUT ROWID` table on SQLite. **Added** as
+  `binary_keys` and `binary_refs`, with a non-UTF-8 `varbinary`.
+- MySQL: `bit(1)` and `bit(8)`, a `point` with
   an SRID; `vector` on MariaDB 11.7+ and MySQL 9 only, so the seed still
   loads on MySQL 8.4. The `SRID` column attribute is MySQL-only: use a
   plain `point` column holding `ST_GeomFromText(…, 4326)`, which keeps

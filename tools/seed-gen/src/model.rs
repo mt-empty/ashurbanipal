@@ -125,7 +125,7 @@ impl Col {
         self.check = Some((name, expr));
         self
     }
-    fn fk(mut self, fk: Fk) -> Col {
+    pub fn fk(mut self, fk: Fk) -> Col {
         self.fk = Some(fk);
         self
     }
@@ -182,6 +182,8 @@ pub struct Table {
     pub analyze: bool,
     /// A SQLite `STRICT` table.
     pub strict: bool,
+    /// A SQLite `WITHOUT ROWID` table.
+    pub without_rowid: bool,
 }
 
 pub fn table(name: &'static str, cols: Vec<Col>) -> Table {
@@ -197,6 +199,7 @@ pub fn table(name: &'static str, cols: Vec<Col>) -> Table {
         comment: None,
         analyze: true,
         strict: false,
+        without_rowid: false,
     }
 }
 
@@ -207,6 +210,10 @@ impl Table {
     }
     pub fn strict(mut self) -> Table {
         self.strict = true;
+        self
+    }
+    pub fn without_rowid(mut self) -> Table {
+        self.without_rowid = true;
         self
     }
     fn comment(mut self, text: &'static str) -> Table {

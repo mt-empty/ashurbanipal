@@ -14,8 +14,8 @@ use super::{
 };
 use crate::filter::{FilterOp, ValueForm};
 use crate::join::{
-    self, group_unique_keys, tie_break_keys, ColMeta, ColumnClass, Dialect, IlikeStyle, JoinData,
-    JoinOpts, JoinSpec, KeyPart, PageShape, Render, TableMeta, TypedCompare, UniqueKey,
+    self, group_unique_keys, tie_break_keys, BoundValue, ColMeta, ColumnClass, Dialect, IlikeStyle,
+    JoinData, JoinOpts, JoinSpec, KeyPart, PageShape, Render, TableMeta, TypedCompare, UniqueKey,
 };
 
 /// A table `readable_table_oid_in_tx` found, named as the catalog spells it.
@@ -396,6 +396,7 @@ fn typed_compare(data_type: &str) -> Option<TypedCompare> {
         int_cast,
         bool_words: false,
         inf_words: false,
+        binds_bytes: false,
     })
 }
 
@@ -411,7 +412,11 @@ fn column_compare(
 ) -> Option<TypedCompare> {
     typed_compare(data_type).or_else(|| {
         typed.then(|| TypedCompare {
-            form: (data_type == "boolean").then_some(ValueForm::Boolean),
+            form: match data_type {
+                "boolean" => Some(ValueForm::Boolean),
+                "bytea" => Some(ValueForm::Hex),
+                _ => None,
+            },
             cast: Some(Cow::Owned(format!(
                 "{}.{}",
                 quote_ident(&Ident::from_catalog(udt_schema)),
@@ -420,6 +425,7 @@ fn column_compare(
             int_cast: None,
             bool_words: false,
             inf_words: false,
+            binds_bytes: false,
         })
     })
 }
@@ -643,7 +649,7 @@ impl PgPoolSource {
 async fn fetch_count(
     tx: &mut Transaction<'_, Postgres>,
     sql: String,
-    values: Vec<String>,
+    values: Vec<BoundValue>,
     table: &str,
 ) -> Result<i64, DbError> {
     let filtered = !values.is_empty();
@@ -665,7 +671,7 @@ async fn fetch_count(
 async fn fetch_value_counts(
     tx: &mut Transaction<'_, Postgres>,
     sql: String,
-    values: Vec<String>,
+    values: Vec<BoundValue>,
     table: &str,
     column: &str,
 ) -> Result<ValueCounts, DbError> {

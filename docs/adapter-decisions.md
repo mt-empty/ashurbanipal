@@ -79,9 +79,19 @@ whose driver can only decode-then-restringify would need a protocol
 conversation, not just an entry on its page — see the locale/timezone drift
 example in `spec/protocol.md` §5.4.3.
 
-**Undecodable bytes.** Only SQLite can reach `spec/protocol.md` §5.4.3's
-`"<undecodable>"` sentinel with real data. The guards in the other two
-engines' sources are defense in depth; each page says why.
+**Binary values.** Every engine shows a `binary` column as `\x` and
+lowercase hex: Postgres by its own cast, the others by an expression on their
+pages. The full value is sent, twice the size of its bytes.
+
+Accepted gap: one binary value of more than about 500 MB fails the request on
+SQLite (`string or blob too big`) and on Postgres (`XX000`, invalid memory
+alloc request size), since its hex passes the engine's 1 GB limit (probed on
+SQLite 3.40 and Postgres 18). MySQL and MariaDB show `<undecodable>` instead.
+
+**Undecodable bytes.** Real data reaches `spec/protocol.md` §5.4.3's
+`"<undecodable>"` sentinel on SQLite, for bytes in a column that is not
+`binary`, and on MySQL/MariaDB, for a binary value too large to render. The
+guard in the Postgres sources is defense in depth; each page says why.
 
 Detail: [Postgres](adapter-decisions/postgres.md#543--value-serialization-text-cast) · [MySQL/MariaDB](adapter-decisions/mysql-mariadb.md#543--value-serialization-text-cast) · [SQLite](adapter-decisions/sqlite.md#543--value-serialization-text-cast).
 
@@ -98,6 +108,9 @@ Detail: [Postgres](adapter-decisions/postgres.md#542--filter-operator-mapping-il
 
 Protocol property: in a `LIKE`/`ILIKE` pattern, `\` makes the next `%`,
 `_` or `\` literal on every engine (`spec/protocol.md` §5.4.2).
+
+So on a `binary` column the pattern `\x0011%` finds nothing; `\\x0011%` and
+`%0011%` find the value `\x001122`.
 
 Detail: [Postgres](adapter-decisions/postgres.md#the-like-escape) · [MySQL/MariaDB](adapter-decisions/mysql-mariadb.md#the-like-escape) · [SQLite](adapter-decisions/sqlite.md#the-like-escape).
 
@@ -116,10 +129,11 @@ Detail: [Postgres](adapter-decisions/postgres.md#nul-bytes-in-a-filter-value) ·
 
 Protocol property: a comparison op compares the column in its own type
 where §5.4.2 allows it, `LIKE`/`ILIKE` compare text, and a typed value on a
-`number`, `float`, `temporal` or `time` column passes the form check first
-(skipped on SQLite). The column is left as it is and the bound value is
-converted, so an index on the column serves the condition. Each port picks
-the conversion from the catalog, never from request text.
+`number`, `float`, `temporal`, `time`, `boolean` or `binary` column passes the
+form check first (on SQLite only `binary` is checked). The column is left as
+it is and the bound value is converted, so an index on the column serves the
+condition. Each port picks the conversion from the catalog, never from request
+text.
 
 `IN` expands to one placeholder per item, each with the same conversion,
 on every engine; an `IN` list's cap (1000) is far below every engine's

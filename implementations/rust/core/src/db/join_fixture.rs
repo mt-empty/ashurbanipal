@@ -14,7 +14,7 @@ use crate::protocol_wire::JoinParams;
 const FIXTURES: &str = include_str!("../../../../../spec/fixtures/join-builder-tests.json");
 
 /// `(sql, values, labels)`, or the `spec/protocol.md` §2 code of the rejection.
-type Outcome = Result<(String, Vec<String>, Vec<String>), String>;
+type Outcome = Result<(String, Vec<join::BoundValue>, Vec<String>), String>;
 
 fn code(e: &DbError) -> String {
     e.problem().1.to_string()
@@ -97,7 +97,7 @@ fn expected(case: &Value, engine: &str) -> Option<Outcome> {
     };
     Some(Ok((
         e["sql"].as_str().unwrap().to_string(),
-        strings(&e["values"]),
+        catalog_fixture::bound_values(&e["values"]),
         strings(&e["labels"]),
     )))
 }

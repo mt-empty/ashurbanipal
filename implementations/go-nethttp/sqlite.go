@@ -52,7 +52,7 @@ func init() {
 
 var sqliteJoinDialect = joinDialect{
 	quote:      quoteIdent,
-	render:     func(c string, _ cellRender) string { return "CAST(" + c + " AS TEXT)" },
+	render:     sqliteRender,
 	castParam:  func(p, target string) string { return "CAST(" + p + " AS " + target + ")" },
 	numbered:   false,
 	ilike:      ilikeLike,
@@ -65,6 +65,21 @@ var sqliteJoinDialect = joinDialect{
 			`order by n desc, g.k is null, g.k`,
 			group, value, fromWhere, valueCountsLimit)
 	},
+}
+
+// sqliteRender: hex(NULL) is an empty string, hence the CASE.
+func sqliteRender(c string, r cellRender) string {
+	if r == renderHex {
+		return "CASE WHEN " + c + ` IS NOT NULL THEN '\x' || lower(hex(` + c + ")) END"
+	}
+	return "CAST(" + c + " AS TEXT)"
+}
+
+func sqliteColumnRender(class columnClass) cellRender {
+	if class == classBinary {
+		return renderHex
+	}
+	return renderCast
 }
 
 // sqliteJSONPath: SQLite does not enforce a declared JSON type and
@@ -81,8 +96,9 @@ func sqliteJSONPath(expr string, path []PathStep, bind func(string) string) stri
 
 // sqliteTypedCompare is the typed filter comparison for a column class
 // (spec/protocol.md §5.4.2). A stored value need not match its declared type,
-// so values are not checked; bound bare, the column's affinity compares a
-// value that reads as a number numerically and anything else as text.
+// so only a binary column's values are checked; bound bare, any other column's
+// affinity compares a value that reads as a number numerically and anything
+// else as text.
 func sqliteTypedCompare(class columnClass) *typedCompare {
 	switch class {
 	case classNumber:
@@ -93,6 +109,8 @@ func sqliteTypedCompare(class columnClass) *typedCompare {
 		return &typedCompare{form: formNone, infWords: true}
 	case classTemporal, classTime:
 		return &typedCompare{form: formNone}
+	case classBinary:
+		return &typedCompare{form: formHex, bindsBytes: true}
 	}
 	return nil
 }
@@ -115,6 +133,8 @@ func sqliteColumnClass(declared string, strict bool) columnClass {
 		return classTime
 	case base == "JSON" || base == "JSONB":
 		return classJSON
+	case base == "BINARY" || base == "VARBINARY":
+		return classBinary
 	case strings.Contains(upper, "INT"):
 		return classNumber
 	case strings.Contains(upper, "CHAR") || strings.Contains(upper, "CLOB") || strings.Contains(upper, "TEXT"):
@@ -167,7 +187,8 @@ func (c *SQLiteSource) tableMeta(ctx context.Context, q queryer, table string) (
 		}
 		class := sqliteColumnClass(declared, strict)
 		meta.columns = append(meta.columns, colMeta{
-			name: name, typeName: typeName, class: class, compare: sqliteTypedCompare(class),
+			name: name, typeName: typeName, class: class,
+			render: sqliteColumnRender(class), compare: sqliteTypedCompare(class),
 		})
 	}
 	if err := rows.Err(); err != nil {
@@ -373,14 +394,10 @@ func (c *SQLiteSource) ValueCountsJoin(ctx context.Context, schema *string, spec
 	return c.scanValueCounts(ctx, conn, "select "+body, values)
 }
 
-func (c *SQLiteSource) scanValueCounts(ctx context.Context, conn *sql.Conn, query string, values []string) (ValueCounts, error) {
-	args := make([]interface{}, len(values))
-	for i, v := range values {
-		args[i] = v
-	}
+func (c *SQLiteSource) scanValueCounts(ctx context.Context, conn *sql.Conn, query string, values []any) (ValueCounts, error) {
 	queryCtx, cancel := c.bounded(ctx)
 	defer cancel()
-	rows, err := conn.QueryContext(queryCtx, query, args...)
+	rows, err := conn.QueryContext(queryCtx, query, values...)
 	if err != nil {
 		return ValueCounts{}, err
 	}
@@ -388,15 +405,11 @@ func (c *SQLiteSource) scanValueCounts(ctx context.Context, conn *sql.Conn, quer
 	return scanValueCounts(rows)
 }
 
-func (c *SQLiteSource) scanCount(ctx context.Context, conn *sql.Conn, query string, values []string) (int64, error) {
-	args := make([]interface{}, len(values))
-	for i, v := range values {
-		args[i] = v
-	}
+func (c *SQLiteSource) scanCount(ctx context.Context, conn *sql.Conn, query string, values []any) (int64, error) {
 	queryCtx, cancel := c.bounded(ctx)
 	defer cancel()
 	var n int64
-	if err := conn.QueryRowContext(queryCtx, query, args...).Scan(&n); err != nil {
+	if err := conn.QueryRowContext(queryCtx, query, values...).Scan(&n); err != nil {
 		return 0, err
 	}
 	return n, nil

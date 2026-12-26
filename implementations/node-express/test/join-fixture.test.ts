@@ -3,6 +3,7 @@ import { parseFilterForJoin } from "../src/filter.js";
 import { errorResult } from "../src/handlers.js";
 import {
   BadJoinError,
+  type BoundValue,
   buildJoinSelect,
   type JoinOpts,
   joinTableRefs,
@@ -11,13 +12,21 @@ import {
   type TableMeta,
   tableSchemas,
 } from "../src/join.js";
-import { type Catalog, type Engine, engineCatalog, engines, readFixture } from "./catalog-fixture.js";
+import {
+  boundValues,
+  type Catalog,
+  type Engine,
+  engineCatalog,
+  engines,
+  type FixtureValue,
+  readFixture,
+} from "./catalog-fixture.js";
 
 // Consumes spec/fixtures/join-builder-tests.json (schema: spec/fixtures/README.md).
 
 interface Outcome {
   sql?: string;
-  values?: string[];
+  values?: BoundValue[];
   labels?: string[];
   error?: string;
 }
@@ -32,7 +41,7 @@ interface FixtureCase {
   order?: string;
   schema?: string;
   expect_error?: string;
-  expect?: Record<string, Outcome>;
+  expect?: Record<string, Omit<Outcome, "values"> & { values?: FixtureValue[] }>;
 }
 
 const fixture = readFixture<{ cases: FixtureCase[] }>("join-builder-tests.json");
@@ -82,7 +91,8 @@ for (const engine of engines) {
     });
     for (const c of cases) {
       it(c.name, () => {
-        const want = c.expect_error !== undefined ? { error: c.expect_error } : c.expect?.[engine.name];
+        const e = c.expect_error !== undefined ? { error: c.expect_error } : c.expect?.[engine.name];
+        const want = e?.values ? { ...e, values: boundValues(e.values) } : e;
         expect(runCase(engine, catalog, tables, c)).toEqual(want);
       });
     }

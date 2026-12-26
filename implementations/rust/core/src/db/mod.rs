@@ -25,7 +25,7 @@ pub use sqlite::SqliteSource;
 use serde::Serialize;
 
 use crate::filter::FilterOp;
-use crate::join::{ColumnClass, JoinData, JoinOpts, JoinSpec};
+use crate::join::{BoundValue, ColumnClass, JoinData, JoinOpts, JoinSpec};
 
 #[derive(Debug, Clone)]
 pub struct QueryOpts {
@@ -676,6 +676,38 @@ pub(crate) fn filter_value_error(
             | "54000"
     )
     .then(|| DbError::FilterParse(format!("value invalid for this backend: {}", db.message())))
+}
+
+impl<DB: sqlx::Database> sqlx::Type<DB> for BoundValue
+where
+    String: sqlx::Type<DB>,
+{
+    fn type_info() -> DB::TypeInfo {
+        <String as sqlx::Type<DB>>::type_info()
+    }
+}
+
+impl<'q, DB: sqlx::Database> sqlx::Encode<'q, DB> for BoundValue
+where
+    String: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
+    Vec<u8>: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
+{
+    fn encode_by_ref(
+        &self,
+        buf: &mut <DB as sqlx::Database>::ArgumentBuffer,
+    ) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
+        match self {
+            BoundValue::Text(v) => v.encode_by_ref(buf),
+            BoundValue::Bytes(v) => v.encode_by_ref(buf),
+        }
+    }
+
+    fn produces(&self) -> Option<DB::TypeInfo> {
+        Some(match self {
+            BoundValue::Text(_) => <String as sqlx::Type<DB>>::type_info(),
+            BoundValue::Bytes(_) => <Vec<u8> as sqlx::Type<DB>>::type_info(),
+        })
+    }
 }
 
 /// One result row as JSON, every column read as text; a value the driver

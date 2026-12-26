@@ -483,6 +483,20 @@ pub enum ValueForm {
     PgTimeTz,
     /// `true` or `false` in any case, or `1` or `0`, on every engine.
     Boolean,
+    /// `\x` and an even number of hex digits, on every engine.
+    Hex,
+}
+
+/// The bytes of a [`ValueForm::Hex`] value; `None` for any other.
+pub fn hex_bytes(v: &str) -> Option<Vec<u8>> {
+    let (pairs, []) = v.strip_prefix("\\x")?.as_bytes().as_chunks::<2>() else {
+        return None;
+    };
+    let nibble = |b: u8| (b as char).to_digit(16).map(|n| n as u8);
+    pairs
+        .iter()
+        .map(|&[hi, lo]| Some(nibble(hi)? << 4 | nibble(lo)?))
+        .collect()
 }
 
 /// `1` or `0` for a value of `true` or `false` in any case.
@@ -525,6 +539,7 @@ impl ValueForm {
             Self::PgTime => pg_time(b),
             Self::PgTimeTz => without_offset(b, 5).is_some_and(pg_time),
             Self::Boolean => bool_word(v).is_some() || v == "1" || v == "0",
+            Self::Hex => hex_bytes(v).is_some(),
         }
     }
 
@@ -547,6 +562,7 @@ impl ValueForm {
             Self::PgTime => "a time such as 10:30 or 10:30:00.5",
             Self::PgTimeTz => "a time such as 10:30, optionally with an offset such as +02:00",
             Self::Boolean => "true, false, 1 or 0",
+            Self::Hex => "hex bytes such as \\x00ff",
         }
     }
 }

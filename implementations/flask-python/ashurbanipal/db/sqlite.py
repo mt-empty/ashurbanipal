@@ -24,6 +24,7 @@ from ..join import (
     UNTYPED,
     UUID,
     VALUE_COUNTS_LIMIT,
+    CellRender,
     ColMeta,
     ColumnClass,
     Dialect,
@@ -160,9 +161,20 @@ def _json_path(expr: str, path: tuple[PathStep, ...], ph: str) -> tuple[str, lis
     return sql, [p, p]
 
 
+def _render(column: str, render: CellRender) -> str:
+    if render is CellRender.HEX:
+        # hex(NULL) is an empty string.
+        return f"CASE WHEN {column} IS NOT NULL THEN '\\x' || lower(hex({column})) END"
+    return f"CAST({column} AS TEXT)"
+
+
+def column_render(cls: ColumnClass) -> CellRender:
+    return CellRender.HEX if cls == BINARY else CellRender.CAST
+
+
 _JOIN_DIALECT = Dialect(
     quote=quote_ident,
-    render=lambda expr, _render: f"CAST({expr} AS TEXT)",
+    render=_render,
     cast_param=lambda ph, target: f"CAST({ph} AS {target})",
     placeholder="?",
     ilike="like",
@@ -179,15 +191,18 @@ _JOIN_DIALECT = Dialect(
 
 def typed_compare(cls: ColumnClass) -> TypedCompare | None:
     """The typed filter comparison for a column class (`spec/protocol.md`
-    §5.4.2). A stored value need not match its declared type, so values are
-    not checked; bound bare, the column's affinity compares a value that
-    reads as a number numerically and anything else as text."""
+    §5.4.2). A stored value need not match its declared type, so only a binary
+    column's values are checked; bound bare, any other column's affinity
+    compares a value that reads as a number numerically and anything else as
+    text."""
     if cls == NUMBER:
         return TypedCompare(None, bool_words=True, inf_words=True)
     if cls == BOOLEAN:
         return TypedCompare(None, bool_words=True)
     if cls == FLOAT:
         return TypedCompare(None, inf_words=True)
+    if cls == BINARY:
+        return TypedCompare("hex", binds_bytes=True)
     return TypedCompare(None) if cls in (TEMPORAL, TIME) else None
 
 
@@ -210,6 +225,8 @@ def column_class(declared: str, strict: bool = False) -> ColumnClass:
         return TIME
     if base in ("JSON", "JSONB"):
         return JSON
+    if base in ("BINARY", "VARBINARY"):
+        return BINARY
     if "INT" in upper:
         return NUMBER
     if "CHAR" in upper or "CLOB" in upper or "TEXT" in upper:
@@ -334,6 +351,7 @@ class SqliteSource(DbSource):
                 type_name=declared or "unknown",
                 column_class=(cls := column_class(declared or "", strict)),
                 compare=typed_compare(cls),
+                render=column_render(cls),
                 key=column_key(col, pk_columns, fk_columns),
                 references=fk_columns.get(col),
             )

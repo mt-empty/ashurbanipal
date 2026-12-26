@@ -258,6 +258,9 @@ fn create_table(out: &mut String, d: &Dialect, t: &Table) {
     if t.strict && d.engine == Engine::Sqlite {
         out.push_str(" strict");
     }
+    if t.without_rowid && d.engine == Engine::Sqlite {
+        out.push_str(" without rowid");
+    }
     if let (Comments::Inline, Some(text)) = (d.comments, t.comment) {
         write!(out, " comment = {}", d.text(text)).unwrap();
     }

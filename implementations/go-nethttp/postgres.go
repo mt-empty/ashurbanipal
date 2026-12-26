@@ -149,8 +149,11 @@ func pgColumnCompare(dataType, udtSchema, udtName string, typed bool) *typedComp
 		return nil
 	}
 	c := &typedCompare{cast: quoteIdent(udtSchema) + "." + quoteIdent(udtName)}
-	if dataType == "boolean" {
+	switch dataType {
+	case "boolean":
 		c.form = formBoolean
+	case "bytea":
+		c.form = formHex
 	}
 	return c
 }
@@ -942,11 +945,7 @@ func (c *PostgresSource) ValueCountsJoin(ctx context.Context, schema *string, sp
 // scanValueCounts runs a value-counts statement. An "undefined function"
 // error (SQLSTATE 42883) is column's type having no equality operator (json,
 // xml, geometric types).
-func (c *PostgresSource) scanValueCounts(ctx context.Context, tx *sql.Tx, query string, values []string, table, column string) (ValueCounts, error) {
-	args := make([]interface{}, len(values))
-	for i, v := range values {
-		args[i] = v
-	}
+func (c *PostgresSource) scanValueCounts(ctx context.Context, tx *sql.Tx, query string, values []any, table, column string) (ValueCounts, error) {
 	queryCtx, cancel := c.bounded(ctx)
 	defer cancel()
 	mapErr := func(err error) error {
@@ -955,7 +954,7 @@ func (c *PostgresSource) scanValueCounts(ctx context.Context, tx *sql.Tx, query 
 		}
 		return mapSelectDenied(err, table, nil, len(values) > 0)
 	}
-	rows, err := tx.QueryContext(queryCtx, query, args...)
+	rows, err := tx.QueryContext(queryCtx, query, values...)
 	if err != nil {
 		return ValueCounts{}, mapErr(err)
 	}
@@ -971,15 +970,11 @@ func (c *PostgresSource) scanValueCounts(ctx context.Context, tx *sql.Tx, query 
 	return out, nil
 }
 
-func (c *PostgresSource) scanCount(ctx context.Context, tx *sql.Tx, query string, values []string, table string) (int64, error) {
-	args := make([]interface{}, len(values))
-	for i, v := range values {
-		args[i] = v
-	}
+func (c *PostgresSource) scanCount(ctx context.Context, tx *sql.Tx, query string, values []any, table string) (int64, error) {
 	queryCtx, cancel := c.bounded(ctx)
 	defer cancel()
 	var n int64
-	if err := tx.QueryRowContext(queryCtx, query, args...).Scan(&n); err != nil {
+	if err := tx.QueryRowContext(queryCtx, query, values...).Scan(&n); err != nil {
 		return 0, mapSelectDenied(err, table, nil, len(values) > 0)
 	}
 	if err := tx.Commit(); err != nil {

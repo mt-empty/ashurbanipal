@@ -13,7 +13,8 @@ var sqliteFixtureEngine = fixtureEngine{
 			typeName = "unknown"
 		}
 		class := sqliteColumnClass(declared, false)
-		return colMeta{name: fixtureString(c, "name"), typeName: typeName, class: class, compare: sqliteTypedCompare(class)}
+		return colMeta{name: fixtureString(c, "name"), typeName: typeName, class: class,
+			render: sqliteColumnRender(class), compare: sqliteTypedCompare(class)}
 	},
 }
 

@@ -2,6 +2,7 @@ import type { Pool, PoolClient } from "pg";
 import { mapSelectDenied, NotAllowedError, UngroupableError } from "../errors.js";
 import type { FilterItem } from "../filter.js";
 import {
+  type BoundValue,
   buildJoinCount,
   buildJoinSelect,
   buildJoinValueCounts,
@@ -143,7 +144,8 @@ export function pgColumnCompare(
   const own = pgTypedCompare(dataType);
   if (own || !typed) return own;
   const cast = `${quoteIdent(udtSchema)}.${quoteIdent(udtName)}`;
-  return dataType === "boolean" ? { form: "boolean", cast } : { cast };
+  if (dataType === "boolean") return { form: "boolean", cast };
+  return dataType === "bytea" ? { form: "hex", cast } : { cast };
 }
 
 /** `spec/protocol.md` §5.11.2; the mapping is in `docs/adapter-decisions.md` §5.11. */
@@ -1106,7 +1108,7 @@ export class PostgresSource implements DbSource {
 async function runValueCounts(
   client: PoolClient,
   body: string,
-  values: string[],
+  values: BoundValue[],
   table: string,
   column: string,
 ): Promise<ValueCounts> {

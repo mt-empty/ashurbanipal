@@ -1,6 +1,6 @@
 //! `spec/protocol.md` §5.14 `GET /api/foreign-keys` — every foreign key with
 //! an end in the resolved schema. Every engine's seed comes from one model
-//! with the same foreign keys, so the lists are exact.
+//! with the same foreign keys but `binary_refs`'s, so the lists are exact.
 
 use serde_json::Value;
 
@@ -89,6 +89,9 @@ async fn lists_every_foreign_key_of_the_schema_once() {
             "warehouse.shipment_events(handled_by_user_id) -> users(id)",
             "warehouse.shipments(order_id) -> orders(id)",
         ]);
+    }
+    if Backend::current().engine_tables().contains(&"binary_refs") {
+        expected.push("binary_refs(key_id) -> binary_keys(id)");
     }
     assert_exact(
         summaries(&keys),

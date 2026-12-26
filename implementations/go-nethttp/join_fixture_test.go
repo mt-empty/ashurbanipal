@@ -16,10 +16,10 @@ type joinFixtureFile struct {
 }
 
 type joinFixtureOutcome struct {
-	SQL    string   `json:"sql"`
-	Values []string `json:"values"`
-	Labels []string `json:"labels"`
-	Error  string   `json:"error"`
+	SQL    string        `json:"sql"`
+	Values fixtureValues `json:"values"`
+	Labels []string      `json:"labels"`
+	Error  string        `json:"error"`
 }
 
 // joinFixtureCode is the spec/protocol.md §2 code writeError gives err.
@@ -96,7 +96,7 @@ func runJoinFixtureCase(t *testing.T, cat fixtureCatalog, tables map[string]tabl
 	}
 	sql, values := buildJoinSelect(plan, e.dialect)
 	if values == nil {
-		values = []string{}
+		values = []any{}
 	}
 	return joinFixtureOutcome{SQL: sql, Values: values, Labels: plan.labels}
 }

@@ -2,6 +2,7 @@ package ashurbanipal
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -417,7 +418,7 @@ func opSQL(op string) string {
 type valueForm int
 
 const (
-	formNone         valueForm = iota // not checked: SQLite does not enforce column types, and Postgres reads its other types itself
+	formNone         valueForm = iota // not checked: SQLite does not enforce column types (only its hex values are checked), and Postgres reads its other types itself
 	formMysqlDecimal                  // at most 35 integer and 30 fraction digits: the DECIMAL(65,30) cast's bound
 	formMysqlFloat
 	formMysqlDate // years 0001-9999, or the zero date 0000-00-00
@@ -431,6 +432,7 @@ const (
 	formPgTime        // hours 00-23, or exactly 24:00
 	formPgTimeTz
 	formBoolean // true or false in any case, or 1 or 0, on every engine
+	formHex     // \x and an even number of hex digits, on every engine
 )
 
 const (
@@ -542,8 +544,21 @@ func (f valueForm) accepts(v string) bool {
 	case formBoolean:
 		_, word := boolWord(v)
 		return word || v == "1" || v == "0"
+	case formHex:
+		_, ok := hexBytes(v)
+		return ok
 	}
 	return false
+}
+
+// hexBytes is the bytes of a formHex value; false for any other.
+func hexBytes(v string) ([]byte, bool) {
+	digits, ok := strings.CutPrefix(v, `\x`)
+	if !ok {
+		return nil, false
+	}
+	b, err := hex.DecodeString(digits)
+	return b, err == nil
 }
 
 // boolWord is "1" or "0" for a value of true or false in any case.
@@ -582,6 +597,8 @@ func (f valueForm) describe() string {
 		return "a time such as 10:30, optionally with an offset such as +02:00"
 	case formBoolean:
 		return "true, false, 1 or 0"
+	case formHex:
+		return `hex bytes such as \x00ff`
 	default:
 		return "a time such as 10:30 or 10:30:00.5"
 	}

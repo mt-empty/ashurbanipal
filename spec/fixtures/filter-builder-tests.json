@@ -2301,6 +2301,158 @@
       "expect": {
         "mysql": {"where": "(`kind` = `kind`)", "values": []}
       }
+    },
+    {
+      "name": "binary-compares-bytes",
+      "table": "inventory_counts",
+      "conditions": [{"column": "photo", "op": "=", "value": "\\x00ff61"}],
+      "expect": {
+        "postgres": {"where": "(\"photo\" = $3::\"pg_catalog\".\"bytea\")", "values": ["\\x00ff61"]},
+        "mysql": {"where": "(`photo` = ?)", "values": [{"hex": "00ff61"}]},
+        "sqlite": {"where": "(\"photo\" = ?)", "values": [{"hex": "00ff61"}]}
+      }
+    },
+    {
+      "name": "binary-value-in-upper-case",
+      "table": "inventory_counts",
+      "conditions": [{"column": "photo", "op": "!=", "value": "\\xAB"}],
+      "expect": {
+        "postgres": {"where": "(\"photo\" != $3::\"pg_catalog\".\"bytea\")", "values": ["\\xAB"]},
+        "mysql": {"where": "(`photo` != ?)", "values": [{"hex": "ab"}]},
+        "sqlite": {"where": "(\"photo\" != ?)", "values": [{"hex": "ab"}]}
+      }
+    },
+    {
+      "name": "binary-empty-value",
+      "table": "inventory_counts",
+      "conditions": [{"column": "photo", "op": "=", "value": "\\x"}],
+      "expect": {
+        "postgres": {"where": "(\"photo\" = $3::\"pg_catalog\".\"bytea\")", "values": ["\\x"]},
+        "mysql": {"where": "(`photo` = ?)", "values": [{"hex": ""}]},
+        "sqlite": {"where": "(\"photo\" = ?)", "values": [{"hex": ""}]}
+      }
+    },
+    {
+      "name": "binary-in-list",
+      "table": "inventory_counts",
+      "conditions": [{"column": "photo", "op": "IN", "value": ["\\x00", "\\xff"]}],
+      "expect": {
+        "postgres": {"where": "(\"photo\" IN ($3::\"pg_catalog\".\"bytea\", $4::\"pg_catalog\".\"bytea\"))", "values": ["\\x00", "\\xff"]},
+        "mysql": {"where": "(`photo` IN (?, ?))", "values": [{"hex": "00"}, {"hex": "ff"}]},
+        "sqlite": {"where": "(\"photo\" IN (?, ?))", "values": [{"hex": "00"}, {"hex": "ff"}]}
+      }
+    },
+    {
+      "name": "binary-between",
+      "table": "inventory_counts",
+      "conditions": [{"column": "photo", "op": "BETWEEN", "value": ["\\x00", "\\xff"]}],
+      "expect": {
+        "postgres": {"where": "(\"photo\" BETWEEN $3::\"pg_catalog\".\"bytea\" AND $4::\"pg_catalog\".\"bytea\")", "values": ["\\x00", "\\xff"]},
+        "mysql": {"where": "(`photo` BETWEEN ? AND ?)", "values": [{"hex": "00"}, {"hex": "ff"}]},
+        "sqlite": {"where": "(\"photo\" BETWEEN ? AND ?)", "values": [{"hex": "00"}, {"hex": "ff"}]}
+      }
+    },
+    {
+      "name": "binary-like-compares-the-hex-text",
+      "table": "inventory_counts",
+      "conditions": [{"column": "photo", "op": "LIKE", "value": "%ff%"}],
+      "expect": {
+        "postgres": {"where": "(\"photo\"::text LIKE $3)", "values": ["%ff%"]},
+        "mysql": {"where": "(CAST(CASE WHEN `photo` IS NOT NULL THEN COALESCE(CONCAT(CHAR(92 USING utf8mb4), 'x', LOWER(HEX(`photo`))), '<undecodable>') END AS CHAR) LIKE ?)", "values": ["%ff%"]},
+        "sqlite": {"where": "(CASE WHEN \"photo\" IS NOT NULL THEN '\\x' || lower(hex(\"photo\")) END LIKE ? ESCAPE '\\')", "values": ["%ff%"]}
+      }
+    },
+    {
+      "name": "binary-is-null-tests-the-column",
+      "table": "inventory_counts",
+      "conditions": [{"column": "photo", "op": "IS NULL"}],
+      "expect": {
+        "postgres": {"where": "(\"photo\" IS NULL)", "values": []},
+        "mysql": {"where": "(`photo` IS NULL)", "values": []},
+        "sqlite": {"where": "(\"photo\" IS NULL)", "values": []}
+      }
+    },
+    {
+      "name": "binary-beside-a-text-value",
+      "table": "inventory_counts",
+      "conditions": [{"column": "id", "op": ">", "value": "1"}, {"logic": "AND", "column": "photo", "op": "=", "value": "\\x00"}, {"logic": "AND", "column": "photo", "op": "LIKE", "value": "%0%"}],
+      "expect": {
+        "postgres": {"where": "(\"id\" > $3::int8) AND (\"photo\" = $4::\"pg_catalog\".\"bytea\") AND (\"photo\"::text LIKE $5)", "values": ["1", "\\x00", "%0%"]},
+        "mysql": {"where": "(`id` > CAST(? AS DECIMAL(65,30))) AND (`photo` = ?) AND (CAST(CASE WHEN `photo` IS NOT NULL THEN COALESCE(CONCAT(CHAR(92 USING utf8mb4), 'x', LOWER(HEX(`photo`))), '<undecodable>') END AS CHAR) LIKE ?)", "values": ["1", {"hex": "00"}, "%0%"]},
+        "sqlite": {"where": "(\"id\" > ?) AND (\"photo\" = ?) AND (CASE WHEN \"photo\" IS NOT NULL THEN '\\x' || lower(hex(\"photo\")) END LIKE ? ESCAPE '\\')", "values": ["1", {"hex": "00"}, "%0%"]}
+      }
+    },
+    {
+      "name": "binary-by-its-declared-name",
+      "table": "binary_keys",
+      "conditions": [{"column": "digest", "op": "=", "value": "\\x00ff61"}],
+      "expect": {
+        "mysql": {"where": "(`digest` = ?)", "values": [{"hex": "00ff61"}]},
+        "sqlite": {"where": "(\"digest\" = ?)", "values": [{"hex": "00ff61"}]}
+      }
+    },
+    {
+      "name": "binary-compares-with-a-binary-column",
+      "table": "binary_keys",
+      "conditions": [{"column": "digest", "op": "<", "value_column": {"column": "id"}}],
+      "expect": {
+        "mysql": {"where": "(`digest` < `id`)", "values": []},
+        "sqlite": {"where": "(\"digest\" < \"id\")", "values": []}
+      }
+    },
+    {
+      "name": "binary-refuses-an-odd-digit-count",
+      "table": "inventory_counts",
+      "conditions": [{"column": "photo", "op": "=", "value": "\\x0"}],
+      "expect_error": "invalid_value"
+    },
+    {
+      "name": "binary-refuses-a-non-hex-digit",
+      "table": "inventory_counts",
+      "conditions": [{"column": "photo", "op": "=", "value": "\\x0g"}],
+      "expect_error": "invalid_value"
+    },
+    {
+      "name": "binary-refuses-non-ascii-digits",
+      "table": "inventory_counts",
+      "conditions": [{"column": "photo", "op": "=", "value": "\\x٠٠"}],
+      "expect_error": "invalid_value"
+    },
+    {
+      "name": "binary-refuses-hex-without-its-prefix",
+      "table": "inventory_counts",
+      "conditions": [{"column": "photo", "op": "=", "value": "00ff"}],
+      "expect_error": "invalid_value"
+    },
+    {
+      "name": "binary-refuses-an-upper-case-prefix",
+      "table": "inventory_counts",
+      "conditions": [{"column": "photo", "op": "=", "value": "\\X00"}],
+      "expect_error": "invalid_value"
+    },
+    {
+      "name": "binary-refuses-text",
+      "table": "inventory_counts",
+      "conditions": [{"column": "photo", "op": "=", "value": "hello"}],
+      "expect_error": "invalid_value"
+    },
+    {
+      "name": "binary-refuses-an-empty-string",
+      "table": "inventory_counts",
+      "conditions": [{"column": "photo", "op": "=", "value": ""}],
+      "expect_error": "invalid_value"
+    },
+    {
+      "name": "binary-refuses-a-trailing-newline",
+      "table": "inventory_counts",
+      "conditions": [{"column": "photo", "op": "=", "value": "\\x00\n"}],
+      "expect_error": "invalid_value"
+    },
+    {
+      "name": "binary-refuses-one-bad-item-in-a-list",
+      "table": "inventory_counts",
+      "conditions": [{"column": "photo", "op": "IN", "value": ["\\x00", "\\x0"]}],
+      "expect_error": "invalid_value"
     }
   ]
 }

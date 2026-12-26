@@ -626,8 +626,8 @@ def column_compare(data_type: str, udt_schema: str, udt_name: str, typed: bool) 
         return compare
     if not typed:
         return None
-    form: ValueForm | None = "boolean" if data_type == "boolean" else None
-    return TypedCompare(form, f"{_quote_ident(udt_schema)}.{_quote_ident(udt_name)}")
+    forms: dict[str, ValueForm] = {"boolean": "boolean", "bytea": "hex"}
+    return TypedCompare(forms.get(data_type), f"{_quote_ident(udt_schema)}.{_quote_ident(udt_name)}")
 
 
 def column_class(data_type: str, udt_schema: str, udt_name: str, is_enum: bool) -> ColumnClass:
