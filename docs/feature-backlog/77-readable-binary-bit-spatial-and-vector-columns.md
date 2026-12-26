@@ -242,8 +242,9 @@ shows as a number, as in the other tools.
   - Go writes one `�` per bad byte, while other languages may write one for
     several. The spec should not fix the count, and the fixture should use a
     single bad byte, such as `x'636166E9206F6B'`.
-  - `<undecodable>` stays only as a fallback for a driver value that isn't
-    text at all. No known data reaches it.
+  - `<undecodable>` stays for a MySQL or MariaDB binary value too large to
+    send (§2), and as a fallback for a driver value that isn't text at all,
+    which no known data reaches.
   - `=` on the shown text finds no row, since the stored bytes differ, and
     values that differ only in their bad bytes are separate value-counts
     entries. Recorded in `docs/adapter-decisions/sqlite.md` §5.4.3.

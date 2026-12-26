@@ -731,7 +731,7 @@ where
 /// One result row as JSON, every column read by [`read_cell`].
 pub(crate) fn row_to_json<'a, R>(
     row: &R,
-    names: impl ExactSizeIterator<Item = &'a str>,
+    names: impl Iterator<Item = &'a str>,
 ) -> serde_json::Map<String, serde_json::Value>
 where
     R: sqlx::Row,

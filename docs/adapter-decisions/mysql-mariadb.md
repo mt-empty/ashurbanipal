@@ -538,8 +538,8 @@ reported as both `type` and `enum_type`.
 
 No `boolean` class: `boolean` is `tinyint(1)` and is a `number`. `float`,
 `double` → `float`; `json` → `json`; `set`, `bit`, `year`, geometry types,
-`vector` → `other`. So two `bit` columns can't be joined or compared with each
-other, as on Postgres.
+`vector` → `other`. So the viewer doesn't join two `bit` columns or compare
+them with each other, as on Postgres, though the engine can.
 
 MariaDB has no JSON type: a JSON column is `longtext` with a column check
 ``json_valid(`col`)``, so a column with exactly that check reports type `json`

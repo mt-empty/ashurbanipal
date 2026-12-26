@@ -99,7 +99,7 @@ class _LenientTextLoader(TextLoader):
         try:
             return super().load(data)
         except UnicodeDecodeError:
-            return bytes(data).decode("utf-8", errors="replace")
+            return str(data, self._encoding, errors="replace")
 
 
 def _json_path(expr: str, path: tuple[PathStep, ...], ph: str) -> tuple[str, list[str]]:

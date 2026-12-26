@@ -583,7 +583,8 @@ Evaluation rules:
   silently (`'abc'` as `0`). On SQLite,
   which does not enforce column types, the check MUST be skipped for every
   class but `binary`: a stored value need not match its column's declared
-  type, so a cell's own text must still filter back to its row.
+  type, so a cell's own text must still filter back to its row, unless it
+  holds bytes that are not valid UTF-8 (§5.4.3).
   - `number`: an optional sign, at most 35 digits, then optionally `.`
     and at most 30 digits (`-12`, `0.5`, `+3.25`). No exponent, `NaN` or
     infinity.
@@ -659,7 +660,8 @@ SQL `NULL` is JSON `null`.
 
 Bytes in a text value that are not valid UTF-8 MUST read as U+FFFD (`�`), with
 the rest of the value kept: `caf� ok`. How many U+FFFD stand for several such
-bytes in a row is up to the server. A value that cannot be read as text at all
+bytes in a row is up to the server. A comparison (§5.4.2) uses the stored
+bytes, so `=` on the shown text need not find the row. A value that cannot be read as text at all
 MUST be the sentinel string `"<undecodable>"`. Neither may fail the request.
 
 A `binary`-class value (§5.11.2) renders as `\x` followed by its bytes in

@@ -205,6 +205,8 @@ and `docs_config`.
 - Only the module that made a virtual table can name its shadow tables. Where
   the viewer's connection has not loaded it (`sqlite-vec`, for example), they
   stay listed, and the virtual table itself is `not_readable`.
+- A table whose name is not valid UTF-8 makes the whole list fail in Rust. The
+  other ports list it with `�` in its name, but it does not open.
 - A temporary table hides a real one of the same name on the connection that
   made it, since the pragmas and queries here use the bare name. On a
   connection the host shares with the viewer, the temporary table's columns

@@ -12,3 +12,9 @@ def test_invalid_utf8_bytes_become_replacement_characters() -> None:
     loader = _LenientTextLoader(oid=25)
     assert loader.load(b"caf\xe9 ok") == "caf\ufffd ok"
     assert loader.load(b"fine") == "fine"
+
+
+def test_damaged_text_decodes_in_the_connections_encoding() -> None:
+    loader = _LenientTextLoader(oid=25)
+    loader._encoding = "cp1252"
+    assert loader.load(b"caf\xe9 \x81") == "caf\xe9 \ufffd"
