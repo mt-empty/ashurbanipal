@@ -1,6 +1,6 @@
 # Readable binary, bit, spatial and vector columns on MySQL, MariaDB and SQLite
 
-> **Status:** DONE · **Area:** spec, ports, conformance, docs · **Ref:** PR #392 (geometry and vector), PR #511 (binary), PR #512 (bit), PR #513 (SQLite catalog) and step 5 (damaged text)
+> **Status:** DONE · **Area:** spec, ports, conformance, docs · **Ref:** PR #392 (geometry and vector), PR #511 (binary), PR #512 (bit), PR #513 (SQLite catalog) and PR #514 (damaged text)
 
 Common column types on MySQL, MariaDB and SQLite reach the browser as
 `null`, garbage or an error. Storing a uuid as `BINARY(16)` on MySQL or as
@@ -260,7 +260,7 @@ literal rows appended to seed-gen so the RNG draw order doesn't shift.
 3. **Done (PR #512).** §4 bit. Adds three `bit` columns to `mysql_types`.
 4. **Done (PR #513).** §5 SQLite catalog. Adds `generated_columns` and `search_docs` to the
    SQLite seed.
-5. **Done.** §5 damaged text, in Rust and Flask. Adds `damaged_text` to the
+5. **Done (PR #514).** §5 damaged text, in Rust and Flask. Adds `damaged_text` to the
    SQLite seed.
 
 ## What "done" means

@@ -80,7 +80,7 @@ Each row links its rationale doc. Status lives in that doc's
 | [67](67-partitioned-tables.md) | Partitioned tables: browse the parent and keep its relationships | spec, ports, conformance, docs | PR #358 |
 | [69](69-large-integers-in-the-json-tree.md) | Keep every digit of large integers in the JSON tree | frontend | scanner in `lib/json-doc.ts`; number forms pinned in `test/json-tree.test.ts` |
 | [71](71-group-filter-conditions.md) | Group filter conditions with parentheses | spec, ports, conformance, frontend | PR #424 |
-| [77](77-readable-binary-bit-spatial-and-vector-columns.md) | Readable binary, bit, spatial and vector columns on MySQL, MariaDB and SQLite | spec, ports, conformance, docs | PR #392 (geometry and vector), PR #511 (binary), PR #512 (bit), PR #513 (SQLite catalog) and step 5 (damaged text) |
+| [77](77-readable-binary-bit-spatial-and-vector-columns.md) | Readable binary, bit, spatial and vector columns on MySQL, MariaDB and SQLite | spec, ports, conformance, docs | PR #392 (geometry and vector), PR #511 (binary), PR #512 (bit), PR #513 (SQLite catalog) and PR #514 (damaged text) |
 | [78](78-host-request-limits-decide.md) | Let the host's server decide how long a request can be | spec, ports, conformance, frontend, docs | PR #396 |
 | [79](79-filter-ux-fixes.md) | Filter UX: wrong results, SQL-like values and steady pop-ups | frontend, spec, ports, conformance, docs, e2e | — |
 | [81](81-compare-a-column-with-another-column.md) | Compare a column with another column | spec, ports, conformance, frontend, docs, e2e | PRs #429 and #432 |
