@@ -10,6 +10,7 @@ pragma foreign_keys = off;
 
 drop view if exists active_users;
 drop table if exists _conformance_meta;
+drop table if exists generated_columns;
 drop table if exists binary_refs;
 drop table if exists binary_keys;
 drop table if exists strict_types;
@@ -244,6 +245,16 @@ create table binary_keys (
 create table binary_refs (
     id INTEGER primary key not null,
     key_id BINARY(16) references binary_keys(id)
+);
+
+-- Both kinds of generated column. There is no primary key, so rows page in
+-- the order of the unique `name_length`, not the order they are inserted in.
+create table generated_columns (
+    name TEXT not null,
+    name_upper TEXT generated always as (upper(name)) virtual,
+    name_length INTEGER generated always as (length(name)) stored unique not null,
+    note TEXT,
+    position INTEGER not null
 );
 
 -- Conformance sentinel: the runner reads it to check the seed's version and
@@ -53104,6 +53115,19 @@ insert into binary_refs values
     (4, X'ffffffffffffffffffffffffffffff01'),
     (5, null);
 
+insert into generated_columns (name, note, position) values
+    ('pear', null, 1),
+    ('fig', 'dried', 2),
+    ('banana', null, 3),
+    ('apple', 'red', 4);
+
+-- A virtual table. The shadow tables that hold its index must not be listed.
+drop table if exists search_docs;
+create virtual table search_docs using fts5(title, body);
+insert into search_docs values
+    ('Returns', 'How to return an order'),
+    ('Shipping', 'When an order ships');
+
 -- Refreshes the row estimates; feature_flags is left out: the
 -- never-analyzed fixture.
 analyze users;
@@ -53125,8 +53149,9 @@ analyze json_docs;
 analyze strict_types;
 analyze binary_keys;
 analyze binary_refs;
+analyze generated_columns;
 
 -- /api/tables lists views with their kind (spec §5.2); a view keeps no row estimate.
 create view active_users as select id, email, full_name from users where is_active;
 
-insert into _conformance_meta (seed_version, dialect, checksum, generated_at) values ('20', 'sqlite', '098ae5b6333847af', datetime('2026-07-19 00:00:00', '-0 minutes'));
+insert into _conformance_meta (seed_version, dialect, checksum, generated_at) values ('21', 'sqlite', 'fef809d59a7660c1', datetime('2026-07-19 00:00:00', '-0 minutes'));

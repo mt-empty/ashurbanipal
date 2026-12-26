@@ -110,6 +110,13 @@ for specific coverage:
   or refuses. On SQLite the key table is `WITHOUT ROWID` and the columns are
   declared `BLOB`, `VARBINARY(32)` and `BINARY(16)`. `engine_types` checks
   each cell reads as hex (§5.4.3) and finds its rows by their bytes.
+- **`generated_columns`** (SQLite seed only) — a virtual and a stored
+  generated column on a table with no primary key, whose rows page in the
+  order of the unique stored one. `engine_types` checks that both read,
+  filter, sort and count like any other column (§5.4.1).
+- **`search_docs`** (SQLite seed only) — an FTS5 virtual table. Its five
+  shadow tables must not be listed or readable (§5.2), nor its hidden columns
+  (§5.4.1).
 - **`builtin_types`** (Postgres seed only) — a column of every built-in type
   that accepts input, plus `xml[]`: one row of values and one of nulls. Some
   compare in their own type and the rest as text (§5.4.2); `engine_types`

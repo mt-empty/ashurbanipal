@@ -951,10 +951,10 @@ components:
           type: string
           enum: [table, view, materialized_view]
           description: >
-            A base table (including a Postgres partitioned table), a view,
-            or a materialized view. Servers send one
-            of the listed values; clients MUST treat any other value as
-            `table`, for a page left open across an upgrade
+            A base table (including a Postgres partitioned table and a
+            SQLite virtual table), a view, or a materialized view. Servers
+            send one of the listed values; clients MUST treat any other
+            value as `table`, for a page left open across an upgrade
             (`spec/protocol.md` §5.2).
         comment:
           type: string

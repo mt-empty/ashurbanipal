@@ -76,12 +76,14 @@ impl SqliteSource {
     }
 }
 
+/// Every column a query can name. `hidden` is 1 for a virtual table's internal
+/// column, such as FTS5's `rank`, and 2 or 3 for a generated one.
 async fn allowed_columns_on(
     conn: &mut sqlx::SqliteConnection,
     table: &Ident,
 ) -> Result<Vec<String>, DbError> {
     let rows = sqlx::query_as::<_, (i64, String)>(
-        "select cid, name from pragma_table_info(?) order by cid",
+        "select cid, name from pragma_table_xinfo(?) where hidden <> 1 order by cid",
     )
     .bind(table.as_str())
     .fetch_all(&mut *conn)
@@ -90,9 +92,10 @@ async fn allowed_columns_on(
     Ok(rows.into_iter().map(|(_, name)| name).collect())
 }
 
-/// `pragma_table_info` on a listed name fails with a plain SQLITE_ERROR only
-/// when it is a view whose definition no longer resolves (a dropped table or
-/// column), which `spec/protocol.md` §2 reports as `not_readable`.
+/// Reading a listed name's columns fails with a plain SQLITE_ERROR only when it
+/// is a view whose definition no longer resolves (a dropped table or column) or
+/// a virtual table whose module is not loaded. `spec/protocol.md` §2 reports
+/// both as `not_readable`.
 fn map_unresolved_view(e: sqlx::Error, table: &str) -> DbError {
     if let sqlx::Error::Database(db) = &e {
         if db.code().as_deref() == Some("1") {
@@ -103,13 +106,14 @@ fn map_unresolved_view(e: sqlx::Error, table: &str) -> DbError {
 }
 
 /// The tables and views `/api/tables` lists, and so the allow-list every route
-/// checks (`spec/protocol.md` §5.2), with each one's `sqlite_master.type`.
+/// checks (`spec/protocol.md` §5.2), with each one's kind.
+/// A shadow table is a virtual table's own storage.
 async fn listed_tables_on(
     conn: &mut sqlx::SqliteConnection,
 ) -> Result<Vec<(Ident, TableKind)>, DbError> {
     let rows = sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(
-        "select name, type from sqlite_master \
-         where type in ('table', 'view') and name not like 'sqlite\\_%' escape '\\' \
+        "select name, type from pragma_table_list \
+         where schema = 'main' and type <> 'shadow' and name not like 'sqlite\\_%' escape '\\' \
          order by name"
             .to_string(),
     ))
@@ -156,8 +160,8 @@ async fn key_metadata_on(
     // "table"/"from"/"to" are pragma_foreign_key_list's own fixed
     // output column names (SQL keywords needing escape).
     //
-    // The target is read from the catalog as in `foreign_key_rows_on`, so a
-    // key to a view or a missing table is dropped.
+    // The target is read from the catalog as in `foreign_key_rows_on`, which
+    // says which keys are left out.
     let fks = sqlx::query_as::<_, (i64, i64, String, String, String)>(
         "select fkl.id, fkl.seq, t.name, fkl.\"from\", \
                 coalesce(c.name, fkl.\"to\", 'rowid') \
@@ -166,7 +170,9 @@ async fn key_metadata_on(
          left join pragma_table_xinfo(t.name) c \
            on case when fkl.\"to\" is null then c.pk = fkl.seq + 1 \
                    else c.name = fkl.\"to\" collate nocase end \
-         where t.type = 'table' and t.name not like 'sqlite\\_%' escape '\\'",
+         where t.type = 'table' and t.name not like 'sqlite\\_%' escape '\\' \
+           and t.name in (select name from pragma_table_list \
+                          where schema = 'main' and type = 'table')",
     )
     .bind(table)
     .fetch_all(&mut *conn)
@@ -220,9 +226,11 @@ impl ForeignKeyRow {
 /// The pragma gives the target's table and column as the DDL wrote them, in
 /// any case, so both are read from the catalog. It gives no column for
 /// `REFERENCES parent`, which means the parent's primary key by position, or
-/// its rowid. Joining the target as a table drops a key to a view or to no
-/// table at all, which SQLite accepts in DDL. `cross join` fixes the join
-/// order: the planner's own choice takes seconds on 2,000 tables.
+/// its rowid. SQLite accepts a key to a view, a virtual table or no table at
+/// all in DDL, so both ends must be ordinary tables. `type = 'table'` in
+/// `pragma_table_list` also rules out a shadow table, which is not listed.
+/// `cross join` fixes the join order: the planner's own choice takes seconds on
+/// 2,000 tables.
 async fn foreign_key_rows_on(
     conn: &mut sqlx::SqliteConnection,
     target: Option<&Ident>,
@@ -237,7 +245,11 @@ async fn foreign_key_rows_on(
            on case when fkl.\"to\" is null then c.pk = fkl.seq + 1 \
                    else c.name = fkl.\"to\" collate nocase end \
          where m.type = 'table' and m.name not like 'sqlite\\_%' escape '\\' \
+           and m.name in (select name from pragma_table_list \
+                          where schema = 'main' and type = 'table') \
            and t.type = 'table' and t.name not like 'sqlite\\_%' escape '\\' \
+           and t.name in (select name from pragma_table_list \
+                          where schema = 'main' and type = 'table') \
            and (?1 is null or t.name = ?1) \
          order by m.name, fkl.id, fkl.seq",
     )
@@ -426,7 +438,7 @@ async fn table_meta(
     table: &Ident,
 ) -> Result<TableMeta, DbError> {
     let columns = sqlx::query_as::<_, (i64, String, String)>(
-        "select cid, name, type from pragma_table_info(?) order by cid",
+        "select cid, name, type from pragma_table_xinfo(?) where hidden <> 1 order by cid",
     )
     .bind(table.as_str())
     .fetch_all(&mut *conn)
@@ -873,7 +885,7 @@ impl DbSource for SqliteSource {
             });
 
             // Names come from the catalog as in `foreign_key_rows_on`, but a
-            // key to a view or a missing table stays, named as in its DDL:
+            // key it leaves out stays here, named as in its DDL:
             // `spec/protocol.md` §5.10 omits no key.
             let fk_rows = sqlx::query_as::<_, (i64, String, String, String, String, String)>(
                 "select fkl.id, coalesce(t.name, fkl.\"table\"), fkl.\"from\", \
@@ -882,6 +894,8 @@ impl DbSource for SqliteSource {
                  from pragma_foreign_key_list(?) fkl \
                  left join sqlite_master t on t.name = fkl.\"table\" collate nocase \
                    and t.type = 'table' and t.name not like 'sqlite\\_%' escape '\\' \
+                   and t.name in (select name from pragma_table_list \
+                                  where schema = 'main' and type = 'table') \
                  left join pragma_table_xinfo(t.name) c \
                    on case when fkl.\"to\" is null then c.pk = fkl.seq + 1 \
                            else c.name = fkl.\"to\" collate nocase end \
@@ -923,7 +937,9 @@ impl DbSource for SqliteSource {
 
 /// The primary key (an INTEGER PRIMARY KEY has no index row), and every
 /// unique, non-partial index whose key columns are all NOT NULL table
-/// columns. An expression key part has no `pragma_table_info` row.
+/// columns. An expression key part has no `pragma_table_xinfo` row.
+/// `pragma_table_info` numbers columns without the generated ones, so its `cid`
+/// is not the index's.
 async fn unique_keys_on(
     conn: &mut sqlx::SqliteConnection,
     table: &Ident,
@@ -933,7 +949,7 @@ async fn unique_keys_on(
         "select il.name, ti.name, ti.\"notnull\" \
          from pragma_index_list(?) il \
          join pragma_index_xinfo(il.name) ii \
-         left join pragma_table_info(?) ti on ti.cid = ii.cid \
+         left join pragma_table_xinfo(?) ti on ti.cid = ii.cid \
          where il.\"unique\" = 1 and il.partial = 0 and il.origin <> 'pk' and ii.key = 1 \
          order by il.name, ii.seqno",
     )
@@ -1439,6 +1455,155 @@ mod tests {
             let s = source.structure(None, name).await.unwrap();
             assert_eq!(s.constraints.unique.len(), 1, "{name}: unique constraint");
         }
+    }
+
+    // The generated column before `code` shifts its number in `pragma_table_info` onto `rank`.
+    #[tokio::test]
+    async fn generated_columns_are_listed_and_can_be_the_tie_break_key() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(
+            "create table t (\
+                name text not null, \
+                shout text generated always as (upper(name)) virtual, \
+                code integer not null generated always as (length(name)) stored unique, \
+                note text, \
+                rank integer not null\
+             ); \
+             insert into t (name, rank) values ('ccc', 1), ('a', 2), ('bb', 3);"
+                .to_string(),
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let source = SqliteSource::new(pool);
+        let opts = QueryOpts {
+            limit: 10,
+            offset: 0,
+            sort: None,
+            descending: false,
+            timeout_secs: 5,
+            filter: None,
+        };
+        let data = source.query_table(None, "t", opts).await.unwrap();
+        let columns: Vec<_> = data
+            .columns
+            .iter()
+            .map(|c| (&*c.name, &*c.type_name))
+            .collect();
+        assert_eq!(
+            columns,
+            [
+                ("name", "TEXT"),
+                ("shout", "TEXT"),
+                ("code", "INTEGER"),
+                ("note", "TEXT"),
+                ("rank", "INTEGER"),
+            ]
+        );
+        let shouts: Vec<_> = data.rows.iter().map(|r| &r["shout"]).collect();
+        assert_eq!(shouts, ["A", "BB", "CCC"], "ordered by the unique code");
+        for column in ["shout", "code"] {
+            source.common_values(None, "t", column).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_virtual_tables_shadow_tables_and_hidden_columns_are_left_out() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(
+            "create virtual table docs using fts5(title); \
+             insert into docs values ('hello'); \
+             create table refs (id integer primary key, doc_id integer references docs_content(id));"
+                .to_string(),
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let source = SqliteSource::new(pool);
+        let tables = source.list_tables(None).await.unwrap();
+        let listed: Vec<_> = tables.iter().map(|t| (&*t.name, t.kind)).collect();
+        assert_eq!(
+            listed,
+            [("docs", TableKind::Table), ("refs", TableKind::Table)]
+        );
+
+        let opts = || QueryOpts {
+            limit: 10,
+            offset: 0,
+            sort: None,
+            descending: false,
+            timeout_secs: 5,
+            filter: None,
+        };
+        let docs = source.query_table(None, "docs", opts()).await.unwrap();
+        let columns: Vec<_> = docs.columns.iter().map(|c| &*c.name).collect();
+        assert_eq!(columns, ["title"]);
+        assert_eq!(docs.rows[0]["title"], "hello");
+        assert!(matches!(
+            source.common_values(None, "docs", "rank").await,
+            Err(DbError::NotAllowed(d)) if d.kind == NotAllowedKind::Column
+        ));
+        assert!(matches!(
+            source.query_table(None, "docs_content", opts()).await,
+            Err(DbError::NotAllowed(d)) if d.kind == NotAllowedKind::Table
+        ));
+
+        let refs = source.query_table(None, "refs", opts()).await.unwrap();
+        assert!(refs.columns.iter().all(|c| c.references.is_none()));
+        assert!(source.foreign_keys(None).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_key_from_a_shadow_table_or_to_a_virtual_table_is_left_out() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        // `items` is written into the catalog by hand, since creating a virtual
+        // table needs its module.
+        sqlx::query(sqlx::AssertSqlSafe(
+            "create table authors (id integer primary key); \
+             create table posts_content (id integer primary key, title text, author_id integer references authors(id)); \
+             create virtual table posts using fts5(title, content='posts_content', content_rowid='id'); \
+             create table links (id integer primary key, author_id integer references authors(id), post_title text references posts(title), item_id integer references items(id)); \
+             pragma writable_schema = on; \
+             insert into sqlite_master values ('table', 'items', 'items', 0, 'create virtual table items using missing(id)'); \
+             pragma writable_schema = reset;"
+                .to_string(),
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let source = SqliteSource::new(pool);
+
+        let keys = source.foreign_keys(None).await.unwrap();
+        let ends: Vec<_> = keys
+            .iter()
+            .map(|k| (&*k.table, &*k.references.table))
+            .collect();
+        assert_eq!(ends, [("links", "authors")]);
+        let referrers = source.referenced_by(None, "authors").await.unwrap();
+        let referrers: Vec<_> = referrers.iter().map(|r| &*r.table).collect();
+        assert_eq!(referrers, ["links"]);
+
+        let opts = QueryOpts {
+            limit: 10,
+            offset: 0,
+            sort: None,
+            descending: false,
+            timeout_secs: 5,
+            filter: None,
+        };
+        let links = source.query_table(None, "links", opts).await.unwrap();
+        let linked = links.columns.iter().filter(|c| c.references.is_some());
+        assert_eq!(linked.map(|c| &*c.name).collect::<Vec<_>>(), ["author_id"]);
+
+        let structure = source.structure(None, "links").await.unwrap();
+        let mut targets: Vec<_> = structure
+            .constraints
+            .foreign_keys
+            .iter()
+            .map(|k| &*k.table)
+            .collect();
+        targets.sort_unstable();
+        assert_eq!(targets, ["authors", "items", "posts"], "omits no key");
     }
 
     #[tokio::test]

@@ -17,9 +17,10 @@ private fun checkSchema(schema: String?) {
 }
 
 /**
- * `pragma_table_info` on a listed name fails with a plain SQLITE_ERROR (1) only
- * when it is a view whose definition no longer resolves (a dropped table or
- * column), which `spec/protocol.md` §2 reports as `not_readable`.
+ * Reading a listed name's columns fails with a plain SQLITE_ERROR (1) only when
+ * it is a view whose definition no longer resolves (a dropped table or column)
+ * or a virtual table whose module is not loaded. `spec/protocol.md` §2 reports
+ * both as `not_readable`.
  */
 private fun <T> viewMustResolve(table: String, block: () -> T): T = try {
     block()
@@ -138,17 +139,26 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
 
     private fun allowedTables(): List<String> = bounded(queryTimeoutSecs) { conn -> allowedTablesOn(conn) }
 
-    /** The tables and views `/api/tables` lists, and so the allow-list every route checks (`spec/protocol.md` §5.2). */
+    /**
+     * The tables and views `/api/tables` lists, and so the allow-list every route
+     * checks (`spec/protocol.md` §5.2). A shadow table is a virtual table's own storage.
+     */
     private fun listedTablesOn(conn: Connection): List<TableInfo> = query(
         conn,
-        "select name, type from sqlite_master where type in ('table', 'view') " +
+        "select name, type from pragma_table_list where schema = 'main' and type <> 'shadow' " +
             "and name not like 'sqlite\\_%' escape '\\' order by name",
     ) { rs -> TableInfo(rs.getString(1), kind = if (rs.getString(2) == "view") TableKind.VIEW else TableKind.TABLE) }
 
     private fun allowedTablesOn(conn: Connection): List<String> = listedTablesOn(conn).map { it.name }
 
+    /**
+     * Every column a query can name. `hidden` is 1 for a virtual table's internal
+     * column, such as FTS5's `rank`, and 2 or 3 for a generated one.
+     */
     private fun allowedColumnsOn(conn: Connection, table: String): List<String> = viewMustResolve(table) {
-        query(conn, "select cid, name from pragma_table_info(?) order by cid", listOf(table)) { rs -> rs.getString(2) }
+        query(conn, "select cid, name from pragma_table_xinfo(?) where hidden <> 1 order by cid", listOf(table)) { rs ->
+            rs.getString(2)
+        }
     }
 
     private fun requireTableOn(conn: Connection, table: String): String =
@@ -163,7 +173,7 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
     private fun tableMeta(conn: Connection, table: String): TableMeta {
         val strict = isStrict(conn, table)
         val declaredColumns = viewMustResolve(table) {
-            query(conn, "select cid, name, type from pragma_table_info(?) order by cid", listOf(table)) { rs ->
+            query(conn, "select cid, name, type from pragma_table_xinfo(?) where hidden <> 1 order by cid", listOf(table)) { rs ->
                 rs.getString(2) to (rs.getString(3) ?: "")
             }
         }
@@ -187,7 +197,8 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
     /**
      * The primary key (an INTEGER PRIMARY KEY has no index row) and every unique,
      * non-partial index whose key columns are all NOT NULL table columns. An
-     * expression key part has no pragma_table_info row.
+     * expression key part has no pragma_table_xinfo row. pragma_table_info numbers
+     * columns without the generated ones, so its `cid` is not the index's.
      */
     private fun uniqueKeys(conn: Connection, table: String): List<UniqueKey> = groupUniqueKeys(
         query(
@@ -197,7 +208,7 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
                 "select il.name, 0, ti.name, ti.\"notnull\", ii.seqno " +
                 "from pragma_index_list(?) il " +
                 "join pragma_index_xinfo(il.name) ii " +
-                "left join pragma_table_info(?) ti on ti.cid = ii.cid " +
+                "left join pragma_table_xinfo(?) ti on ti.cid = ii.cid " +
                 "where il.\"unique\" = 1 and il.partial = 0 and il.origin <> 'pk' and ii.key = 1 " +
                 "order by 1, 5",
             listOf(table, table, table),
@@ -219,7 +230,7 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
         val pkColumns = cols.filter { it.third > 0 }.map { it.second }
 
         // `id` groups the columns of one constraint. The target is read from the catalog as in
-        // foreignKeyRowsOn, so a key to a view or a missing table is left out.
+        // foreignKeyRowsOn, which says which keys are left out.
         data class FkRow(val id: Long, val refTable: String, val from: String, val to: String)
         val fks = query(
             conn,
@@ -229,7 +240,8 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
                 "left join pragma_table_xinfo(t.name) c " +
                 "  on case when fkl.\"to\" is null then c.pk = fkl.seq + 1 " +
                 "          else c.name = fkl.\"to\" collate nocase end " +
-                "where t.type = 'table' and t.name not like 'sqlite\\_%' escape '\\'",
+                "where t.type = 'table' and t.name not like 'sqlite\\_%' escape '\\' " +
+                "  and t.name in (select name from pragma_table_list where schema = 'main' and type = 'table')",
             listOf(table),
         ) { rs ->
             FkRow(rs.getLong(1), rs.getString(3), rs.getString(4), rs.getString(5))
@@ -384,8 +396,9 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
      *
      * The pragma gives the target's table and column as the DDL wrote them, in
      * any case, so both are matched to the catalog without case and reported in
-     * its spelling. A key to a view or a missing table has no match and is left
-     * out.
+     * its spelling. Both ends must be ordinary tables: a key to a view, a
+     * virtual table, a shadow table or a missing table is left out, and so is a
+     * shadow table's own.
      *
      * "REFERENCES parent" with no column list means the parent's primary key,
      * and the pragma reports "to" as NULL for it. pk is a column's 1-indexed
@@ -405,7 +418,9 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
             "  on case when fkl.\"to\" is null then c.pk = fkl.seq + 1 " +
             "          else c.name = fkl.\"to\" collate nocase end " +
             "where m.type = 'table' and m.name not like 'sqlite\\_%' escape '\\' " +
+            "  and m.name in (select name from pragma_table_list where schema = 'main' and type = 'table') " +
             "  and t.type = 'table' and t.name not like 'sqlite\\_%' escape '\\' " +
+            "  and t.name in (select name from pragma_table_list where schema = 'main' and type = 'table') " +
             "  and (? is null or t.name = ?) " +
             "order by m.name, fkl.id, fkl.seq",
         listOf(target, target),
@@ -475,9 +490,9 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
             }
             val primaryKey = if (pk.isEmpty()) null else ConstraintPk(columns = pk)
 
-            // Names come from the catalog as in foreignKeyRowsOn, but a key to a
-            // view or a missing table stays, named as in its DDL:
-            // spec/protocol.md §5.10 omits no key.
+            // Names come from the catalog as in foreignKeyRowsOn, but a key it
+            // leaves out stays here, named as in its DDL: spec/protocol.md §5.10
+            // omits no key.
             val fkRows = query(
                 conn,
                 "select fkl.id, coalesce(t.name, fkl.\"table\"), fkl.\"from\", " +
@@ -485,6 +500,7 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
                     "from pragma_foreign_key_list(?) fkl " +
                     "left join sqlite_master t on t.name = fkl.\"table\" collate nocase " +
                     "  and t.type = 'table' and t.name not like 'sqlite\\_%' escape '\\' " +
+                    "  and t.name in (select name from pragma_table_list where schema = 'main' and type = 'table') " +
                     "left join pragma_table_xinfo(t.name) c " +
                     "  on case when fkl.\"to\" is null then c.pk = fkl.seq + 1 " +
                     "          else c.name = fkl.\"to\" collate nocase end " +

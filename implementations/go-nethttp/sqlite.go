@@ -167,7 +167,7 @@ func (c *SQLiteSource) tableMeta(ctx context.Context, q queryer, table string) (
 	}
 	metaCtx, cancel := c.bounded(ctx)
 	rows, err := q.QueryContext(metaCtx,
-		"select cid, name, type from pragma_table_info(?) order by cid", table)
+		"select cid, name, type from pragma_table_xinfo(?) where hidden <> 1 order by cid", table)
 	if err != nil {
 		cancel()
 		return tableMeta{}, mapUnresolvedView(err, table)
@@ -217,7 +217,9 @@ func (c *SQLiteSource) tableMeta(ctx context.Context, q queryer, table string) (
 
 // uniqueKeys lists the primary key (an INTEGER PRIMARY KEY has no index row)
 // and every unique, non-partial index whose key columns are all NOT NULL table
-// columns. An expression key part has no pragma_table_info row.
+// columns. An expression key part has no pragma_table_xinfo row.
+// pragma_table_info numbers columns without the generated ones, so its cid is
+// not the index's.
 func (c *SQLiteSource) uniqueKeys(ctx context.Context, q queryer, table string) ([]uniqueKey, error) {
 	keyCtx, cancel := c.bounded(ctx)
 	defer cancel()
@@ -227,7 +229,7 @@ func (c *SQLiteSource) uniqueKeys(ctx context.Context, q queryer, table string) 
 		 select il.name, 0, ti.name, ti."notnull", ii.seqno
 		 from pragma_index_list(?) il
 		 join pragma_index_xinfo(il.name) ii
-		 left join pragma_table_info(?) ti on ti.cid = ii.cid
+		 left join pragma_table_xinfo(?) ti on ti.cid = ii.cid
 		 where il."unique" = 1 and il.partial = 0 and il.origin <> 'pk' and ii.key = 1
 		 order by 1, 5`, table, table, table)
 	if err != nil {
@@ -466,13 +468,14 @@ func (c *SQLiteSource) allowedTables(ctx context.Context) ([]string, error) {
 }
 
 // listedTablesOn returns the tables and views GET /api/tables lists, and so
-// the allow-list every route checks (spec/protocol.md §5.2).
+// the allow-list every route checks (spec/protocol.md §5.2). A shadow table is a
+// virtual table's own storage.
 func (c *SQLiteSource) listedTablesOn(ctx context.Context, q queryer) ([]TableInfo, error) {
 	ctx, cancel := c.bounded(ctx)
 	defer cancel()
 	rows, err := q.QueryContext(ctx,
-		`select name, type from sqlite_master
-		 where type in ('table', 'view') and name not like 'sqlite\_%' escape '\'
+		`select name, type from pragma_table_list
+		 where schema = 'main' and type <> 'shadow' and name not like 'sqlite\_%' escape '\'
 		 order by name`)
 	if err != nil {
 		return nil, err
@@ -518,16 +521,19 @@ func (c *SQLiteSource) requireTableOn(ctx context.Context, q queryer, table stri
 	return requireExact(tables, table, NotAllowedTable)
 }
 
+// allowedColumnsOn returns every column a query can name. hidden is 1 for a
+// virtual table's internal column, such as FTS5's rank, and 2 or 3 for a
+// generated one.
 func (c *SQLiteSource) allowedColumnsOn(ctx context.Context, q queryer, table string) ([]string, error) {
 	columns, err := queryStrings(ctx, q, c.timeout,
-		"select name from pragma_table_info(?) order by cid", table)
+		"select name from pragma_table_xinfo(?) where hidden <> 1 order by cid", table)
 	return columns, mapUnresolvedView(err, table)
 }
 
-// mapUnresolvedView: pragma_table_info on a listed name fails with a plain
+// mapUnresolvedView: reading a listed name's columns fails with a plain
 // SQLITE_ERROR (1) only when it is a view whose definition no longer resolves
-// (a dropped table or column), which spec/protocol.md §2 reports as
-// not_readable.
+// (a dropped table or column) or a virtual table whose module is not loaded.
+// spec/protocol.md §2 reports both as not_readable.
 func mapUnresolvedView(err error, table string) error {
 	var coded interface{ Code() int }
 	if errors.As(err, &coded) && coded.Code() == 1 {
@@ -565,7 +571,7 @@ func (c *SQLiteSource) keyMetadata(ctx context.Context, q queryer, table string)
 	pkRows.Close()
 
 	// id groups a composite FK's rows. The target is read from the catalog as in
-	// foreignKeyRowsOn, so a key to a view or a missing table is left out.
+	// foreignKeyRowsOn, which says which keys are left out.
 	fkRows, err := q.QueryContext(ctx,
 		`select fkl.id, fkl.seq, t.name, fkl."from", coalesce(c.name, fkl."to", 'rowid')
 		 from pragma_foreign_key_list(?) fkl
@@ -573,7 +579,9 @@ func (c *SQLiteSource) keyMetadata(ctx context.Context, q queryer, table string)
 		 left join pragma_table_xinfo(t.name) c
 		   on case when fkl."to" is null then c.pk = fkl.seq + 1
 		           else c.name = fkl."to" collate nocase end
-		 where t.type = 'table' and t.name not like 'sqlite\_%' escape '\'`, table)
+		 where t.type = 'table' and t.name not like 'sqlite\_%' escape '\'
+		   and t.name in (select name from pragma_table_list
+		                  where schema = 'main' and type = 'table')`, table)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -736,7 +744,8 @@ func (c *SQLiteSource) CommonValues(ctx context.Context, schema *string, table, 
 //
 // The pragma gives the target's table and column as the DDL wrote them, in any
 // case, so both are matched to the catalog without case and reported in its
-// spelling. A key to a view or a missing table has no match and is left out.
+// spelling. Both ends must be ordinary tables: a key to a view, a virtual table,
+// a shadow table or a missing table is left out, and so is a shadow table's own.
 //
 // "REFERENCES parent" with no column list means the parent's primary key, and
 // the pragma reports "to" as NULL for it. pk is a column's 1-indexed position
@@ -755,7 +764,11 @@ func foreignKeyRowsOn(ctx context.Context, q queryer, target *string) ([]Foreign
 		   on case when fkl."to" is null then c.pk = fkl.seq + 1
 		           else c.name = fkl."to" collate nocase end
 		 where m.type = 'table' and m.name not like 'sqlite\_%' escape '\'
+		   and m.name in (select name from pragma_table_list
+		                  where schema = 'main' and type = 'table')
 		   and t.type = 'table' and t.name not like 'sqlite\_%' escape '\'
+		   and t.name in (select name from pragma_table_list
+		                  where schema = 'main' and type = 'table')
 		   and (? is null or t.name = ?)
 		 order by m.name, fkl.id, fkl.seq`, target, target)
 	if err != nil {
@@ -970,15 +983,16 @@ func (c *SQLiteSource) Structure(ctx context.Context, schema *string, table stri
 		out.Constraints.PrimaryKey = &ConstraintPK{Columns: pk}
 	}
 
-	// Names come from the catalog as in foreignKeyRowsOn, but a key to a view or
-	// a missing table stays, named as in its DDL: spec/protocol.md §5.10 omits
-	// no key.
+	// Names come from the catalog as in foreignKeyRowsOn, but a key it leaves out
+	// stays here, named as in its DDL: spec/protocol.md §5.10 omits no key.
 	rows, err = conn.QueryContext(qctx,
 		`select fkl.id, coalesce(t.name, fkl."table"), fkl."from",
 		        coalesce(c.name, fkl."to", 'rowid'), fkl.on_delete, fkl.on_update
 		 from pragma_foreign_key_list(?) fkl
 		 left join sqlite_master t on t.name = fkl."table" collate nocase
 		   and t.type = 'table' and t.name not like 'sqlite\_%' escape '\'
+		   and t.name in (select name from pragma_table_list
+		                  where schema = 'main' and type = 'table')
 		 left join pragma_table_xinfo(t.name) c
 		   on case when fkl."to" is null then c.pk = fkl.seq + 1
 		           else c.name = fkl."to" collate nocase end

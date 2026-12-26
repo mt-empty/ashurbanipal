@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -202,6 +203,142 @@ func TestSQLiteTablesNamedLikePragmaColumnsKeepTheirMetadata(t *testing.T) {
 		if len(s.Constraints.Unique) != 1 {
 			t.Errorf("%s: unique constraints = %v", name, s.Constraints.Unique)
 		}
+	}
+}
+
+func sqliteDBWith(t *testing.T, schema string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if _, err := db.Exec(schema); err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
+
+// The generated column before code shifts its number in pragma_table_info onto rank.
+func TestSQLiteGeneratedColumnsAreListedAndCanBeTheTieBreakKey(t *testing.T) {
+	source := NewSQLiteSource(sqliteDBWith(t, `create table t (
+			name text not null,
+			shout text generated always as (upper(name)) virtual,
+			code integer not null generated always as (length(name)) stored unique,
+			note text,
+			rank integer not null
+		);
+		insert into t (name, rank) values ('ccc', 1), ('a', 2), ('bb', 3);`), 5)
+	ctx := context.Background()
+	data, err := source.QueryTable(ctx, nil, "t", QueryOpts{Limit: 10})
+	if err != nil {
+		t.Fatalf("QueryTable: %v", err)
+	}
+	var columns []string
+	for _, c := range data.Columns {
+		columns = append(columns, c.Name+" "+c.Type)
+	}
+	want := []string{"name TEXT", "shout TEXT", "code INTEGER", "note TEXT", "rank INTEGER"}
+	if !slices.Equal(columns, want) {
+		t.Fatalf("columns = %v, want %v", columns, want)
+	}
+	var shouts []string
+	for _, row := range data.Rows {
+		shouts = append(shouts, *row["shout"])
+	}
+	if !slices.Equal(shouts, []string{"A", "BB", "CCC"}) {
+		t.Errorf("shout = %v, want the order of the unique code", shouts)
+	}
+	for _, column := range []string{"shout", "code"} {
+		if _, err := source.CommonValues(ctx, nil, "t", column); err != nil {
+			t.Errorf("CommonValues(%s): %v", column, err)
+		}
+	}
+}
+
+func TestSQLiteVirtualTablesShadowTablesAndHiddenColumnsAreLeftOut(t *testing.T) {
+	source := NewSQLiteSource(sqliteDBWith(t, `create virtual table docs using fts5(title);
+		insert into docs values ('hello');
+		create table refs (id integer primary key, doc_id integer references docs_content(id));`), 5)
+	ctx := context.Background()
+	tables, err := source.ListTables(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListTables: %v", err)
+	}
+	if len(tables) != 2 || tables[0].Name != "docs" || tables[0].Kind != KindTable || tables[1].Name != "refs" {
+		t.Errorf("tables = %+v, want docs and refs", tables)
+	}
+
+	docs, err := source.QueryTable(ctx, nil, "docs", QueryOpts{Limit: 10})
+	if err != nil {
+		t.Fatalf("QueryTable(docs): %v", err)
+	}
+	if len(docs.Columns) != 1 || docs.Columns[0].Name != "title" || *docs.Rows[0]["title"] != "hello" {
+		t.Errorf("docs = %+v", docs)
+	}
+	var notAllowed *NotAllowedError
+	if _, err := source.CommonValues(ctx, nil, "docs", "rank"); !errors.As(err, &notAllowed) || notAllowed.Kind != NotAllowedColumn {
+		t.Errorf("CommonValues(docs, rank) = %v, want an unknown column", err)
+	}
+	if _, err := source.QueryTable(ctx, nil, "docs_content", QueryOpts{Limit: 10}); !errors.As(err, &notAllowed) || notAllowed.Kind != NotAllowedTable {
+		t.Errorf("QueryTable(docs_content) = %v, want an unknown table", err)
+	}
+
+	refs, err := source.QueryTable(ctx, nil, "refs", QueryOpts{Limit: 10})
+	if err != nil {
+		t.Fatalf("QueryTable(refs): %v", err)
+	}
+	for _, c := range refs.Columns {
+		if c.References != nil {
+			t.Errorf("%s references %+v, want none", c.Name, c.References)
+		}
+	}
+	if keys, err := source.ForeignKeys(ctx, nil); err != nil || len(keys) != 0 {
+		t.Errorf("ForeignKeys = %+v, %v, want none", keys, err)
+	}
+}
+
+func TestSQLiteKeysFromAShadowTableOrToAVirtualTableAreLeftOut(t *testing.T) {
+	// items is written into the catalog by hand, since creating a virtual table
+	// needs its module.
+	source := NewSQLiteSource(sqliteDBWith(t, `create table authors (id integer primary key);
+		create table posts_content (id integer primary key, title text, author_id integer references authors(id));
+		create virtual table posts using fts5(title, content='posts_content', content_rowid='id');
+		create table links (id integer primary key, author_id integer references authors(id), post_title text references posts(title), item_id integer references items(id));
+		pragma writable_schema = on;
+		insert into sqlite_master values ('table', 'items', 'items', 0, 'create virtual table items using missing(id)');
+		pragma writable_schema = reset;`), 5)
+	ctx := context.Background()
+	keys, err := source.ForeignKeys(ctx, nil)
+	if err != nil || len(keys) != 1 || keys[0].Table != "links" || keys[0].References.Table != "authors" {
+		t.Errorf("ForeignKeys = %+v, %v, want links to authors only", keys, err)
+	}
+	referrers, err := source.ReferencedBy(ctx, nil, "authors")
+	if err != nil || len(referrers) != 1 || referrers[0].Table != "links" {
+		t.Errorf("ReferencedBy(authors) = %+v, %v, want links only", referrers, err)
+	}
+
+	links, err := source.QueryTable(ctx, nil, "links", QueryOpts{Limit: 10})
+	if err != nil {
+		t.Fatalf("QueryTable(links): %v", err)
+	}
+	for _, c := range links.Columns {
+		if (c.References != nil) != (c.Name == "author_id") {
+			t.Errorf("%s references %+v, want a reference on author_id only", c.Name, c.References)
+		}
+	}
+
+	structure, err := source.Structure(ctx, nil, "links")
+	if err != nil {
+		t.Fatalf("Structure(links): %v", err)
+	}
+	var targets []string
+	for _, k := range structure.Constraints.ForeignKeys {
+		targets = append(targets, k.Table)
+	}
+	slices.Sort(targets)
+	if !slices.Equal(targets, []string{"authors", "items", "posts"}) {
+		t.Errorf("Structure(links) targets = %v, want every key", targets)
 	}
 }
 

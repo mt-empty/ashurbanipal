@@ -43,6 +43,9 @@ type, because one column then has one form, which a filter can check.
 - Text or a number stored in a `BLOB` column shows as the hex of its text
   (`abc` as `\x616263`), and `=` on that hex finds no row, since text never
   equals bytes. A `STRICT` table refuses such a value.
+- SQLite 3.41 and later reports a view's column as `BLOB` when the column it
+  reads has no declared type, which includes every FTS5 column. Its text then
+  shows as hex, as above. Read from the table itself, it shows as text.
 - Bytes stored in a column of another class, such as `UUID` or one with no
   declared type, keep the plain cast (below). A host that stores ids as bytes
   should declare the column `BLOB`, `BINARY(16)` or `VARBINARY(16)`.
@@ -171,13 +174,31 @@ is.
 
 ## §5.2 / §5.3 — table listing & the `table` allow-list
 
-**Mechanism:** `sqlite_master` (`type in ('table', 'view')`) /
-`pragma_table_info`; no privilege model.
+**Mechanism:** `pragma_table_list`, without `type = 'shadow'` and the
+`sqlite_%` names; no privilege model.
 
 SQLite has no per-table access control, so "exclude what the role can't read"
 is vacuous — every table in the file is readable. A view over a dropped table
-or column is still listed; `pragma_table_info` on it fails with a plain
+or column is still listed; `pragma_table_xinfo` on it fails with a plain
 `SQLITE_ERROR`, which maps to `not_readable`.
+
+A virtual table is listed as a `table`. Its shadow tables hold its data: an
+FTS5 table `docs` has `docs_content`, `docs_data`, `docs_idx`, `docs_docsize`
+and `docs_config`.
+
+**Accepted gaps:**
+
+- SQLite tells a shadow table by its name, so a host's own `posts_content`
+  beside an FTS5 table `posts` is left out too, even as that table's external
+  content.
+- Only the module that made a virtual table can name its shadow tables. Where
+  the viewer's connection has not loaded it (`sqlite-vec`, for example), they
+  stay listed, and the virtual table itself is `not_readable`.
+- A temporary table hides a real one of the same name on the connection that
+  made it, since the pragmas and queries here use the bare name. On a
+  connection the host shares with the viewer, the temporary table's columns
+  and rows then show under the real table's name. Flask opens its own
+  connection, so it is not affected.
 
 ## §5.2 — table/column comments
 
@@ -201,9 +222,12 @@ backend where they're *always* absent.
 **Candidate keys:** Primary key from `pragma_table_info.pk` (1-based position
 in the key), since an `INTEGER PRIMARY KEY` has no index row; unique indexes
 from `pragma_index_list` (`unique = 1`, `partial = 0`, `origin <> 'pk'`) and
-`pragma_index_xinfo` (`key = 1`), `NOT NULL` from `pragma_table_info.notnull`.
+`pragma_index_xinfo` (`key = 1`), `NOT NULL` from `pragma_table_xinfo.notnull`.
 
-An expression key part has no `pragma_table_info` row and rules the index out.
+The two are joined on `cid`. `pragma_table_info.cid` does not fit: it skips
+generated columns, while an index counts them.
+
+An expression key part has no `pragma_table_xinfo` row and rules the index out.
 
 SQLite lets a non-`INTEGER` primary-key column of a rowid table hold NULL, so
 rows that are NULL in the key MAY change places. A table with no key still has
@@ -213,13 +237,28 @@ Known gap: no pragma reports a column's declared collation, so an index with
 its own `COLLATE` (a `BINARY` index on a `NOCASE` column) is not ruled out,
 and rows the column's collation ties MAY change places, in a join too.
 
+## §5.4.1 — column list
+
+**Mechanism:** `pragma_table_xinfo`, without `hidden = 1`, a virtual table's
+internal column such as FTS5's `rank`. `pragma_table_info` leaves out
+generated columns as well.
+
+**Accepted gap:** a table fails to open (`database_error`) when a generated
+column's expression can't run for a row on the page, as `SELECT *` on it does.
+Two likely causes:
+
+- A function that only the host's own connections register. Flask opens its
+  own connection, so there it always fails.
+- A row older than the column, whose data the expression rejects, such as
+  `json_extract` over text that is not JSON. SQLite refuses such a row only
+  once the column exists.
+
 ## §5.4.1 — forward FK/PK column metadata (`key_metadata`)
 
 **Mechanism:** `pragma_foreign_key_list(table)`, with each key's target table
 and column read from the catalog by the joins §5.9 uses.
 
-A key to a view or to a missing table has no match, so its column carries no
-key metadata.
+A key §5.9 leaves out carries no key metadata on its column.
 
 ## §5.9 — incoming FK references (`/api/tables/referenced-by`)
 
@@ -243,11 +282,20 @@ FK constraints are unnamed in SQLite, so `constraint` is synthesized as
 not across schema changes — spec/protocol.md §5.9 permits this). `schema` is
 never emitted (single schema).
 
-No privilege model, and the `sqlite_master` predicate here (`type = 'table'`,
-no `sqlite_%`) keeps a subset of `allowed_tables()` (which also lists views),
-so every referrer it yields is already allow-listed — no separate intersection
-step, unlike Postgres/MySQL. The request `table` is still allow-list-checked
-before the query runs.
+Both ends must be ordinary tables: `type = 'table'` in `pragma_table_list`,
+and no `sqlite_%` name. That leaves out a key to a view, a virtual table or a
+missing table, which SQLite accepts in DDL but rejects on every write with
+`foreign_keys` on. Reading the columns of a virtual table whose module is not
+loaded also fails, which would fail the whole response. A shadow table (§5.2)
+is left out at either end, since a host's own table can be marked as one.
+
+No privilege model, and the ordinary tables are a subset of `allowed_tables()`,
+so every referrer is already allow-listed — no separate intersection step,
+unlike Postgres/MySQL. The request `table` is still allow-list-checked before
+the query runs.
+
+The list is read by `in (select …)`. As a shared `with` query it takes over 12
+seconds on 2,000 tables in SQLite 3.38, 3.41 and 3.49, against about 60 ms.
 
 `pragma_foreign_key_list.to` is NULL for `REFERENCES parent` DDL with no
 parenthesised parent-column list — valid SQL meaning "the parent's own primary
@@ -266,8 +314,8 @@ accepts `REFERENCES some_view` in DDL, but no row can satisfy it (§5.9).
 
 **Mechanism:** `pragma_index_list` and `pragma_index_xinfo` for indexes;
 `pragma_foreign_key_list` for foreign keys, with the target's names read from
-the catalog as in §5.9. A key to a view or to a missing table is still listed,
-since §5.10 omits no key, and is named as in its DDL.
+the catalog as in §5.9. A key §5.9 leaves out is still listed, since §5.10
+omits no key, and is named as in its DDL.
 
 `check` is always `[]`: named check constraints are not introspectable through
 a pragma.
@@ -334,7 +382,8 @@ to its rows (§5.4.2).
 ## §5.14 — foreign keys of a schema (`/api/foreign-keys`)
 
 **Mechanism:** §5.9's `pragma_foreign_key_list` scan, joined to
-`sqlite_master` for the target and to `pragma_table_xinfo` for its column.
+`sqlite_master` for the target and to `pragma_table_xinfo` for its column, with
+the same keys left out.
 
 The pragma gives the target's table and column in the DDL's own spelling
 (`USERS`, `ID`), so both are read from the catalog, for §5.4.1, §5.9 and §5.10

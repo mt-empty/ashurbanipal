@@ -129,12 +129,13 @@ function bounded<T>(db: Database, timeoutMs: number, fn: () => Promise<T>): Prom
 }
 
 // The tables and views GET /api/tables lists, and so the allow-list every
-// route checks (spec/protocol.md §5.2). The caller owns the deadline (queryJoin
+// route checks (spec/protocol.md §5.2). A shadow table is a virtual table's own
+// storage. The caller owns the deadline (queryJoin
 // runs every lookup under one).
 async function listedTablesUnbounded(db: Database): Promise<TableInfo[]> {
   const rows = await dbAll<{ name: string; type: string }>(
     db,
-    "select name, type from sqlite_master where type in ('table', 'view') and name not like 'sqlite\\_%' escape '\\' order by name",
+    "select name, type from pragma_table_list where schema = 'main' and type <> 'shadow' and name not like 'sqlite\\_%' escape '\\' order by name",
   );
   return rows.map((r) => ({ name: r.name, kind: r.type === "view" ? "view" : "table" }));
 }
@@ -151,9 +152,15 @@ async function listedTables(db: Database, timeoutMs: number): Promise<TableInfo[
   return bounded(db, timeoutMs, () => listedTablesUnbounded(db));
 }
 
+// Every column a query can name. `hidden` is 1 for a virtual table's internal
+// column, such as FTS5's `rank`, and 2 or 3 for a generated one.
 async function allowedColumns(db: Database, table: string, timeoutMs: number): Promise<string[]> {
   const rows = await bounded(db, timeoutMs, () =>
-    dbAll<{ cid: number; name: string }>(db, "select cid, name from pragma_table_info(?) order by cid", [table]),
+    dbAll<{ cid: number; name: string }>(
+      db,
+      "select cid, name from pragma_table_xinfo(?) where hidden <> 1 order by cid",
+      [table],
+    ),
   ).catch((e: unknown) => {
     throw mapUnresolvedView(e, table);
   });
@@ -161,9 +168,10 @@ async function allowedColumns(db: Database, table: string, timeoutMs: number): P
 }
 
 /**
- * pragma_table_info on a listed name fails with a plain SQLITE_ERROR only when
- * it is a view whose definition no longer resolves (a dropped table or
- * column), which spec/protocol.md §2 reports as not_readable.
+ * Reading a listed name's columns fails with a plain SQLITE_ERROR only when it
+ * is a view whose definition no longer resolves (a dropped table or column) or
+ * a virtual table whose module is not loaded. spec/protocol.md §2 reports both
+ * as not_readable.
  */
 function mapUnresolvedView(err: unknown, table: string): unknown {
   const code = typeof err === "object" && err !== null ? (err as { code?: unknown }).code : undefined;
@@ -188,8 +196,8 @@ async function keyMetadata(
   // "table"/"from"/"to" are pragma_foreign_key_list's own fixed output
   // column names (SQL keywords needing escape).
   //
-  // The target is read from the catalog as in foreignKeyRows, so a key to
-  // a view or a missing table is left out.
+  // The target is read from the catalog as in foreignKeyRows, which says
+  // which keys are left out.
   const fks = await dbAll<{ id: number; seq: number; table: string; from: string; to: string }>(
     db,
     `select fkl.id, fkl.seq, t.name as "table", fkl."from", coalesce(c.name, fkl."to", 'rowid') as "to"
@@ -198,7 +206,8 @@ async function keyMetadata(
      left join pragma_table_xinfo(t.name) c
        on case when fkl."to" is null then c.pk = fkl.seq + 1
                else c.name = fkl."to" collate nocase end
-     where t.type = 'table' and t.name not like 'sqlite\\_%' escape '\\'`,
+     where t.type = 'table' and t.name not like 'sqlite\\_%' escape '\\'
+       and t.name in (select name from pragma_table_list where schema = 'main' and type = 'table')`,
     [table],
   );
 
@@ -300,7 +309,7 @@ async function tableMeta(db: Database, table: string): Promise<TableMeta> {
   const strict = await isStrict(db, table);
   const declared = await dbAll<{ cid: number; name: string; type: string }>(
     db,
-    "select cid, name, type from pragma_table_info(?) order by cid",
+    "select cid, name, type from pragma_table_xinfo(?) where hidden <> 1 order by cid",
     [table],
   ).catch((e: unknown) => {
     throw mapUnresolvedView(e, table);
@@ -324,7 +333,8 @@ async function tableMeta(db: Database, table: string): Promise<TableMeta> {
 
 // The primary key (an INTEGER PRIMARY KEY has no index row) and every unique,
 // non-partial index whose key columns are all NOT NULL table columns. An
-// expression key part has no pragma_table_info row.
+// expression key part has no pragma_table_xinfo row. pragma_table_info numbers
+// columns without the generated ones, so its `cid` is not the index's.
 async function uniqueKeys(db: Database, table: string): Promise<UniqueKey[]> {
   const rows = await dbAll<{ idx: string; is_pk: number; col: string | null; not_null: number | null }>(
     db,
@@ -333,7 +343,7 @@ async function uniqueKeys(db: Database, table: string): Promise<UniqueKey[]> {
      select il.name, 0, ti.name, ti."notnull", ii.seqno
      from pragma_index_list(?) il
      join pragma_index_xinfo(il.name) ii
-     left join pragma_table_info(?) ti on ti.cid = ii.cid
+     left join pragma_table_xinfo(?) ti on ti.cid = ii.cid
      where il."unique" = 1 and il.partial = 0 and il.origin <> 'pk' and ii.key = 1
      order by 1, 5`,
     [table, table, table],
@@ -354,7 +364,8 @@ async function uniqueKeys(db: Database, table: string): Promise<UniqueKey[]> {
 //
 // The pragma gives the target's table and column as the DDL wrote them, in any
 // case, so both are matched to the catalog without case and reported in its
-// spelling. A key to a view or a missing table has no match and is left out.
+// spelling. Both ends must be ordinary tables: a key to a view, a virtual table,
+// a shadow table or a missing table is left out, and so is a shadow table's own.
 //
 // "REFERENCES parent" with no column list means the parent's primary key, and
 // the pragma reports "to" as NULL for it. pk is a column's 1-indexed position
@@ -380,7 +391,9 @@ function foreignKeyRows(
          on case when fkl."to" is null then c.pk = fkl.seq + 1
                  else c.name = fkl."to" collate nocase end
        where m.type = 'table' and m.name not like 'sqlite\\_%' escape '\\'
+         and m.name in (select name from pragma_table_list where schema = 'main' and type = 'table')
          and t.type = 'table' and t.name not like 'sqlite\\_%' escape '\\'
+         and t.name in (select name from pragma_table_list where schema = 'main' and type = 'table')
          and (? is null or t.name = ?)
        order by m.name, fkl.id, fkl.seq`,
       [target, target],
@@ -643,9 +656,8 @@ export class SqliteSource implements DbSource {
     });
     if (pk.length > 0) out.constraints.primary_key = { columns: pk.map((r) => r.name) };
 
-    // Names come from the catalog as in foreignKeyRows, but a key to a view or
-    // a missing table stays, named as in its DDL: spec/protocol.md §5.10 omits
-    // no key.
+    // Names come from the catalog as in foreignKeyRows, but a key it leaves out
+    // stays here, named as in its DDL: spec/protocol.md §5.10 omits no key.
     const fkRows = await bounded(this.db, timeoutMs, () =>
       dbAll<{ id: number; table: string; from: string; to: string; on_delete: string; on_update: string }>(
         this.db,
@@ -654,6 +666,7 @@ export class SqliteSource implements DbSource {
          from pragma_foreign_key_list(?) fkl
          left join sqlite_master t on t.name = fkl."table" collate nocase
            and t.type = 'table' and t.name not like 'sqlite\\_%' escape '\\'
+           and t.name in (select name from pragma_table_list where schema = 'main' and type = 'table')
          left join pragma_table_xinfo(t.name) c
            on case when fkl."to" is null then c.pk = fkl.seq + 1
                    else c.name = fkl."to" collate nocase end

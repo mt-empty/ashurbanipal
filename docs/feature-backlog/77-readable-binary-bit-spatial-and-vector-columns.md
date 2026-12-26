@@ -1,6 +1,6 @@
 # Readable binary, bit, spatial and vector columns on MySQL, MariaDB and SQLite
 
-> **Status:** PARTIAL · **Priority:** P1 · **Area:** spec, ports, conformance, docs · **Ref:** step 1 (geometry and vector) shipped in PR #392; steps 2 (binary) in PR #511 and 3 (bit) in PR #512; steps 4–5 open
+> **Status:** PARTIAL · **Priority:** P1 · **Area:** spec, ports, conformance, docs · **Ref:** step 1 (geometry and vector) shipped in PR #392; steps 2 (binary) in PR #511, 3 (bit) in PR #512 and 4 (SQLite catalog) in PR #513; step 5 open
 
 Common column types on MySQL, MariaDB and SQLite reach the browser as
 `null`, garbage or an error. Storing a uuid as `BINARY(16)` on MySQL or as
@@ -10,8 +10,8 @@ column makes the whole table fail to open.
 
 Found by probing every port against tables of these types, 2026-12-06, and
 reproduced on all five ports on 2026-12-24, except the `point` and `vector`
-rows, which step 1 fixed. Step 2 fixed the binary rows and step 3
-the `bit` rows.
+rows, which step 1 fixed. Step 2 fixed the binary rows, step 3 the `bit`
+rows, and step 4 the generated column and FTS5 rows.
 Postgres is not affected: `bytea` already renders as `\x…` hex.
 
 ## 1. What the probe showed
@@ -221,6 +221,11 @@ shows as a number, as in the other tools.
   column stay unreadable. A check on every cell would cover both, but a host
   rarely mixes the two in one column, or stores bytes under those types.
   Recorded in `docs/adapter-decisions/sqlite.md` §5.4.3.
+- **SQLite catalog: SQLite's own answers decide** (§5). Three rare cases stay
+  gaps: a view over a column with no declared type shows hex, a generated
+  column that can't be computed makes its table fail to open, and a host's
+  table named like a shadow table is hidden. Recorded in
+  `docs/adapter-decisions/sqlite.md` §5.4.3, §5.4.1 and §5.2.
 - **Postgres `bytea_output = 'escape'`: not overridden.** It is the format
   from before Postgres 9.0. Recorded in `docs/adapter-decisions/postgres.md`
   §5.4.3.
@@ -243,16 +248,15 @@ shows as a number, as in the other tools.
 ## Order
 
 One PR per step. Each PR adds the story 74 S3 fixtures it needs, as
-literal rows appended to seed-gen so the RNG draw order doesn't shift. An
-FTS5 fixture added before step 4 would make every port list its shadow
-tables.
+literal rows appended to seed-gen so the RNG draw order doesn't shift.
 
 1. **Done (PR #392).** §3 geometry and vector: one column failed the whole
    table. Adds `mysql_types` and a per-column render kind in every port.
 2. **Done (PR #511).** §2 binary, with the typed byte comparison. Adds `binary_keys` and
    `binary_refs` to the MySQL and SQLite seeds.
 3. **Done (PR #512).** §4 bit. Adds three `bit` columns to `mysql_types`.
-4. §5 SQLite catalog.
+4. **Done.** §5 SQLite catalog. Adds `generated_columns` and `search_docs` to the
+   SQLite seed.
 5. §5 damaged text, in Rust and Flask. Also change `spec/protocol.md` §5.4.3,
    `spec/openapi.yaml`, the undecodable-bytes notes in
    `docs/adapter-decisions.md` and its pages, and `P5.4.3-UNDECODABLE-SENTINEL`

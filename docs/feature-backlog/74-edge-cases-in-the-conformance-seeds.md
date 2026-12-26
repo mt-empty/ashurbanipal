@@ -47,7 +47,8 @@ that needs it. "n/a" means the engine has no such thing. `shop.sql` and
 | Timestamp without zone | — | — | `typed_samples` | `datetime` | `DATETIME` (declared; stored as text) |
 | time | — | — | `time`, `timetz` (`typed_samples`) | `time(6)` (`typed_samples`) | `TIME` (`typed_samples`) |
 | interval, xml, geometric, money, range, bit | — | — | `builtin_types` | geometry, bit (`mysql_types`) | — |
-| Generated (computed) column | — | — | — | — | — |
+| Generated (computed) column | — | — | — | — | `generated_columns` |
+| Virtual table with shadow tables (SQLite) | n/a | n/a | n/a | n/a | `search_docs` |
 | Domain (over enum or json) | — | — | — | n/a | n/a |
 | Explicit column collation | — | — | — | — | — |
 | Untyped column (SQLite) | n/a | n/a | n/a | n/a | `ANY` in `strict_types` |
@@ -116,8 +117,9 @@ with a non-UTF-8 value so a cast to text can't pass by chance:
   loads on MySQL 8.4. The `SRID` column attribute is MySQL-only: use a
   plain `point` column holding `ST_GeomFromText(…, 4326)`, which keeps
   its SRID on both engines.
-- SQLite: a virtual and a stored generated column, an FTS5 table (its
-  shadow tables must not be listed), and a `TEXT` cell holding invalid UTF-8.
+- SQLite: a virtual and a stored generated column (**added** as
+  `generated_columns`), an FTS5 table, whose shadow tables must not be listed
+  (**added** as `search_docs`), and a `TEXT` cell holding invalid UTF-8.
 *Size:* M.
 
 ### S4. Edge-case identifiers are never tested end to end

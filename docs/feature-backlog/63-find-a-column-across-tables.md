@@ -60,7 +60,7 @@ entries per load, for a feature used now and then.
   `information_schema.columns`; SQLite `pragma_table_xinfo(name)`,
   without `hidden` 1, a virtual table's internal column. Engine
   differences go in `docs/adapter-decisions.md`.
-- On SQLite, join `sqlite_master` to the pragma for tables only. Read the
+- On SQLite, join `pragma_table_list` to the pragma for tables only. Read the
   views one at a time and skip any that fail: for a view over a dropped
   table the pragma raises an error, which would fail the whole join.
 

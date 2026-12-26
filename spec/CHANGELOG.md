@@ -303,3 +303,11 @@ is not 1 to 64 binary digits is a 400 `invalid_filter`; a `bit(1)` column also
 takes `true` and `false`. Its class stays `other`. Changing what a cell and a
 filter return is not additive, so this lands under §7's alpha exception, with
 every port and the conformance runner changed together.
+
+On SQLite, a table's columns (§5.4.1) include its generated columns, which
+were missing. §5.2 leaves out a virtual table's shadow tables, such as the
+five behind an FTS5 table, so they are unknown tables on every route. A
+foreign key from or to one, or to a virtual table, is not reported (§5.4.1,
+§5.9, §5.14); §5.10 still lists it. Leaving a table or a key out is not
+additive, so this lands under §7's alpha exception, with every port and the
+conformance runner changed together.
