@@ -282,6 +282,7 @@ internal fun typedClass(t: TypedCompare?): ColumnClass? = when (t?.form) {
     ValueForm.MYSQL_TIME, ValueForm.PG_TIME, ValueForm.PG_TIME_TZ -> ColumnClass.TIME
     ValueForm.BOOLEAN -> ColumnClass.BOOLEAN
     ValueForm.HEX -> ColumnClass.BINARY
+    ValueForm.MYSQL_BITS -> ColumnClass.OTHER
 }
 
 /** The values a column can hold, as its catalog lists them (MySQL `ENUM`); [foldCase]: its collation ignores case. */
@@ -299,8 +300,19 @@ data class EnumLabels(val labels: List<String>, val foldCase: Boolean) {
     }
 }
 
-/** How a column is read as text (`spec/protocol.md` §5.4.3); each dialect spells every value. */
-enum class CellRender {
+/** How a column is read as text (`spec/protocol.md` §5.4.3); each dialect spells every one. */
+sealed interface ColumnRender {
+    /** MySQL 9 restricts what a `vector` compares with, so sort and value counts use its text. */
+    val ordersByText: Boolean
+}
+
+/** A MySQL/MariaDB `BIT(n)` column read as its `n` binary digits. */
+data class BitsRender(val width: Int) : ColumnRender {
+    override val ordersByText: Boolean get() = false
+}
+
+/** The renderings that need no more than the column. */
+enum class CellRender : ColumnRender {
     /** The dialect's plain cast to text. */
     CAST,
 
@@ -320,8 +332,7 @@ enum class CellRender {
     HEX,
     ;
 
-    /** MySQL 9 restricts what a `vector` compares with, so sort and value counts use its text. */
-    val ordersByText: Boolean get() = this == MARIADB_VECTOR || this == MYSQL_VECTOR
+    override val ordersByText: Boolean get() = this == MARIADB_VECTOR || this == MYSQL_VECTOR
 }
 
 /** One column as the live catalog reports it. [collation] is set where two text collations can clash (§5.4.1). */
@@ -335,7 +346,7 @@ data class ColMeta(
     val comment: String? = null,
     /** Null: filters compare the column's text cast. */
     val compare: TypedCompare? = null,
-    val render: CellRender = CellRender.CAST,
+    val render: ColumnRender = CellRender.CAST,
     /** The only values a comparison may name, where the catalog lists them. */
     val labels: EnumLabels? = null,
     /** MySQL compares a whole text or blob when sorting, and fails (error 1038) once one value outgrows the sort buffer. */
@@ -382,7 +393,7 @@ fun groupUniqueKeys(parts: List<KeyPart>): List<UniqueKey> {
 }
 
 /** The expression a column sorts and groups by. */
-internal fun orderExpr(d: JoinDialect, expr: String, render: CellRender): String =
+internal fun orderExpr(d: JoinDialect, expr: String, render: ColumnRender): String =
     if (render.ordersByText) d.render(expr, render) else expr
 
 /** How much of a [ColMeta.sortsByPrefix] column a sort compares. InnoDB's longest index prefix is 3072 bytes, so a unique prefix key stays unique. */
@@ -595,7 +606,7 @@ internal fun planTable(meta: TableMeta, opts: QueryOpts): JoinPlan =
 internal class JoinDialect(
     val quote: (String) -> String,
     /** The expression reading a column as text. */
-    val render: (String, CellRender) -> String,
+    val render: (String, ColumnRender) -> String,
     /** Converts the `?` placeholder to a [TypedCompare.cast] target. */
     val castParam: (String, String) -> String,
     /** `native`, `like` or `lowered-like`. */
@@ -656,7 +667,9 @@ private fun checkTypedValues(col: ColMeta, cond: Condition) {
         col.labels?.takeIf { !it.admits(v) }?.let { throw bad(v, it.describe()) }
         val compare = col.compare ?: continue
         val form = compare.form ?: continue
-        if (!form.accepts(v) && !(compare.boolWords && boolWord(v) != null)) throw bad(v, form.description)
+        if (!form.accepts(v) && !(compare.boolWords && boolWord(v) != null)) {
+            throw bad(v, form.description + if (compare.boolWords) ", or true or false" else "")
+        }
     }
 }
 

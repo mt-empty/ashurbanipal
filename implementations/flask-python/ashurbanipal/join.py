@@ -12,7 +12,7 @@ import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Literal, TypeGuard, assert_never
+from typing import Any, ClassVar, Literal, TypeGuard, assert_never
 
 from .db import (
     OP_SQL,
@@ -315,6 +315,8 @@ def typed_class(t: TypedCompare | None) -> ColumnClass | None:
             return BOOLEAN
         case "hex":
             return BINARY
+        case "mysql-bits":
+            return OTHER
         case _:
             assert_never(t.form)
 
@@ -339,6 +341,17 @@ class CellRender(Enum):
         """MySQL 9 restricts what a `vector` compares with, so sort and value
         counts use its text instead of the raw column."""
         return self in (CellRender.MARIADB_VECTOR, CellRender.MYSQL_VECTOR)
+
+
+@dataclass(frozen=True)
+class BitsRender:
+    """A MySQL/MariaDB `BIT(n)` column read as its `n` binary digits."""
+
+    width: int
+    orders_by_text: ClassVar[bool] = False
+
+
+type ColumnRender = CellRender | BitsRender
 
 
 @dataclass(frozen=True)
@@ -372,7 +385,7 @@ class ColMeta:
     key: KeyKind | None = None
     references: ColumnRef | None = None
     comment: str | None = None
-    render: CellRender = CellRender.CAST
+    render: ColumnRender = CellRender.CAST
     # MySQL compares a whole text or blob when sorting, and fails (error 1038)
     # once one value outgrows the sort buffer, so it sorts on a prefix.
     sorts_by_prefix: bool = False
@@ -462,7 +475,7 @@ class TableMeta:
             raise BadJoin(f"{self.name} has no column {column!r}") from None
 
 
-def _order_expr(d: Dialect, expr: str, render: CellRender) -> str:
+def _order_expr(d: Dialect, expr: str, render: ColumnRender) -> str:
     """The expression a column sorts and groups by."""
     return d.render(expr, render) if render.orders_by_text else expr
 
@@ -751,7 +764,7 @@ class Dialect:
 
     quote: Callable[[str], str]
     # The expression reading a column as text.
-    render: Callable[[str, CellRender], str]
+    render: Callable[[str, ColumnRender], str]
     # Converts a bound placeholder to a TypedCompare cast target.
     cast_param: Callable[[str, str], str]
     placeholder: str  # "%s" (psycopg, pymysql) or "?" (sqlite3)
@@ -846,7 +859,10 @@ def _check_typed_values(col: ColMeta, cond: Condition) -> None:
         if compare is None or compare.form is None or form_accepts(compare.form, v):
             continue
         if not (compare.bool_words and bool_word(v)):
-            raise _FilterParseError(f"value {v!r} for column {col.name!r} must be {describe_form(compare.form)}")
+            words = ", or true or false" if compare.bool_words else ""
+            raise _FilterParseError(
+                f"value {v!r} for column {col.name!r} must be {describe_form(compare.form)}{words}"
+            )
 
 
 # A condition, its column as SQL, that column's metadata, and a value_column as SQL.

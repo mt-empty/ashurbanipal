@@ -44,7 +44,7 @@ def _mysql_column(c: dict[str, Any]) -> ColMeta:
         type_name=c["column_type"],
         column_class=mysql_db.column_class(c["data_type"], c["column_type"]),
         compare=mysql_db.typed_compare(c["data_type"], c["column_type"]),
-        render=mysql_db.column_render(c["data_type"], mariadb=False),
+        render=mysql_db.column_render(c["data_type"], c["column_type"], mariadb=False),
         sorts_by_prefix=mysql_db.sorts_by_prefix(c["data_type"]),
         collation=c.get("collation"),
         labels=mysql_db.enum_labels(c["data_type"], c["column_type"], c.get("collation")),

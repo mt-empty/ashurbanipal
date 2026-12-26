@@ -580,19 +580,21 @@ func TestMySQLColumnClass(t *testing.T) {
 func TestMySQLTypesCastCannotReadGetTheirOwnRendering(t *testing.T) {
 	for _, dt := range []string{"geometry", "point", "geomcollection", "geometrycollection", "MULTIPOLYGON"} {
 		for _, v := range []mysqlVariant{variantMySQL, variantMariaDB} {
-			if got := mysqlColumnRender(dt, v); got != renderWKT {
+			if got := mysqlColumnRender(dt, dt, v); got != renderWKT {
 				t.Errorf("%s on %v: got %v want WKT", dt, v, got)
 			}
 		}
 	}
-	if got := mysqlColumnRender("vector", variantMariaDB); got != renderMariaDBVector {
+	if got := mysqlColumnRender("vector", "vector(3)", variantMariaDB); got != renderMariaDBVector {
 		t.Errorf("MariaDB vector: got %v", got)
 	}
-	if got := mysqlColumnRender("vector", variantMySQL); got != renderMySQLVector {
+	if got := mysqlColumnRender("vector", "vector(3)", variantMySQL); got != renderMySQLVector {
 		t.Errorf("MySQL vector: got %v", got)
 	}
-	if got := mysqlColumnRender("bit", variantMySQL); got != renderCast {
-		t.Errorf("bit: got %v", got)
+	for columnType, width := range map[string]int{"bit(1)": 1, "bit(64)": 64, "bit": 64, "bit(0)": 64} {
+		if got := mysqlColumnRender("bit", columnType, variantMySQL); got != renderMySQLBits(width) {
+			t.Errorf("%s: got %v", columnType, got)
+		}
 	}
 	if got := mysqlRender("`v`", renderMariaDBVector); got != "CAST(VEC_ToText(`v`) AS CHAR)" {
 		t.Errorf("MariaDB vector SQL: %s", got)

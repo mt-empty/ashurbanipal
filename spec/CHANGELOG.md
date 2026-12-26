@@ -294,3 +294,12 @@ for this class only. A SQLite column declared `BINARY` or `VARBINARY` is now
 class `binary`, not `number`. Changing what a cell and a filter return is not
 additive, so this lands under §7's alpha exception, with every port and the
 conformance runner changed together.
+
+A MySQL/MariaDB `BIT(n)` column (§5.4.3) renders as its `n` binary digits
+(`00000101`). Before, it was its raw bytes: a control character, or `null` on
+MySQL and `?` on MariaDB where they are not valid text. A filter (§5.4.2)
+compares it as a number, for every op except `LIKE`/`ILIKE`, and a value that
+is not 1 to 64 binary digits is a 400 `invalid_filter`; a `bit(1)` column also
+takes `true` and `false`. Its class stays `other`. Changing what a cell and a
+filter return is not additive, so this lands under §7's alpha exception, with
+every port and the conformance runner changed together.

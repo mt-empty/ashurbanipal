@@ -377,6 +377,8 @@ export type ValueForm =
   | "mysql-date"
   | "mysql-datetime"
   | "mysql-time"
+  /** 1 to 64 binary digits, for a `BIT` column. */
+  | "mysql-bits"
   | "pg-numeric"
   | "pg-float"
   | "pg-date"
@@ -389,6 +391,7 @@ export type ValueForm =
   /** `\x` and an even number of hex digits, on every engine. */
   | "hex";
 
+const MYSQL_BITS_RE = /^[01]{1,64}$/;
 const HEX = /^\\x(?:[0-9a-fA-F]{2})*$/;
 
 /** The bytes of a `hex` form value; undefined for any other. */
@@ -493,6 +496,8 @@ export function formAccepts(form: ValueForm, v: string): boolean {
     case "hex":
       // Not hexBytes: the Pages demo runs this in a browser, whose Buffer shim has no `from`.
       return HEX.test(v);
+    case "mysql-bits":
+      return MYSQL_BITS_RE.test(v);
   }
 }
 
@@ -526,5 +531,7 @@ export function describeForm(form: ValueForm): string {
       return "true, false, 1 or 0";
     case "hex":
       return "hex bytes such as \\x00ff";
+    case "mysql-bits":
+      return "1 to 64 binary digits such as 101";
   }
 }

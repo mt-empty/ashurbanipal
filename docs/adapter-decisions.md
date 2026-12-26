@@ -129,11 +129,11 @@ Detail: [Postgres](adapter-decisions/postgres.md#nul-bytes-in-a-filter-value) ·
 
 Protocol property: a comparison op compares the column in its own type
 where §5.4.2 allows it, `LIKE`/`ILIKE` compare text, and a typed value on a
-`number`, `float`, `temporal`, `time`, `boolean` or `binary` column passes the
-form check first (on SQLite only `binary` is checked). The column is left as
-it is and the bound value is converted, so an index on the column serves the
-condition. Each port picks the conversion from the catalog, never from request
-text.
+`number`, `float`, `temporal`, `time`, `boolean`, `binary` or MySQL/MariaDB
+`BIT` column passes the form check first (on SQLite only `binary` is
+checked). The column is left as it is and the bound value is converted, so an
+index on the column serves the condition. Each port picks the conversion from
+the catalog, never from request text.
 
 `IN` expands to one placeholder per item, each with the same conversion,
 on every engine; an `IN` list's cap (1000) is far below every engine's
@@ -150,9 +150,9 @@ Detail: [Postgres](adapter-decisions/postgres.md#typed-comparison) · [MySQL/Mar
 
 Postgres `boolean` and SQLite `BOOLEAN` columns are class `boolean`.
 MySQL/MariaDB have no boolean type: `BOOLEAN` is `TINYINT(1)`, a `number`
-column. Every engine takes `true` and `false` in any case, and `1` and `0`
-(§5.4.2), so `in_stock = true` and `in_stock = 1` match the same rows
-everywhere.
+column, and some frameworks use `BIT(1)`, class `other`. Every engine takes
+`true` and `false` in any case, and `1` and `0` (§5.4.2), so `in_stock = true`
+and `in_stock = 1` match the same rows everywhere.
 
 Detail: [Postgres](adapter-decisions/postgres.md#boolean-values-in-a-filter-comparison) · [MySQL/MariaDB](adapter-decisions/mysql-mariadb.md#boolean-values-in-a-filter-comparison) · [SQLite](adapter-decisions/sqlite.md#boolean-values-in-a-filter-comparison).
 

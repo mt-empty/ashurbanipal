@@ -265,13 +265,16 @@ create table `json_docs` (
     `doc_json` json
 );
 
--- Types `CAST(… AS CHAR)` can't read: MariaDB refuses them, MySQL returns
--- NULL. MariaDB 11.7+ and MySQL 9 also get a `vector_v` column, added at
--- load time so the seed still loads on older servers.
+-- Types `CAST(… AS CHAR)` can't read: MariaDB refuses them or replaces
+-- bytes, MySQL returns NULL. MariaDB 11.7+ and MySQL 9 also get a `vector_v`
+-- column, added at load time so the seed still loads on older servers.
 create table `mysql_types` (
     `id` int primary key,
     `point_v` point,
-    `geometry_v` geometry
+    `geometry_v` geometry,
+    `bit1_v` bit(1),
+    `bit8_v` bit(8),
+    `bit64_v` bit(64)
 );
 
 -- A value larger than MySQL's sort buffer, which a sort on the whole
@@ -53182,9 +53185,9 @@ insert into `json_docs` (`id`, `doc`, `doc_json`) values
     (6, '"not json"', '"not json"');
 
 insert into `mysql_types` values
-    (1, ST_GeomFromText('POINT(1 2)', 4326), ST_GeomFromText('LINESTRING(0 0,1 1)')),
-    (2, ST_GeomFromText('POINT(3 4)'), null),
-    (3, null, null);
+    (1, ST_GeomFromText('POINT(1 2)', 4326), ST_GeomFromText('LINESTRING(0 0,1 1)'), b'1', b'101', ~0),
+    (2, ST_GeomFromText('POINT(3 4)'), null, b'0', b'10000001', b'10'),
+    (3, null, null, null, null, null);
 set @seed_version = version();
 set @seed_major = cast(substring_index(@seed_version, '.', 1) as unsigned);
 set @seed_minor = cast(substring_index(substring_index(@seed_version, '.', 2), '.', -1) as unsigned);
@@ -53695,4 +53698,4 @@ analyze table `users`, `orders`, `order_extra`, `products`, `events`, `sessions`
 -- /api/tables lists views with their kind (spec §5.2); a view keeps no row estimate.
 create view active_users as select id, email, full_name from users where is_active;
 
-insert into `_conformance_meta` (seed_version, dialect, checksum, generated_at) values ('19', 'mysql', '5da8a33d71098c04', TIMESTAMP('2026-07-19 00:00:00') - INTERVAL 0 MINUTE);
+insert into `_conformance_meta` (seed_version, dialect, checksum, generated_at) values ('20', 'mysql', 'c2224051c68e4e14', TIMESTAMP('2026-07-19 00:00:00') - INTERVAL 0 MINUTE);

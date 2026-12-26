@@ -246,12 +246,15 @@ pub fn engine_tables(d: &Dialect) -> Vec<Table> {
                         col("id", Ty::Int).pk(),
                         col("point_v", Ty::Raw("point")),
                         col("geometry_v", Ty::Raw("geometry")),
+                        col("bit1_v", Ty::Raw("bit(1)")),
+                        col("bit8_v", Ty::Raw("bit(8)")),
+                        col("bit64_v", Ty::Raw("bit(64)")),
                     ],
                 )
                 .note(
-                    "Types `CAST(… AS CHAR)` can't read: MariaDB refuses them, MySQL returns\n\
-             NULL. MariaDB 11.7+ and MySQL 9 also get a `vector_v` column, added at\n\
-             load time so the seed still loads on older servers.",
+                    "Types `CAST(… AS CHAR)` can't read: MariaDB refuses them or replaces\n\
+             bytes, MySQL returns NULL. MariaDB 11.7+ and MySQL 9 also get a `vector_v`\n\
+             column, added at load time so the seed still loads on older servers.",
                 ),
                 table(
                     "long_values",
@@ -297,9 +300,9 @@ pub fn engine_tables_insert(d: &Dialect) -> String {
     match d.engine {
         Engine::Mysql => {
             "insert into `mysql_types` values\n\
-    \x20   (1, ST_GeomFromText('POINT(1 2)', 4326), ST_GeomFromText('LINESTRING(0 0,1 1)')),\n\
-    \x20   (2, ST_GeomFromText('POINT(3 4)'), null),\n\
-    \x20   (3, null, null);\n\
+    \x20   (1, ST_GeomFromText('POINT(1 2)', 4326), ST_GeomFromText('LINESTRING(0 0,1 1)'), b'1', b'101', ~0),\n\
+    \x20   (2, ST_GeomFromText('POINT(3 4)'), null, b'0', b'10000001', b'10'),\n\
+    \x20   (3, null, null, null, null, null);\n\
 set @seed_version = version();\n\
 set @seed_major = cast(substring_index(@seed_version, '.', 1) as unsigned);\n\
 set @seed_minor = cast(substring_index(substring_index(@seed_version, '.', 2), '.', -1) as unsigned);\n\

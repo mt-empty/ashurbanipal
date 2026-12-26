@@ -93,7 +93,7 @@ export const engines: Engine[] = [
           name: str(c, "name"),
           type: str(c, "column_type"),
           class: mysqlColumnClass(str(c, "data_type"), str(c, "column_type")),
-          ...withRender(mysqlColumnRender(str(c, "data_type"), false)),
+          ...withRender(mysqlColumnRender(str(c, "data_type"), str(c, "column_type"), false)),
           ...(mysqlSortsByPrefix(str(c, "data_type")) ? { sortsByPrefix: true } : {}),
         },
         mysqlTypedCompare(str(c, "data_type"), str(c, "column_type")),

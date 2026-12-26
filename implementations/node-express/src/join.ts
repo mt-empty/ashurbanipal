@@ -306,6 +306,8 @@ export function typedClass(t: TypedCompare | undefined): ColumnClass | undefined
       return { kind: "boolean" };
     case "hex":
       return { kind: "binary" };
+    case "mysql-bits":
+      return { kind: "other" };
     default:
       return undefined;
   }
@@ -336,9 +338,10 @@ function namesZeroDate(t: TypedCompare | undefined, values: readonly string[]): 
  * (spec/protocol.md §5.4.3): `wkt` is MySQL/MariaDB geometry, prefixed
  * `SRID=n;` when the SRID isn't 0; the vectors are each fork's `vector`;
  * `hex` is MySQL/MariaDB and SQLite bytes, `\x` and lowercase hex digits as
- * Postgres prints `bytea`.
+ * Postgres prints `bytea`; `bits` is a MySQL/MariaDB `BIT(n)`, its `n`
+ * binary digits.
  */
-export type CellRender = "wkt" | "mariadb-vector" | "mysql-vector" | "mysql-float" | "hex";
+export type CellRender = "wkt" | "mariadb-vector" | "mysql-vector" | "mysql-float" | "hex" | { bits: number };
 
 /** MySQL 9 restricts what a `vector` compares with, so sort and value counts use its text. */
 function ordersByText(render: CellRender | undefined): boolean {
@@ -744,7 +747,7 @@ function checkTypedValues(col: ColMeta, cond: Condition): void {
   for (const v of valueItems(cond)) {
     if (col.labels && !admits(col.labels, v)) throw bad(v, describeLabels(col.labels));
     if (!form || formAccepts(form, v) || (col.compare?.boolWords && boolWord(v))) continue;
-    throw bad(v, describeForm(form));
+    throw bad(v, describeForm(form) + (col.compare?.boolWords ? ", or true or false" : ""));
   }
 }
 

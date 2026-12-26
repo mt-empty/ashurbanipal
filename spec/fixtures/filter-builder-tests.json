@@ -2453,6 +2453,116 @@
       "table": "inventory_counts",
       "conditions": [{"column": "photo", "op": "IN", "value": ["\\x00", "\\x0"]}],
       "expect_error": "invalid_value"
+    },
+    {
+      "name": "bit-compares-as-a-number",
+      "table": "mysql_types",
+      "conditions": [{"column": "bit8_v", "op": "=", "value": "101"}],
+      "expect": {
+        "mysql": {"where": "(`bit8_v` = CAST(CONV(?, 2, 10) AS UNSIGNED))", "values": ["101"]}
+      }
+    },
+    {
+      "name": "bit-takes-its-own-padded-text",
+      "table": "mysql_types",
+      "conditions": [{"column": "bit8_v", "op": "!=", "value": "00000101"}],
+      "expect": {
+        "mysql": {"where": "(`bit8_v` != CAST(CONV(?, 2, 10) AS UNSIGNED))", "values": ["00000101"]}
+      }
+    },
+    {
+      "name": "bit-in-list",
+      "table": "mysql_types",
+      "conditions": [{"column": "bit8_v", "op": "IN", "value": ["0", "10000001"]}],
+      "expect": {
+        "mysql": {"where": "(`bit8_v` IN (CAST(CONV(?, 2, 10) AS UNSIGNED), CAST(CONV(?, 2, 10) AS UNSIGNED)))", "values": ["0", "10000001"]}
+      }
+    },
+    {
+      "name": "bit-between",
+      "table": "mysql_types",
+      "conditions": [{"column": "bit64_v", "op": "BETWEEN", "value": ["0", "1111111111111111111111111111111111111111111111111111111111111111"]}],
+      "expect": {
+        "mysql": {"where": "(`bit64_v` BETWEEN CAST(CONV(?, 2, 10) AS UNSIGNED) AND CAST(CONV(?, 2, 10) AS UNSIGNED))", "values": ["0", "1111111111111111111111111111111111111111111111111111111111111111"]}
+      }
+    },
+    {
+      "name": "bit-like-compares-the-padded-digits",
+      "table": "mysql_types",
+      "conditions": [{"column": "bit8_v", "op": "LIKE", "value": "0000%"}],
+      "expect": {
+        "mysql": {"where": "(CAST(LPAD(BIN(`bit8_v` + 0), 8, '0') AS CHAR) LIKE ?)", "values": ["0000%"]}
+      }
+    },
+    {
+      "name": "bit-is-null-tests-the-column",
+      "table": "mysql_types",
+      "conditions": [{"column": "bit8_v", "op": "IS NULL"}],
+      "expect": {
+        "mysql": {"where": "(`bit8_v` IS NULL)", "values": []}
+      }
+    },
+    {
+      "name": "one-bit-takes-true-and-false",
+      "table": "mysql_types",
+      "conditions": [{"column": "bit1_v", "op": "IN", "value": ["TRUE", "false"]}],
+      "expect": {
+        "mysql": {"where": "(`bit1_v` IN (CAST(CONV(?, 2, 10) AS UNSIGNED), CAST(CONV(?, 2, 10) AS UNSIGNED)))", "values": ["1", "0"]}
+      }
+    },
+    {
+      "name": "bit-refuses-a-decimal-digit",
+      "table": "mysql_types",
+      "conditions": [{"column": "bit8_v", "op": "=", "value": "5"}],
+      "expect": {"mysql": {"error": "invalid_value"}}
+    },
+    {
+      "name": "bit-refuses-an-empty-string",
+      "table": "mysql_types",
+      "conditions": [{"column": "bit8_v", "op": "=", "value": ""}],
+      "expect": {"mysql": {"error": "invalid_value"}}
+    },
+    {
+      "name": "bit-refuses-a-sign",
+      "table": "mysql_types",
+      "conditions": [{"column": "bit8_v", "op": "=", "value": "-1"}],
+      "expect": {"mysql": {"error": "invalid_value"}}
+    },
+    {
+      "name": "bit-refuses-65-digits",
+      "table": "mysql_types",
+      "conditions": [{"column": "bit64_v", "op": "=", "value": "00000000000000000000000000000000000000000000000000000000000000000"}],
+      "expect": {"mysql": {"error": "invalid_value"}}
+    },
+    {
+      "name": "bit-refuses-non-ascii-digits",
+      "table": "mysql_types",
+      "conditions": [{"column": "bit8_v", "op": "=", "value": "١"}],
+      "expect": {"mysql": {"error": "invalid_value"}}
+    },
+    {
+      "name": "bit-refuses-a-trailing-newline",
+      "table": "mysql_types",
+      "conditions": [{"column": "bit8_v", "op": "=", "value": "1\n"}],
+      "expect": {"mysql": {"error": "invalid_value"}}
+    },
+    {
+      "name": "bit-refuses-one-bad-item-in-a-list",
+      "table": "mysql_types",
+      "conditions": [{"column": "bit8_v", "op": "IN", "value": ["1", "2"]}],
+      "expect": {"mysql": {"error": "invalid_value"}}
+    },
+    {
+      "name": "wider-bit-refuses-true",
+      "table": "mysql_types",
+      "conditions": [{"column": "bit8_v", "op": "=", "value": "true"}],
+      "expect": {"mysql": {"error": "invalid_value"}}
+    },
+    {
+      "name": "bit-refuses-a-bit-column",
+      "table": "mysql_types",
+      "conditions": [{"column": "bit8_v", "op": "=", "value_column": {"column": "bit1_v"}}],
+      "expect": {"mysql": {"error": "invalid_value"}}
     }
   ]
 }

@@ -27,6 +27,7 @@ from ..join import (
     CellRender,
     ColMeta,
     ColumnClass,
+    ColumnRender,
     Dialect,
     JoinData,
     JoinOpts,
@@ -161,7 +162,7 @@ def _json_path(expr: str, path: tuple[PathStep, ...], ph: str) -> tuple[str, lis
     return sql, [p, p]
 
 
-def _render(column: str, render: CellRender) -> str:
+def _render(column: str, render: ColumnRender) -> str:
     if render is CellRender.HEX:
         # hex(NULL) is an empty string.
         return f"CASE WHEN {column} IS NOT NULL THEN '\\x' || lower(hex({column})) END"

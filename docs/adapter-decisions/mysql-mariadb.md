@@ -93,6 +93,10 @@ MariaDB puts `?` for each bad byte. `CHAR(92 …)` is `\`, since a `'\\x'`
 literal is two backslashes under `NO_BACKSLASH_ESCAPES`. Without the outer
 cast, MySQL 8.4 refuses a `LIKE` on the expression (error 1267).
 
+**`BIT(n)` columns** are `LPAD(BIN(col + 0), n, '0')`, inside `CAST(… AS
+CHAR)`, with `n` read as a number from `COLUMN_TYPE`. A plain cast gives the
+raw bytes, with the same losses as for a binary column.
+
 **Undecodable bytes.** `HEX` gives NULL when its result does not fit in
 `max_allowed_packet`, so a binary value of half that size or more shows
 `<undecodable>` instead of looking like a NULL: 32 MB at MySQL's default,
@@ -170,6 +174,12 @@ column's own type. A `TINYINT(1)` boolean is a `number` column that also takes
 column's index serves `=` and `IN`: 2 of 20,000 rows examined through each
 port's driver, on both engines. A comparison on the hex text reads every row.
 
+**`BIT`:** `CAST(CONV(?, 2, 10) AS UNSIGNED)`, so the column compares as a
+number and its index serves `=`, `IN` and ranges. Comparing the padded text
+would miss a value typed without its leading zeros, and would order values of
+unequal width wrongly. The digits are always binary, as the cell shows them:
+`mask = 10` finds 2, and `mask = 5` is a 400.
+
 Without the form check MySQL reads `'abc'` as `0` and MariaDB returns true for
 `'2016-13-45'` (probed). The forms also take what MySQL renders beyond the
 common ones: `TIME` hours up to ±838 (`-01:00:00`, `100:00:00.5`) and the zero
@@ -198,12 +208,15 @@ MariaDB's default mode stores it.
 
 **Comparison:** a `TINYINT(1)` compares as a number, `CAST(? AS
 DECIMAL(65,30))`, with `true`/`false` bound as `1`/`0`, as MySQL reads `TRUE`;
-any other `TINYINT` takes only numbers.
+any other `TINYINT` takes only numbers. A `BIT(1)` does the same with its own
+cast, since Hibernate stores a Java boolean as one; a wider `BIT` takes only
+binary digits, because MySQL reads `mask = TRUE` as "equals 1", not "any bit
+set".
 
-**Other values:** 400, by the `number` form.
+**Other values:** 400, by the `number` or the `BIT` form.
 
-A `TINYINT(1)` is the only MySQL type read as a boolean, because `COLUMN_TYPE`
-keeps that display width for it; `TINYINT(4)` or `TINYINT` takes numbers only.
+`COLUMN_TYPE` keeps the display width of a `TINYINT(1)`, which tells it apart;
+`TINYINT(4)` or `TINYINT` takes numbers only.
 
 ### ENUM labels in a filter comparison
 
@@ -525,7 +538,8 @@ reported as both `type` and `enum_type`.
 
 No `boolean` class: `boolean` is `tinyint(1)` and is a `number`. `float`,
 `double` → `float`; `json` → `json`; `set`, `bit`, `year`, geometry types,
-`vector` → `other`.
+`vector` → `other`. So two `bit` columns can't be joined or compared with each
+other, as on Postgres.
 
 MariaDB has no JSON type: a JSON column is `longtext` with a column check
 ``json_valid(`col`)``, so a column with exactly that check reports type `json`
@@ -563,7 +577,11 @@ MariaDB groups them apart, probed). Grouping by the text would fix it, but
 would stop MySQL using an index on the column.
 
 Groups by the raw column; a `vector` groups by its text, since MySQL 9
-restricts what a vector compares with.
+restricts what a vector compares with (accepted gap).
+
+MariaDB's `ST_AsWKT` prints `-0` as `0`, so two points that differ only in that
+sign are two groups with the same `value`, which filters back to both (accepted
+gap, probed; MySQL prints `-0`).
 
 ## §5.14 — foreign keys of a schema (`/api/foreign-keys`)
 

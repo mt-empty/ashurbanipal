@@ -257,6 +257,7 @@ impl ColumnClass {
             ValueForm::MysqlTime | ValueForm::PgTime | ValueForm::PgTimeTz => ColumnClass::Time,
             ValueForm::Boolean => ColumnClass::Boolean,
             ValueForm::Hex => ColumnClass::Binary,
+            ValueForm::MysqlBits => ColumnClass::Other,
         }
     }
 }
@@ -350,6 +351,8 @@ pub enum Render {
     /// MySQL `FLOAT`/`DOUBLE`, whose plain cast MySQL sizes too short for
     /// the 17 digits it prints, so a plan that buffers the text cuts it.
     MysqlFloat,
+    /// MySQL/MariaDB `BIT(n)`, holding `n`: its `n` binary digits.
+    MysqlBits(u8),
 }
 
 impl Render {
@@ -1126,7 +1129,12 @@ fn check_typed_values(col: &ColMeta, c: &Condition) -> Result<(), DbError> {
         let Some(form) = compare.form else { continue };
         let bool_word = compare.bool_words && crate::filter::bool_word(v).is_some();
         if !(form.accepts(v) || bool_word) {
-            return Err(bad(v, form.describe()));
+            let words = if compare.bool_words {
+                ", or true or false"
+            } else {
+                ""
+            };
+            return Err(bad(v, &format!("{}{words}", form.describe())));
         }
     }
     Ok(())

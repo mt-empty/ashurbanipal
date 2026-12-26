@@ -63,7 +63,7 @@ private data class FkCandidate(val columnName: String, val refSchema: String?, v
 
 // ST_AsWKT and VEC_ToText return utf8mb3; the outer cast reads every
 // rendering in the connection's character set, as a plain cell is.
-internal fun mysqlRender(c: String, render: CellRender): String {
+internal fun mysqlRender(c: String, render: ColumnRender): String {
     val text = when (render) {
         // 257 characters: a sign, a DOUBLE(255,30)'s 255 digits and the point.
         CellRender.MYSQL_FLOAT -> return "CAST($c AS CHAR(257))"
@@ -75,6 +75,7 @@ internal fun mysqlRender(c: String, render: CellRender): String {
         // CHAR(92) is `\`, which a literal can't spell in every sql_mode. HEX gives NULL past max_allowed_packet.
         CellRender.HEX -> "CASE WHEN $c IS NOT NULL THEN " +
             "COALESCE(CONCAT(CHAR(92 USING utf8mb4), 'x', LOWER(HEX($c))), '<undecodable>') END"
+        is BitsRender -> "LPAD(BIN($c + 0), ${render.width}, '0')"
     }
     return "CAST($text AS CHAR)"
 }
@@ -91,16 +92,23 @@ internal fun mysqlSortsByPrefix(dataType: String): Boolean = dataType.lowercase(
 
 private val BINARY_TYPES = setOf("binary", "varbinary", "tinyblob", "blob", "mediumblob", "longblob")
 
+private val BIT_TYPE_RE = Regex("bit\\(([0-9]+)\\)")
+
+/** The `n` of a `bit(n)` `COLUMN_TYPE`; 64, the widest, if it can't be read, since `LPAD` cuts longer text. */
+private fun bitWidth(columnType: String): Int =
+    BIT_TYPE_RE.matchEntire(columnType)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 1..64 } ?: 64
+
 /**
  * The types a plain `CAST(… AS CHAR)` can't read: MariaDB refuses them (error
  * 4079) or replaces bytes with `?`, and MySQL returns NULL (`spec/protocol.md` §5.4.3).
  */
-internal fun mysqlColumnRender(dataType: String, variant: Variant): CellRender {
+internal fun mysqlColumnRender(dataType: String, columnType: String, variant: Variant): ColumnRender {
     val dt = dataType.lowercase()
     return when {
         dt in GEOMETRY_TYPES -> CellRender.WKT
         dt == "vector" -> if (variant == Variant.MARIADB) CellRender.MARIADB_VECTOR else CellRender.MYSQL_VECTOR
         dt == "float" || dt == "double" -> CellRender.MYSQL_FLOAT
+        dt == "bit" -> BitsRender(bitWidth(columnType))
         dt in BINARY_TYPES -> CellRender.HEX
         else -> CellRender.CAST
     }
@@ -121,10 +129,13 @@ private fun mysqlComparesBare(col: ColMeta, op: String): Boolean {
     }
 }
 
+/** A `BIT` column's cast target, which `castParam` spells: not an SQL type, so no other column's cast can be read as binary digits. */
+private const val BIT_DIGITS = "bit digits"
+
 internal val MYSQL_DIALECT = JoinDialect(
     quote = ::quoteIdentMysql,
     render = ::mysqlRender,
-    castParam = { ph, target -> "CAST($ph AS $target)" },
+    castParam = { ph, target -> if (target == BIT_DIGITS) "CAST(CONV($ph, 2, 10) AS UNSIGNED)" else "CAST($ph AS $target)" },
     ilike = "lowered-like",
     comparesBare = ::mysqlComparesBare,
     page = PageShape.KEY_FIRST,
@@ -165,6 +176,8 @@ internal fun mysqlTypedCompare(dataType: String, columnType: String): TypedCompa
     "date" -> TypedCompare(ValueForm.MYSQL_DATE)
     "datetime", "timestamp" -> TypedCompare(ValueForm.MYSQL_DATETIME)
     "time" -> TypedCompare(ValueForm.MYSQL_TIME)
+    // Some frameworks store a boolean as bit(1).
+    "bit" -> TypedCompare(ValueForm.MYSQL_BITS, BIT_DIGITS, boolWords = columnType.equals("bit(1)", ignoreCase = true))
     in BINARY_TYPES -> TypedCompare(ValueForm.HEX, bindsBytes = true)
     else -> null
 }
@@ -482,7 +495,7 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
                 columnClass = if (isJson) ColumnClass.JSON else mysqlColumnClass(c.type, c.columnType),
                 compare = if (isJson) null else mysqlTypedCompare(c.type, c.columnType),
                 labels = mysqlEnumLabels(c.type, c.columnType, c.collation?.takeIf { it.isNotEmpty() }),
-                render = mysqlColumnRender(c.type, variant),
+                render = mysqlColumnRender(c.type, c.columnType, variant),
                 sortsByPrefix = mysqlSortsByPrefix(c.type),
                 collation = c.collation?.takeIf { it.isNotEmpty() },
                 key = columnKey(c.name, pkColumns, fkColumns),

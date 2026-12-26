@@ -424,6 +424,7 @@ const (
 	formMysqlDate // years 0001-9999, or the zero date 0000-00-00
 	formMysqlDatetime
 	formMysqlTime // hours up to ±838
+	formMysqlBits // 1 to 64 binary digits, for a BIT column
 	formPgNumeric // any number of digits, NaN or ±Infinity
 	formPgFloat
 	formPgDate // years from 0001 with an optional " BC", above 9999, or ±infinity
@@ -444,6 +445,7 @@ const (
 var (
 	mysqlDecimalRe    = regexp.MustCompile(`^[+-]?[0-9]{1,35}(\.[0-9]{1,30})?$`)
 	mysqlFloatRe      = regexp.MustCompile(`^[+-]?[0-9]{1,35}(\.[0-9]{1,30})?([eE][+-]?[0-9]{1,3})?$`)
+	mysqlBitsRe       = regexp.MustCompile(`^[01]{1,64}$`)
 	mysqlTimeRe       = regexp.MustCompile(`^-?([0-9]{2,3})` + clockTail + `$`)
 	pgNumericRe       = regexp.MustCompile(`^[+-]?[0-9]+(\.[0-9]+)?$`)
 	pgFloatRe         = regexp.MustCompile(`^[+-]?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]{1,3})?$`)
@@ -547,6 +549,8 @@ func (f valueForm) accepts(v string) bool {
 	case formHex:
 		_, ok := hexBytes(v)
 		return ok
+	case formMysqlBits:
+		return mysqlBitsRe.MatchString(v)
 	}
 	return false
 }
@@ -599,6 +603,8 @@ func (f valueForm) describe() string {
 		return "true, false, 1 or 0"
 	case formHex:
 		return `hex bytes such as \x00ff`
+	case formMysqlBits:
+		return "1 to 64 binary digits such as 101"
 	default:
 		return "a time such as 10:30 or 10:30:00.5"
 	}

@@ -1506,10 +1506,12 @@ components:
             and a string for every other op. Always bound as a query
             parameter. Comparison ops compare the column in its own
             type where the engine can: on Postgres every ordered type,
-            on MySQL/MariaDB and SQLite a number, float, temporal or time
-            column, whose value is first checked against that class's
-            form. A MySQL/MariaDB utf8mb4 text, ENUM or SET column, and a
-            MariaDB UUID column, compare bare, so the collation decides
+            on MySQL/MariaDB and SQLite a number, float, temporal, time
+            or binary column, on SQLite a boolean column, and on
+            MySQL/MariaDB a BIT column. A value is first checked against
+            its column's form, where §5.4.2 gives one; SQLite checks only
+            binary. A MySQL/MariaDB utf8mb4 text, ENUM or SET column, and
+            a MariaDB UUID column, compare bare, so the collation decides
             case. LIKE / ILIKE, and the remaining columns, compare as
             text (spec/protocol.md §5.4.2).
         value_column:

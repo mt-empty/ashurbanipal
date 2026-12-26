@@ -390,6 +390,7 @@ type ValueForm = Literal[
     "mysql-date",
     "mysql-datetime",
     "mysql-time",
+    "mysql-bits",  # 1 to 64 binary digits, for a BIT column
     "pg-numeric",
     "pg-float",
     "pg-date",
@@ -401,6 +402,7 @@ type ValueForm = Literal[
     "hex",  # \x and an even number of hex digits, on every engine
 ]
 
+_MYSQL_BITS_RE = re.compile(r"[01]{1,64}")
 _HEX_RE = re.compile(r"\\x((?:[0-9a-fA-F]{2})*)")
 
 
@@ -501,6 +503,8 @@ def form_accepts(form: ValueForm, v: str) -> bool:
             return bool_word(v) is not None or v in ("1", "0")
         case "hex":
             return hex_bytes(v) is not None
+        case "mysql-bits":
+            return _MYSQL_BITS_RE.fullmatch(v) is not None
 
 
 _TIMESTAMP_FORM = "a date such as 2016-01-31, optionally with a time such as 10:30:00"
@@ -523,4 +527,5 @@ def describe_form(form: ValueForm) -> str:
         "pg-timetz": "a time such as 10:30, optionally with an offset such as +02:00",
         "boolean": "true, false, 1 or 0",
         "hex": r"hex bytes such as \x00ff",
+        "mysql-bits": "1 to 64 binary digits such as 101",
     }[form]
