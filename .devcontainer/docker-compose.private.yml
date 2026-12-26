@@ -1,0 +1,42 @@
+# One worktree's own databases, on top of docker-compose.yml (tools/private-databases.sh).
+# Data lives in memory, so a stopped container has lost it; `mise run db:up` makes a new set.
+services:
+  db:
+    restart: "no"
+    volumes: !override
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    tmpfs: /var/lib/postgresql
+    ports: !override
+      - "127.0.0.1::5432"
+    healthcheck:
+      test: pg_isready -h 127.0.0.1
+      interval: 1s
+      retries: 60
+
+  # Each image loads its seed before it accepts TCP connections, so a passing health check
+  # means the seed is in.
+  mysql:
+    restart: "no"
+    command: --performance-schema=OFF --skip-log-bin --skip-mysqlx --innodb-buffer-pool-size=64M --innodb-redo-log-capacity=8M
+    volumes: !override
+      - ../conformance/seed/seed.mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    tmpfs: /var/lib/mysql
+    ports: !override
+      - "127.0.0.1::3306"
+    healthcheck:
+      test: mysqladmin ping -h 127.0.0.1 -pashurbanipal
+      interval: 1s
+      retries: 60
+
+  mariadb:
+    restart: "no"
+    command: --innodb-buffer-pool-size=64M --innodb-log-file-size=8M
+    volumes: !override
+      - ../conformance/seed/seed.mysql.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    tmpfs: /var/lib/mysql
+    ports: !override
+      - "127.0.0.1::3306"
+    healthcheck:
+      test: healthcheck.sh --connect --innodb_initialized
+      interval: 1s
+      retries: 60

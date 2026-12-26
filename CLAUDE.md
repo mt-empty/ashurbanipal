@@ -101,6 +101,11 @@ This is a devcontainer project; a Postgres instance (`db`, seeded via
 `DATABASE_URL` (set automatically by the devcontainer). The MySQL/MariaDB
 services back `MYSQL_TEST_URL` / `MARIADB_TEST_URL`.
 
+Every checkout shares those three servers, and their seed can be older than
+your branch's. In a worktree, run `mise run db:up` before anything that needs
+a database, and `mise run db:down` before you remove the worktree.
+`conformance/seed/README.md` ("A worktree's own databases") has the details.
+
 `rust:lint` and `rust:test` build only the default `postgres` feature, so
 they never compile `core/src/db/sqlite.rs` or `core/src/db/mysql.rs`. After
 touching either file, or anything above `DbSource`, also run
@@ -157,6 +162,7 @@ mise run frontend:dev                    # frontend:watch + the Node demo at htt
 mise run conformance:test                # spawns the Rust implementation; set ASHURBANIPAL_CONFORMANCE_URL to target another port's running server
 mise run conformance:seed-gen            # regenerate .devcontainer/db/init/01-seed.sql and conformance/seed/seed{,.mysql,.sqlite}.sql
 mise run conformance:seed-check          # verify all four seed files still match tools/seed-gen's output
+mise run db:up / db:down                 # start / remove this worktree's own Postgres, MySQL and MariaDB with its seed (about 8 s, 850 MB of memory)
 mise run conformance:seed-load           # load the seed into the shared MySQL and MariaDB servers after conformance/seed/VERSION changes; asks first (--yes skips), can break tests running against them
 mise run frontend:test-e2e-install       # one-time Playwright browser install (Chromium/Firefox/WebKit)
 mise run frontend:test-e2e-spec tests/<name>.spec.ts   # rebuild + sync, then one spec on Chromium + Firefox (iterating)

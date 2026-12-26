@@ -1,4 +1,13 @@
-# db:* — database round-trip and request-time benchmark across ports (tools/db-perf/).
+# db:* — this worktree's own databases (tools/private-databases.sh), and the round-trip and
+# request-time benchmark across ports (tools/db-perf/).
+
+["db:up"]
+description = "start this worktree's own Postgres, MySQL and MariaDB, loaded with its seed; every mise task here then uses them. Run it again for a fresh set"
+run = "tools/private-databases.sh up"
+
+["db:down"]
+description = "remove this worktree's own databases; mise tasks here go back to the shared ones"
+run = "tools/private-databases.sh down"
 
 ["db:perf"]
 description = "count database round trips per API call and time each call for every port, on Postgres and MySQL, against the committed baseline (tools/db-perf/README.md); not in check or CI"
