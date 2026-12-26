@@ -254,7 +254,13 @@ impl Backend {
     pub fn engine_tables(self) -> &'static [&'static str] {
         match self {
             Backend::Mysql => &["mysql_types", "long_values", "binary_keys", "binary_refs"],
-            Backend::Sqlite => &["strict_types", "binary_keys", "binary_refs"],
+            Backend::Sqlite => &[
+                "strict_types",
+                "binary_keys",
+                "binary_refs",
+                "generated_columns",
+                "search_docs",
+            ],
             Backend::Postgres => &["builtin_types"],
         }
     }

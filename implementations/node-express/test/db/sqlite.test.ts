@@ -242,6 +242,94 @@ describe("SqliteSource", () => {
     expect(s.constraints.unique).toHaveLength(1);
   });
 
+  // The generated column before `code` shifts its number in pragma_table_info onto `rank`.
+  it("lists generated columns, and one can be the tie-break key", async () => {
+    db = await seededDb();
+    await exec(
+      db,
+      `create table t (
+         name text not null,
+         shout text generated always as (upper(name)) virtual,
+         code integer not null generated always as (length(name)) stored unique,
+         note text,
+         rank integer not null
+       );
+       insert into t (name, rank) values ('ccc', 1), ('a', 2), ('bb', 3);`,
+    );
+    const source = new SqliteSource(db);
+    const data = await source.queryTable(undefined, "t", baseOpts, 5000);
+    expect(data.columns.map((c) => [c.name, c.type])).toEqual([
+      ["name", "TEXT"],
+      ["shout", "TEXT"],
+      ["code", "INTEGER"],
+      ["note", "TEXT"],
+      ["rank", "INTEGER"],
+    ]);
+    expect(
+      data.rows.map((r) => r.shout),
+      "ordered by the unique code",
+    ).toEqual(["A", "BB", "CCC"]);
+    for (const column of ["shout", "code"]) {
+      expect(await source.commonValues(undefined, "t", column, 5000)).toEqual([]);
+    }
+  });
+
+  it("leaves out a virtual table's shadow tables and hidden columns", async () => {
+    db = await new Promise<Database>((resolve, reject) => {
+      const conn = new Database(":memory:", (err) => (err ? reject(err) : resolve(conn)));
+    });
+    await exec(
+      db,
+      `create virtual table docs using fts5(title);
+       insert into docs values ('hello');
+       create table refs (id integer primary key, doc_id integer references docs_content(id));`,
+    );
+    const source = new SqliteSource(db);
+    expect(await source.listTables(undefined, 5000)).toEqual([
+      { name: "docs", kind: "table" },
+      { name: "refs", kind: "table" },
+    ]);
+
+    const docs = await source.queryTable(undefined, "docs", baseOpts, 5000);
+    expect(docs.columns.map((c) => c.name)).toEqual(["title"]);
+    expect(docs.rows).toEqual([{ title: "hello" }]);
+    await expect(source.commonValues(undefined, "docs", "rank", 5000)).rejects.toMatchObject({ kind: "column" });
+    await expect(source.queryTable(undefined, "docs_content", baseOpts, 5000)).rejects.toMatchObject({ kind: "table" });
+
+    const refs = await source.queryTable(undefined, "refs", baseOpts, 5000);
+    expect(refs.columns.filter((c) => c.references)).toEqual([]);
+    expect(await source.foreignKeys(undefined, 5000)).toEqual([]);
+  });
+
+  it("leaves out a key from a shadow table or to a virtual table", async () => {
+    db = await new Promise<Database>((resolve, reject) => {
+      const conn = new Database(":memory:", (err) => (err ? reject(err) : resolve(conn)));
+    });
+    // `items` is written into the catalog by hand, since creating a virtual
+    // table needs its module.
+    await exec(
+      db,
+      `create table authors (id integer primary key);
+       create table posts_content (id integer primary key, title text, author_id integer references authors(id));
+       create virtual table posts using fts5(title, content='posts_content', content_rowid='id');
+       create table links (id integer primary key, author_id integer references authors(id), post_title text references posts(title), item_id integer references items(id));
+       pragma writable_schema = on;
+       insert into sqlite_master values ('table', 'items', 'items', 0, 'create virtual table items using missing(id)');
+       pragma writable_schema = reset;`,
+    );
+    const source = new SqliteSource(db);
+
+    const keys = await source.foreignKeys(undefined, 5000);
+    expect(keys.map((k) => [k.table, k.references.table])).toEqual([["links", "authors"]]);
+    expect((await source.referencedBy(undefined, "authors", 5000)).map((r) => r.table)).toEqual(["links"]);
+
+    const links = await source.queryTable(undefined, "links", baseOpts, 5000);
+    expect(links.columns.filter((c) => c.references).map((c) => c.name)).toEqual(["author_id"]);
+
+    const { constraints } = await source.structure(undefined, "links", 5000);
+    expect(constraints.foreign_keys.map((k) => k.table).sort()).toEqual(["authors", "items", "posts"]);
+  });
+
   it("query_table reports each column's column class", async () => {
     db = await new Promise<Database>((resolve, reject) => {
       const conn = new Database(":memory:", (err) => {

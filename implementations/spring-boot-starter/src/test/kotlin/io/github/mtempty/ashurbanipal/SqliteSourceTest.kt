@@ -70,6 +70,81 @@ class SqliteSourceTest {
         }
     }
 
+    /** The generated column before `code` shifts its number in pragma_table_info onto `rank`. */
+    @Test
+    fun `generated columns are listed and can be the tie-break key`() {
+        dataSourceFor(
+            "create table t (name text not null, " +
+                "shout text generated always as (upper(name)) virtual, " +
+                "code integer not null generated always as (length(name)) stored unique, " +
+                "note text, rank integer not null)",
+            "insert into t (name, rank) values ('ccc', 1), ('a', 2), ('bb', 3)",
+        ).use { ds ->
+            val source = SqliteSource(ds, 5)
+            val data = source.queryTable(null, "t", QueryOpts(10, 0, null, false, null))
+            assertEquals(
+                listOf("name" to "TEXT", "shout" to "TEXT", "code" to "INTEGER", "note" to "TEXT", "rank" to "INTEGER"),
+                data.columns.map { it.name to it.type },
+            )
+            assertEquals(listOf("A", "BB", "CCC"), data.rows.map { it["shout"] }, "ordered by the unique code")
+            for (column in listOf("shout", "code")) {
+                assertTrue(source.commonValues(null, "t", column).isEmpty())
+            }
+        }
+    }
+
+    @Test
+    fun `a virtual table's shadow tables and hidden columns are left out`() {
+        dataSourceFor(
+            "create virtual table docs using fts5(title)",
+            "insert into docs values ('hello')",
+            "create table refs (id integer primary key, doc_id integer references docs_content(id))",
+        ).use { ds ->
+            val source = SqliteSource(ds, 5)
+            val all = QueryOpts(10, 0, null, false, null)
+            assertEquals(
+                listOf("docs" to TableKind.TABLE, "refs" to TableKind.TABLE),
+                source.listTables(null).map { it.name to it.kind },
+            )
+
+            val docs = source.queryTable(null, "docs", all)
+            assertEquals(listOf("title"), docs.columns.map { it.name })
+            assertEquals(listOf(mapOf("title" to "hello")), docs.rows)
+            val hidden = assertThrows(NotAllowedException::class.java) { source.commonValues(null, "docs", "rank") }
+            assertEquals(NotAllowedKind.COLUMN, hidden.kind)
+            val shadow = assertThrows(NotAllowedException::class.java) { source.queryTable(null, "docs_content", all) }
+            assertEquals(NotAllowedKind.TABLE, shadow.kind)
+
+            assertTrue(source.queryTable(null, "refs", all).columns.all { it.references == null })
+            assertTrue(source.foreignKeys(null).isEmpty())
+        }
+    }
+
+    @Test
+    fun `a key from a shadow table or to a virtual table is left out`() {
+        // `items` is written into the catalog by hand, since creating a virtual table needs its module.
+        dataSourceFor(
+            "create table authors (id integer primary key)",
+            "create table posts_content (id integer primary key, title text, author_id integer references authors(id))",
+            "create virtual table posts using fts5(title, content='posts_content', content_rowid='id')",
+            "create table links (id integer primary key, author_id integer references authors(id), " +
+                "post_title text references posts(title), item_id integer references items(id))",
+            "pragma writable_schema = on",
+            "insert into sqlite_master values ('table', 'items', 'items', 0, 'create virtual table items using missing(id)')",
+            "pragma writable_schema = reset",
+        ).use { ds ->
+            val source = SqliteSource(ds, 5)
+            assertEquals(listOf("links" to "authors"), source.foreignKeys(null).map { it.table to it.references.table })
+            assertEquals(listOf("links"), source.referencedBy(null, "authors").map { it.table })
+
+            val links = source.queryTable(null, "links", QueryOpts(10, 0, null, false, null))
+            assertEquals(listOf("author_id"), links.columns.filter { it.references != null }.map { it.name })
+
+            val keys = source.structure(null, "links").constraints.foreignKeys
+            assertEquals(listOf("authors", "items", "posts"), keys.map { it.table }.sorted())
+        }
+    }
+
     @Test
     fun `an infinity filters back to its row`() {
         dataSourceFor(

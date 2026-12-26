@@ -71,6 +71,7 @@ Out of scope for this runner — see [Explicitly out of scope](#explicitly-out-o
 |---|---|---|
 | `P5.2-COMMENT-OMITTED` | `comment` omitted when the table has none | `tables::table_comments_are_present_only_where_seeded` |
 | `P5.2-KIND` | Lists base tables, views and materialized views, each with its `kind` (`table`, `view`, `materialized_view`) | `tables::lists_exactly_the_seeded_tables_in_alphabetical_order` (every seed has a view; the Postgres seed also has a materialized view) |
+| `P5.2-ENGINE-TABLES` | A table the engine keeps for its own use is neither listed nor readable: an FTS5 table's shadow tables (SQLite only), whose hidden columns are left out too (§5.4.1) | `tables::lists_exactly_the_seeded_tables_in_alphabetical_order`, `engine_types::sqlite_fts5_table_hides_its_shadow_tables_and_hidden_columns` |
 | `P5.2-VIEW-COMMENT` | A MySQL/MariaDB view's `table_comment` (`VIEW`) is not reported as a `comment` | `tables::table_comments_are_present_only_where_seeded` (`active_users`) |
 | `P5.2-STABLE-ORDER` | Stable (name) order | `tables::lists_exactly_the_seeded_tables_in_alphabetical_order` |
 | `P5.2-SCHEMA-PARAM` | `schema` selects the resolved schema (§1) | `schemas::explicit_other_schema_selects_only_its_own_table`, `schemas::explicit_default_schema_matches_the_implicit_default` |
@@ -113,6 +114,7 @@ Out of scope for this runner — see [Explicitly out of scope](#explicitly-out-o
 | `P5.4.1-COMMENT-OMITTED` | `comment` omitted when absent | `table_data::column_comments_are_present_only_where_seeded` |
 | `P5.4.1-TYPE` | `type` is the engine's full spelling (length, precision, array element, enum name) | `table_data::columns_report_the_engines_full_type` |
 | `P5.4.1-STRICT-ANY` | An `ANY` column of a SQLite `STRICT` table is class `untyped`, and each cell's text filters back to its row (MySQL/Postgres self-skip) | `engine_types::sqlite_any_column_of_a_strict_table_is_untyped` |
+| `P5.4.1-GENERATED` | A generated column is listed like any other, reads, filters, sorts and counts, and a unique one can be the tie-break key (SQLite only: the other seeds have none) | `engine_types::sqlite_generated_columns_are_ordinary_columns` |
 | `P5.4.1-CLASS` | `class` is always present and is the §5.11.2 column class (`float`, `json`, `array`, `other` included); only an enum carries `enum_type` | `table_data::columns_report_their_column_class` |
 | `P5.4.1-COMPOSITE-FK-OMITTED` | Composite FKs omit `key`/`references` entirely | `table_data::composite_foreign_key_columns_omit_key_metadata` |
 
@@ -329,7 +331,7 @@ Out of scope for this runner — see [Explicitly out of scope](#explicitly-out-o
 | `P5.14-READABLE-ENDS` | A key to a table the role can't read, or in a schema it can't use, is left out | `foreign_keys::a_key_to_a_table_the_client_cannot_open_is_left_out`, only as the read-only role (Postgres); on MySQL/MariaDB, a table the role has no privilege on: each port's own integration test |
 | `P5.14-PARTITIONED` | A foreign key on or to a Postgres partitioned table is one entry, not one per partition | the read-only probe can't show it: the copies point at partitions that role can't read — covered by each port's own integration test |
 | `P5.14-SELF-REFERENCE` | A table's key to itself is one entry | the seeds have none — covered by each port's own integration test |
-| `P5.14-NO-SUCH-TARGET` | A key to a view or to a table that does not exist is left out | the seeds have none — covered by each port's own SQLite and MySQL tests |
+| `P5.14-NO-SUCH-TARGET` | A key to a view, to a SQLite virtual table or to a table that does not exist is left out | the seeds have none — covered by each port's own SQLite and MySQL tests |
 | `P5.14-CATALOG-SPELLING` | Table and column names are spelled as §5.2 and §5.4.1 report them | only SQLite keeps the key's own spelling, and its seed writes them alike — covered by each port's own SQLite test |
 | `P5.14-SCHEMA-PARAM` | Explicit default `schema` resolves like an absent one; unrecognized → 400 | `foreign_keys::schema_and_source_params_resolve_like_the_other_routes` |
 | `P5.14-SOURCE-PARAM` | Unrecognized `source` → 400 | `foreign_keys::schema_and_source_params_resolve_like_the_other_routes` |

@@ -19,7 +19,7 @@ Reproduced 2026-12-24 by copying from the page and running the SQL.
 | JSON with an escaped quote | MySQL, MariaDB | Fails (3140; 4025) |
 | Column named `order` | all | Syntax error |
 | Table or column with a space or capitals | all | Syntax error, or not found |
-| Generated column | Postgres, MySQL, MariaDB; SQLite once [[77-readable-binary-bit-spatial-and-vector-columns]] lists them | Fails: a value is not allowed |
+| Generated column | all | Fails: a value is not allowed |
 | `GENERATED ALWAYS` identity | Postgres | Fails the same way |
 | Binary primary key | MySQL | Copied as `NULL`, so it fails |
 | Geometry, copied as `'POINT(1 2)'` | MySQL, MariaDB | Fails (1416) |

@@ -89,9 +89,10 @@ _WHERE = re.compile(r"where[\s(]", re.IGNORECASE)
 
 @contextlib.contextmanager
 def _view_must_resolve(table: str) -> Iterator[None]:
-    """`pragma_table_info` on a listed name fails with a plain SQLITE_ERROR only
-    when it is a view whose definition no longer resolves (a dropped table or
-    column), which spec/protocol.md §2 reports as not_readable."""
+    """Reading a listed name's columns fails with a plain SQLITE_ERROR only when
+    it is a view whose definition no longer resolves (a dropped table or column)
+    or a virtual table whose module is not loaded. spec/protocol.md §2 reports
+    both as not_readable."""
     try:
         yield
     except sqlite3.OperationalError as exc:
@@ -262,8 +263,9 @@ def _foreign_key_rows(cur: sqlite3.Cursor, target: str | None) -> list[tuple[str
 
     The pragma gives the target's table and column as the DDL wrote them, in
     any case, so both are matched to the catalog without case and reported in
-    its spelling. A key to a view or a missing table has no match and is left
-    out.
+    its spelling. Both ends must be ordinary tables: a key to a view, a virtual
+    table, a shadow table or a missing table is left out, and so is a shadow
+    table's own.
 
     "REFERENCES parent" with no column list means the parent's primary key, and
     the pragma reports "to" as NULL for it. pk is a column's 1-indexed position
@@ -282,7 +284,9 @@ def _foreign_key_rows(cur: sqlite3.Cursor, target: str | None) -> list[tuple[str
         '  on case when fkl."to" is null then c.pk = fkl.seq + 1 '
         '          else c.name = fkl."to" collate nocase end '
         "where m.type = 'table' and m.name not like 'sqlite\\_%' escape '\\' "
+        "  and m.name in (select name from pragma_table_list where schema = 'main' and type = 'table') "
         "  and t.type = 'table' and t.name not like 'sqlite\\_%' escape '\\' "
+        "  and t.name in (select name from pragma_table_list where schema = 'main' and type = 'table') "
         "  and (? is null or t.name = ?) "
         "order by m.name, fkl.id, fkl.seq",
         (target, target),
@@ -315,10 +319,11 @@ class SqliteSource(DbSource):
 
     def _listed_tables(self, cur: sqlite3.Cursor) -> list[TableInfo]:
         """The tables and views GET /api/tables lists, and so the allow-list
-        every route checks (spec/protocol.md §5.2)."""
+        every route checks (spec/protocol.md §5.2). A shadow table is a virtual
+        table's own storage."""
         cur.execute(
-            "select name, type from sqlite_master "
-            "where type in ('table', 'view') and name not like 'sqlite\\_%' escape '\\' "
+            "select name, type from pragma_table_list "
+            "where schema = 'main' and type <> 'shadow' and name not like 'sqlite\\_%' escape '\\' "
             "order by name"
         )
         return [
@@ -330,8 +335,10 @@ class SqliteSource(DbSource):
         return [t.name for t in self._listed_tables(cur)]
 
     def _allowed_columns(self, cur: sqlite3.Cursor, table: str) -> list[str]:
+        """Every column a query can name. `hidden` is 1 for a virtual table's internal
+        column, such as FTS5's `rank`, and 2 or 3 for a generated one."""
         with _view_must_resolve(table):
-            cur.execute("select cid, name from pragma_table_info(?) order by cid", (table,))
+            cur.execute("select cid, name from pragma_table_xinfo(?) where hidden <> 1 order by cid", (table,))
         return [row[1] for row in cur.fetchall()]
 
     def _is_strict(self, cur: sqlite3.Cursor, table: str) -> bool:
@@ -342,7 +349,9 @@ class SqliteSource(DbSource):
     def _table_meta(self, cur: sqlite3.Cursor, table: str) -> TableMeta:
         strict = self._is_strict(cur, table)
         with _view_must_resolve(table):
-            cur.execute("select cid, name, type from pragma_table_info(?) order by cid", (table,))
+            cur.execute(
+                "select cid, name, type from pragma_table_xinfo(?) where hidden <> 1 order by cid", (table,)
+            )
             declared_columns = cur.fetchall()
         pk_columns, fk_columns = self._key_metadata(cur, table)
         columns = [
@@ -365,14 +374,15 @@ class SqliteSource(DbSource):
     def _unique_keys(self, cur: sqlite3.Cursor, table: str) -> list[UniqueKey]:
         """The primary key (an INTEGER PRIMARY KEY has no index row) and every unique,
         non-partial index whose key columns are all NOT NULL table columns. An
-        expression key part has no pragma_table_info row."""
+        expression key part has no pragma_table_xinfo row. pragma_table_info numbers
+        columns without the generated ones, so its `cid` is not the index's."""
         cur.execute(
             "select '', 1, name, 1, pk from pragma_table_info(?) where pk > 0 "
             "union all "
             'select il.name, 0, ti.name, ti."notnull", ii.seqno '
             "from pragma_index_list(?) il "
             "join pragma_index_xinfo(il.name) ii "
-            "left join pragma_table_info(?) ti on ti.cid = ii.cid "
+            "left join pragma_table_xinfo(?) ti on ti.cid = ii.cid "
             "where il.\"unique\" = 1 and il.partial = 0 and il.origin <> 'pk' and ii.key = 1 "
             "order by 1, 5",
             (table, table, table),
@@ -390,8 +400,8 @@ class SqliteSource(DbSource):
         # (id, seq, table, from, to) — id groups columns belonging to the
         # same constraint (composite FKs share an id).
         #
-        # The target is read from the catalog as in _foreign_key_rows, so a key
-        # to a view or a missing table is left out.
+        # The target is read from the catalog as in _foreign_key_rows, which
+        # says which keys are left out.
         cur.execute(
             'select fkl.id, fkl.seq, t.name, fkl."from", coalesce(c.name, fkl."to", \'rowid\') '
             "from pragma_foreign_key_list(?) fkl "
@@ -399,7 +409,8 @@ class SqliteSource(DbSource):
             "left join pragma_table_xinfo(t.name) c "
             '  on case when fkl."to" is null then c.pk = fkl.seq + 1 '
             '          else c.name = fkl."to" collate nocase end '
-            "where t.type = 'table' and t.name not like 'sqlite\\_%' escape '\\'",
+            "where t.type = 'table' and t.name not like 'sqlite\\_%' escape '\\' "
+            "  and t.name in (select name from pragma_table_list where schema = 'main' and type = 'table')",
             (table,),
         )
         by_constraint: dict[int, list[tuple[str, str, str]]] = {}
@@ -649,15 +660,16 @@ class SqliteSource(DbSource):
             if pk:
                 out.constraints.primary_key = ConstraintPk(columns=pk)
 
-            # Names come from the catalog as in _foreign_key_rows, but a key to
-            # a view or a missing table stays, named as in its DDL:
-            # spec/protocol.md §5.10 omits no key.
+            # Names come from the catalog as in _foreign_key_rows, but a key it
+            # leaves out stays here, named as in its DDL: spec/protocol.md §5.10
+            # omits no key.
             cur.execute(
                 'select fkl.id, coalesce(t.name, fkl."table"), fkl."from", '
                 "       coalesce(c.name, fkl.\"to\", 'rowid'), fkl.on_delete, fkl.on_update "
                 "from pragma_foreign_key_list(?) fkl "
                 'left join sqlite_master t on t.name = fkl."table" collate nocase '
                 "  and t.type = 'table' and t.name not like 'sqlite\\_%' escape '\\' "
+                "  and t.name in (select name from pragma_table_list where schema = 'main' and type = 'table') "
                 "left join pragma_table_xinfo(t.name) c "
                 '  on case when fkl."to" is null then c.pk = fkl.seq + 1 '
                 '          else c.name = fkl."to" collate nocase end '

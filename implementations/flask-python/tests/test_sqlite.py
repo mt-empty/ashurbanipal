@@ -24,6 +24,7 @@ from ashurbanipal.db import (
     QueryTimeout,
     SchemaListing,
     TableInfo,
+    TableKind,
     wrap_driver_errors,
 )
 from ashurbanipal.db.sqlite import SqliteSource, _bound, partial_index_predicate
@@ -152,6 +153,93 @@ def test_table_named_like_a_pragma_column_keeps_its_metadata(name: str) -> None:
         # No primary key, so the unique column b is the tie-break key.
         assert data.rows[0]["b"] == "a"
         assert len(source.structure(None, name).constraints.unique) == 1
+    finally:
+        Path(path).unlink()
+
+
+def test_generated_columns_are_listed_and_can_be_the_tie_break_key() -> None:
+    # The generated column before `code` shifts its number in pragma_table_info onto `rank`.
+    path = _tmp_sqlite_path(
+        """create table t (
+            name text not null,
+            shout text generated always as (upper(name)) virtual,
+            code integer not null generated always as (length(name)) stored unique,
+            note text,
+            rank integer not null
+        );
+        insert into t (name, rank) values ('ccc', 1), ('a', 2), ('bb', 3);"""
+    )
+    try:
+        source = SqliteSource(path)
+        data = source.query_table(None, "t", QueryOpts(limit=10, offset=0, timeout_secs=5))
+        assert [(c.name, c.type_name) for c in data.columns] == [
+            ("name", "TEXT"),
+            ("shout", "TEXT"),
+            ("code", "INTEGER"),
+            ("note", "TEXT"),
+            ("rank", "INTEGER"),
+        ]
+        assert [r["shout"] for r in data.rows] == ["A", "BB", "CCC"], "ordered by the unique code"
+        for column in ("shout", "code"):
+            assert source.common_values(None, "t", column) == []
+    finally:
+        Path(path).unlink()
+
+
+def test_a_virtual_tables_shadow_tables_and_hidden_columns_are_left_out() -> None:
+    path = _tmp_sqlite_path(
+        """create virtual table docs using fts5(title);
+        insert into docs values ('hello');
+        create table refs (id integer primary key, doc_id integer references docs_content(id));"""
+    )
+    opts = QueryOpts(limit=10, offset=0, timeout_secs=5)
+    try:
+        source = SqliteSource(path)
+        assert source.list_tables(None) == [
+            TableInfo(name="docs", kind=TableKind.TABLE),
+            TableInfo(name="refs", kind=TableKind.TABLE),
+        ]
+
+        docs = source.query_table(None, "docs", opts)
+        assert [c.name for c in docs.columns] == ["title"]
+        assert docs.rows == [{"title": "hello"}]
+        with pytest.raises(NotAllowed) as exc:
+            source.common_values(None, "docs", "rank")
+        assert exc.value.kind == NotAllowedKind.COLUMN
+        with pytest.raises(NotAllowed) as exc:
+            source.query_table(None, "docs_content", opts)
+        assert exc.value.kind == NotAllowedKind.TABLE
+
+        assert all(c.references is None for c in source.query_table(None, "refs", opts).columns)
+        assert source.foreign_keys(None) == []
+    finally:
+        Path(path).unlink()
+
+
+def test_a_key_from_a_shadow_table_or_to_a_virtual_table_is_left_out() -> None:
+    # `items` is written into the catalog by hand, since creating a virtual
+    # table needs its module.
+    path = _tmp_sqlite_path(
+        """create table authors (id integer primary key);
+        create table posts_content (id integer primary key, title text, author_id integer references authors(id));
+        create virtual table posts using fts5(title, content='posts_content', content_rowid='id');
+        create table links (id integer primary key, author_id integer references authors(id),
+            post_title text references posts(title), item_id integer references items(id));
+        pragma writable_schema = on;
+        insert into sqlite_master values
+            ('table', 'items', 'items', 0, 'create virtual table items using missing(id)');
+        pragma writable_schema = reset;"""
+    )
+    try:
+        source = SqliteSource(path)
+        assert [(k.table, k.references.table) for k in source.foreign_keys(None)] == [("links", "authors")]
+        assert [r.table for r in source.referenced_by(None, "authors")] == ["links"]
+
+        links = source.query_table(None, "links", QueryOpts(limit=10, offset=0, timeout_secs=5))
+        assert [c.name for c in links.columns if c.references] == ["author_id"]
+
+        keys = source.structure(None, "links").constraints.foreign_keys
+        assert sorted(k.table for k in keys) == ["authors", "items", "posts"]
     finally:
         Path(path).unlink()
 
@@ -433,7 +521,7 @@ def test_a_view_over_a_dropped_table_is_not_readable(seeded_path) -> None:
 
 def test_list_tables_is_bounded_by_the_catalog_timeout(seeded_path, monkeypatch) -> None:
     """Catalog lookups are bounded too (`spec/protocol.md` §6): a patched-in
-    slow query stands for the sqlite_master lookup.
+    slow query stands for the table-list lookup.
     """
     import time
 

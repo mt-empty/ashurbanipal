@@ -41,7 +41,7 @@ older engine.
 | Postgres | 15 and later | 14 reached end of life in November 2026. |
 | MySQL | 8.4 and later | 8.0 reached end of life in April 2026. |
 | MariaDB | 10.11 and later | 10.6, the long-term release before it, reached end of life in July 2026. |
-| SQLite | 3.38 and later | Each port uses the library its driver bundles; Flask uses the Python build's own and refuses an older one when a `SqliteSource` is built. 3.38 builds in the JSON functions a filter with a JSON `path` needs (§5.4.2, JSON path conditions); `pragma_table_list`, which tells a `STRICT` table apart (§5.11), arrived in 3.37. |
+| SQLite | 3.38 and later | Each port uses the library its driver bundles; Flask uses the Python build's own and refuses an older one when a `SqliteSource` is built. 3.38 builds in the JSON functions a filter with a JSON `path` needs (§5.4.2, JSON path conditions); `pragma_table_list`, which lists the tables (§5.2) and tells a `STRICT` one apart (§5.11), arrived in 3.37. |
 
 CI runs Postgres 18, MySQL 8.4 and MariaDB 11.8 on every pull request. On
 each push to `main` it also runs Postgres 15 and 19, MariaDB 10.11 and 12, and
@@ -282,15 +282,16 @@ MySQL, MariaDB and SQLite have no table inheritance.
 
 Detail: [Postgres](adapter-decisions/postgres.md#53--54--55--inheritance-parents-postgres).
 
-## §5.4.1 — column list (Postgres)
+## §5.4.1 — column list
 
 Protocol property: §5.4.1 reports every column the role can read, for each
 table §5.2 lists.
 
-MySQL/MariaDB `information_schema.columns` and SQLite `pragma_table_info`
-cover views as they are.
+MySQL/MariaDB `information_schema.columns` and SQLite `pragma_table_xinfo`
+cover views as they are. The SQLite one also lists generated columns, and a
+virtual table's hidden ones, which are filtered out.
 
-Detail: [Postgres](adapter-decisions/postgres.md#541--column-list-postgres).
+Detail: [Postgres](adapter-decisions/postgres.md#541--column-list-postgres) · [SQLite](adapter-decisions/sqlite.md#541--column-list).
 
 ## §5.4.1 — forward FK/PK column metadata (`key_metadata`)
 

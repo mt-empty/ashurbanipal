@@ -283,6 +283,29 @@ pub fn engine_tables(d: &Dialect) -> Vec<Table> {
              with no affinity to convert a compared value.",
             )];
             tables.extend(binary_tables("BLOB", "VARBINARY(32)", "BINARY(16)"));
+            tables.push(
+                table(
+                    "generated_columns",
+                    vec![
+                        col("name", Ty::Text).not_null(),
+                        col(
+                            "name_upper",
+                            Ty::Raw("TEXT generated always as (upper(name)) virtual"),
+                        ),
+                        col(
+                            "name_length",
+                            Ty::Raw("INTEGER generated always as (length(name)) stored unique"),
+                        )
+                        .not_null(),
+                        col("note", Ty::Text),
+                        col("position", Ty::Int).not_null(),
+                    ],
+                )
+                .note(
+                    "Both kinds of generated column. There is no primary key, so rows page in\n\
+                     the order of the unique `name_length`, not the order they are inserted in.",
+                ),
+            );
             tables
         }
         Engine::Postgres => {
@@ -334,6 +357,17 @@ insert into `long_values` values\n\
     \x20   (5, null);\n\n"
                 .to_string()
                 + &binary_tables_insert("")
+                + "insert into generated_columns (name, note, position) values\n\
+    \x20   ('pear', null, 1),\n\
+    \x20   ('fig', 'dried', 2),\n\
+    \x20   ('banana', null, 3),\n\
+    \x20   ('apple', 'red', 4);\n\n\
+-- A virtual table. The shadow tables that hold its index must not be listed.\n\
+drop table if exists search_docs;\n\
+create virtual table search_docs using fts5(title, body);\n\
+insert into search_docs values\n\
+    \x20   ('Returns', 'How to return an order'),\n\
+    \x20   ('Shipping', 'When an order ships');\n\n"
         }
         Engine::Postgres => {
             let values = BUILTIN_TYPES.map(|(_, _, value)| value).join(", ");

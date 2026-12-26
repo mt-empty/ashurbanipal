@@ -1,7 +1,8 @@
 //! Column types only one engine has: MySQL/MariaDB geometry, vectors and
 //! `BIT`, which a plain cast to text can't read (`spec/protocol.md` §5.4.3), in
 //! `mysql_types`; long text and blob values in `long_values`; SQLite's
-//! `STRICT` `ANY` column in `strict_types`; every built-in Postgres type in
+//! `STRICT` `ANY` column in `strict_types`, its generated columns in
+//! `generated_columns` and its FTS5 table, `search_docs`; every built-in Postgres type in
 //! `builtin_types`; and bytes, in `inventory_counts.photo` on every engine and
 //! in the keys of `binary_keys` and `binary_refs`. The vector column exists only
 //! on servers that have the type.
@@ -463,6 +464,110 @@ async fn sqlite_any_column_of_a_strict_table_is_untyped() {
             vec![Some(value)],
             &format!("rows where any_v = {value:?}"),
         );
+    }
+}
+
+/// P5.4.1-GENERATED: a virtual and a stored generated column are listed in
+/// table order, read, filter, sort and count like any other, and the unique
+/// one orders a table with no primary key.
+#[tokio::test]
+async fn sqlite_generated_columns_are_ordinary_columns() {
+    let srv = TestServer::spawn().await;
+    if Backend::current() != Backend::Sqlite {
+        return;
+    }
+    let get = async |path: &str, query: &[(&str, &str)]| -> Value {
+        let mut query = query.to_vec();
+        query.push(("table", "generated_columns"));
+        let resp = srv.client().get(srv.url(path)).query(&query).send().await;
+        let resp = resp.unwrap();
+        assert_status(&resp, 200, &format!("{path} {query:?}"));
+        resp.json().await.unwrap()
+    };
+
+    let body = get("/api/tables/data", &[]).await;
+    let columns: Vec<_> = body["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| ["name", "type", "class"].map(|key| c[key].as_str().unwrap()))
+        .collect();
+    assert_exact(
+        columns,
+        vec![
+            ["name", "TEXT", "text"],
+            ["name_upper", "TEXT", "text"],
+            ["name_length", "INTEGER", "number"],
+            ["note", "TEXT", "text"],
+            ["position", "INTEGER", "number"],
+        ],
+        "generated_columns columns",
+    );
+    let uppers = ["FIG", "PEAR", "APPLE", "BANANA"];
+    assert_exact(
+        column(&body, "name_upper"),
+        uppers.map(Some).to_vec(),
+        "rows in the order of the unique name_length",
+    );
+    assert_exact(
+        column(&body, "name_length"),
+        ["3", "4", "5", "6"].map(Some).to_vec(),
+        "generated_columns.name_length",
+    );
+
+    for name in ["name_upper", "name_length"] {
+        for value in column(&body, name).into_iter().flatten() {
+            let ast = json!([{"column": name, "op": "=", "value": value}]);
+            let found = get("/api/tables/data", &[("filter", &ast.to_string())]).await;
+            assert_exact(
+                column(&found, name),
+                vec![Some(value)],
+                &format!("rows where {name} = {value:?}"),
+            );
+        }
+        let counts = get("/api/tables/value-counts", &[("column", name)]).await;
+        assert_exact(
+            counted(&counts),
+            expected_counts(column(&body, name)),
+            &format!("value counts of {name}"),
+        );
+    }
+    let sorted = get("/api/tables/data", &[("sort", "name_upper")]).await;
+    assert_exact(
+        column(&sorted, "name_upper"),
+        ["APPLE", "BANANA", "FIG", "PEAR"].map(Some).to_vec(),
+        "generated_columns by name_upper",
+    );
+}
+
+/// P5.2-ENGINE-TABLES: an FTS5 table reads as its own columns, without the
+/// engine's hidden ones, and the shadow tables behind it are unknown tables.
+/// `tables::lists_exactly_the_seeded_tables_in_alphabetical_order` checks they
+/// are not listed.
+#[tokio::test]
+async fn sqlite_fts5_table_hides_its_shadow_tables_and_hidden_columns() {
+    let srv = TestServer::spawn().await;
+    if Backend::current() != Backend::Sqlite {
+        return;
+    }
+    let ast = json!([{"column": "title", "op": "=", "value": "Shipping"}]);
+    let resp = fetch(&srv, "search_docs", &ast.to_string()).await;
+    assert_status(&resp, 200, "search_docs where title = Shipping");
+    let body: Value = resp.json().await.unwrap();
+    assert_exact(
+        names_but_id(&body),
+        vec!["title".to_string(), "body".to_string()],
+        "search_docs columns",
+    );
+    assert_exact(
+        column(&body, "body"),
+        vec![Some("When an order ships")],
+        "search_docs where title = Shipping",
+    );
+    for shadow in ["config", "content", "data", "docsize", "idx"] {
+        let table = format!("search_docs_{shadow}");
+        let resp = fetch(&srv, &table, "").await;
+        assert_problem_code(resp, 400, "unknown_table", &table).await;
     }
 }
 

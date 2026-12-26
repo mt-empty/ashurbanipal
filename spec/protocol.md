@@ -204,8 +204,10 @@ Implementations MUST serve the released frontend artifact unmodified
 
 Lists the base tables, views and materialized views of the resolved
 schema (§1). A materialized view that holds no data until it is first
-refreshed is left out. This list is also the allow-list every other route
-validates `table` parameters against, scoped to that same resolved schema.
+refreshed is left out. So is a table the engine keeps for its own use, such
+as the shadow tables behind an FTS5 table on SQLite. This list is also the
+allow-list every other route validates `table` parameters against, scoped to
+that same resolved schema.
 Elsewhere in this document, "table" means any entry of this list unless a
 rule says otherwise, as the SQL standard counts a view as a viewed table.
 
@@ -227,11 +229,11 @@ Response:
 ```
 
 - `name` — the table name.
-- `kind` — `table` (a base table, including a Postgres partitioned table),
-  `view`, or `materialized_view`. A client MUST treat an unknown value as
-  `table`, so a page left open across a server upgrade keeps working (§7).
-  A partitioned table and each of its partitions are separate
-  entries.
+- `kind` — `table` (a base table, including a Postgres partitioned table and
+  a SQLite virtual table), `view`, or `materialized_view`. A client MUST treat
+  an unknown value as `table`, so a page left open across a server upgrade
+  keeps working (§7). A partitioned table and each of its partitions are
+  separate entries.
 - `comment` — the table's `COMMENT ON TABLE` text; MUST be omitted when
   the table has none.
 - Tables SHOULD be returned in a stable order, e.g. by name; collation
@@ -358,7 +360,9 @@ from schema catalogs (never data queries). `type` is the engine's full
 spelling of the column's type, keeping its length, precision, array element
 type and enum name (for example `character varying(20)`, `numeric(10,2)`,
 `text[]`, `order_status`, MySQL `tinyint(1)` or `enum('a','b')`); the
-per-engine source is in `spec/openapi.yaml`.
+per-engine source is in `spec/openapi.yaml`. A generated column is listed
+like any other. A SQLite virtual table's hidden columns, such as FTS5's
+`rank`, are not.
 
 - `class` — the column's §5.11.2 column class: `number`, `text`, `uuid`,
   `boolean`, `temporal`, `time`, `binary`, `enum`, `untyped`, `float`,
@@ -393,10 +397,11 @@ per-engine source is in `spec/openapi.yaml`.
   referenced table lives in a schema other than the referencing column's
   own (a cross-schema FK); omitted for the common same-schema case.
   A foreign key whose referenced table the client could not open (the
-  connection's role cannot read it, or §5.2/§5.7 would not list it) SHOULD
-  be reported as no foreign key at all (no `"fk"` key, no `references`). Key metadata MUST
-  NOT depend on the role owning the table; a role with only `SELECT` sees
-  the same `key` and `references` as the owner, apart from that omission.
+  connection's role cannot read it, or §5.2/§5.7 would not list it), or is a
+  SQLite virtual table, SHOULD be reported as no foreign key at all (no `"fk"`
+  key, no `references`). Key metadata MUST NOT depend on the role owning the
+  table; a role with only `SELECT` sees the same `key` and `references` as the
+  owner, apart from that omission.
 - `comment` — `COMMENT ON COLUMN` text, omitted when absent.
 - **Composite foreign keys MUST be omitted** from `key`/`references`
   entirely (the columns appear with no key metadata) rather than risk
@@ -926,11 +931,11 @@ Response:
 - One entry per foreign-key constraint whose referenced table is `table`.
   A referencing table with two separate FKs to `table` (above,
   `support_tickets`) produces two entries. `referenced_by` MUST be `[]`
-  when nothing references `table` — never an error. For a view or
-  materialized view it is always `[]`, even where an engine accepts a
-  foreign key that names one: no row can satisfy it. A foreign key on a
-  Postgres partitioned table is one entry naming the partitioned table, not
-  one per partition.
+  when nothing references `table` — never an error. For a view, a
+  materialized view or a SQLite virtual table it is always `[]`, even where
+  an engine accepts a foreign key that names one: no row can satisfy it. A
+  foreign key on a Postgres partitioned table is one entry naming the
+  partitioned table, not one per partition.
 - `table` — the referencing table, the one that holds the FK. Bare name.
 - `schema` — the referencing table's schema. Present only when it differs
   from the resolved schema (a cross-schema reference); MUST be omitted for
@@ -1423,8 +1428,9 @@ Response:
   same values there. `(schema, table, constraint)` is unique within one
   response.
 - Both ends are tables of kind `table` (§5.2). A key whose target is a
-  view, or does not exist, MUST be left out; SQLite accepts both in DDL,
-  and MySQL/MariaDB with `foreign_key_checks` off.
+  view or a SQLite virtual table, or does not exist, MUST be left out;
+  SQLite accepts all three in DDL, and MySQL/MariaDB the first and last with
+  `foreign_key_checks` off.
 - Table and column names MUST be spelled as §5.2 and §5.4.1 report them,
   even where the engine keeps the key's own spelling (SQLite), so a client
   can match an entry's tables by name.

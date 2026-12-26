@@ -53698,4 +53698,4 @@ analyze table `users`, `orders`, `order_extra`, `products`, `events`, `sessions`
 -- /api/tables lists views with their kind (spec §5.2); a view keeps no row estimate.
 create view active_users as select id, email, full_name from users where is_active;
 
-insert into `_conformance_meta` (seed_version, dialect, checksum, generated_at) values ('20', 'mysql', 'c2224051c68e4e14', TIMESTAMP('2026-07-19 00:00:00') - INTERVAL 0 MINUTE);
+insert into `_conformance_meta` (seed_version, dialect, checksum, generated_at) values ('21', 'mysql', 'c2224051c68e4e14', TIMESTAMP('2026-07-19 00:00:00') - INTERVAL 0 MINUTE);
