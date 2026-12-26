@@ -306,6 +306,16 @@ pub fn engine_tables(d: &Dialect) -> Vec<Table> {
                      the order of the unique `name_length`, not the order they are inserted in.",
                 ),
             );
+            tables.push(
+                table(
+                    "damaged_text",
+                    vec![col("id", Ty::Int).pk(), col("note", Ty::Text).not_null()],
+                )
+                .note(
+                    "SQLite stores a byte that is not valid UTF-8 in a text column. The rest of\n\
+             the value must stay readable.",
+                ),
+            );
             tables
         }
         Engine::Postgres => {
@@ -361,7 +371,10 @@ insert into `long_values` values\n\
     \x20   ('pear', null, 1),\n\
     \x20   ('fig', 'dried', 2),\n\
     \x20   ('banana', null, 3),\n\
-    \x20   ('apple', 'red', 4);\n\n\
+    \x20   ('apple', 'red', 4);\n\
+insert into damaged_text values\n\
+    \x20   (1, 'café ok'),\n\
+    \x20   (2, cast(X'636166E9206F6B' as text));\n\n\
 -- A virtual table. The shadow tables that hold its index must not be listed.\n\
 drop table if exists search_docs;\n\
 create virtual table search_docs using fts5(title, body);\n\

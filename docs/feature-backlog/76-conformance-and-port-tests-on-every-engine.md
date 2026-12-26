@@ -81,10 +81,8 @@ the fix. With that fix, add a `mariadb-readonly` backend to
 Each port tests its own engines, but the topics differ. Partitioned
 tables: Rust, Go, Node, Flask, Spring (Postgres only; InnoDB has no FKs on
 partitioned tables, `adapter-decisions.md:387`). NUL byte in an identifier
-or value: Rust (`nul_byte_identifiers.rs`), Go, Node, Flask, Spring. Text
-that isn't valid UTF-8: only Flask's tests cover it, until
-[[77-readable-binary-bit-spatial-and-vector-columns]] step 5 adds it to
-conformance. *Size:* S per missing case. A per-topic matrix in `PORTING.md` would make this visible.
+or value: Rust (`nul_byte_identifiers.rs`), Go, Node, Flask, Spring. *Size:* S
+per missing case. A per-topic matrix in `PORTING.md` would make this visible.
 
 ### P2. Node tests can hide a failed cleanup
 

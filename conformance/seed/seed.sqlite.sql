@@ -10,6 +10,7 @@ pragma foreign_keys = off;
 
 drop view if exists active_users;
 drop table if exists _conformance_meta;
+drop table if exists damaged_text;
 drop table if exists generated_columns;
 drop table if exists binary_refs;
 drop table if exists binary_keys;
@@ -255,6 +256,13 @@ create table generated_columns (
     name_length INTEGER generated always as (length(name)) stored unique not null,
     note TEXT,
     position INTEGER not null
+);
+
+-- SQLite stores a byte that is not valid UTF-8 in a text column. The rest of
+-- the value must stay readable.
+create table damaged_text (
+    id INTEGER primary key not null,
+    note TEXT not null
 );
 
 -- Conformance sentinel: the runner reads it to check the seed's version and
@@ -53120,6 +53128,9 @@ insert into generated_columns (name, note, position) values
     ('fig', 'dried', 2),
     ('banana', null, 3),
     ('apple', 'red', 4);
+insert into damaged_text values
+    (1, 'café ok'),
+    (2, cast(X'636166E9206F6B' as text));
 
 -- A virtual table. The shadow tables that hold its index must not be listed.
 drop table if exists search_docs;
@@ -53150,8 +53161,9 @@ analyze strict_types;
 analyze binary_keys;
 analyze binary_refs;
 analyze generated_columns;
+analyze damaged_text;
 
 -- /api/tables lists views with their kind (spec §5.2); a view keeps no row estimate.
 create view active_users as select id, email, full_name from users where is_active;
 
-insert into _conformance_meta (seed_version, dialect, checksum, generated_at) values ('21', 'sqlite', 'fef809d59a7660c1', datetime('2026-07-19 00:00:00', '-0 minutes'));
+insert into _conformance_meta (seed_version, dialect, checksum, generated_at) values ('22', 'sqlite', '377d454a6bbaf244', datetime('2026-07-19 00:00:00', '-0 minutes'));

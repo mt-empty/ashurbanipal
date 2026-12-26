@@ -50,7 +50,6 @@ from ..join import (
 )
 from . import (
     CATALOG_TIMEOUT_SECS,
-    UNDECODABLE,
     BadJoin,
     ColumnPair,
     ColumnRef,
@@ -135,14 +134,10 @@ ONLY_SCHEMA = "main"
 
 
 def _lenient_text_factory(data: bytes) -> str:
-    """stdlib sqlite3's default text_factory raises UnicodeDecodeError on
-    invalid UTF-8; substitute the protocol's sentinel instead
-    (spec/protocol.md §5.4.3).
+    """Text with U+FFFD for bytes that are not valid UTF-8 (spec/protocol.md
+    §5.4.3), where stdlib sqlite3's default text_factory raises.
     """
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError:
-        return UNDECODABLE
+    return data.decode("utf-8", errors="replace")
 
 
 def _check_schema(schema: str | None) -> None:

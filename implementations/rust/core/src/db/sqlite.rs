@@ -1607,6 +1607,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn damaged_text_keeps_its_readable_part() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(
+            "create table t (note text); \
+             insert into t values (cast(x'636166E9206F6B' as text));"
+                .to_string(),
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let source = SqliteSource::new(pool);
+        let opts = QueryOpts {
+            limit: 10,
+            offset: 0,
+            sort: None,
+            descending: false,
+            timeout_secs: 5,
+            filter: None,
+        };
+        let page = source.query_table(None, "t", opts).await.unwrap();
+        assert_eq!(page.rows[0]["note"], "caf\u{fffd} ok");
+
+        let opts = ValueCountsOpts {
+            column: "note".to_string(),
+            timeout_secs: 5,
+            filter: None,
+        };
+        let counts = source.value_counts(None, "t", opts).await.unwrap();
+        assert_eq!(counts.values[0].value.as_deref(), Some("caf\u{fffd} ok"));
+    }
+
+    #[tokio::test]
     async fn query_table_reports_each_columns_column_class() {
         let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
         sqlx::query(sqlx::AssertSqlSafe(

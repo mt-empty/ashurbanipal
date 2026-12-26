@@ -47,13 +47,24 @@ type, because one column then has one form, which a filter can check.
   reads has no declared type, which includes every FTS5 column. Its text then
   shows as hex, as above. Read from the table itself, it shows as text.
 - Bytes stored in a column of another class, such as `UUID` or one with no
-  declared type, keep the plain cast (below). A host that stores ids as bytes
-  should declare the column `BLOB`, `BINARY(16)` or `VARBINARY(16)`.
+  declared type, keep the plain cast (below), so a 16-byte id is mostly `�`. A
+  host that stores ids as bytes should declare the column `BLOB`, `BINARY(16)`
+  or `VARBINARY(16)`.
 
 **Undecodable bytes.** `CAST(col AS TEXT)` passes stored bytes through
 unchanged, so bytes that are not UTF-8 in a column that is not `binary` reach
-the driver. Rust and Flask (`sqlite.py`'s `text_factory`) show
-`<undecodable>`; Go, Node and Spring show `�` for the bad bytes.
+the driver, and show as `�`. Rust reads the bytes when the driver refuses the
+text, and Flask sets `text_factory`; the other drivers do it themselves. Go
+writes one `�` for each bad byte, where others may write one for several.
+
+**Accepted gaps**, since a filter and a group compare the stored bytes, which
+lets them use an index:
+
+- `=` on such a value's shown text finds no row, from the grid's button or a
+  foreign key link too. `LIKE` on its readable part does (`caf%`), and usually
+  on the whole shown text, since SQLite's `LIKE` reads most bad bytes as `�`.
+- Two values that differ only in their bad bytes are two value-counts entries
+  with the same text.
 
 ## §5.4.2 — filter operator mapping (`ILIKE`)
 
@@ -194,6 +205,8 @@ and `docs_config`.
 - Only the module that made a virtual table can name its shadow tables. Where
   the viewer's connection has not loaded it (`sqlite-vec`, for example), they
   stay listed, and the virtual table itself is `not_readable`.
+- A table whose name is not valid UTF-8 makes the whole list fail in Rust. The
+  other ports list it with `�` in its name, but it does not open.
 - A temporary table hides a real one of the same name on the connection that
   made it, since the pragmas and queries here use the bare name. On a
   connection the host shares with the viewer, the temporary table's columns

@@ -39,8 +39,22 @@ therefore pick the page's rows from raw columns in a subquery, then cast those
 rows outside it and order them again by the same keys.
 
 **Undecodable bytes.** Postgres never reaches the `"<undecodable>"` sentinel:
-`bytea::text` is always valid ASCII, and Postgres enforces UTF-8 validity for
-`text`/`varchar` storage directly, so the guards are defense in depth.
+`bytea::text` is always valid ASCII, and a UTF-8 database refuses to store
+text that is not valid UTF-8.
+
+**Accepted gaps**, on a database whose encoding is not UTF-8 (probed on
+`SQL_ASCII` and `WIN1252`):
+
+- `SQL_ASCII` stores any bytes. A value that is not valid UTF-8 fails its
+  whole page (`database_error`) in Rust, Node and Spring, which ask the server
+  for UTF-8, and shows `�` in Go. A byte that `WIN1252` does not define behaves
+  the same, and shows `�` in Flask.
+- Flask opens no table of a `SQL_ASCII` database unless the host sets
+  `client_encoding=UTF8` in its connection string. A page with such a value
+  then fails, as above.
+- Go shows every non-ASCII letter of a `WIN1252` database as `�`, and a filter
+  on one finds no row, unless the host sets `client_encoding=UTF8` in its
+  connection string.
 
 **Accepted gap:** a server, role or database set to `bytea_output = 'escape'`,
 the format from before Postgres 9.0, shows `\000\377a` where the default shows

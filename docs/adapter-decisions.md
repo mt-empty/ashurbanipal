@@ -88,10 +88,11 @@ SQLite (`string or blob too big`) and on Postgres (`XX000`, invalid memory
 alloc request size), since its hex passes the engine's 1 GB limit (probed on
 SQLite 3.40 and Postgres 18). MySQL and MariaDB show `<undecodable>` instead.
 
-**Undecodable bytes.** Real data reaches `spec/protocol.md` §5.4.3's
-`"<undecodable>"` sentinel on SQLite, for bytes in a column that is not
-`binary`, and on MySQL/MariaDB, for a binary value too large to render. The
-guard in the Postgres sources is defense in depth; each page says why.
+**Undecodable bytes.** SQLite can give a driver text that is not valid UTF-8,
+which shows as `�`, and so can a Postgres database whose encoding is not UTF-8.
+Only MySQL and MariaDB reach `spec/protocol.md` §5.4.3's `"<undecodable>"`
+sentinel, for a binary value too large to render. The other guards are defense
+in depth; each page says why.
 
 Detail: [Postgres](adapter-decisions/postgres.md#543--value-serialization-text-cast) · [MySQL/MariaDB](adapter-decisions/mysql-mariadb.md#543--value-serialization-text-cast) · [SQLite](adapter-decisions/sqlite.md#543--value-serialization-text-cast).
 

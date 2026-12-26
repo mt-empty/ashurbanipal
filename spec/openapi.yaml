@@ -1040,7 +1040,8 @@ components:
             One object per row, keyed by column name. Every value is a
             JSON string (the engine's own text rendering — uuids, numbers,
             timestamps, JSON all serialize as strings) or null for SQL
-            NULL; an undecodable value is the sentinel string
+            NULL. Bytes that are not valid UTF-8 read as U+FFFD; a value
+            that cannot be read as text at all is the sentinel string
             "<undecodable>". Native JSON numbers/booleans are
             non-conformant.
           items:

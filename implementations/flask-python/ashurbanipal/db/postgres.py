@@ -52,7 +52,6 @@ from ..join import (
 from . import (
     BAD_VALUE_SQLSTATES,
     CATALOG_TIMEOUT_SECS,
-    UNDECODABLE,
     ColumnPair,
     ColumnRef,
     ConstraintCheck,
@@ -94,13 +93,13 @@ from . import (
 
 
 class _LenientTextLoader(TextLoader):
-    """Use the protocol sentinel when psycopg cannot decode text."""
+    """Text with U+FFFD for bytes that are not valid (`spec/protocol.md` §5.4.3), where psycopg raises."""
 
     def load(self, data: Buffer) -> bytes | str:
         try:
             return super().load(data)
         except UnicodeDecodeError:
-            return UNDECODABLE
+            return str(data, self._encoding, errors="replace")
 
 
 def _json_path(expr: str, path: tuple[PathStep, ...], ph: str) -> tuple[str, list[str]]:

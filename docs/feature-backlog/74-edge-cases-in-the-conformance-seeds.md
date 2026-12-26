@@ -49,6 +49,7 @@ that needs it. "n/a" means the engine has no such thing. `shop.sql` and
 | interval, xml, geometric, money, range, bit | — | — | `builtin_types` | geometry, bit (`mysql_types`) | — |
 | Generated (computed) column | — | — | — | — | `generated_columns` |
 | Virtual table with shadow tables (SQLite) | n/a | n/a | n/a | n/a | `search_docs` |
+| Text that is not valid UTF-8 (SQLite) | n/a | n/a | n/a | n/a | `damaged_text` |
 | Domain (over enum or json) | — | — | — | n/a | n/a |
 | Explicit column collation | — | — | — | — | — |
 | Untyped column (SQLite) | n/a | n/a | n/a | n/a | `ANY` in `strict_types` |
@@ -119,7 +120,8 @@ with a non-UTF-8 value so a cast to text can't pass by chance:
   its SRID on both engines.
 - SQLite: a virtual and a stored generated column (**added** as
   `generated_columns`), an FTS5 table, whose shadow tables must not be listed
-  (**added** as `search_docs`), and a `TEXT` cell holding invalid UTF-8.
+  (**added** as `search_docs`), and a `TEXT` cell holding invalid UTF-8
+  (**added** as `damaged_text`).
 *Size:* M.
 
 ### S4. Edge-case identifiers are never tested end to end

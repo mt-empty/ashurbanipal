@@ -114,6 +114,9 @@ for specific coverage:
   generated column on a table with no primary key, whose rows page in the
   order of the unique stored one. `engine_types` checks that both read,
   filter, sort and count like any other column (§5.4.1).
+- **`damaged_text`** (SQLite seed only) — the same text twice, once with a
+  byte that is not valid UTF-8. `engine_types` checks that the rest of the
+  value stays readable (§5.4.3).
 - **`search_docs`** (SQLite seed only) — an FTS5 virtual table. Its five
   shadow tables must not be listed or readable (§5.2), nor its hidden columns
   (§5.4.1).
