@@ -1,69 +1,183 @@
-# Join and compare any type the database can
+# Let the database decide every comparison
 
-> **Status:** OPEN · **Priority:** P3 · **Area:** spec, ports, conformance, frontend, docs, e2e
+> **Status:** OPEN · **Priority:** P2 · **Area:** spec, ports, conformance, frontend, docs, e2e
 
-The viewer refuses joins that the database allows. Two `inet` columns, two
-`jsonb` columns or two MySQL `BIT` columns can't be joined or compared with
-each other, though each engine does both.
+The viewer refuses comparisons that the database would run. It keeps its own
+list of types that may be joined, its own list of value forms, and its own
+text comparison for values the database can compare itself.
 
-It comes from the join rule's fixed list of types
-([[40-server-side-table-joins]] §5.1). `spec/protocol.md` §5.11.2 gives a
-reason only for floats. P3 because most joins use ids or text, which work.
+## 1. The rule
 
-## 1. What is blocked today
+Decided 2026-12-27: **the database decides what compares, and how. The viewer
+may guide the user, but never forbids something the database offers.**
 
-Counted from the types each manual documents, with a same-type join run on
-every one (2026-12-26):
+The server still checks what keeps the viewer safe: table and column names
+against the catalog, operators against a fixed set, values bound as
+parameters, and the limits on tables, pairs, conditions and time. None of
+these looks at a column's type.
 
-| Engine | Types | Database joins | Viewer joins |
-|---|---|---|---|
-| Postgres 19.0 | 40 | 34 | 15 |
-| MySQL 9.7.4 | 38 | 38 | 23 |
-| MariaDB 12.3.3 | 41 | 41 | 24 |
+## 2. What the viewer gets wrong today
 
-- Postgres itself refuses `json`, `xml`, `point`, `polygon`, `pg_snapshot`
-  and `txid_snapshot`: they have no `=`.
-- The counts leave out Postgres arrays, which the viewer blocks too, and
-  `serial` types, which are integers. SQLite puts no column in class `other`.
-- DBeaver has no type rule: the user writes the SQL and the database decides.
+Measured 2026-12-27 on the devcontainer's Postgres 18.4, one column per type
+(`builtin_types`, 77 columns), each compared with itself:
 
-## 2. The rule
+| | Postgres runs | Viewer runs |
+|---|---|---|
+| Join on `=` | 68 | 16 |
+| Filter with `<=` | 64 | 18 |
 
-Decided 2026-12-26: two columns of the same type can be joined, or compared
-in a filter (`value_column`, §5.4.2), whenever the database can compare them.
+| Where | What the viewer does | What the database does |
+|---|---|---|
+| Join operator | Only `=` (`spec/protocol.md` §5.11.1) | Also `!=`, `<`, `<=`, `>` and `>=` |
+| Join and column-to-column types | Refuses `float`, `json`, `array` and `other` in a join, the last three in a filter, and most mixed pairs (§5.11.2, §5.4.2) | Compares most of them |
+| `created_at > 'yesterday'`, `is_gift = 'yes'`, `numeric_v > '1_000'` | 400: not one of its own value forms (§5.4.2) | Postgres reads all three |
+| `doc->n > 5` where `n` is 5, 10 and 100 | Compares text: no rows | Finds 10 and 100, on every engine |
+| MySQL and SQLite `doc->'$.n' > 5` | Reads `$.n` as a key's name: no rows | Finds 10 and 100 |
+| MySQL and MariaDB `flag = 'true'` | Reads it as 1: the true rows | Reads text as 0: the false rows |
+| A JSON path on a text column | 400: not class `json` | MySQL, MariaDB and SQLite read it |
+| MySQL `ENUM` against an unknown label | 400 | Runs, matches nothing |
+| Postgres `hstore = 'a=>1'`, `cube = '(1,2)'` | Compares text, so it misses the equal row | Matches |
+| Postgres `citext LIKE 'paid%'` | Compares text, so it misses `Paid` | Matches |
+| MySQL `JSON` with its keys in another order | Compares text, so it misses the equal row | Matches |
+| MariaDB `INET4`: `10.0.0.2 < 9.0.0.1` | Compares text: true | False |
 
-Two exceptions:
+In DBeaver, DbFlux, DataGrip, pgAdmin, TablePlus and Beekeeper Studio the user
+can type any condition. Some of their menus offer fewer operators for some
+types, but only as a guide. DbFlux's join builder is the closest to ours: it
+takes `=`, `!=`, `<`, `<=`, `>` and `>=`, and its source checks names and
+operators, not types.
 
-- **Postgres `box`, `circle` and `path`.** Their `=` does not mean the same
-  shape. For `box` and `circle` it compares the area, so a 1×4 box equals a
-  2×2 one. Two different paths of two points were equal too.
-- **Floats** keep today's rules: no joins, because a join can silently miss
-  rows, but a filter can compare them.
+## 3. The design
 
-Pairs of different types that join today, such as `integer` with `numeric`,
-stay as they are. This allows 29 types on Postgres, 36 on MySQL and 39 on
-MariaDB.
+### 3.1 Two columns
 
-## 3. To settle in the plan
+- An `on` pair gains a required `op`: `=`, `!=`, `<`, `<=`, `>` or `>=`. The
+  join text also takes `<>`, as the filter does. `value_column` keeps the same
+  six.
+- Any two columns may be compared, in a join or a filter, in their native
+  types.
+- §5.11.2's compatibility rule goes. `class` stays as a description of a
+  column, for display and menu order.
 
-- **How a port knows on Postgres.** A list of names misses extension types.
-  The catalog can say whether a type has a default `btree` or `hash` operator
-  class. That covers extension types and leaves out `box`, `circle` and
-  `path` without naming them, but also `line` and `lseg`, whose `=` is right.
-- **What the page reads.** Class `other` doesn't say whether two columns have
-  the same type, or whether that type compares. `enum_type` (§5.4.1) already
-  carries an identity for enums, and could do the same here.
-- **What "the same type" means** for `bit(3)` with `bit(8)`, a domain with
-  its base type, and arrays of different element types.
-- **MariaDB `JSON`** is text there, so `{"a":1,"b":2}` and `{"b":2,"a":1}`
-  should differ, while MySQL calls them equal. Check, then record it.
-- **Ordering.** A filter also offers `<` and `>`. MySQL `VECTOR` has only
-  equality, so equality and ordering may need separate answers.
+### 3.2 A column and a value
 
-## 4. Done when
+- **The wire says how a value was typed:** as a number, as `true` or `false`,
+  or as quoted text. Digits still travel as a string, so none are lost. The
+  database needs this: MySQL and MariaDB find the *false* rows for
+  `flag = 'true'` and the true ones for `flag = true`.
+- **The value is converted, never the column,** so an index still serves.
+  - Postgres: a cast to the column's base type, since a cast to a domain runs
+    its checks. A number against an integer column stays `numeric` unless it
+    is a whole number that fits, so `int_col > 1.5` works. Where the role has
+    no `USAGE` on the type's schema, the value is bound without a type and
+    Postgres works it out.
+  - MySQL, MariaDB, SQLite: the conversion the type needs, such as MySQL's
+    `cast(? as json)`.
+- **The value forms and the `ENUM` label check go.** A value the database
+  can't read is a 400 `invalid_filter`: its own cast fails, or gives NULL for
+  a MySQL or MariaDB date, which both report as an incorrect value. The server
+  asks before it compares, because MySQL refuses `dt > 'junk'` as SQL text but
+  runs it when prepared.
+- **A cell's own text always finds its row.** Where the grid shows a form the
+  engine can't read, the server turns it back: `\x00ff` bytes and quoted `BIT`
+  digits on MySQL and MariaDB (a bare number is a number), bytes on SQLite, an
+  `SRID=4326;` prefix, a MySQL zero date, SQLite's `Inf`.
+- **Text comparison only adds what the database lacks:** `=`, `!=` and `IN` on
+  a type with no `=` (Postgres `json`, `xml`, `point`), and `LIKE` and `ILIKE`
+  on a type that has none. `<` on such a type is refused, as text would say
+  `(10,0)` is less than `(9,0)`.
 
-- Each type in §1 that the rule allows has a conformance case for a join and
-  a filter comparison, and each one it refuses is a 400, never a 500.
-- The join form greys exactly the pairs the server refuses.
-- `spec/protocol.md` §5.4.2 and §5.11.2 state the rule, and the engine pages
-  in `docs/adapter-decisions/` list the exceptions.
+### 3.3 A JSON path
+
+- How the value was typed decides the comparison. A number compares as a
+  number, and `true` or `false` as a boolean. On Postgres a `json` column's
+  value is read as `jsonb` first.
+- Quoted text compares with the value's text, so `doc->>'n' = '5'` finds both
+  `5` and `"5"`. SQLite needs a cast to text for this.
+- A step that starts with `$` is a path on MySQL, MariaDB and SQLite, and a
+  key's name on Postgres. The server decides, since the page may not use
+  `engine` for it (§5.8).
+- Any column may take a path, and the database refuses the ones it can't read.
+
+### 3.4 When the database refuses
+
+A 400 `invalid_join` or `invalid_filter`, never a 5xx, that names the
+columns, their types and the operator: "Postgres can't compare a.doc (json)
+with b.doc (json) using =". For a value it can't read, the message may quote
+the database's own, as today's filter errors do.
+
+### 3.5 Guiding the user
+
+- The join form and the filter suggestions list likely matches first: foreign
+  keys, then the same type, then the same class. No column is greyed out.
+- A response may carry notes, and the page shows them beside the rows. The
+  server sends them because the page may not use `engine` to decide how a
+  filter matches (§5.8), and MariaDB reports `mysql`. A note never stops a
+  request. First ones:
+  - MySQL and MariaDB read text as a number, so `0` equals `'abc'`.
+  - A value is not one of an `ENUM`'s labels, and what the labels are.
+  - A Postgres `timestamp` ignores a time zone in the value.
+  - Postgres compares `box` and `circle` by area, and `path` by its number of
+    points.
+  - A MySQL `float` and a `double` can both show `0.1` and still not be equal.
+
+## 4. To settle in the plan
+
+- **Which comparison was refused.** Postgres reports `42883` for a missing
+  comparison, sort or grouping, and a request can hold several of each. MySQL
+  and MariaDB report theirs (1210, 1267, 1525 and others) as `HY000`, which
+  the ports don't map. After a failure, in a new transaction or a savepoint,
+  the server can test each comparison with `where false` and each value with a
+  bare cast. No table is read, so this costs little.
+- **Late refusals.** `json[] = json[]` fails only when two arrays of one
+  length meet, so `where false` misses it, and the same join can work today
+  and fail tomorrow.
+- **Extension types.** Plain `=` on `hstore`, `ltree` or `cube` fails when
+  the extension's schema is not on the search path. `operator(ext.=)` works,
+  and `pg_operator` has the schema. `IN` and `BETWEEN` look operators up by
+  name too.
+- **Which Postgres types have `=`.** A catalog rule (`pg_operator`, plus
+  operator classes for arrays and composites) agreed with Postgres 19.0 on
+  186 of 189 types. The misses were arrays of a domain or a composite, and
+  `int2vector[]`.
+- **Long numbers on MySQL and MariaDB.** `cast(? as decimal(65,30))` cuts a
+  value over 35 whole digits down without an error, so the filter misses its
+  row. `decimal(65,0)` found it.
+- **SQLite columns with no type.** `= '1'` misses the integer 1, though the
+  grid shows both alike.
+- **JSON keys that start with `$`.** A click on such a cell must still find its
+  row on MySQL, MariaDB and SQLite.
+- **`->` and `->>`.** The filter treats them alike. In Postgres `->` gives
+  JSON, so `doc->'n' = '"5"'` finds the text `5` only there.
+- **Value counts** (§5.13.1) sort ties by the column. A type with `=` but no
+  `<`, such as `xid`, must sort ties by its text, or a working count fails.
+- **Leaving out a joined table's key** (§5.11.3). Only an `=` pair may count.
+- **Swapped sides.** Writing a pair earlier-table first must also flip `<`
+  and `>`, in the join text and wherever a port writes `on` as `right = left`.
+- **`enum_type` and `collation`.** Only the type check reads them in the page.
+  Drop them unless the menu order needs them.
+- **The operator control in the join form and the notes** need a design first.
+
+## 5. Not in this story
+
+What the databases offer and a filter or a join can't express: casts and
+functions, operators such as `@>` and `~`, a column in `LIKE`, `IN` or
+`BETWEEN`, a value or an `OR` in `ON`, `RIGHT` and `FULL` joins, and grouping.
+By §1 these are gaps, not rules. [[88-run-a-sql-query]] covers them by letting
+the user write the query.
+
+## 6. Done when
+
+- A conformance test runs each operator on every column of `builtin_types`,
+  and on a MySQL, MariaDB and SQLite equivalent, in a join and in a filter.
+  For two columns it compares the viewer's answer with the same SQL sent
+  straight to the database: the same rows, or a 400 where that SQL fails. For
+  a value, the SQL holds the conversion a person would write, or the text
+  comparison §3.2 allows.
+- Every row of §2 gives the database's answer, on every port.
+- No list of types in the spec, a port or the page decides whether a
+  comparison runs.
+- These state the rule in §1: `spec/protocol.md` §5.4.1, §5.4.2, §5.11.1 to
+  §5.11.3 and §5.13.1, `spec/openapi.yaml`, `spec/filter-dsl.md`,
+  `spec/join-dsl.md`, `docs/design.md` §4.1, and the engine pages in
+  `docs/adapter-decisions/`.
