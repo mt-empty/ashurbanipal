@@ -9,7 +9,8 @@ text comparison for values the database can compare itself.
 ## 1. The rule
 
 Decided 2026-12-27: **the database decides what compares, and how. The viewer
-may guide the user, but never forbids something the database offers.**
+may guide the user, but never forbids something the database offers.** When
+the database refuses, or answers with a warning, the user sees its own words.
 
 The server still checks what keeps the viewer safe: table and column names
 against the catalog, operators against a fixed set, values bound as
@@ -66,7 +67,8 @@ operators, not types.
   *false* rows for `flag = 'true'` and the true ones for `flag = true`.
   - Quoted text is a JSON string, `true` and `false` are JSON booleans, and a
     number is `{"number": "60"}`, which keeps every digit. Each item of an `IN`
-    or `BETWEEN` list has its own form, so `IN (1, 'a')` works.
+    or `BETWEEN` list has its own form, so `IN (1, 'a')` works. A `LIKE` or
+    `ILIKE` pattern is always text, so `LIKE 5` is sent as `"5"`.
   - `age = '60'` and `age = 60` then give different ASTs, which changes test
     V62 in `spec/filter-dsl.md`.
 - **The value is converted, never the column,** so an index still serves.
@@ -79,20 +81,20 @@ operators, not types.
     `cast(? as json)`. SQLite needs a whole number bound as an integer: bound
     as a float, `123` misses the text `123`.
 - **A number stays a number on a MySQL or MariaDB text column,** as in SQL.
-  `sku = 123` also finds `0123` and `123abc`, and reads the whole table. A note
-  suggests `'123'`, which is exact and uses the index.
+  `sku = 123` also finds `0123` and `123abc`, and reads the whole table. `'123'`
+  is exact and uses the index. When every value looks like a number, the loose
+  match gives no warning.
 - **A click writes a value by its type, not its look.** Text is quoted even
   when it looks like a number. These pass no type today: `fkLink` for a
   composite key, both links in `referenced-by.ts`, `pathClickClauses`, and the
-  JSON value suggestions in `filter-ui.ts`.
-- **The value forms and the `ENUM` label check go.** A value the database
-  can't read is a 400 `invalid_filter`: its own cast fails, or gives NULL for
-  a MySQL or MariaDB date, which both report as an incorrect value. The server
-  asks before it compares, because MySQL refuses `dt > 'junk'` as SQL text but
-  runs it when prepared.
-- **A cell's own text always finds its row.** Where the grid shows a form the
-  engine can't read, the server turns it back: `\x00ff` bytes and quoted `BIT`
-  digits on MySQL and MariaDB (a bare number is a number), bytes on SQLite, an
+  JSON value suggestions in `filter-ui.ts`. `true` and `false` inside JSON are
+  quoted too (§3.3).
+- **The value forms and the `ENUM` label check go.** The database reads the
+  value, and §3.4 says what the user sees when it can't.
+- **A cell's own text finds its row for keys and common types:** numbers, text,
+  dates, booleans, uuids, enums, binary and `BIT`. The server turns shown bytes
+  back on MySQL, MariaDB and SQLite, and quoted `BIT` digits on MySQL and
+  MariaDB (a bare number is a number). Rare values get no code of their own: an
   `SRID=4326;` prefix, a MySQL zero date, SQLite's `Inf`.
 - **Text comparison only adds what the database lacks:** `=`, `!=` and `IN` on
   a type with no `=` (Postgres `json`, `xml`, `point`), and `LIKE` and `ILIKE`
@@ -115,8 +117,13 @@ operators, not types.
   lists and objects on Postgres, those and all text on MySQL, text, lists and
   objects on SQLite, and only the text `"7"` on MariaDB, for a column holding
   `"7"` and `"abc"`. `docs/adapter-decisions/` records this.
+- MariaDB and SQLite have no JSON boolean, so there `doc->n = true` also finds
+  `1`, and `= false` finds `0`. On MariaDB `= false` finds text such as `"abc"`
+  too. That is the database's answer. A click on `true` or `false` writes it in
+  quotes, which finds the same rows as today.
 - Quoted text compares with the value's text, so `doc->>'n' = '5'` finds both
-  `5` and `"5"`. SQLite needs a cast to text for this.
+  `5` and `"5"`. SQLite keeps today's cast to text and its `json_type` branch,
+  since it reads a JSON `true` as `1`.
 - A step that starts with `$` is a path on MySQL, MariaDB and SQLite, and a
   key's name on Postgres. The server decides, since the page may not use
   `engine` for it (§5.8).
@@ -124,43 +131,67 @@ operators, not types.
 - In `json-path.ts`, `pathColumnProblem` goes. `textOrderNotice` ("compared as
   text, so 10 comes before 9") stays only for a quoted number.
 
-### 3.4 When the database refuses
+### 3.4 What the user sees
 
-A 400 `invalid_join` or `invalid_filter`, never a 5xx, that names the
-columns, their types and the operator: "Postgres can't compare a.doc (json)
-with b.doc (json) using =". For a value it can't read, the message may quote
-the database's own, as today's filter errors do.
+- **The database refuses:** a 400 `query_failed` with its own message, such as
+  `operator does not exist: json = json`. [[88-run-a-sql-query]] uses the same
+  code. The message's position is left out, since it points into SQL the user
+  didn't write.
+- **Every error from a query with a filter or a join is a `query_failed`,**
+  apart from a timeout, a lost connection and `not_readable`. No list of error
+  codes decides, since MySQL and MariaDB report many refusals under the
+  catch-all `HY000` (1267 for clashing collations, say). `invalid_filter` and
+  `invalid_join` stay for what the server refuses itself: shape, names,
+  operators and limits.
+- **Any other database error** is still a 500 `database_error`, but shows the
+  database's message too. `spec/protocol.md` §2 forbids that today. Only a
+  connection failure stays in the server's log, since it can name the host and
+  user.
+- **MySQL and MariaDB answer with a warning.** They often run a value they
+  can't read. Straight after a query with a filter or a join, the server reads
+  `show warnings` on the same connection. The response carries the first message
+  and how many there were, never the whole list, since they repeat for each row.
+  The page shows them above the rows. Tested 2026-12-27, the first as a prepared
+  query on 14,005 rows and the third on 80 rows:
+
+  | Filter | MySQL 8.4 finds | MariaDB 11.8 finds | Warnings |
+  |---|---|---|---|
+  | `created_at > 'junk'` | No rows | Every row | 14,006 and 1 |
+  | `rating = 'abc'` | Rows holding 0 | Rows holding 0 | 1 |
+  | `sku = 123` | Text that reads as 123 | The same | 80 |
+  | `status = 'nope'`, not a label | No rows | No rows | None |
+
+- **Ports may differ.** MySQL refuses `created_at > 'junk'` when the driver
+  writes the value into the SQL text, and answers with a warning when the query
+  is prepared. Both are the database's answer.
 
 ### 3.5 Guiding the user
 
 - The join form and the filter suggestions list likely matches first: foreign
   keys, then the same type, then the same class. No column is greyed out.
-- A response may carry notes, and the page shows them beside the rows. The
-  server sends them because the page may not use `engine` to decide how a
-  filter matches (§5.8), and MariaDB reports `mysql`. A note never stops a
-  request. First ones:
-  - MySQL and MariaDB read text as a number, so `0` equals `'abc'`. For a bare
-    number on a text column, the note suggests quotes.
-  - A value is not one of an `ENUM`'s labels, and what the labels are.
-  - A Postgres `timestamp` ignores a time zone in the value.
-  - Postgres compares `box` and `circle` by area, and `path` by its number of
-    points.
-  - A MySQL `float` and a `double` can both show `0.1` and still not be equal.
+- The viewer writes no notes of its own about how a value compares. The
+  database's warnings do that, and an unknown `ENUM` label just finds nothing.
 - When a join with no `=` pair times out, the message suggests adding one.
   Joining 30,000 rows to 14,000 on `<` or `!=` passed 5 s on MySQL and MariaDB,
   and took 2 ms with an `=` pair as well. Postgres took 4 ms without one.
 
 ## 4. To settle in the plan
 
-- **Which comparison was refused.** Postgres reports `42883` for a missing
-  comparison, sort or grouping, and a request can hold several of each. MySQL
-  and MariaDB report theirs (1210, 1267, 1525 and others) as `HY000`, which
-  the ports don't map. After a failure, in a new transaction or a savepoint,
-  the server can test each comparison with `where false` and each value with a
-  bare cast. No table is read, so this costs little.
-- **Late refusals.** `json[] = json[]` fails only when two arrays of one
-  length meet, so `where false` misses it, and the same join can work today
-  and fail tomorrow.
+- **Reading warnings.** Rust's driver, sqlx 0.9.1, receives the number of
+  warnings but doesn't expose it, so `show warnings` costs a round trip on every
+  MySQL and MariaDB request with a filter or a join. Measure it, and check what
+  each other port's driver offers. The list stops at 1,024 on MySQL and 64 on
+  MariaDB (`max_error_count`). `show count(*) warnings` has the full number.
+- **Warnings the filter didn't cause.** The casts that render cells may warn
+  too. Check that a page doesn't show those.
+- **Refused sorts and groupings.** Postgres reports `42883` for these and for a
+  missing comparison, so `unsortable_column` can blame the wrong part of a
+  request. The page drops the sort when it sees that code. It could instead try
+  once without the sort after any `query_failed`.
+- **What the page does with `query_failed`.** It clears a restored filter on
+  `invalid_filter` (`store.ts`) and opens the join dialog on `invalid_join`
+  (`controller.ts`). A join that times out shows an "Edit join" button, which
+  would suit a refused join too.
 - **Extension types.** Plain `=` on `hstore`, `ltree` or `cube` fails when
   the extension's schema is not on the search path. `operator(ext.=)` works,
   and `pg_operator` has the schema. `IN` and `BETWEEN` look operators up by
@@ -169,8 +200,6 @@ the database's own, as today's filter errors do.
   operator classes for arrays and composites) agreed with Postgres 19.0 on
   186 of 189 types. The misses were arrays of a domain or a composite, and
   `int2vector[]`.
-- **An extra query.** Asking whether a value can be read (§3.2) may cost MySQL
-  and MariaDB a round trip per request. Measure it.
 - **Long numbers on MySQL and MariaDB.** `cast(? as decimal(65,30))` cuts a
   value over 35 whole digits down without an error, so the filter misses its
   row. `decimal(65,0)` found it.
@@ -187,8 +216,8 @@ the database's own, as today's filter errors do.
   and `>`, in the join text and wherever a port writes `on` as `right = left`.
 - **`enum_type` and `collation`.** Only the type check reads them in the page.
   Drop them unless the menu order needs them.
-- **The notes, the menu order and the join form's final operator control** need
-  a design first.
+- **The menu order and the join form's final operator control** need a design
+  first.
 
 ## 5. Not in this story
 
@@ -200,28 +229,60 @@ the user write the query.
 
 ## 6. Order of work
 
-One pull request each:
+The performance baseline comes before any other change (§7). Then Rust, until it
+works. The spec, the fixtures, the conformance tests and the page change with
+it:
 
 1. Two-column comparisons and the six join operators, with a plain operator
-   menu in the join form.
-2. Typed values, with the click fixes.
+   menu in the join form, and the database's refusals (§3.4).
+2. Typed values, with the click fixes and the database's warnings.
 3. JSON paths.
-4. Notes, the menu order and the final operator control, after a design.
+4. The menu order and the final operator control, after a design.
 
-## 7. Done when
+Then the other ports, one commit each: Go, Node, Flask and Spring Boot. They
+share the page and the fixtures, so their checks fail until their own commit.
+All of it stays on one branch and merges when every port passes
+(`spec/protocol.md` §7).
+
+## 7. Performance
+
+`tools/db-perf` counts round trips and times calls for every port, on Postgres
+and MySQL with 500,000 rows. Compare before and after with it.
+
+- **First, add the calls this story affects.** It has one filter and one join
+  today. Add a number on the primary key, an indexed date range, text, an `IN`
+  list, a JSON path, and a count with a filter. Old and new requests differ
+  (§3.1, §3.2), so it must send each checkout the form it reads.
+- **Before the first change:** run every port with `mise run db:perf --
+  --save-baseline`, and commit `baseline.json` as the branch's first commit.
+- **When Rust works:** run it with `--ports rust`, so a slow design is caught
+  before four more ports copy it.
+- **When every port is done:** run them all again. Times depend on the machine,
+  so in the same session also run the starting commit with `--checkout`.
+- **Expected:** one more round trip on MySQL for a filter or a join, for `show
+  warnings`, and no other. A call that is 10% slower or more is fixed, or
+  explained in the pull request.
+- **MariaDB and SQLite** aren't in the benchmark. Check with `explain` that the
+  same filters still use their indexes.
+
+## 8. Done when
 
 - A conformance test runs each operator on every column of `builtin_types`,
   and on a MySQL, MariaDB and SQLite equivalent, in a join and in a filter.
   For two columns it compares the viewer's answer with the same SQL sent
-  straight to the database: the same rows, or a 400 where that SQL fails. For
-  a value, the SQL holds the conversion a person would write, or the text
-  comparison §3.2 allows.
+  straight to the database: the same rows, or a 400 with the database's message
+  where that SQL fails. For a value, the SQL holds the conversion a person would
+  write, or the text comparison §3.2 allows.
 - Every row of §2 gives the database's answer, on every port.
+- `created_at > 'junk'` gives a `query_failed` or a warning on MySQL and
+  MariaDB, on every port.
 - Clicking the JSON text `"5"` finds that row, and so does a composite key link
   on a text column holding `0123`, without finding `123`.
 - No list of types in the spec, a port or the page decides whether a
   comparison runs.
-- These state the rule in §1: `spec/protocol.md` §5.4.1, §5.4.2, §5.11.1 to
+- The pull request shows the before and after numbers of §7.
+- These state the rule in §1: `spec/protocol.md` §2, §5.4.1, §5.4.2, §5.11.1 to
   §5.11.3 and §5.13.1, `spec/openapi.yaml`, `spec/filter-dsl.md`,
-  `spec/join-dsl.md`, `docs/design.md` §4.1, and the engine pages in
-  `docs/adapter-decisions/`.
+  `spec/join-dsl.md`, `docs/design.md` §4.1, the API reference in the page
+  (`api-reference.ts`), and the engine pages in `docs/adapter-decisions/`.
+  `spec/CHANGELOG.md` lists the changes.
