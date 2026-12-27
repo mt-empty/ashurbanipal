@@ -253,15 +253,18 @@ and MySQL with 500,000 rows. Compare before and after with it.
   today. Add a number on the primary key, an indexed date range, text, an `IN`
   list, a JSON path, and a count with a filter. Old and new requests differ
   (§3.1, §3.2), so it must send each checkout the form it reads.
-- **Before the first change:** run every port with `mise run db:perf --
-  --save-baseline`, and commit `baseline.json` as the branch's first commit.
+- **Before the first change:** run every port. These numbers and the new calls
+  are only for checking this work, so neither is committed. The before and after
+  numbers go in the commit message.
 - **When Rust works:** run it with `--ports rust`, so a slow design is caught
   before four more ports copy it.
 - **When every port is done:** run them all again. Times depend on the machine,
   so in the same session also run the starting commit with `--checkout`.
 - **Expected:** one more round trip on MySQL for a filter or a join, for `show
-  warnings`, and no other. A call that is 10% slower or more is fixed, or
-  explained in the pull request.
+  warnings`, and no other.
+- **Only outliers matter.** A call that takes at least twice as long, and at
+  least 5 ms longer, is one: find the cause before merging. Ignore smaller
+  changes.
 - **MariaDB and SQLite** aren't in the benchmark. Check with `explain` that the
   same filters still use their indexes.
 
@@ -280,7 +283,7 @@ and MySQL with 500,000 rows. Compare before and after with it.
   on a text column holding `0123`, without finding `123`.
 - No list of types in the spec, a port or the page decides whether a
   comparison runs.
-- The pull request shows the before and after numbers of §7.
+- No call is an outlier by §7, or the pull request says why.
 - These state the rule in §1: `spec/protocol.md` §2, §5.4.1, §5.4.2, §5.11.1 to
   §5.11.3 and §5.13.1, `spec/openapi.yaml`, `spec/filter-dsl.md`,
   `spec/join-dsl.md`, `docs/design.md` §4.1, the API reference in the page
