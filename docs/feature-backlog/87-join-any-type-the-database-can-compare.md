@@ -62,9 +62,13 @@ operators, not types.
 ### 3.2 A column and a value
 
 - **The wire says how a value was typed:** as a number, as `true` or `false`,
-  or as quoted text. Digits still travel as a string, so none are lost. The
-  database needs this: MySQL and MariaDB find the *false* rows for
-  `flag = 'true'` and the true ones for `flag = true`.
+  or as quoted text. The database needs this: MySQL and MariaDB find the
+  *false* rows for `flag = 'true'` and the true ones for `flag = true`.
+  - Quoted text is a JSON string, `true` and `false` are JSON booleans, and a
+    number is `{"number": "60"}`, which keeps every digit. Each item of an `IN`
+    or `BETWEEN` list has its own form, so `IN (1, 'a')` works.
+  - `age = '60'` and `age = 60` then give different ASTs, which changes test
+    V62 in `spec/filter-dsl.md`.
 - **The value is converted, never the column,** so an index still serves.
   - Postgres: a cast to the column's base type, since a cast to a domain runs
     its checks. A number against an integer column stays `numeric` unless it
@@ -72,7 +76,15 @@ operators, not types.
     no `USAGE` on the type's schema, the value is bound without a type and
     Postgres works it out.
   - MySQL, MariaDB, SQLite: the conversion the type needs, such as MySQL's
-    `cast(? as json)`.
+    `cast(? as json)`. SQLite needs a whole number bound as an integer: bound
+    as a float, `123` misses the text `123`.
+- **A number stays a number on a MySQL or MariaDB text column,** as in SQL.
+  `sku = 123` also finds `0123` and `123abc`, and reads the whole table. A note
+  suggests `'123'`, which is exact and uses the index.
+- **A click writes a value by its type, not its look.** Text is quoted even
+  when it looks like a number. These pass no type today: `fkLink` for a
+  composite key, both links in `referenced-by.ts`, `pathClickClauses`, and the
+  JSON value suggestions in `filter-ui.ts`.
 - **The value forms and the `ENUM` label check go.** A value the database
   can't read is a 400 `invalid_filter`: its own cast fails, or gives NULL for
   a MySQL or MariaDB date, which both report as an incorrect value. The server
@@ -86,18 +98,31 @@ operators, not types.
   a type with no `=` (Postgres `json`, `xml`, `point`), and `LIKE` and `ILIKE`
   on a type that has none. `<` on such a type is refused, as text would say
   `(10,0)` is less than `(9,0)`.
+- **An exception to §1:** `LIKE` and `ILIKE` on a binary or `BIT` column
+  search the hex or digits the grid shows, as today. The database's own `LIKE`
+  reads the raw bytes, so that text finds nothing, or is an error on Postgres.
 
 ### 3.3 A JSON path
 
 - How the value was typed decides the comparison. A number compares as a
   number, and `true` or `false` as a boolean. On Postgres a `json` column's
   value is read as `jsonb` first.
+- **An exception to §1:** a JSON `null` stays NULL, as today (§5.4.2), so only
+  `IS NULL` finds it.
+  Compared natively, it would match `doc->n != 5` on every engine but SQLite.
+- What a number does against text, a boolean, a list or an object is the
+  database's answer, and the engines differ. `doc->n > 5` also finds `true`,
+  lists and objects on Postgres, those and all text on MySQL, text, lists and
+  objects on SQLite, and only the text `"7"` on MariaDB, for a column holding
+  `"7"` and `"abc"`. `docs/adapter-decisions/` records this.
 - Quoted text compares with the value's text, so `doc->>'n' = '5'` finds both
   `5` and `"5"`. SQLite needs a cast to text for this.
 - A step that starts with `$` is a path on MySQL, MariaDB and SQLite, and a
   key's name on Postgres. The server decides, since the page may not use
   `engine` for it (§5.8).
 - Any column may take a path, and the database refuses the ones it can't read.
+- In `json-path.ts`, `pathColumnProblem` goes. `textOrderNotice` ("compared as
+  text, so 10 comes before 9") stays only for a quoted number.
 
 ### 3.4 When the database refuses
 
@@ -114,12 +139,16 @@ the database's own, as today's filter errors do.
   server sends them because the page may not use `engine` to decide how a
   filter matches (§5.8), and MariaDB reports `mysql`. A note never stops a
   request. First ones:
-  - MySQL and MariaDB read text as a number, so `0` equals `'abc'`.
+  - MySQL and MariaDB read text as a number, so `0` equals `'abc'`. For a bare
+    number on a text column, the note suggests quotes.
   - A value is not one of an `ENUM`'s labels, and what the labels are.
   - A Postgres `timestamp` ignores a time zone in the value.
   - Postgres compares `box` and `circle` by area, and `path` by its number of
     points.
   - A MySQL `float` and a `double` can both show `0.1` and still not be equal.
+- When a join with no `=` pair times out, the message suggests adding one.
+  Joining 30,000 rows to 14,000 on `<` or `!=` passed 5 s on MySQL and MariaDB,
+  and took 2 ms with an `=` pair as well. Postgres took 4 ms without one.
 
 ## 4. To settle in the plan
 
@@ -140,6 +169,8 @@ the database's own, as today's filter errors do.
   operator classes for arrays and composites) agreed with Postgres 19.0 on
   186 of 189 types. The misses were arrays of a domain or a composite, and
   `int2vector[]`.
+- **An extra query.** Asking whether a value can be read (§3.2) may cost MySQL
+  and MariaDB a round trip per request. Measure it.
 - **Long numbers on MySQL and MariaDB.** `cast(? as decimal(65,30))` cuts a
   value over 35 whole digits down without an error, so the filter misses its
   row. `decimal(65,0)` found it.
@@ -156,7 +187,8 @@ the database's own, as today's filter errors do.
   and `>`, in the join text and wherever a port writes `on` as `right = left`.
 - **`enum_type` and `collation`.** Only the type check reads them in the page.
   Drop them unless the menu order needs them.
-- **The operator control in the join form and the notes** need a design first.
+- **The notes, the menu order and the join form's final operator control** need
+  a design first.
 
 ## 5. Not in this story
 
@@ -166,7 +198,17 @@ functions, operators such as `@>` and `~`, a column in `LIKE`, `IN` or
 By §1 these are gaps, not rules. [[88-run-a-sql-query]] covers them by letting
 the user write the query.
 
-## 6. Done when
+## 6. Order of work
+
+One pull request each:
+
+1. Two-column comparisons and the six join operators, with a plain operator
+   menu in the join form.
+2. Typed values, with the click fixes.
+3. JSON paths.
+4. Notes, the menu order and the final operator control, after a design.
+
+## 7. Done when
 
 - A conformance test runs each operator on every column of `builtin_types`,
   and on a MySQL, MariaDB and SQLite equivalent, in a join and in a filter.
@@ -175,6 +217,8 @@ the user write the query.
   a value, the SQL holds the conversion a person would write, or the text
   comparison §3.2 allows.
 - Every row of §2 gives the database's answer, on every port.
+- Clicking the JSON text `"5"` finds that row, and so does a composite key link
+  on a text column holding `0123`, without finding `123`.
 - No list of types in the spec, a port or the page decides whether a
   comparison runs.
 - These state the rule in §1: `spec/protocol.md` §5.4.1, §5.4.2, §5.11.1 to
