@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { FilterCondition, FilterItem, FilterOp, PathStep } from "../../src/core/types.ts";
+import type { FilterCondition, FilterItem, FilterLiteral, FilterOp, PathStep } from "../../src/core/types.ts";
 import { columnText, pathStepText, pathText, quoteFilterValue } from "../../src/lib/filter-dsl.ts";
 import { fc, keywordSpelling, TRICKY_CHARS } from "../support/property.ts";
 
@@ -21,6 +21,13 @@ export const value = fc.oneof(
   },
 );
 
+// A value of each kind a filter can hold: text, a bare number, true or false.
+export const literal: fc.Arbitrary<FilterLiteral> = fc.oneof(
+  { weight: 3, arbitrary: value },
+  { weight: 1, arbitrary: fc.constantFrom("60", "-1.5e3", ".5", "+7.", "007").map((number) => ({ number })) },
+  { weight: 1, arbitrary: fc.boolean() },
+);
+
 // Any column name, including ones the box must double-quote.
 export const columnName = fc.oneof(name, fc.string({ unit: "binary", minLength: 1, maxLength: 8 }));
 
@@ -32,13 +39,13 @@ export const pathStep: fc.Arbitrary<PathStep> = fc.oneof(
 );
 
 const SYMBOL_OPS: readonly FilterOp[] = ["=", "!=", ">", ">=", "<", "<="];
-const comparison = fc.constantFrom<FilterOp>(...SYMBOL_OPS, "LIKE", "ILIKE");
 
-// The op with its value in wire shape: a string, the IN items, the BETWEEN bounds, or none.
+// The op with its value in wire shape: one value, a pattern, the IN items, the BETWEEN bounds, or none.
 export const predicate: fc.Arbitrary<Pick<FilterCondition, "op" | "value">> = fc.oneof(
-  fc.record({ op: comparison, value }),
-  fc.record({ op: fc.constant<FilterOp>("IN"), value: fc.array(value, { minLength: 1, maxLength: 4 }) }),
-  fc.record({ op: fc.constant<FilterOp>("BETWEEN"), value: fc.tuple(value, value) }),
+  { weight: 3, arbitrary: fc.record({ op: fc.constantFrom<FilterOp>(...SYMBOL_OPS), value: literal }) },
+  fc.record({ op: fc.constantFrom<FilterOp>("LIKE", "ILIKE"), value }),
+  fc.record({ op: fc.constant<FilterOp>("IN"), value: fc.array(literal, { minLength: 1, maxLength: 4 }) }),
+  fc.record({ op: fc.constant<FilterOp>("BETWEEN"), value: fc.tuple(literal, literal) }),
   fc.record({ op: fc.constantFrom<FilterOp>("IS NULL", "IS NOT NULL") }),
 );
 
@@ -125,6 +132,12 @@ export function joinViewFilter(
   return fc.tuple(aliases(alias), filterAst(ALIAS_COUNT));
 }
 
+// A value as the box writes it.
+function printLiteral(v: FilterLiteral): string {
+  if (typeof v === "object") return quoteFilterValue(v.number, "number");
+  return typeof v === "boolean" ? quoteFilterValue(String(v), "boolean") : quoteFilterValue(v);
+}
+
 // AST -> box text, built only from the module's own quoting helpers, the same calls the
 // UI makes when it writes a clause.
 export function printFilter(items: readonly FilterItem[], aliasNames?: readonly string[]): string {
@@ -142,13 +155,12 @@ export function printFilter(items: readonly FilterItem[], aliasNames?: readonly 
       const v = c.value;
       let clause: string;
       if (c.value_column) clause = `${lhs} ${c.op} ${qualify(c.value_column.join)}${columnText(c.value_column.column)}`;
-      else if (c.op === "IN")
-        clause = `${lhs} IN (${(v as string[]).map((item) => quoteFilterValue(item)).join(", ")})`;
+      else if (c.op === "IN") clause = `${lhs} IN (${(v as FilterLiteral[]).map(printLiteral).join(", ")})`;
       else if (c.op === "BETWEEN") {
-        const [lo, hi] = v as string[];
-        clause = `${lhs} BETWEEN ${quoteFilterValue(lo)} AND ${quoteFilterValue(hi)}`;
+        const [lo, hi] = v as FilterLiteral[];
+        clause = `${lhs} BETWEEN ${printLiteral(lo)} AND ${printLiteral(hi)}`;
       } else if (v === undefined) clause = `${lhs} ${c.op}`;
-      else clause = `${lhs} ${c.op} ${quoteFilterValue(v as string)}`;
+      else clause = `${lhs} ${c.op} ${printLiteral(v as FilterLiteral)}`;
       const negated = c.not ? `NOT ${clause}` : clause;
       return c.logic ? `${c.logic} ${negated}` : negated;
     })

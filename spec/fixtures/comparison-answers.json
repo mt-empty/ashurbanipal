@@ -8,6 +8,7 @@
   ">="
  ],
  "refused": "x",
+ "varies": "?",
  "engines": {
   "postgres": {
    "table": "builtin_types",
@@ -247,6 +248,90 @@
     "tsmultirange_v": "100101",
     "tstzmultirange_v": "100101",
     "datemultirange_v": "100101"
+   },
+   "values": [
+    "1",
+    "b",
+    "2016-01-01"
+   ],
+   "with_a_value": {
+    "id": "110112xxxxxxxxxxxx",
+    "bool_v": "100101xxxxxxxxxxxx",
+    "bytea_v": "011100011100011100",
+    "char_v": "010011011100010011",
+    "name_v": "010011011100010011",
+    "int8_v": "010011xxxxxxxxxxxx",
+    "int2_v": "010011xxxxxxxxxxxx",
+    "int2vector_v": "010011xxxxxxxxxxxx",
+    "int4_v": "010011xxxxxxxxxxxx",
+    "regproc_v": "010011xxxxxxxxxxxx",
+    "text_v": "010011011100010011",
+    "oid_v": "010011xxxxxxxxxxxx",
+    "tid_v": "xxxxxxxxxxxxxxxxxx",
+    "xid_v": "01xxxx????????????",
+    "cid_v": "0xxxxx????????????",
+    "oidvector_v": "010011xxxxxx011100",
+    "json_v": "01xxxx01xxxx01xxxx",
+    "xml_v": "01xxxx01xxxx01xxxx",
+    "xml_array_v": "01xxxx01xxxx01xxxx",
+    "xid8_v": "010011????????????",
+    "point_v": "01xxxx01xxxx01xxxx",
+    "lseg_v": "xxxxxxxxxxxxxxxxxx",
+    "path_v": "xxxxxxxxxxxxxxxxxx",
+    "box_v": "xxxxxxxxxxxxxxxxxx",
+    "polygon_v": "01xxxx01xxxx01xxxx",
+    "line_v": "xxxxxxxxxxxxxxxxxx",
+    "circle_v": "xxxxxxxxxxxxxxxxxx",
+    "float4_v": "011100xxxxxxxxxxxx",
+    "float8_v": "011100xxxxxxxxxxxx",
+    "money_v": "010011xxxxxxxxxxxx",
+    "macaddr_v": "xxxxxxxxxxxx011100",
+    "macaddr8_v": "xxxxxxxxxxxxxxxxxx",
+    "inet_v": "xxxxxxxxxxxxxxxxxx",
+    "cidr_v": "010011xxxxxxxxxxxx",
+    "aclitem_v": "xxxxxxxxxxxxxxxxxx",
+    "bpchar_v": "010011011100010011",
+    "varchar_v": "010011011100010011",
+    "date_v": "xxxxxxxxxxxx010011",
+    "time_v": "xxxxxxxxxxxxxxxxxx",
+    "timestamp_v": "xxxxxxxxxxxx010011",
+    "timestamptz_v": "xxxxxxxxxxxx010011",
+    "interval_v": "010011xxxxxxxxxxxx",
+    "timetz_v": "xxxxxxxxxxxxxxxxxx",
+    "bit_v": "010011010011xxxxxx",
+    "varbit_v": "010011010011xxxxxx",
+    "numeric_v": "010011xxxxxxxxxxxx",
+    "refcursor_v": "01xxxx01xxxx01xxxx",
+    "regprocedure_v": "010011xxxxxxxxxxxx",
+    "regoper_v": "010011xxxxxxxxxxxx",
+    "regoperator_v": "010011xxxxxxxxxxxx",
+    "regclass_v": "??????xxxxxxxxxxxx",
+    "regcollation_v": "010011xxxxxxxxxxxx",
+    "regtype_v": "010011xxxxxxxxxxxx",
+    "regrole_v": "010011xxxxxxxxxxxx",
+    "regnamespace_v": "010011xxxxxxxxxxxx",
+    "regconfig_v": "010011xxxxxxxxxxxx",
+    "regdictionary_v": "010011xxxxxxxxxxxx",
+    "uuid_v": "xxxxxxxxxxxxxxxxxx",
+    "pg_lsn_v": "xxxxxxxxxxxxxxxxxx",
+    "tsvector_v": "010011010011011100",
+    "tsquery_v": "010011010011010011",
+    "jsonb_v": "010011xxxxxxxxxxxx",
+    "jsonpath_v": "01xxxx01xxxx01xxxx",
+    "txid_snapshot_v": "01xxxx01xxxx01xxxx",
+    "pg_snapshot_v": "01xxxx01xxxx01xxxx",
+    "int4range_v": "xxxxxxxxxxxxxxxxxx",
+    "int8range_v": "xxxxxxxxxxxxxxxxxx",
+    "numrange_v": "xxxxxxxxxxxxxxxxxx",
+    "tsrange_v": "xxxxxxxxxxxxxxxxxx",
+    "tstzrange_v": "xxxxxxxxxxxxxxxxxx",
+    "daterange_v": "xxxxxxxxxxxxxxxxxx",
+    "int4multirange_v": "xxxxxxxxxxxxxxxxxx",
+    "int8multirange_v": "xxxxxxxxxxxxxxxxxx",
+    "nummultirange_v": "xxxxxxxxxxxxxxxxxx",
+    "tsmultirange_v": "xxxxxxxxxxxxxxxxxx",
+    "tstzmultirange_v": "xxxxxxxxxxxxxxxxxx",
+    "datemultirange_v": "xxxxxxxxxxxxxxxxxx"
    }
   },
   "mysql": {
@@ -343,6 +428,49 @@
     "json_v": "221313",
     "json_reordered_v": "221313",
     "point_v": "22xxxx"
+   },
+   "values": [
+    "1",
+    "b",
+    "2016-01-01",
+    {
+     "number": "1"
+    },
+    {
+     "number": "1.5"
+    },
+    true
+   ],
+   "with_a_value": {
+    "id": "120123030033033300120123031122120123",
+    "tinyint_v": "110112020022022200110112021111110112",
+    "boolean_v": "111201110112022200111201022200111201",
+    "int_v": "110112020022022200110112021111110112",
+    "bigint_v": "110112020022021111110112021111110112",
+    "unsigned_v": "110112020022021111110112021111110112",
+    "decimal_v": "110112020022022200110112021111110112",
+    "float_v": "111201020022022200111201022200111201",
+    "double_v": "111201020022022200111201022200111201",
+    "bit_v": "110112020022022200110112021111110112",
+    "char_v": "110112111201021111111201022200111201",
+    "varchar_v": "110112111201021111111201022200111201",
+    "binary_text_v": "021111111201021111111201022200111201",
+    "general_text_v": "020022111201021111111201022200111201",
+    "latin_v": "110112111201021111111201022200111201",
+    "text_v": "020022111201110112021111021111021111",
+    "fixed_bytes_v": "020022021111021111111201022200111201",
+    "varbinary_v": "110112111201021111111201022200111201",
+    "blob_v": "110112021111021111111201022200111201",
+    "enum_v": "110112111201021111110112021111110112",
+    "set_v": "110112022200022200110112021111110112",
+    "date_v": "000000000000110112??????020022??????",
+    "datetime_v": "000000000000110112000000020022000000",
+    "timestamp_v": "000000000000110112000000020022000000",
+    "time_v": "110112000000021111110112021111110112",
+    "year_v": "020022020022110112020022020022020022",
+    "json_v": "110112xxxxxxxxxxxx110112021111022200",
+    "json_reordered_v": "110112xxxxxxxxxxxx110112021111022200",
+    "point_v": "02xxxx02xxxx02xxxx02xxxx02xxxx02xxxx"
    }
   },
   "mariadb": {
@@ -439,6 +567,49 @@
     "json_v": "221313",
     "json_reordered_v": "221313",
     "point_v": "221313"
+   },
+   "values": [
+    "1",
+    "b",
+    "2016-01-01",
+    {
+     "number": "1"
+    },
+    {
+     "number": "1.5"
+    },
+    true
+   ],
+   "with_a_value": {
+    "id": "120123030033033300120123031122120123",
+    "tinyint_v": "110112020022022200110112021111110112",
+    "boolean_v": "111201110112022200111201022200111201",
+    "int_v": "110112020022022200110112021111110112",
+    "bigint_v": "110112020022021111110112021111110112",
+    "unsigned_v": "110112020022021111110112021111110112",
+    "decimal_v": "110112020022022200110112021111110112",
+    "float_v": "111201020022022200111201022200111201",
+    "double_v": "111201020022022200111201022200111201",
+    "bit_v": "110112020022022200110112021111110112",
+    "char_v": "110112111201021111111201022200111201",
+    "varchar_v": "110112111201021111111201022200111201",
+    "binary_text_v": "021111111201021111111201022200111201",
+    "general_text_v": "020022111201021111111201022200111201",
+    "latin_v": "110112111201021111111201022200111201",
+    "text_v": "020022111201110112021111021111021111",
+    "fixed_bytes_v": "020022021111021111111201022200111201",
+    "varbinary_v": "110112111201021111111201022200111201",
+    "blob_v": "110112021111021111111201022200111201",
+    "enum_v": "110112111201021111110112021111110112",
+    "set_v": "110112022200022200110112021111110112",
+    "date_v": "020022020022110112020022020022020022",
+    "datetime_v": "020022020022110112020022020022020022",
+    "timestamp_v": "020022020022110112020022020022020022",
+    "time_v": "110112020022021111110112021111110112",
+    "year_v": "020022020022110112020022020022020022",
+    "json_v": "110112021111021111111201022200111201",
+    "json_reordered_v": "020022021111021111111201022200111201",
+    "point_v": "02220002220002220002xxxx02xxxx02xxxx"
    }
   },
   "sqlite": {
@@ -493,6 +664,35 @@
     "blob_v": "221313",
     "json_v": "221313",
     "untyped_v": "221313"
+   },
+   "values": [
+    "1",
+    "b",
+    "2016-01-01",
+    {
+     "number": "1"
+    },
+    {
+     "number": "1.5"
+    },
+    true
+   ],
+   "with_a_value": {
+    "id": "120123033300033300120123031122120123",
+    "integer_v": "110112022200022200110112021111110112",
+    "decimal_v": "110112022200022200110112021111110112",
+    "real_v": "111201022200022200111201022200111201",
+    "boolean_v": "111201022200022200111201022200111201",
+    "text_v": "110112111201021111110112021111110112",
+    "varchar_v": "021111022200021111021111021111021111",
+    "nocase_v": "110112111201021111110112021111110112",
+    "uuid_v": "110112022200021111110112021111110112",
+    "date_v": "020022022200110112020022020022020022",
+    "datetime_v": "020022022200020022020022020022020022",
+    "time_v": "020022022200022200020022020022020022",
+    "blob_v": "020022020022020022020022020022020022",
+    "json_v": "110112021111021111110112021111110112",
+    "untyped_v": "111111111201021111110112021111110112"
    }
   }
  }

@@ -1,7 +1,7 @@
 import { ApiError } from "../core/api.js";
 import { getAppliedFilterAst, lastRowsForView } from "../core/state.js";
 import type { Column, FilterCondition, FilterItem, FilterOp, PathStep, ViewData } from "../core/types.js";
-import { columnText, filterLeaves, isFilterGroup, pathText } from "../lib/filter-dsl.js";
+import { columnText, filterLeaves, isFilterGroup, literalText, pathText } from "../lib/filter-dsl.js";
 import { truncateType } from "../lib/join-types.js";
 import { compareText, type Doc, nodeAt, scanJson, spanAt, valuesAt } from "../lib/json-doc.js";
 import { columnKey, conditionColumn, conditionNames, filterColumn } from "./join-view.js";
@@ -55,6 +55,12 @@ export function pathColumnProblem(ast: readonly FilterItem[]): string | null {
   return null;
 }
 
+// A condition's values as text, however each was typed.
+function literalsOf(c: FilterCondition): string[] {
+  if (c.value === undefined) return [];
+  return (Array.isArray(c.value) ? c.value : [c.value]).map(literalText);
+}
+
 const NUMBER_LIKE = /^\s*-?[0-9]+(?:\.[0-9]+)?\s*$/;
 
 // A path compares as text, so an order comparison against a number surprises:
@@ -62,8 +68,8 @@ const NUMBER_LIKE = /^\s*-?[0-9]+(?:\.[0-9]+)?\s*$/;
 export function textOrderNotice(ast: readonly FilterItem[]): string | null {
   for (const { condition: c } of filterLeaves(ast)) {
     if (!c.path || !["<", ">", "<=", ">=", "BETWEEN"].includes(c.op)) continue;
-    const values = Array.isArray(c.value) ? c.value : [c.value ?? ""];
-    if (values.some((v) => NUMBER_LIKE.test(v))) return `${filterName(c)} is compared as text, so 10 comes before 9.`;
+    if (literalsOf(c).some((v) => NUMBER_LIKE.test(v)))
+      return `${filterName(c)} is compared as text, so 10 comes before 9.`;
   }
   return null;
 }
@@ -124,9 +130,9 @@ function matchedIn(doc: Doc, conditions: readonly FilterCondition[]): PathStep[]
     const node = nodeAt(doc.root, path);
     const text = node ? compareText(doc, node) : null;
     if (text === null) continue;
-    if (c.op === "=" && text !== c.value) continue;
-    if (c.op === "!=" && text === c.value) continue;
-    if (c.op === "IN" && !(Array.isArray(c.value) && c.value.includes(text))) continue;
+    const listed = literalsOf(c).includes(text);
+    if ((c.op === "=" || c.op === "IN") && !listed) continue;
+    if (c.op === "!=" && listed) continue;
     paths.push(path);
   }
   return paths;

@@ -14,6 +14,7 @@ import { $ } from "./dom.js";
 import { mountStorageKey, readStored, writeStored } from "./storage.js";
 import type {
   Column,
+  ColumnClass,
   FilterItem,
   JoinDef,
   JoinView,
@@ -795,6 +796,11 @@ function rowDiffKey(): string {
 let lastPayload: ViewData | null = null;
 export function getLastPayload(): ViewData | null {
   return lastPayload;
+}
+
+// The class of a column of the rows on screen, by its name in a row.
+export function shownColumnClass(name: string): ColumnClass | undefined {
+  return lastPayload?.columns.find((c) => c.name === name)?.class;
 }
 
 let lastRowDiffKey: string | null = null;

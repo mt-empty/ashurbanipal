@@ -332,3 +332,14 @@ port knew. A `database_error` `title` may now hold the database's message too.
 A required field and two removed ones are not additive, so this lands under
 §7's alpha exception, with every port, the conformance runner and the bundled
 UI changing together.
+
+A filter value (§5.4.2) says how it was typed: a JSON string for quoted text,
+a JSON boolean, or `{"number": "60"}`. Before, every value was a string. The
+database reads the value and decides what matches: the value forms, the
+`ENUM` label check and their 400 `invalid_filter` are gone, every op but
+`LIKE`/`ILIKE` compares the column itself wherever the database can, and a
+refusal is a 400 `query_failed`. On MySQL and MariaDB, `warnings` (§5.4.5)
+carries what the database warned about to the rows and the counts. A string
+still filters, but on MySQL and MariaDB `'true'` and a quoted `FLOAT` find
+other rows than before, so this lands under §7's alpha exception, with every
+port, the conformance runner and the bundled UI changing together.

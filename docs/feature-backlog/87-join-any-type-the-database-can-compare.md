@@ -75,8 +75,8 @@ operators, not types.
   - Postgres: a cast to the column's base type, since a cast to a domain runs
     its checks. A number against an integer column stays `numeric` unless it
     is a whole number that fits, so `int_col > 1.5` works. Where the role has
-    no `USAGE` on the type's schema, the value is bound without a type and
-    Postgres works it out.
+    no `USAGE` on the type or its schema, the text is compared, as today:
+    sending a value without a type needs driver code of its own in Rust.
   - MySQL, MariaDB, SQLite: the conversion the type needs, such as MySQL's
     `cast(? as json)`. SQLite needs a whole number bound as an integer: bound
     as a float, `123` misses the text `123`.
@@ -97,9 +97,15 @@ operators, not types.
   MariaDB (a bare number is a number). Rare values get no code of their own: an
   `SRID=4326;` prefix, a MySQL zero date, SQLite's `Inf`.
 - **Text comparison only adds what the database lacks:** `=`, `!=` and `IN` on
-  a type with no `=` (Postgres `json`, `xml`, `point`), and `LIKE` and `ILIKE`
-  on a type that has none. `<` on such a type is refused, as text would say
+  a type with no `=` (Postgres `json`, `xml`, `point`, and an array or
+  composite with such a part), and `LIKE` and `ILIKE` on a type that has none. `<` on such a type is refused, as text would say
   `(10,0)` is less than `(9,0)`.
+  - It covers MySQL and MariaDB spatial and vector columns too: their `=` runs
+    but never matches the text the grid shows.
+  - It covers a Postgres extension type whose `=` is not on the search path.
+  - It covers quoted text on a SQLite column with no declared type, such as a
+    view's `count(*) as n`. There `n = '5'` misses the integer 5, so a click on
+    the cell would find nothing.
 - **An exception to §1:** `LIKE` and `ILIKE` on a binary or `BIT` column
   search the hex or digits the grid shows, as today. The database's own `LIKE`
   reads the raw bytes, so that text finds nothing, or is an error on Postgres.
@@ -150,7 +156,9 @@ operators, not types.
   user.
 - **MySQL and MariaDB answer with a warning.** They often run a value they
   can't read. Straight after a query with a filter or a join, the server reads
-  `show warnings` on the same connection. The response carries the first message
+  `show warnings` on the same connection. Value counts are left out: ordering
+  the groups raises warnings the filter did not cause, and the rows already
+  show the filter's own. The response carries the first message
   and how many there were, never the whole list, since they repeat for each row.
   The page shows them above the rows. Tested 2026-12-27, the first as a prepared
   query on 14,005 rows and the third on 80 rows:

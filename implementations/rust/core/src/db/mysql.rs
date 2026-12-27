@@ -2,20 +2,20 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
-use sqlx::{MySql, MySqlPool, Transaction};
+use sqlx::{MySql, MySqlPool, Row, Transaction};
 
 use super::{
     column_key, group_foreign_keys, group_referenced_by, merge_runs, no_default_schema,
     query_error, row_to_json, ColumnPair, ColumnRef, ConstraintCheck, ConstraintFk, ConstraintPk,
     ConstraintUnique, Constraints, CountOpts, DbError, DbSource, Engine, ForeignKey,
-    ForeignKeyTarget, Ident, IndexInfo, NotAllowedKind, QueryOpts, ReferencedBy, SchemaListing,
-    Structure, TableData, TableInfo, TableKind, ValueCounts, ValueCountsOpts, CATALOG_TIMEOUT_SECS,
+    ForeignKeyTarget, Ident, IndexInfo, NotAllowedKind, QueryOpts, ReferencedBy, RowCount,
+    SchemaListing, Structure, TableData, TableInfo, TableKind, ValueCounts, ValueCountsOpts,
+    Warnings, CATALOG_TIMEOUT_SECS,
 };
-use crate::filter::{FilterOp, ValueForm};
+use crate::filter::{hex_bytes, FilterLiteral};
 use crate::join::{
-    self, group_unique_keys, tie_break_keys, BoundValue, ColMeta, ColumnClass, Dialect, IlikeStyle,
-    JoinData, JoinOpts, JoinSpec, KeyPart, Labels, PageShape, Render, TableMeta, TypedCompare,
-    UniqueKey,
+    self, group_unique_keys, tie_break_keys, BoundValue, ColMeta, ColumnClass, Comparison, Dialect,
+    IlikeStyle, JoinData, JoinOpts, JoinSpec, KeyPart, PageShape, Render, TableMeta, UniqueKey,
 };
 
 /// Selects fork-specific query timeout syntax (`spec/protocol.md` §6).
@@ -104,15 +104,58 @@ fn column_render(data_type: &str, column_type: &str, variant: Variant) -> Render
     }
 }
 
-/// A `BIT` column's cast target, which `cast_param` spells: not an SQL type,
-/// so no other column's cast can be read as binary digits.
-const BIT_DIGITS: &str = "bit digits";
-
-fn cast_param(placeholder: &str, target: &str) -> String {
-    match target {
-        BIT_DIGITS => format!("CAST(CONV({placeholder}, 2, 10) AS UNSIGNED)"),
-        _ => format!("CAST({placeholder} AS {target})"),
+/// Binds a value for a comparison with `col` itself.
+fn value(
+    col: &ColMeta,
+    value: &FilterLiteral,
+    bind: &mut dyn FnMut(BoundValue) -> String,
+) -> String {
+    let text = |v: &str| BoundValue::Text(v.to_string());
+    match (value, col.cast.as_deref()) {
+        // A document or a FLOAT compares only with one of its own type: MySQL reads the string
+        // `{}` as a JSON string, and 0.1 is no FLOAT.
+        (v, Some(JSON)) => format!("CAST({} AS JSON)", bind(text(v.as_text()))),
+        (FilterLiteral::Number(n), Some(FLOAT)) => format!("CAST({} AS FLOAT)", bind(text(n))),
+        (FilterLiteral::Number(n), _) => number(n, bind),
+        (FilterLiteral::Bool(b), _) => bind(BoundValue::Int(i64::from(*b))),
+        (FilterLiteral::Text(v), _) => match col.render {
+            Render::Hex => bind(hex_bytes(v).map_or_else(|| text(v), BoundValue::Bytes)),
+            Render::MysqlBits(_) if is_bit_digits(v) => {
+                format!("CAST(CONV({}, 2, 10) AS UNSIGNED)", bind(text(v)))
+            }
+            _ => bind(text(v)),
+        },
     }
+}
+
+/// The [`ColMeta::cast`] of a MySQL `JSON` column and of a `FLOAT` one.
+const JSON: &str = "JSON";
+const FLOAT: &str = "FLOAT";
+
+/// A number as MySQL reads it unquoted: an integer, an exact decimal with the
+/// digits typed, or a double where it has an exponent or no decimal holds it.
+fn number(n: &str, bind: &mut dyn FnMut(BoundValue) -> String) -> String {
+    const MAX_DIGITS: usize = 65;
+    const MAX_FRACTION: usize = 30;
+    if let Ok(whole) = n.parse() {
+        return bind(BoundValue::Int(whole));
+    }
+    let p = bind(BoundValue::Text(n.to_string()));
+    let digits = n.trim_start_matches(['+', '-']);
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    let exact = !digits.contains(['e', 'E'])
+        && fraction.len() <= MAX_FRACTION
+        && whole.len() + fraction.len() <= MAX_DIGITS;
+    if exact {
+        format!("CAST({p} AS DECIMAL({MAX_DIGITS},{}))", fraction.len())
+    } else {
+        format!("CAST({p} AS DOUBLE)")
+    }
+}
+
+/// Quoted text for a `BIT` column that is the digits the grid shows.
+fn is_bit_digits(v: &str) -> bool {
+    (1..=64).contains(&v.len()) && v.bytes().all(|b| matches!(b, b'0' | b'1'))
 }
 
 /// Only `JSON_EXTRACT` takes a bound path; the `CASE` maps a JSON `null` to
@@ -182,30 +225,38 @@ fn sorts_by_prefix(data_type: &str) -> bool {
     )
 }
 
-/// A `utf8mb4` text, `ENUM` or `SET` column compares as stored for every op,
-/// so its own collation decides case, and a `UUID` column for all but
-/// `LIKE`/`ILIKE`. Any other charset keeps the text cast, since a value it
-/// cannot store would be a database error (`spec/protocol.md` §5.4.2).
-fn compares_bare(col: &ColMeta, op: FilterOp) -> bool {
-    let utf8mb4 = col
-        .collation
-        .as_deref()
-        .is_some_and(|c| c.starts_with("utf8mb4"));
-    match col.class {
-        ColumnClass::Text | ColumnClass::Enum => utf8mb4,
-        ColumnClass::Uuid => !op.is_pattern(),
-        _ => utf8mb4 && col.type_name.starts_with("set("),
+/// A spatial value or a vector has no `=` that takes the text the grid shows.
+fn comparison(render: Render) -> Comparison {
+    match render {
+        Render::Wkt | Render::MariadbVector | Render::MysqlVector => Comparison::TextEquality,
+        _ => Comparison::Native,
     }
+}
+
+/// Whether MySQL stores the column as characters, so its own `LIKE` reads what
+/// the grid shows, under the column's collation.
+fn native_like(class: &ColumnClass, data_type: &str) -> bool {
+    matches!(
+        class,
+        ColumnClass::Text | ColumnClass::Enum | ColumnClass::Json
+    ) || data_type.eq_ignore_ascii_case("set")
+}
+
+/// The type a compared value is cast to ([`value`]); `None` binds it as typed.
+fn value_cast(data_type: &str) -> Option<String> {
+    [JSON, FLOAT]
+        .into_iter()
+        .find(|t| t.eq_ignore_ascii_case(data_type))
+        .map(str::to_string)
 }
 
 const DIALECT: Dialect = Dialect {
     quote: quote_ident_mysql,
     render,
-    cast_param,
+    value,
     numbered: false,
     ilike: IlikeStyle::LoweredLike,
     like_escape: "",
-    compares_bare,
     json_path,
     value_counts,
     page: PageShape::KeyFirst,
@@ -217,82 +268,19 @@ const MARIADB_JSON_COLUMNS_SQL: &str = "constraint_name from information_schema.
      where constraint_schema = ? and table_name = ? \
        and check_clause = concat('json_valid(`', replace(constraint_name, '`', '``'), '`)')";
 
-/// The typed filter comparison for an `information_schema.COLUMNS.DATA_TYPE`
-/// and `COLUMN_TYPE` (`spec/protocol.md` §5.4.2); the casts are in
-/// `docs/adapter-decisions.md` §5.4.2. A `tinyint(1)` is MySQL's `BOOLEAN`,
-/// and some frameworks store a boolean as `bit(1)`.
-fn typed_compare(data_type: &str, column_type: &str) -> Option<TypedCompare> {
-    let (form, cast) = match data_type.to_ascii_lowercase().as_str() {
-        "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint" | "decimal"
-        | "numeric" => (ValueForm::MysqlDecimal, Some("DECIMAL(65,30)")),
-        "float" => (ValueForm::MysqlFloat, Some("FLOAT")),
-        "double" => (ValueForm::MysqlFloat, Some("DOUBLE")),
-        "date" => (ValueForm::MysqlDate, None),
-        "datetime" | "timestamp" => (ValueForm::MysqlDatetime, None),
-        "time" => (ValueForm::MysqlTime, None),
-        "bit" => (ValueForm::MysqlBits, Some(BIT_DIGITS)),
-        _ if is_binary(data_type) => (ValueForm::Hex, None),
-        _ => return None,
-    };
-    Some(TypedCompare {
-        form: Some(form),
-        cast: cast.map(std::borrow::Cow::Borrowed),
-        int_cast: None,
-        bool_words: ["tinyint(1)", "bit(1)"]
-            .iter()
-            .any(|t| column_type.to_ascii_lowercase().starts_with(t)),
-        inf_words: false,
-        binds_bytes: form == ValueForm::Hex,
-    })
-}
-
-/// An `ENUM`'s labels from its `COLUMN_TYPE`, `enum('a','b')`; `None` if
-/// it can't be read, so the value is not checked.
-fn enum_labels(data_type: &str, column_type: &str, collation: Option<&str>) -> Option<Labels> {
-    if !data_type.eq_ignore_ascii_case("enum") {
-        return None;
-    }
-    let body = column_type.strip_prefix("enum(")?.strip_suffix(')')?;
-    let mut labels = vec![String::new()];
-    let mut chars = body.chars().peekable();
-    while chars.next()? == '\'' {
-        let mut label = String::new();
-        loop {
-            match chars.next()? {
-                '\'' if chars.peek() == Some(&'\'') => {
-                    chars.next();
-                    label.push('\'');
-                }
-                '\'' => break,
-                c => label.push(c),
-            }
-        }
-        labels.push(label);
-        match chars.next() {
-            None => {
-                // MySQL stores '' for a value no label matched, and renders it so.
-                return Some(Labels {
-                    labels,
-                    fold_case: collation.is_some_and(|c| c.ends_with("_ci")),
-                });
-            }
-            Some(',') => {}
-            Some(_) => return None,
-        }
-    }
-    None
-}
-
 /// `spec/protocol.md` §5.4.1; the mapping is in `docs/adapter-decisions.md` §5.11.
-fn column_class(data_type: &str, column_type: &str) -> ColumnClass {
-    if let Some(form) = typed_compare(data_type, column_type).and_then(|c| c.form) {
-        return ColumnClass::of_form(form);
-    }
+fn column_class(data_type: &str) -> ColumnClass {
     match data_type.to_ascii_lowercase().as_str() {
+        "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint" | "decimal"
+        | "numeric" => ColumnClass::Number,
+        "float" | "double" => ColumnClass::Float,
+        "date" | "datetime" | "timestamp" => ColumnClass::Temporal,
+        "time" => ColumnClass::Time,
         "char" | "varchar" | "tinytext" | "text" | "mediumtext" | "longtext" => ColumnClass::Text,
         "uuid" => ColumnClass::Uuid,
         "enum" => ColumnClass::Enum,
         "json" => ColumnClass::Json,
+        _ if is_binary(data_type) => ColumnClass::Binary,
         _ => ColumnClass::Other,
     }
 }
@@ -596,25 +584,22 @@ impl MySqlSource {
             .map(|(name, data_type, comment, collation, column_type)| {
                 // column_type keeps what data_type drops: `tinyint(1)`,
                 // `int unsigned`, an enum's members.
-                let (type_name, class, compare) = if json_columns.contains(&name) {
-                    ("json".to_string(), ColumnClass::Json, None)
+                let (type_name, class) = if json_columns.contains(&name) {
+                    ("json".to_string(), ColumnClass::Json)
                 } else {
-                    let class = column_class(&data_type, &column_type);
-                    (
-                        column_type.clone(),
-                        class,
-                        typed_compare(&data_type, &column_type),
-                    )
+                    (column_type.clone(), column_class(&data_type))
                 };
-                let labels = enum_labels(&data_type, &column_type, collation.as_deref());
+                let render = column_render(&data_type, &column_type, variant);
                 let (key, references) = column_key(&name, pk_columns.contains(&name), &fk_columns);
                 ColMeta {
-                    render: column_render(&data_type, &column_type, variant),
+                    render,
                     sorts_by_prefix: sorts_by_prefix(&data_type),
+                    comparison: comparison(render),
+                    native_like: native_like(&class, &data_type),
+                    cast: value_cast(&data_type),
+                    text_ties: false,
                     class,
-                    compare,
                     collation,
-                    labels,
                     comment: (!comment.is_empty()).then_some(comment),
                     key,
                     references,
@@ -751,20 +736,51 @@ async fn fetch_count(
     values: Vec<BoundValue>,
     table: &str,
     compares: bool,
-) -> Result<i64, DbError> {
+) -> Result<RowCount, DbError> {
     // AssertSqlSafe: callers build sql from catalog-validated identifiers,
     // generated aliases and hardcoded operator fragments; all values are bound.
     let mut query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql));
     for value in values {
         query = query.bind(value);
     }
-    query
+    let count = query
         .fetch_one(&mut **tx)
         .await
-        .map_err(|e| data_query_error(e, table, compares))
+        .map_err(|e| data_query_error(e, table, compares))?;
+    Ok(RowCount {
+        count,
+        warnings: warnings_in_tx(tx, compares).await?,
+    })
 }
 
-/// Runs a value-counts statement on `tx`, binding `values` in order.
+/// What the last statement on `tx` warned about, asked only when it held a
+/// comparison from the request. Both lists come over the text protocol, which
+/// keeps them; `show warnings` stops at `max_error_count`, its count doesn't.
+async fn warnings_in_tx(
+    tx: &mut Transaction<'_, MySql>,
+    compares: bool,
+) -> Result<Option<Warnings>, DbError> {
+    if !compares {
+        return Ok(None);
+    }
+    let count = sqlx::raw_sql("show count(*) warnings")
+        .fetch_one(&mut **tx)
+        .await?;
+    let count: i64 = count.try_get_unchecked(0)?;
+    if count == 0 {
+        return Ok(None);
+    }
+    let first = sqlx::raw_sql("show warnings limit 1")
+        .fetch_optional(&mut **tx)
+        .await?;
+    // Empty where `max_error_count` is 0, which keeps no messages.
+    let first = first.map_or(Ok(String::new()), |row| row.try_get_unchecked("Message"))?;
+    Ok(Some(Warnings { first, count }))
+}
+
+/// Runs a value-counts statement on `tx`, binding `values` in order. Its
+/// warnings are not reported: ordering the groups raises some that the request
+/// did not cause.
 async fn fetch_value_counts(
     tx: &mut Transaction<'_, MySql>,
     sql: String,
@@ -1034,6 +1050,7 @@ impl DbSource for MySqlSource {
             .fetch_all(&mut *tx)
             .await
             .map_err(|e| data_query_error(e, table.as_str(), plan.compares()))?;
+        let warnings = warnings_in_tx(&mut tx, plan.compares()).await?;
         let rows = mysql_rows
             .iter()
             .map(|r| row_to_json(r, columns.iter().map(|c| c.name.as_str())))
@@ -1056,6 +1073,7 @@ impl DbSource for MySqlSource {
             columns,
             rows,
             total_approx,
+            warnings,
         })
     }
 
@@ -1084,6 +1102,7 @@ impl DbSource for MySqlSource {
             .fetch_all(&mut *tx)
             .await
             .map_err(|e| data_query_error(e, &spec.table, plan.compares()))?;
+        let warnings = warnings_in_tx(&mut tx, plan.compares()).await?;
         tx.commit().await?;
 
         let has_more = mysql_rows.len() > opts.limit as usize;
@@ -1095,6 +1114,7 @@ impl DbSource for MySqlSource {
                 .map(|r| row_to_json(r, plan.labels().iter().map(String::as_str)))
                 .collect(),
             has_more,
+            warnings,
         })
     }
 
@@ -1103,7 +1123,7 @@ impl DbSource for MySqlSource {
         schema: Option<&str>,
         table: &str,
         opts: CountOpts,
-    ) -> Result<i64, DbError> {
+    ) -> Result<RowCount, DbError> {
         let variant = self.variant().await?;
         let mut tx = self.pinned_tx().await?;
         let timeout = opts.timeout_secs;
@@ -1139,7 +1159,7 @@ impl DbSource for MySqlSource {
         schema: Option<&str>,
         spec: &JoinSpec,
         opts: CountOpts,
-    ) -> Result<i64, DbError> {
+    ) -> Result<RowCount, DbError> {
         let variant = self.variant().await?;
         let mut tx = self.pinned_tx().await?;
         let timeout = opts.timeout_secs;
@@ -2224,12 +2244,12 @@ mod tests {
             (FilterOp::Eq, FilterValue::from("ALICE"), [0, 1]),
             (
                 FilterOp::In,
-                FilterValue::List(vec!["ALICE".to_string()]),
+                FilterValue::List(vec!["ALICE".into()]),
                 [0, 1],
             ),
             (
                 FilterOp::Between,
-                FilterValue::List(vec!["ALICE".to_string(), "ALICE".to_string()]),
+                FilterValue::List(vec!["ALICE".into(), "ALICE".into()]),
                 [0, 1],
             ),
             (FilterOp::Like, FilterValue::from("AL%"), [0, 1]),
@@ -2255,9 +2275,8 @@ mod tests {
                 assert_eq!(data.rows.len(), want, "{server}: {column} {op:?} {value:?}");
             }
         }
-        // A latin1 column keeps the cast: a value it cannot store matches
-        // nothing instead of raising an illegal-mix-of-collations error.
-        for (value, want) in [("名", 0), ("ALICE", 1)] {
+        // A latin1 column compares itself too, so the server refuses a value it can't hold.
+        for (value, want) in [("名", None), ("ALICE", Some(0)), ("alice", Some(1))] {
             let data = source
                 .query_table(
                     None,
@@ -2275,30 +2294,32 @@ mod tests {
                         )]),
                     },
                 )
-                .await
-                .unwrap();
-            assert_eq!(data.rows.len(), want, "{server}: latin_v = {value}");
+                .await;
+            let refused = matches!(data, Err(DbError::QueryFailed(_)));
+            let rows = data.ok().map(|d| d.rows.len());
+            assert_eq!(rows, want, "{server}: latin_v = {value}");
+            assert_eq!(refused, want.is_none(), "{server}: latin_v = {value}");
         }
     }
 
     #[test]
     fn column_classes_follow_data_type() {
         use ColumnClass::*;
-        assert_eq!(column_class("bigint", "bigint"), Number);
-        assert_eq!(column_class("VARCHAR", "varchar(20)"), Text);
-        assert_eq!(column_class("TINYINT", "tinyint(1)"), Number);
-        assert_eq!(column_class("decimal", "decimal(10,2)"), Number);
-        assert_eq!(column_class("date", "date"), Temporal);
-        assert_eq!(column_class("datetime", "datetime"), Temporal);
-        assert_eq!(column_class("timestamp", "timestamp(6)"), Temporal);
-        assert_eq!(column_class("time", "time"), Time);
-        assert_eq!(column_class("float", "float"), Float);
-        assert_eq!(column_class("year", "year"), Other);
-        assert_eq!(column_class("enum", "enum('a','b')"), ColumnClass::Enum);
-        assert_eq!(column_class("json", "json"), Json);
-        assert_eq!(column_class("double", "double"), Float);
-        assert_eq!(column_class("uuid", "uuid"), Uuid);
-        assert_eq!(column_class("geometry", "geometry"), Other);
+        assert_eq!(column_class("bigint"), Number);
+        assert_eq!(column_class("VARCHAR"), Text);
+        assert_eq!(column_class("TINYINT"), Number);
+        assert_eq!(column_class("decimal"), Number);
+        assert_eq!(column_class("date"), Temporal);
+        assert_eq!(column_class("datetime"), Temporal);
+        assert_eq!(column_class("timestamp"), Temporal);
+        assert_eq!(column_class("time"), Time);
+        assert_eq!(column_class("float"), Float);
+        assert_eq!(column_class("year"), Other);
+        assert_eq!(column_class("enum"), ColumnClass::Enum);
+        assert_eq!(column_class("json"), Json);
+        assert_eq!(column_class("double"), Float);
+        assert_eq!(column_class("uuid"), Uuid);
+        assert_eq!(column_class("geometry"), Other);
     }
 
     #[test]
@@ -2343,9 +2364,11 @@ mod tests {
             type_name: String::new(),
             class: ColumnClass::Other,
             render,
-            compare: None,
+            comparison: Comparison::Native,
+            native_like: false,
+            cast: None,
+            text_ties: false,
             collation: None,
-            labels: None,
             key: None,
             references: None,
             comment: None,
@@ -2401,9 +2424,11 @@ mod tests {
                 type_name: "longtext".into(),
                 class: ColumnClass::Text,
                 render: Render::Cast,
-                compare: None,
+                comparison: Comparison::Native,
+                native_like: false,
+                cast: None,
+                text_ties: false,
                 collation: None,
-                labels: None,
                 key: None,
                 references: None,
                 comment: None,
@@ -2435,35 +2460,42 @@ mod tests {
     }
 
     #[test]
-    fn enum_labels_read_the_column_type() {
-        let labels = |t: &str, collation| enum_labels("enum", t, collation).map(|l| l.labels);
+    fn a_number_keeps_the_digits_typed() {
+        let sql = |n: &str| {
+            let mut bound = None;
+            let sql = number(n, &mut |v| {
+                bound = Some(v);
+                "?".into()
+            });
+            (sql, bound.unwrap())
+        };
+        let text = |n: &str| BoundValue::Text(n.into());
+        assert_eq!(sql("+60"), ("?".into(), BoundValue::Int(60)));
         assert_eq!(
-            labels("enum('a','it''s','x,y')", None),
-            Some(vec!["".into(), "a".into(), "it's".into(), "x,y".into()])
+            sql("-0.50"),
+            ("CAST(? AS DECIMAL(65,2))".into(), text("-0.50"))
         );
-        assert_eq!(labels("enum('a'", None), None);
-        assert_eq!(labels("set('a')", None), None);
-        let ci = enum_labels("enum", "enum('Paid')", Some("utf8mb4_0900_ai_ci")).unwrap();
-        assert!(ci.admits("PAID") && ci.admits("") && !ci.admits("paid "));
-        let bin = enum_labels("enum", "enum('Paid')", Some("utf8mb4_bin")).unwrap();
-        assert!(bin.admits("Paid") && !bin.admits("paid"));
-        assert_eq!(bin.describe(), "one of 'Paid'");
+        let long = "9".repeat(40);
+        assert_eq!(sql(&long), ("CAST(? AS DECIMAL(65,0))".into(), text(&long)));
+        for n in ["1.5e3", &"9".repeat(66), &format!("0.{}", "1".repeat(31))] {
+            assert_eq!(sql(n).0, "CAST(? AS DOUBLE)", "{n}");
+        }
     }
 
     fn fixture_column(c: &serde_json::Value) -> ColMeta {
         let s = |k: &str| c[k].as_str().unwrap();
+        let class = column_class(s("data_type"));
+        let render = column_render(s("data_type"), s("column_type"), Variant::MySql);
         ColMeta {
             name: Ident::for_test(s("name")),
             type_name: s("column_type").to_string(),
-            class: column_class(s("data_type"), s("column_type")),
-            render: column_render(s("data_type"), s("column_type"), Variant::MySql),
+            comparison: comparison(render),
+            native_like: native_like(&class, s("data_type")),
+            cast: value_cast(s("data_type")),
+            text_ties: false,
+            class,
+            render,
             sorts_by_prefix: sorts_by_prefix(s("data_type")),
-            compare: typed_compare(s("data_type"), s("column_type")),
-            labels: enum_labels(
-                s("data_type"),
-                s("column_type"),
-                c.get("collation").and_then(|v| v.as_str()),
-            ),
             collation: c
                 .get("collation")
                 .and_then(|v| v.as_str())

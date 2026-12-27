@@ -82,10 +82,11 @@ Top-level `catalogs` has one entry per engine (`postgres`, `mysql`,
   `columns`) as that query reports them: already limited to keys whose parts
   are plain `NOT NULL` columns. Column fields are engine-native:
   - `postgres`: `name`, `data_type`, `udt_schema`, `udt_name`, `is_enum`,
-    `typed` (the catalog query's verdict that comparison ops compare the
-    column in its own type, `spec/protocol.md` §5.4.2), `type` (the full
-    spelling, from `format_type`), optional `collation` (absent for the
-    default collation).
+    `type` (the full spelling, from `format_type`), optional `collation`
+    (absent for the default collation), and the catalog query's facts about
+    the type that §5.4.2 and §5.13.1 need: `usable` (the role may name it in a
+    cast), `has_equality`, `ordered`, each true when absent, and `has_like`,
+    false when absent.
   - `mysql`: `name`, `data_type`, `column_type`, optional `collation`.
   - `sqlite`: `name`, `declared` (may be empty).
 - Tables are shaped like the conformance seeds (`conformance/seed/`), but
@@ -103,12 +104,20 @@ others), one column per type.
 
 - `operators` — the six operators, in the order `joined_to_itself` uses.
 - `engines` — `postgres`, `mysql`, `mariadb` and `sqlite`, each with its
-  `table`, its `columns` and two groups of answers. An answer is one character:
-  how many rows match, or `x` (`refused`) when the database refuses.
+  `table`, its `columns` and three groups of answers. An answer is one
+  character: how many rows match, `x` (`refused`) when the database refuses, or
+  `?` (`varies`) when it depends on the server version, or on whether a
+  Postgres driver sends the value as `text`. A `?` only has to be no error.
   - `equals` — per column `a`, one character for each column `b` in `columns`
     order: `select count(*) … where a = b`.
   - `joined_to_itself` — per column, one character for each operator:
     `select count(*) from t a join t b on a.c <op> b.c`.
+  - `with_a_value` — per column, one character for each operator, for each of
+    the engine's `values` in turn: `select count(*) … where c <op> value`, with
+    the conversion a person would write (`'1'::uuid`, `cast(? as json)`) and,
+    where §5.4.2 compares the text, the column's text. `values` are in wire
+    form. Postgres is asked only the quoted ones, since the viewer casts a
+    number to the column's type where SQL refuses `text = 1`.
 
 A new engine version may answer differently. Record it again and read the diff.
 
@@ -136,11 +145,11 @@ Each entry in `cases`:
   - `unknown_column` — structurally valid AST, column fails the schema
     allow-list (builder stage).
   - `invalid_value` — the builder's own 400 `invalid_filter` on a known
-    column: a `path` on a column whose class is not `json`, or a `binary`
-    value that does not have its form (builder stage).
+    column: a `path` on a column whose class is not `json` (builder stage).
   - `malformed`, `bad_op`, `bad_logic`, `missing_value`,
-    `unexpected_value`, `bad_value` (wrong value shape for the op: an
-    array where a string belongs, or a bad `IN`/`BETWEEN` list),
+    `unexpected_value`, `bad_value` (a value that is none of §5.4.2's kinds,
+    or the wrong shape for the op: an array where one value belongs, a
+    pattern that is no string, or a bad `IN`/`BETWEEN` list),
     `missing_logic`, `unexpected_logic`, `too_many_conditions`,
     `bad_path` (a `path` that breaks the step rules), `bad_group` (a
     group that is empty, too deep, not an array, or carries a condition's
@@ -152,9 +161,7 @@ Each entry in `cases`:
     runner asserts only that the parse fails, not which kind; error
     message text is implementation-defined (`spec/protocol.md` §2).
 
-  **Or** `expect` — one entry per engine the case applies to, either
-  `{"error": "invalid_value"}` (the column compares typed there and a value
-  does not match its class's form; SQLite checks only `binary`) or:
+  **Or** `expect` — one entry per engine the case applies to:
   - `where` — the fragment after ` where `, exactly as built: the engine's
     identifier quoting and casts, a text comparison's cast on the column, a
     typed comparison's cast (or none) on the placeholder, and its native
@@ -168,8 +175,8 @@ Each entry in `cases`:
     case must build the same `where` as `path-plain-keys`.
   - `values` — the bind values, in placeholder order, including each
     path step (Postgres) or the path string, once per placeholder
-    (MySQL, SQLite). A string is bound as text; `{"hex": "00ff"}` is bound
-    as those bytes.
+    (MySQL, SQLite). A string is bound as text, `{"hex": "00ff"}` as those
+    bytes, `{"int": "60"}` as an integer and `{"float": 0.5}` as a double.
 
   An engine missing from `expect` doesn't run the case (no such column
   there). A case whose table is `synthetic` in `catalogs.json` runs only in

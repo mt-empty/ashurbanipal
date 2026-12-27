@@ -1,9 +1,11 @@
 import { ApiError, api } from "../core/api.js";
 import { $, reportError, setStatus } from "../core/dom.js";
 import { type ShownRequest, scopeSettled, viewKey } from "../core/state.js";
+import type { QueryWarnings } from "../core/types.js";
 import { formatClock, formatCount, plural } from "../lib/format.js";
 import { scopeParams } from "../lib/table-ref.js";
 import { joinWire } from "./join-catalog.js";
+import { databaseWarning, offerViewNotice } from "./view-notice.js";
 
 // The exact count behind the button at the end of the filter field
 // (spec/protocol.md §5.12). It counts the request whose rows are on screen, so
@@ -146,7 +148,9 @@ async function runCount(): Promise<void> {
     keepFocus(focused);
   };
   try {
-    const { count: n } = await api<{ count: number }>(await countPath(req), { signal: abort.signal });
+    const { count: n, warnings } = await api<{ count: number; warnings?: QueryWarnings }>(await countPath(req), {
+      signal: abort.signal,
+    });
     if (mine !== seq) return;
     inFlight = null;
     count = n;
@@ -154,6 +158,7 @@ async function runCount(): Promise<void> {
     // A refresh that rendered while the count ran may have changed the rows it counted.
     settled(shown?.refreshes === req.refreshes ? "done" : "stale");
     setStatus(announcement(n));
+    offerViewNotice(databaseWarning(warnings));
   } catch (e) {
     if (mine !== seq) return;
     inFlight = null;

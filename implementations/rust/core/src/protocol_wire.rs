@@ -120,18 +120,6 @@ impl From<Vec<(String, f32)>> for CommonValuesResponse {
     }
 }
 
-/// `GET /api/tables/count` and `GET /api/tables/join/count` (§5.12).
-#[derive(Debug, Serialize)]
-pub struct RowCountResponse {
-    pub count: i64,
-}
-
-impl From<i64> for RowCountResponse {
-    fn from(count: i64) -> Self {
-        Self { count }
-    }
-}
-
 /// `GET /api/tables/referenced-by` (§5.9).
 #[derive(Debug, Serialize)]
 pub struct ReferencedByResponse {

@@ -138,100 +138,81 @@ text-encoding restriction.
 
 ### Typed comparison
 
-**MySQL/MariaDB, bare compare.** A `utf8mb4` `text`-class, `ENUM` or `SET`
-column, and a MariaDB `UUID` column, compare bare for every op but a `UUID`
-column's `LIKE`/`ILIKE`, so the collation decides case (`CAST(col AS CHAR)`
-would ignore case on `_bin` columns and rule out the index).
+**Conversion.** The column is never cast, and the value is bound by how it was
+typed:
 
-MySQL compares an `ENUM` with a string as a string, not by label position, so
-`status < 'cancelled'` follows the collation there, while `ORDER BY` follows
-label position (accepted gap: it is the engine's own rule). A value an `ENUM`
-lacks is a 400, for every comparison op (see "ENUM labels in a filter
-comparison").
+| Value | Bound as |
+|---|---|
+| A whole number that fits 64 bits | an integer |
+| Any other number | `CAST(? AS DECIMAL(65,n))` with the `n` fraction digits typed, or `CAST(? AS DOUBLE)` where it has an exponent, over 65 digits or over 30 after the point |
+| `true`, `false` | the integers 1 and 0 |
+| Quoted text | text |
 
-Any other character set (`latin1`, `ascii`, `utf8mb3`) keeps the cast:
-compared bare, a value holding a character the column cannot store fails with
-error 1267, where the cast matches nothing (probed on MySQL 8.4 and MariaDB
-11.8). Such a column therefore ignores case even when its collation is `_bin`
-(accepted gap).
+A bare `DECIMAL` cast is `DECIMAL(10,0)` and rounds `1.75` to `2`, and a fixed
+`DECIMAL(65,30)` cuts a value of over 35 whole digits down without an error.
 
-`IS [NOT] NULL` follows the same rule.
+Four columns need a conversion of their own:
 
-**Conversions for `number`, `float`, `temporal` and `time`:**
+- **`FLOAT`:** a number is `CAST(? AS FLOAT)`, since `0.1` is not the `FLOAT`
+  the grid shows as `0.1`.
+- **`JSON` (MySQL):** every value is `CAST(? AS JSON)`. MySQL reads the string
+  `{"a": 1}` as a JSON string, never as the document. Text that is not JSON is
+  refused (error 3141). MariaDB's `JSON` is `LONGTEXT` and compares as text.
+  A document built with a real date, time or binary member (`JSON_OBJECT('at',
+  created_at)`) never equals its own text, whose member is a string, so it does
+  not filter back to its row (accepted gap: comparing the text as well would
+  read every document twice).
+- **`BINARY` types:** `\x00ff` is decoded by the port and bound as bytes, so the
+  index serves `=` and `IN`: 2 of 20,000 rows examined, on both engines. Any
+  other text is bound as it is.
+- **`BIT`:** quoted binary digits are `CAST(CONV(?, 2, 10) AS UNSIGNED)`, so
+  the digits the grid shows find the row, padded or not, and the index serves
+  them. A number that is not quoted is a number: `mask = 5` finds `00000101`,
+  and `mask = '10'` finds 2.
 
-- number: `CAST(? AS DECIMAL(65,30))`
-- float: `CAST(? AS FLOAT)` or `CAST(? AS DOUBLE)`, matching the column
-- date / timestamp: bound bare
-- time: bound bare
+**What follows from the engines' own rules:**
 
-A bare `DECIMAL` cast is `DECIMAL(10,0)` and rounds `1.75` to `2`. MySQL 8.4
-compares a `TIME` column unequal to an equal prepared `CAST(? AS TIME)`, so
-temporal values are bound bare; both engines then convert the string to the
-column's own type. A `TINYINT(1)` boolean is a `number` column that also takes
-`true` and `false` (see "Boolean values in a filter comparison").
+- A number on a text column compares as a number: `sku = 123` also finds
+  `0123` and `123abc`, reads the whole table and warns. `sku = '123'` is exact
+  and uses the index.
+- A value holding a character the column's character set lacks is refused on a
+  `latin1`, `ascii` or `utf8mb3` column (error 1267 or 3988).
+- An `ENUM` compares with a string by its label under the collation, while
+  `ORDER BY` follows label position, and with a number by position.
+- `created_at > 'junk'` finds nothing on MySQL and every row on MariaDB, each
+  with a warning (`spec/protocol.md` §5.4.5). A driver that writes the value
+  into the SQL text gets an error from MySQL instead (1525).
+- A zero date (`0000-00-00`) does not filter back to its row where the
+  `NO_ZERO_DATE` mode refuses it (accepted gap). `IS NULL` on a `NOT NULL` date
+  column also matches it, since MySQL treats it as NULL there.
 
-**`binary`:** the value is decoded by the port and bound as bytes, so the
-column's index serves `=` and `IN`: 2 of 20,000 rows examined through each
-port's driver, on both engines. A comparison on the hex text reads every row.
+A spatial column or a vector has no `=` that takes the text the grid shows, so
+`=`, `!=` and `IN` compare that text, and every other op goes to the database.
 
-**`BIT`:** `CAST(CONV(?, 2, 10) AS UNSIGNED)`, so the column compares as a
-number and its index serves `=`, `IN` and ranges. Comparing the padded text
-would miss a value typed without its leading zeros, and would order values of
-unequal width wrongly. The digits are always binary, as the cell shows them:
-`mask = 10` finds 2, and `mask = 5` is a 400.
+**`LIKE` and `ILIKE`** match the column itself where it is stored as
+characters: `text`-class, `ENUM`, `SET` and `JSON` columns, under their own
+collation. A `JSON` column's is `utf8mb4_bin`, so `LIKE` heeds case there. Any
+other column matches the text the grid shows.
 
-Without the form check MySQL reads `'abc'` as `0` and MariaDB returns true for
-`'2016-13-45'` (probed). The forms also take what MySQL renders beyond the
-common ones: `TIME` hours up to ±838 (`-01:00:00`, `100:00:00.5`) and the zero
-date `0000-00-00` (probed: each compares equal to its own cell).
-
-MySQL's default `NO_ZERO_DATE` mode rejects a zero-date literal in SQL text
-(error 1525), which is how the mysql2, pymysql and Connector/J drivers send
-values, so a `date` or `datetime` condition with a zero-date value compares
-the column's text instead (`CAST(col AS CHAR)`), in every port. Text order
-matches date order for these fixed-width values, but a short value no longer
-matches a longer cell: `datetime_col = '0000-00-00'` misses `0000-00-00
-00:00:00`.
-
-A float that passes its form can still overflow the cast: MySQL raises error
-1690 (SQLSTATE `22003`) for `CAST('1e39' AS FLOAT)`, which maps to a 400;
-MariaDB returns no rows. A `DECIMAL(65,0)` column can hold more than the
-form's 35 integer digits (accepted gap).
-
-`IS NULL` on a `NOT NULL` date column also matches the zero date `0000-00-00`,
-which MySQL treats as NULL there (accepted gap). A date with a zero month or
-day, such as `2024-02-00`, fails the form, so `=` on its cell is a 400
-(accepted gap). MySQL refuses such a date by default (`NO_ZERO_IN_DATE`);
-MariaDB's default mode stores it.
+**Warnings.** `show count(*) warnings`, then `show warnings limit 1` when there
+are any, straight after the statement on its connection, over the text
+protocol. `show warnings` stops at `max_error_count` (1,024 on MySQL, 64 on
+MariaDB), its count does not. `select @@warning_count` would clear the list on
+MySQL (probed). Rendering a page raises none on any seeded table. Ordering does,
+on a `JSON` column that holds objects or lists (`sorting of non-scalar JSON
+values`) and on long text (`max_sort_length`): a page reports it, since the
+user chose the sort, and value counts do not.
 
 ### Boolean values in a filter comparison
 
-**Comparison:** a `TINYINT(1)` compares as a number, `CAST(? AS
-DECIMAL(65,30))`, with `true`/`false` bound as `1`/`0`, as MySQL reads `TRUE`;
-any other `TINYINT` takes only numbers. A `BIT(1)` does the same with its own
-cast, since Hibernate stores a Java boolean as one; a wider `BIT` takes only
-binary digits, because MySQL reads `mask = TRUE` as "equals 1", not "any bit
+**Comparison:** `true` and `false` are the integers 1 and 0, as in SQL, on
+every column. `mask = true` on a wider `BIT` means "equals 1", not "any bit
 set".
-
-**Other values:** 400, by the `number` or the `BIT` form.
-
-`COLUMN_TYPE` keeps the display width of a `TINYINT(1)`, which tells it apart;
-`TINYINT(4)` or `TINYINT` takes numbers only.
 
 ### ENUM labels in a filter comparison
 
-A MySQL/MariaDB `ENUM` compares bare (§5.4.2) and the engine converts a value
-that is no label to the empty error value, so it would match nothing. The
-ports read the labels from `COLUMN_TYPE` (`enum('a','it''s')`, with `''` for a
-quote) and refuse any other value with a 400 that lists up to ten.
-
-The match ignores case where the column's collation ends in `_ci`, using the
-port's Unicode lowercase; accents and trailing spaces, which some collations
-also ignore, must match exactly (accepted gap: a value MySQL would match can
-be refused, and the error names the label to use).
-
-`''` is accepted, since MySQL stores it for an invalid value and renders it as
-the empty string. A `COLUMN_TYPE` a port cannot read skips the check.
+A value that is no label matches nothing, with no warning. `''` finds the rows
+where MySQL stored it for an invalid value.
 
 ### Column comparison (`value_column`)
 

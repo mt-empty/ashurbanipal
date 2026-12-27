@@ -1,5 +1,5 @@
 import { copyText, el } from "../core/dom.js";
-import { columnTable } from "../core/state.js";
+import { columnTable, shownColumnClass } from "../core/state.js";
 import type { Column, Row, TableRef } from "../core/types.js";
 import { fkTarget, type KeyDescription, refTarget } from "../lib/column-key.js";
 import { columnText, filterClause, filterClauses } from "../lib/filter-dsl.js";
@@ -47,7 +47,9 @@ export function fkLink(col: Column, raw: string, row: Row, meta: TableMeta | und
     return { title: `go to ${refTarget(ref)} = ${raw}`, target: near(owner, ref.schema, ref.table), clause };
   }
   if (!fk?.columns.every((c) => row[c.from] != null)) return null;
-  const clause = filterClauses(fk.columns.map((c) => ({ column: c.to, value: row[c.from] as string })));
+  const clause = filterClauses(
+    fk.columns.map((c) => ({ column: c.to, value: row[c.from] as string, cls: shownColumnClass(c.from) })),
+  );
   return { title: `go to ${fkTarget(fk)} where ${clause}`, target: near(owner, fk.schema, fk.table), clause };
 }
 

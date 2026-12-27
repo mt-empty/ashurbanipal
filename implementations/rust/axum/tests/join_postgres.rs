@@ -20,6 +20,7 @@ const SCHEMA_VALUE_COUNTS: &str = "ashb_test_value_counts";
 const SCHEMA_COLLATION: &str = "ashb_test_join_collation";
 const SCHEMA_SORT: &str = "ashb_test_join_sort";
 const SCHEMA_KEY_COLLATION: &str = "ashb_test_key_collation";
+const SCHEMA_PARTS: &str = "ashb_test_part_types";
 
 async fn setup(schema: &str, ddl: &str) -> (PgPool, PgCleanup) {
     let database_url = std::env::var("DATABASE_URL")
@@ -185,14 +186,14 @@ async fn slow_counts_are_a_query_timeout_and_release_the_connection() {
             .count_table(Some(s), "a", count_opts(5))
             .await
             .unwrap(),
-        20000
+        20000.into()
     );
     assert_eq!(
         source
             .count_join(Some(s), &on("a", "id", "b", "id"), count_opts(5))
             .await
             .unwrap(),
-        20000
+        20000.into()
     );
 }
 
@@ -396,4 +397,45 @@ async fn a_unique_index_in_another_collation_is_no_tie_break_key() {
         ["b", "a"],
         "ordered by (a, b), not by the C-collated code index"
     );
+}
+
+// Postgres compares an array or a composite part by part, and fails on the first
+// part type with no `=`. Such a column compares its text, so a cell's own text
+// still finds its row; every other one compares itself.
+#[tokio::test]
+async fn arrays_and_composites_compare_themselves_only_where_every_part_can() {
+    let s = SCHEMA_PARTS;
+    let (pool, _cleanup) = setup(
+        s,
+        &format!(
+            r#"create type {s}.event as (id int, detail json);
+               create type {s}.nested as (n int, e {s}.event);
+               create type {s}.price as (amount numeric, currency text);
+               create table {s}.t (id int primary key, event {s}.event, nested {s}.nested,
+                   events {s}.event[], boxes box[], price {s}.price, prices {s}.price[]);
+               insert into {s}.t values (1, row(7, '{{"x":1}}'), row(1, row(7, '{{"x":1}}')),
+                   array[row(7, '{{"x":1}}')]::{s}.event[], '{{(1,1),(0,0)}}',
+                   row(5.0, 'EUR'), array[row(5.0, 'EUR')]::{s}.price[])"#
+        ),
+    )
+    .await;
+    let source = PgPoolSource::new(pool);
+    let found = async |column: &str, value: &str| {
+        let filter = serde_json::json!([{"column": column, "op": "=", "value": value}]);
+        let mut opts = table_opts();
+        opts.filter = Some(ashurbanipal::filter::parse(&filter.to_string()).unwrap());
+        let data = source.query_table(Some(s), "t", opts).await;
+        data.map(|d| d.rows.len()).map_err(|e| format!("{e:?}"))
+    };
+    let all = source
+        .query_table(Some(s), "t", table_opts())
+        .await
+        .unwrap();
+    for column in ["event", "nested", "events", "boxes", "price", "prices"] {
+        let cell = all.rows[0][column].as_str().unwrap();
+        assert_eq!(found(column, cell).await, Ok(1), "{column} = {cell}");
+    }
+    // As text, 5 is not 5.0.
+    assert_eq!(found("price", "(5,EUR)").await, Ok(1));
+    assert_eq!(found("prices", r#"{"(5,EUR)"}"#).await, Ok(1));
 }

@@ -65,18 +65,19 @@ pub(crate) fn tables(engine: &Engine, catalog: &Value) -> HashMap<String, TableM
         .collect()
 }
 
-/// A fixture's `values`: a string is bound as text, `{"hex": "00ff"}` as bytes.
+/// A fixture's `values`: a string is bound as text, `{"hex": "00ff"}` as bytes,
+/// `{"int": "60"}` as an integer and `{"float": 0.5}` as a double.
 pub(crate) fn bound_values(values: &Value) -> Vec<BoundValue> {
-    values
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| match v.as_str() {
-            Some(text) => BoundValue::Text(text.to_string()),
-            None => {
-                let hex = v["hex"].as_str().expect("a string or a hex value");
-                BoundValue::Bytes(crate::filter::hex_bytes(&format!("\\x{hex}")).unwrap())
-            }
-        })
-        .collect()
+    let bound = |v: &Value| {
+        if let Some(text) = v.as_str() {
+            BoundValue::Text(text.to_string())
+        } else if let Some(hex) = v["hex"].as_str() {
+            BoundValue::Bytes(crate::filter::hex_bytes(&format!("\\x{hex}")).unwrap())
+        } else if let Some(int) = v["int"].as_str() {
+            BoundValue::Int(int.parse().unwrap())
+        } else {
+            BoundValue::Float(v["float"].as_f64().expect("text, hex, int or float"))
+        }
+    };
+    values.as_array().unwrap().iter().map(bound).collect()
 }

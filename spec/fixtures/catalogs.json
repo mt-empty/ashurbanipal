@@ -7,20 +7,19 @@
       "tables": {
         "public.users": {
           "columns": [
-            {"name": "id", "data_type": "uuid", "udt_schema": "pg_catalog", "udt_name": "uuid", "is_enum": false, "typed": true, "type": "uuid"},
-            {"name": "email", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "typed": true, "type": "text"},
-            {"name": "full_name", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "typed": true, "type": "text"},
-            {"name": "age", "data_type": "smallint", "udt_schema": "pg_catalog", "udt_name": "int2", "is_enum": false, "typed": true, "type": "smallint"},
-            {"name": "is_active", "data_type": "boolean", "udt_schema": "pg_catalog", "udt_name": "bool", "is_enum": false, "typed": true, "type": "boolean"},
-            {"name": "login_count", "data_type": "integer", "udt_schema": "pg_catalog", "udt_name": "int4", "is_enum": false, "typed": true, "type": "integer"},
-            {"name": "metadata", "data_type": "jsonb", "udt_schema": "pg_catalog", "udt_name": "jsonb", "is_enum": false, "typed": true, "type": "jsonb"},
+            {"name": "id", "data_type": "uuid", "udt_schema": "pg_catalog", "udt_name": "uuid", "is_enum": false, "type": "uuid"},
+            {"name": "email", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "has_like": true, "type": "text"},
+            {"name": "full_name", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "has_like": true, "type": "text"},
+            {"name": "age", "data_type": "smallint", "udt_schema": "pg_catalog", "udt_name": "int2", "is_enum": false, "type": "smallint"},
+            {"name": "is_active", "data_type": "boolean", "udt_schema": "pg_catalog", "udt_name": "bool", "is_enum": false, "type": "boolean"},
+            {"name": "login_count", "data_type": "integer", "udt_schema": "pg_catalog", "udt_name": "int4", "is_enum": false, "type": "integer"},
+            {"name": "metadata", "data_type": "jsonb", "udt_schema": "pg_catalog", "udt_name": "jsonb", "is_enum": false, "type": "jsonb"},
             {
               "name": "last_login_at",
               "data_type": "timestamp with time zone",
               "udt_schema": "pg_catalog",
               "udt_name": "timestamptz",
               "is_enum": false,
-              "typed": true,
               "type": "timestamp with time zone"
             },
             {
@@ -29,7 +28,6 @@
               "udt_schema": "pg_catalog",
               "udt_name": "timestamptz",
               "is_enum": false,
-              "typed": true,
               "type": "timestamp with time zone"
             }
           ],
@@ -37,20 +35,19 @@
         },
         "public.orders": {
           "columns": [
-            {"name": "id", "data_type": "uuid", "udt_schema": "pg_catalog", "udt_name": "uuid", "is_enum": false, "typed": true, "type": "uuid"},
-            {"name": "user_id", "data_type": "uuid", "udt_schema": "pg_catalog", "udt_name": "uuid", "is_enum": false, "typed": true, "type": "uuid"},
-            {"name": "status", "data_type": "USER-DEFINED", "udt_schema": "public", "udt_name": "order_status", "is_enum": true, "typed": true, "type": "order_status"},
-            {"name": "total_cents", "data_type": "integer", "udt_schema": "pg_catalog", "udt_name": "int4", "is_enum": false, "typed": true, "type": "integer"},
-            {"name": "discount_pct", "data_type": "numeric", "udt_schema": "pg_catalog", "udt_name": "numeric", "is_enum": false, "typed": true, "type": "numeric(5,2)"},
-            {"name": "tags", "data_type": "ARRAY", "udt_schema": "pg_catalog", "udt_name": "_text", "is_enum": false, "typed": true, "type": "text[]"},
-            {"name": "line_items", "data_type": "jsonb", "udt_schema": "pg_catalog", "udt_name": "jsonb", "is_enum": false, "typed": true, "type": "jsonb"},
+            {"name": "id", "data_type": "uuid", "udt_schema": "pg_catalog", "udt_name": "uuid", "is_enum": false, "type": "uuid"},
+            {"name": "user_id", "data_type": "uuid", "udt_schema": "pg_catalog", "udt_name": "uuid", "is_enum": false, "type": "uuid"},
+            {"name": "status", "data_type": "USER-DEFINED", "udt_schema": "public", "udt_name": "order_status", "is_enum": true, "type": "order_status"},
+            {"name": "total_cents", "data_type": "integer", "udt_schema": "pg_catalog", "udt_name": "int4", "is_enum": false, "type": "integer"},
+            {"name": "discount_pct", "data_type": "numeric", "udt_schema": "pg_catalog", "udt_name": "numeric", "is_enum": false, "type": "numeric(5,2)"},
+            {"name": "tags", "data_type": "ARRAY", "udt_schema": "pg_catalog", "udt_name": "_text", "is_enum": false, "type": "text[]"},
+            {"name": "line_items", "data_type": "jsonb", "udt_schema": "pg_catalog", "udt_name": "jsonb", "is_enum": false, "type": "jsonb"},
             {
               "name": "created_at",
               "data_type": "timestamp with time zone",
               "udt_schema": "pg_catalog",
               "udt_name": "timestamptz",
               "is_enum": false,
-              "typed": true,
               "type": "timestamp with time zone"
             }
           ],
@@ -58,16 +55,15 @@
         },
         "public.order_extra": {
           "columns": [
-            {"name": "order_id", "data_type": "uuid", "udt_schema": "pg_catalog", "udt_name": "uuid", "is_enum": false, "typed": true, "type": "uuid"},
-            {"name": "gift_message", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "typed": true, "type": "text"},
-            {"name": "is_gift", "data_type": "boolean", "udt_schema": "pg_catalog", "udt_name": "bool", "is_enum": false, "typed": true, "type": "boolean"},
+            {"name": "order_id", "data_type": "uuid", "udt_schema": "pg_catalog", "udt_name": "uuid", "is_enum": false, "type": "uuid"},
+            {"name": "gift_message", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "has_like": true, "type": "text"},
+            {"name": "is_gift", "data_type": "boolean", "udt_schema": "pg_catalog", "udt_name": "bool", "is_enum": false, "type": "boolean"},
             {
               "name": "created_at",
               "data_type": "timestamp with time zone",
               "udt_schema": "pg_catalog",
               "udt_name": "timestamptz",
               "is_enum": false,
-              "typed": true,
               "type": "timestamp with time zone"
             }
           ],
@@ -75,41 +71,40 @@
         },
         "public.products": {
           "columns": [
-            {"name": "id", "data_type": "bigint", "udt_schema": "pg_catalog", "udt_name": "int8", "is_enum": false, "typed": true, "type": "bigint"},
+            {"name": "id", "data_type": "bigint", "udt_schema": "pg_catalog", "udt_name": "int8", "is_enum": false, "type": "bigint"},
             {
               "name": "sku",
               "data_type": "character varying",
               "udt_schema": "pg_catalog",
               "udt_name": "varchar",
               "is_enum": false,
-              "typed": true,
+              "has_like": true,
               "type": "character varying(20)"
             },
-            {"name": "name", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "typed": true, "type": "text"},
+            {"name": "name", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "has_like": true, "type": "text"},
             {
               "name": "category",
               "data_type": "USER-DEFINED",
               "udt_schema": "public",
               "udt_name": "product_category",
               "is_enum": true,
-              "typed": true,
               "type": "product_category"
             },
-            {"name": "price", "data_type": "numeric", "udt_schema": "pg_catalog", "udt_name": "numeric", "is_enum": false, "typed": true, "type": "numeric(10,2)"},
-            {"name": "weight_kg", "data_type": "real", "udt_schema": "pg_catalog", "udt_name": "float4", "is_enum": false, "typed": true, "type": "real"},
-            {"name": "in_stock", "data_type": "boolean", "udt_schema": "pg_catalog", "udt_name": "bool", "is_enum": false, "typed": true, "type": "boolean"},
-            {"name": "description", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "typed": true, "type": "text"},
-            {"name": "created_on", "data_type": "date", "udt_schema": "pg_catalog", "udt_name": "date", "is_enum": false, "typed": true, "type": "date"}
+            {"name": "price", "data_type": "numeric", "udt_schema": "pg_catalog", "udt_name": "numeric", "is_enum": false, "type": "numeric(10,2)"},
+            {"name": "weight_kg", "data_type": "real", "udt_schema": "pg_catalog", "udt_name": "float4", "is_enum": false, "type": "real"},
+            {"name": "in_stock", "data_type": "boolean", "udt_schema": "pg_catalog", "udt_name": "bool", "is_enum": false, "type": "boolean"},
+            {"name": "description", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "has_like": true, "type": "text"},
+            {"name": "created_on", "data_type": "date", "udt_schema": "pg_catalog", "udt_name": "date", "is_enum": false, "type": "date"}
           ],
           "unique_keys": [{"name": "products_pkey", "primary": true, "columns": ["id"]}, {"name": "products_sku_key", "primary": false, "columns": ["sku"]}]
         },
         "public.page_hits": {
           "columns": [
-            {"name": "path", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "typed": true, "type": "text"},
-            {"name": "day", "data_type": "date", "udt_schema": "pg_catalog", "udt_name": "date", "is_enum": false, "typed": true, "type": "date"},
-            {"name": "hits", "data_type": "integer", "udt_schema": "pg_catalog", "udt_name": "int4", "is_enum": false, "typed": true, "type": "integer"},
-            {"name": "ref_code", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "typed": true, "type": "text"},
-            {"name": "detail", "data_type": "json", "udt_schema": "pg_catalog", "udt_name": "json", "is_enum": false, "typed": false, "type": "json"}
+            {"name": "path", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "has_like": true, "type": "text"},
+            {"name": "day", "data_type": "date", "udt_schema": "pg_catalog", "udt_name": "date", "is_enum": false, "type": "date"},
+            {"name": "hits", "data_type": "integer", "udt_schema": "pg_catalog", "udt_name": "int4", "is_enum": false, "type": "integer"},
+            {"name": "ref_code", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "has_like": true, "type": "text"},
+            {"name": "detail", "data_type": "json", "udt_schema": "pg_catalog", "udt_name": "json", "is_enum": false, "has_equality": false, "ordered": false, "type": "json"}
           ],
           "unique_keys": [
             {"name": "page_hits_hits_day_path_key", "primary": false, "columns": ["hits", "day", "path"]},
@@ -118,29 +113,27 @@
         },
         "public.typed_samples": {
           "columns": [
-            {"name": "id", "data_type": "integer", "udt_schema": "pg_catalog", "udt_name": "int4", "is_enum": false, "typed": true, "type": "integer"},
-            {"name": "smallint_v", "data_type": "smallint", "udt_schema": "pg_catalog", "udt_name": "int2", "is_enum": false, "typed": true, "type": "smallint"},
-            {"name": "integer_v", "data_type": "integer", "udt_schema": "pg_catalog", "udt_name": "int4", "is_enum": false, "typed": true, "type": "integer"},
-            {"name": "bigint_v", "data_type": "bigint", "udt_schema": "pg_catalog", "udt_name": "int8", "is_enum": false, "typed": true, "type": "bigint"},
-            {"name": "numeric_v", "data_type": "numeric", "udt_schema": "pg_catalog", "udt_name": "numeric", "is_enum": false, "typed": true, "type": "numeric"},
-            {"name": "real_v", "data_type": "real", "udt_schema": "pg_catalog", "udt_name": "float4", "is_enum": false, "typed": true, "type": "real"},
+            {"name": "id", "data_type": "integer", "udt_schema": "pg_catalog", "udt_name": "int4", "is_enum": false, "type": "integer"},
+            {"name": "smallint_v", "data_type": "smallint", "udt_schema": "pg_catalog", "udt_name": "int2", "is_enum": false, "type": "smallint"},
+            {"name": "integer_v", "data_type": "integer", "udt_schema": "pg_catalog", "udt_name": "int4", "is_enum": false, "type": "integer"},
+            {"name": "bigint_v", "data_type": "bigint", "udt_schema": "pg_catalog", "udt_name": "int8", "is_enum": false, "type": "bigint"},
+            {"name": "numeric_v", "data_type": "numeric", "udt_schema": "pg_catalog", "udt_name": "numeric", "is_enum": false, "type": "numeric"},
+            {"name": "real_v", "data_type": "real", "udt_schema": "pg_catalog", "udt_name": "float4", "is_enum": false, "type": "real"},
             {
               "name": "double_v",
               "data_type": "double precision",
               "udt_schema": "pg_catalog",
               "udt_name": "float8",
               "is_enum": false,
-              "typed": true,
               "type": "double precision"
             },
-            {"name": "date_v", "data_type": "date", "udt_schema": "pg_catalog", "udt_name": "date", "is_enum": false, "typed": true, "type": "date"},
+            {"name": "date_v", "data_type": "date", "udt_schema": "pg_catalog", "udt_name": "date", "is_enum": false, "type": "date"},
             {
               "name": "timestamp_v",
               "data_type": "timestamp without time zone",
               "udt_schema": "pg_catalog",
               "udt_name": "timestamp",
               "is_enum": false,
-              "typed": true,
               "type": "timestamp without time zone"
             },
             {
@@ -149,7 +142,6 @@
               "udt_schema": "pg_catalog",
               "udt_name": "timestamptz",
               "is_enum": false,
-              "typed": true,
               "type": "timestamp with time zone"
             },
             {
@@ -158,7 +150,6 @@
               "udt_schema": "pg_catalog",
               "udt_name": "time",
               "is_enum": false,
-              "typed": true,
               "type": "time without time zone"
             },
             {
@@ -167,7 +158,6 @@
               "udt_schema": "pg_catalog",
               "udt_name": "timetz",
               "is_enum": false,
-              "typed": true,
               "type": "time with time zone"
             }
           ],
@@ -175,40 +165,40 @@
         },
         "public.json_docs": {
           "columns": [
-            {"name": "id", "data_type": "integer", "udt_schema": "pg_catalog", "udt_name": "int4", "is_enum": false, "typed": true, "type": "integer"},
-            {"name": "doc", "data_type": "jsonb", "udt_schema": "pg_catalog", "udt_name": "jsonb", "is_enum": false, "typed": true, "type": "jsonb"},
-            {"name": "doc_json", "data_type": "json", "udt_schema": "pg_catalog", "udt_name": "json", "is_enum": false, "typed": false, "type": "json"}
+            {"name": "id", "data_type": "integer", "udt_schema": "pg_catalog", "udt_name": "int4", "is_enum": false, "type": "integer"},
+            {"name": "doc", "data_type": "jsonb", "udt_schema": "pg_catalog", "udt_name": "jsonb", "is_enum": false, "type": "jsonb"},
+            {"name": "doc_json", "data_type": "json", "udt_schema": "pg_catalog", "udt_name": "json", "is_enum": false, "has_equality": false, "ordered": false, "type": "json"}
           ],
           "unique_keys": [{"name": "json_docs_pkey", "primary": true, "columns": ["id"]}]
         },
         "public.inventory_counts": {
           "columns": [
-            {"name": "id", "data_type": "bigint", "udt_schema": "pg_catalog", "udt_name": "int8", "is_enum": false, "typed": true, "type": "bigint"},
-            {"name": "photo", "data_type": "bytea", "udt_schema": "pg_catalog", "udt_name": "bytea", "is_enum": false, "typed": true, "type": "bytea"}
+            {"name": "id", "data_type": "bigint", "udt_schema": "pg_catalog", "udt_name": "int8", "is_enum": false, "type": "bigint"},
+            {"name": "photo", "data_type": "bytea", "udt_schema": "pg_catalog", "udt_name": "bytea", "is_enum": false, "type": "bytea"}
           ],
           "unique_keys": [{"name": "inventory_counts_pkey", "primary": true, "columns": ["id"]}]
         },
         "warehouse.carriers": {
           "columns": [
-            {"name": "id", "data_type": "bigint", "udt_schema": "pg_catalog", "udt_name": "int8", "is_enum": false, "typed": true, "type": "bigint"},
-            {"name": "name", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "typed": true, "type": "text"},
-            {"name": "contact_email", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "typed": true, "type": "text"},
-            {"name": "is_active", "data_type": "boolean", "udt_schema": "pg_catalog", "udt_name": "bool", "is_enum": false, "typed": true, "type": "boolean"}
+            {"name": "id", "data_type": "bigint", "udt_schema": "pg_catalog", "udt_name": "int8", "is_enum": false, "type": "bigint"},
+            {"name": "name", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "has_like": true, "type": "text"},
+            {"name": "contact_email", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "has_like": true, "type": "text"},
+            {"name": "is_active", "data_type": "boolean", "udt_schema": "pg_catalog", "udt_name": "bool", "is_enum": false, "type": "boolean"}
           ],
           "unique_keys": [{"name": "carriers_name_key", "primary": false, "columns": ["name"]}, {"name": "carriers_pkey", "primary": true, "columns": ["id"]}]
         },
         "warehouse.shipments": {
           "columns": [
-            {"name": "id", "data_type": "bigint", "udt_schema": "pg_catalog", "udt_name": "int8", "is_enum": false, "typed": true, "type": "bigint"},
-            {"name": "order_id", "data_type": "uuid", "udt_schema": "pg_catalog", "udt_name": "uuid", "is_enum": false, "typed": true, "type": "uuid"},
-            {"name": "carrier_id", "data_type": "bigint", "udt_schema": "pg_catalog", "udt_name": "int8", "is_enum": false, "typed": true, "type": "bigint"},
+            {"name": "id", "data_type": "bigint", "udt_schema": "pg_catalog", "udt_name": "int8", "is_enum": false, "type": "bigint"},
+            {"name": "order_id", "data_type": "uuid", "udt_schema": "pg_catalog", "udt_name": "uuid", "is_enum": false, "type": "uuid"},
+            {"name": "carrier_id", "data_type": "bigint", "udt_schema": "pg_catalog", "udt_name": "int8", "is_enum": false, "type": "bigint"},
             {
               "name": "tracking_number",
               "data_type": "character varying",
               "udt_schema": "pg_catalog",
               "udt_name": "varchar",
               "is_enum": false,
-              "typed": true,
+              "has_like": true,
               "type": "character varying(30)"
             },
             {
@@ -217,7 +207,7 @@
               "udt_schema": "pg_catalog",
               "udt_name": "varchar",
               "is_enum": false,
-              "typed": true,
+              "has_like": true,
               "type": "character varying(20)"
             },
             {
@@ -226,7 +216,6 @@
               "udt_schema": "pg_catalog",
               "udt_name": "timestamptz",
               "is_enum": false,
-              "typed": true,
               "type": "timestamp with time zone"
             },
             {
@@ -235,7 +224,6 @@
               "udt_schema": "pg_catalog",
               "udt_name": "timestamptz",
               "is_enum": false,
-              "typed": true,
               "type": "timestamp with time zone"
             }
           ],
@@ -243,16 +231,16 @@
         },
         "warehouse.shipment_events": {
           "columns": [
-            {"name": "id", "data_type": "bigint", "udt_schema": "pg_catalog", "udt_name": "int8", "is_enum": false, "typed": true, "type": "bigint"},
-            {"name": "shipment_id", "data_type": "bigint", "udt_schema": "pg_catalog", "udt_name": "int8", "is_enum": false, "typed": true, "type": "bigint"},
-            {"name": "handled_by_user_id", "data_type": "uuid", "udt_schema": "pg_catalog", "udt_name": "uuid", "is_enum": false, "typed": true, "type": "uuid"},
+            {"name": "id", "data_type": "bigint", "udt_schema": "pg_catalog", "udt_name": "int8", "is_enum": false, "type": "bigint"},
+            {"name": "shipment_id", "data_type": "bigint", "udt_schema": "pg_catalog", "udt_name": "int8", "is_enum": false, "type": "bigint"},
+            {"name": "handled_by_user_id", "data_type": "uuid", "udt_schema": "pg_catalog", "udt_name": "uuid", "is_enum": false, "type": "uuid"},
             {
               "name": "event_type",
               "data_type": "character varying",
               "udt_schema": "pg_catalog",
               "udt_name": "varchar",
               "is_enum": false,
-              "typed": true,
+              "has_like": true,
               "type": "character varying(30)"
             },
             {
@@ -261,24 +249,23 @@
               "udt_schema": "pg_catalog",
               "udt_name": "timestamptz",
               "is_enum": false,
-              "typed": true,
               "type": "timestamp with time zone"
             },
-            {"name": "notes", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "typed": true, "type": "text"}
+            {"name": "notes", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "has_like": true, "type": "text"}
           ],
           "unique_keys": [{"name": "shipment_events_pkey", "primary": true, "columns": ["id"]}]
         },
         "warehouse.users": {
           "columns": [
-            {"name": "id", "data_type": "bigint", "udt_schema": "pg_catalog", "udt_name": "int8", "is_enum": false, "typed": true, "type": "bigint"},
-            {"name": "username", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "typed": true, "type": "text"},
+            {"name": "id", "data_type": "bigint", "udt_schema": "pg_catalog", "udt_name": "int8", "is_enum": false, "type": "bigint"},
+            {"name": "username", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "has_like": true, "type": "text"},
             {
               "name": "shift",
               "data_type": "character varying",
               "udt_schema": "pg_catalog",
               "udt_name": "varchar",
               "is_enum": false,
-              "typed": true,
+              "has_like": true,
               "type": "character varying(10)"
             }
           ],
@@ -287,50 +274,50 @@
         "public.collated": {
           "synthetic": true,
           "columns": [
-            {"name": "id", "data_type": "integer", "udt_schema": "pg_catalog", "udt_name": "int4", "is_enum": false, "typed": true, "type": "integer"},
-            {"name": "name_a", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "typed": true, "type": "text", "collation": "C"},
-            {"name": "name_b", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "typed": true, "type": "text", "collation": "POSIX"}
+            {"name": "id", "data_type": "integer", "udt_schema": "pg_catalog", "udt_name": "int4", "is_enum": false, "type": "integer"},
+            {"name": "name_a", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "has_like": true, "type": "text", "collation": "C"},
+            {"name": "name_b", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "has_like": true, "type": "text", "collation": "POSIX"}
           ],
           "unique_keys": [{"name": "collated_pkey", "primary": true, "columns": ["id"]}]
         },
         "public.keyless": {
           "synthetic": true,
           "columns": [
-            {"name": "order_id", "data_type": "uuid", "udt_schema": "pg_catalog", "udt_name": "uuid", "is_enum": false, "typed": true, "type": "uuid"},
-            {"name": "note", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "typed": true, "type": "text"}
+            {"name": "order_id", "data_type": "uuid", "udt_schema": "pg_catalog", "udt_name": "uuid", "is_enum": false, "type": "uuid"},
+            {"name": "note", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "has_like": true, "type": "text"}
           ],
           "unique_keys": []
         },
         "public.label_clash": {
           "synthetic": true,
           "columns": [
-            {"name": "id", "data_type": "integer", "udt_schema": "pg_catalog", "udt_name": "int4", "is_enum": false, "typed": true, "type": "integer"},
-            {"name": "id_1", "data_type": "integer", "udt_schema": "pg_catalog", "udt_name": "int4", "is_enum": false, "typed": true, "type": "integer"}
+            {"name": "id", "data_type": "integer", "udt_schema": "pg_catalog", "udt_name": "int4", "is_enum": false, "type": "integer"},
+            {"name": "id_1", "data_type": "integer", "udt_schema": "pg_catalog", "udt_name": "int4", "is_enum": false, "type": "integer"}
           ],
           "unique_keys": [{"name": "label_clash_pkey", "primary": true, "columns": ["id"]}]
         },
         "public.text_keyed": {
           "synthetic": true,
           "columns": [
-            {"name": "code", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "typed": true, "type": "text"},
-            {"name": "label", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "typed": true, "type": "text"}
+            {"name": "code", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "has_like": true, "type": "text"},
+            {"name": "label", "data_type": "text", "udt_schema": "pg_catalog", "udt_name": "text", "is_enum": false, "has_like": true, "type": "text"}
           ],
           "unique_keys": [{"name": "text_keyed_pkey", "primary": true, "columns": ["code"]}]
         },
         "public.key_choice": {
           "synthetic": true,
           "columns": [
-            {"name": "a", "data_type": "integer", "udt_schema": "pg_catalog", "udt_name": "int4", "is_enum": false, "typed": true, "type": "integer"},
-            {"name": "b", "data_type": "integer", "udt_schema": "pg_catalog", "udt_name": "int4", "is_enum": false, "typed": true, "type": "integer"},
-            {"name": "c", "data_type": "integer", "udt_schema": "pg_catalog", "udt_name": "int4", "is_enum": false, "typed": true, "type": "integer"}
+            {"name": "a", "data_type": "integer", "udt_schema": "pg_catalog", "udt_name": "int4", "is_enum": false, "type": "integer"},
+            {"name": "b", "data_type": "integer", "udt_schema": "pg_catalog", "udt_name": "int4", "is_enum": false, "type": "integer"},
+            {"name": "c", "data_type": "integer", "udt_schema": "pg_catalog", "udt_name": "int4", "is_enum": false, "type": "integer"}
           ],
           "unique_keys": [{"name": "b_short", "primary": false, "columns": ["c"]}, {"name": "key_choice_pkey", "primary": true, "columns": ["a", "b"]}]
         },
         "public.key_tie": {
           "synthetic": true,
           "columns": [
-            {"name": "a", "data_type": "integer", "udt_schema": "pg_catalog", "udt_name": "int4", "is_enum": false, "typed": true, "type": "integer"},
-            {"name": "b", "data_type": "integer", "udt_schema": "pg_catalog", "udt_name": "int4", "is_enum": false, "typed": true, "type": "integer"}
+            {"name": "a", "data_type": "integer", "udt_schema": "pg_catalog", "udt_name": "int4", "is_enum": false, "type": "integer"},
+            {"name": "b", "data_type": "integer", "udt_schema": "pg_catalog", "udt_name": "int4", "is_enum": false, "type": "integer"}
           ],
           "unique_keys": [
             {"name": "b_key", "primary": false, "columns": ["b"]},
@@ -341,13 +328,13 @@
         "public.compare_kinds": {
           "synthetic": true,
           "columns": [
-            {"name": "id", "data_type": "integer", "udt_schema": "pg_catalog", "udt_name": "int4", "is_enum": false, "typed": true, "type": "integer"},
-            {"name": "code", "data_type": "character", "udt_schema": "pg_catalog", "udt_name": "bpchar", "is_enum": false, "typed": true, "type": "character(4)"},
-            {"name": "handle", "data_type": "USER-DEFINED", "udt_schema": "public", "udt_name": "citext", "is_enum": false, "typed": true, "type": "citext"},
-            {"name": "statuses", "data_type": "ARRAY", "udt_schema": "public", "udt_name": "_order_status", "is_enum": false, "typed": true, "type": "order_status[]"},
-            {"name": "address", "data_type": "USER-DEFINED", "udt_schema": "public", "udt_name": "postal_address", "is_enum": false, "typed": false, "type": "postal_address"},
-            {"name": "spot", "data_type": "point", "udt_schema": "pg_catalog", "udt_name": "point", "is_enum": false, "typed": false, "type": "point"},
-            {"name": "hidden_kind", "data_type": "USER-DEFINED", "udt_schema": "locked", "udt_name": "kind", "is_enum": true, "typed": false, "type": "locked.kind"}
+            {"name": "id", "data_type": "integer", "udt_schema": "pg_catalog", "udt_name": "int4", "is_enum": false, "type": "integer"},
+            {"name": "code", "data_type": "character", "udt_schema": "pg_catalog", "udt_name": "bpchar", "is_enum": false, "has_like": true, "type": "character(4)"},
+            {"name": "handle", "data_type": "USER-DEFINED", "udt_schema": "public", "udt_name": "citext", "is_enum": false, "has_like": true, "type": "citext"},
+            {"name": "statuses", "data_type": "ARRAY", "udt_schema": "public", "udt_name": "_order_status", "is_enum": false, "type": "order_status[]"},
+            {"name": "address", "data_type": "USER-DEFINED", "udt_schema": "public", "udt_name": "postal_address", "is_enum": false, "ordered": false, "type": "postal_address"},
+            {"name": "spot", "data_type": "point", "udt_schema": "pg_catalog", "udt_name": "point", "is_enum": false, "has_equality": false, "ordered": false, "type": "point"},
+            {"name": "hidden_kind", "data_type": "USER-DEFINED", "udt_schema": "locked", "udt_name": "kind", "is_enum": true, "usable": false, "type": "locked.kind"}
           ],
           "unique_keys": [{"name": "compare_kinds_pkey", "primary": true, "columns": ["id"]}]
         }
@@ -570,7 +557,8 @@
             {"name": "legacy_kind", "data_type": "enum", "column_type": "enum('a','b')", "collation": "latin1_swedish_ci"},
             {"name": "ref", "data_type": "uuid", "column_type": "uuid"},
             {"name": "precise", "data_type": "double", "column_type": "double(30,10)"},
-            {"name": "kind", "data_type": "enum", "column_type": "enum('a','b')", "collation": "utf8mb4_0900_ai_ci"}
+            {"name": "kind", "data_type": "enum", "column_type": "enum('a','b')", "collation": "utf8mb4_0900_ai_ci"},
+            {"name": "shape", "data_type": "geometry", "column_type": "geometry"}
           ],
           "unique_keys": [{"name": "PRIMARY", "primary": true, "columns": ["id"]}]
         }
@@ -692,6 +680,14 @@
           "synthetic": true,
           "columns": [{"name": "a", "declared": "INTEGER"}, {"name": "b", "declared": "INTEGER"}, {"name": "c", "declared": "INTEGER"}],
           "unique_keys": [{"name": "b_short", "primary": false, "columns": ["c"]}, {"name": "", "primary": true, "columns": ["a", "b"]}]
+        },
+        "main.compare_kinds": {
+          "synthetic": true,
+          "columns": [
+            {"name": "id", "declared": "INTEGER"},
+            {"name": "any_v", "declared": ""}
+          ],
+          "unique_keys": []
         },
         "main.key_tie": {
           "synthetic": true,

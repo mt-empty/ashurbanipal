@@ -79,6 +79,32 @@ impl ValueCountsOpts {
     }
 }
 
+/// What MySQL or MariaDB warned about while running a filter or a join
+/// (`spec/protocol.md` §5.4.5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Warnings {
+    /// The first warning, in the database's own words.
+    pub first: String,
+    pub count: i64,
+}
+
+/// The rows matching a filter or a join (`spec/protocol.md` §5.12).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct RowCount {
+    pub count: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warnings: Option<Warnings>,
+}
+
+impl From<i64> for RowCount {
+    fn from(count: i64) -> Self {
+        Self {
+            count,
+            warnings: None,
+        }
+    }
+}
+
 /// One group of a value-counts response; `value` is `None` for the `NULL`s.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ValueCount {
@@ -198,6 +224,8 @@ pub struct TableData {
     pub columns: Vec<ColumnInfo>,
     pub rows: Vec<serde_json::Map<String, serde_json::Value>>,
     pub total_approx: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warnings: Option<Warnings>,
 }
 
 /// One `{from, to}` column pairing of an incoming FK (`spec/protocol.md`
@@ -631,7 +659,7 @@ pub trait DbSource: Send + Sync + 'static {
         schema: Option<&str>,
         table: &str,
         opts: CountOpts,
-    ) -> impl std::future::Future<Output = Result<i64, DbError>> + Send;
+    ) -> impl std::future::Future<Output = Result<RowCount, DbError>> + Send;
     /// The exact number of rows `query_join` returns across all pages for
     /// the same join and filter (`spec/protocol.md` §5.12.2).
     fn count_join(
@@ -639,7 +667,7 @@ pub trait DbSource: Send + Sync + 'static {
         schema: Option<&str>,
         spec: &JoinSpec,
         opts: CountOpts,
-    ) -> impl std::future::Future<Output = Result<i64, DbError>> + Send;
+    ) -> impl std::future::Future<Output = Result<RowCount, DbError>> + Send;
     /// The rows `query_table` returns across all pages for the same filter,
     /// grouped by one column (`spec/protocol.md` §5.13.1).
     fn value_counts(
@@ -724,6 +752,8 @@ impl<'q, DB: sqlx::Database> sqlx::Encode<'q, DB> for BoundValue
 where
     String: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
     Vec<u8>: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
+    i64: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
+    f64: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
 {
     fn encode_by_ref(
         &self,
@@ -732,6 +762,8 @@ where
         match self {
             BoundValue::Text(v) => v.encode_by_ref(buf),
             BoundValue::Bytes(v) => v.encode_by_ref(buf),
+            BoundValue::Int(v) => v.encode_by_ref(buf),
+            BoundValue::Float(v) => v.encode_by_ref(buf),
         }
     }
 
@@ -739,6 +771,8 @@ where
         Some(match self {
             BoundValue::Text(_) => <String as sqlx::Type<DB>>::type_info(),
             BoundValue::Bytes(_) => <Vec<u8> as sqlx::Type<DB>>::type_info(),
+            BoundValue::Int(_) => <i64 as sqlx::Type<DB>>::type_info(),
+            BoundValue::Float(_) => <f64 as sqlx::Type<DB>>::type_info(),
         })
     }
 }

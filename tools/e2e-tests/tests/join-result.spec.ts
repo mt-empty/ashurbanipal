@@ -96,7 +96,7 @@ test("sorting and filtering on a joined column send its table position", async (
   await page.locator("#filter").press("Enter");
   url = new URL((await response).url());
   expect(JSON.parse(url.searchParams.get("filter") as string)).toEqual([
-    { column: "is_active", join: 1, op: "=", value: "true" },
+    { column: "is_active", join: 1, op: "=", value: true },
     { logic: "AND", column: "status", join: 0, op: "=", value: "completed" },
   ]);
   await waitForIdle(page);

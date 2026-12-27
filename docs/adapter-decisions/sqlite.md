@@ -96,26 +96,37 @@ around.
 
 ### Typed comparison
 
-**Conversions for `number`, `float`, `temporal` and `time`:** none; every
-value is bound bare.
+**Conversion.** The column is never cast, and its affinity converts the value:
 
-**`binary`:** the value is decoded by the port and bound as bytes, which uses
-the column's index. `unhex()` needs SQLite 3.41.
+| Value | Bound as |
+|---|---|
+| A whole number that fits 64 bits | an integer |
+| Any other number | a double |
+| `true`, `false` | the integers 1 and 0 |
+| `\x00ff` in a `binary` column | its bytes, decoded by the port, which uses the index (`unhex()` needs SQLite 3.41) |
+| Any other quoted text | text |
 
-Other values are not form-checked (`spec/protocol.md` §5.4.2): SQLite does not
-enforce column types, so a `STRING` column (number affinity) can hold text and
-a `DATETIME` column epoch integers. Bound bare, the column's affinity converts
-a value that reads as a number, so `9 < 10` and `1.00 = 1`; any other value
-stays text and compares as text, so a cell's own text always finds its row.
+A whole number bound as a double would miss the text `123`, which a `TEXT`
+column reads as `123.0`.
 
-Because SQLite orders every number before every string, `int_col < 'abc'`
-matches every row with a number (accepted gap).
+A column with a numeric affinity turns quoted text that reads as a number into
+one, so `age = '60'` finds 60. SQLite does not enforce column types, and any
+other value stays text and compares as text. It orders every number before
+every string, so `int_col < 'abc'` matches every row with a number.
+
+**No declared type** (class `untyped`, an expression column of a view included)
+means no affinity, so `n = '5'` would miss the integer 5 the grid shows alike.
+There `=`, `!=` and `IN` with a quoted value compare `CAST(col AS TEXT)`. A
+number, and every other op, compares the column itself. One quoted item makes a
+whole `IN` list compare as text, so `n IN (5.0, 'a')` misses the integer 5
+(accepted gap).
+
+Text never equals a blob, so a `TEXT`, `UUID` or `JSON` cell stored as bytes
+does not filter back to its row, though the grid shows it like any other
+(accepted gap).
 
 A stored infinity renders as `Inf` or `-Inf`, which SQLite does not read as a
-number, so on a `number` or `float` column a value `Inf` or `-Inf` is bound as
-`1e999` or `-1e999` instead (accepted gap: a cell holding the text `Inf`
-renders the same and no longer matches `= 'Inf'`). A `CAST(? AS NUMERIC)`
-would be worse: it turns `'abc'` into `0`.
+number, so it does not filter back to its row (accepted gap).
 
 SQLite has no date or time type: such values are stored as text and compare in
 text order, which is chronological only when every stored value is ISO 8601 in
@@ -130,12 +141,8 @@ library: Flask uses the Python build's own, and Spring the host's
 
 ### Boolean values in a filter comparison
 
-**Comparison:** a `number` or `boolean` column compares as stored, `col = ?`,
-with `true`/`false` bound as `1`/`0`; the column's numeric affinity converts
-the bound text.
-
-**Other values:** not checked, as no SQLite value is (§5.4.2): `yes` matches
-only a cell holding that text.
+**Comparison:** `true` and `false` are the integers 1 and 0, as in SQL. Quoted
+`'true'` matches only a cell holding that text.
 
 ### Column comparison (`value_column`)
 

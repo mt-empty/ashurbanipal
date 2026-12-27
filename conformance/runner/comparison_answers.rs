@@ -1,4 +1,5 @@
-//! Every pair of column types compared through the viewer, against what each
+//! Every column type compared with every other, and with values of each kind,
+//! through the viewer, against what each
 //! database itself answers: `spec/fixtures/comparison-answers.json`, recorded
 //! by `tools/record-comparison-answers.py`.
 
@@ -34,6 +35,17 @@ fn questions(engine: &Value, ops: &[&str]) -> Vec<Question> {
                 at: ("equals", a.to_string(), i),
             });
         }
+        for (v, value) in engine["values"].as_array().unwrap().iter().enumerate() {
+            for (i, op) in ops.iter().enumerate() {
+                let filter = json!([{"column": a, "op": op, "value": value}]);
+                out.push(Question {
+                    path: "/api/tables/count",
+                    query: vec![("table", table.into()), ("filter", filter.to_string())],
+                    what: format!("{a} {op} {value}"),
+                    at: ("with_a_value", a.to_string(), v * ops.len() + i),
+                });
+            }
+        }
         for (i, op) in ops.iter().enumerate() {
             let join = json!({"table": table, "joins": [{"type": "inner", "table": table,
                 "on": [{"left": {"join": 0, "column": a}, "op": op, "right": a}]}]});
@@ -56,9 +68,11 @@ fn strings(list: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// P5.11-DATABASE-DECIDES and P5.4.2-VALUE-COLUMN: any two columns compare, and
-/// the viewer finds the rows the database finds. Where the database refuses,
-/// so does the viewer, with a 400 `query_failed`.
+/// P5.11-DATABASE-DECIDES, P5.4.2-VALUE-COLUMN and P5.4.2-TYPED-VALUES: any two
+/// columns compare, and any column with any value, and the viewer finds the rows
+/// the database finds. Where the database refuses, so does the viewer, with a
+/// 400 `query_failed`. A `?` answer depends on the server's version or the
+/// port's driver, so there only another error fails.
 #[tokio::test]
 async fn columns_compare_as_the_database_compares_them() {
     let srv = TestServer::spawn().await;
@@ -98,7 +112,8 @@ async fn columns_compare_as_the_database_compares_them() {
                 let (group, column, i) = &q.at;
                 let row = file["engines"][engine][group][column].as_str().unwrap();
                 let want = row.chars().nth(*i).unwrap();
-                (*got != want).then(|| format!("{}: want {want}, got {got}", q.what))
+                (*got == '!' || want != '?' && *got != want)
+                    .then(|| format!("{}: want {want}, got {got}", q.what))
             })
             .collect()
     };
@@ -126,4 +141,12 @@ async fn answer(request: reqwest::RequestBuilder) -> char {
         (400, _, Some("query_failed")) => 'x',
         _ => '!',
     }
+}
+
+/// Whether Postgres itself has the operator for a `builtin_types` column.
+pub(crate) fn postgres_has_operator(column: &str, op: &str) -> bool {
+    let file: Value = serde_json::from_str(ANSWERS).unwrap();
+    let at = strings(&file["operators"]).iter().position(|o| *o == op);
+    let answers = &file["engines"]["postgres"]["joined_to_itself"][column];
+    answers.as_str().unwrap().chars().nth(at.unwrap()) != Some('x')
 }

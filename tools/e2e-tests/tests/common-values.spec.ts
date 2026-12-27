@@ -144,7 +144,7 @@ test("a joined table's common values come from that table and filter the join", 
   await firstValue.click();
   const url = new URL((await response).url());
   expect(JSON.parse(url.searchParams.get("filter") as string)).toEqual([
-    { column: "is_active", join: 1, op: "=", value },
+    { column: "is_active", join: 1, op: "=", value: value === "true" },
   ]);
   await expect(page.locator("#filter")).toHaveValue(`u.is_active = ${value}`);
   await waitForIdle(page);

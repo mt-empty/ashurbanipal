@@ -137,8 +137,8 @@ async fn mysql_geometry_and_vector_text_filters_and_counts() {
 
 /// P5.4.3-BIT: a `BIT(n)` cell reads as its `n` binary digits, and sorts and
 /// compares as a number, so its digits find it padded or not; `LIKE` matches
-/// the padded digits, a one-bit column takes `true` and `false`, and any
-/// other value is a 400.
+/// the padded digits, a one-bit column takes `true` and `false`, and a number
+/// that isn't quoted is a number.
 #[tokio::test]
 async fn mysql_bit_cells_read_as_digits_and_compare_as_numbers() {
     let srv = TestServer::spawn().await;
@@ -200,10 +200,12 @@ async fn mysql_bit_cells_read_as_digits_and_compare_as_numbers() {
         ("bit8_v", "LIKE", json!("101"), &[]),
         ("bit64_v", ">", json!("10"), &["1"]),
         ("bit64_v", "=", json!("10"), &["2"]),
-        ("bit1_v", "=", json!("true"), &["1"]),
-        ("bit1_v", "=", json!("FALSE"), &["2"]),
-        ("bit1_v", "!=", json!("true"), &["2"]),
-        ("bit1_v", "IN", json!(["True", "0"]), &["1", "2"]),
+        ("bit1_v", "=", json!(true), &["1"]),
+        ("bit1_v", "=", json!(false), &["2"]),
+        ("bit1_v", "!=", json!(true), &["2"]),
+        ("bit1_v", "IN", json!([true, "0"]), &["1", "2"]),
+        ("bit8_v", "=", json!({"number": "5"}), &["1"]),
+        ("bit8_v", "=", json!({"number": "101"}), &[]),
     ] {
         let ast = json!([{"column": name, "op": op, "value": value}]);
         let resp = fetch(&srv, "mysql_types", &ast.to_string()).await;
@@ -215,25 +217,6 @@ async fn mysql_bit_cells_read_as_digits_and_compare_as_numbers() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-
-    let too_long = "0".repeat(65);
-    for (name, value) in [
-        ("bit8_v", "5"),
-        ("bit8_v", "abc"),
-        ("bit8_v", ""),
-        ("bit8_v", "true"),
-        ("bit1_v", "2"),
-        ("bit64_v", too_long.as_str()),
-    ] {
-        let ast = json!([{"column": name, "op": "=", "value": value}]);
-        assert_problem_code(
-            fetch(&srv, "mysql_types", &ast.to_string()).await,
-            400,
-            "invalid_filter",
-            &format!("{name} = {value:?}"),
-        )
-        .await;
-    }
 }
 
 fn names_but_id(body: &Value) -> Vec<String> {
@@ -615,7 +598,8 @@ async fn sqlite_damaged_text_keeps_its_readable_part() {
 }
 
 /// P5.4.2-BUILTIN-TYPES: whether Postgres compares a type as itself or as
-/// text, each cell's own text filters back to its row with every comparison op.
+/// text, each cell's own text filters back to its row with `=` and `IN`, and
+/// with every other op the type has.
 #[tokio::test]
 async fn postgres_builtin_types_filter_by_their_own_text() {
     let srv = TestServer::spawn().await;
@@ -652,6 +636,18 @@ async fn postgres_builtin_types_filter_by_their_own_text() {
             let resp = fetch(&srv, "builtin_types", &ast.to_string()).await;
             let status = resp.status();
             let found: Value = resp.json().await.unwrap();
+            // A type with no `=` compares its text for `=`, `!=` and `IN`.
+            let has = |op| crate::comparison_answers::postgres_has_operator(&name, op);
+            let refused = match op {
+                "IN" | "=" => false,
+                "!=" => has("=") && !has("!="),
+                "BETWEEN" => !has("<="),
+                op => !has(op),
+            };
+            if refused {
+                assert_exact(found["code"].clone(), json!("query_failed"), &name);
+                continue;
+            }
             if status != 200 {
                 failures.push(format!("{name} {op} {value:?}: {status} {found}"));
                 continue;
@@ -749,16 +745,16 @@ async fn binary_cells_read_as_hex_and_filter_by_their_bytes() {
             }
         }
 
-        // A client's mistake on every engine, SQLite included.
-        for value in ["abc", "\\x0", "\\xzz", "\\X00", "00ff", ""] {
+        // Text that is not a cell's is the database's to read, or to refuse.
+        for value in ["abc", "\\x0", "\\xzz", "\\X00"] {
             let ast = json!([{"column": column, "op": "=", "value": value}]);
-            assert_problem_code(
-                fetch(&srv, table, &ast.to_string()).await,
-                400,
-                "invalid_filter",
-                &format!("{table}.{column} = {value:?}"),
-            )
-            .await;
+            let resp = fetch(&srv, table, &ast.to_string()).await;
+            let what = format!("{table}.{column} = {value:?}");
+            if resp.status() == 400 {
+                assert_problem_code(resp, 400, "query_failed", &what).await;
+            } else {
+                assert_status(&resp, 200, &what);
+            }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

@@ -1,6 +1,7 @@
 import { expect, type Page, test } from "./support/fixtures";
 import {
   applyFilter,
+  dataWith,
   gotoApp,
   problem,
   recordField,
@@ -252,4 +253,20 @@ test("the cell popup and record view mark the member the path filter matched", a
   await expect(marked).toHaveCount(1);
   await expect(marked).toHaveClass(/json-node/);
   await expect(marked.locator(".json-key").first()).toHaveText('"prefs"');
+});
+
+test("a JSON leaf's = quotes text and booleans, and leaves a number bare", async ({ page }) => {
+  await gotoApp(page);
+  await page.route(dataWith("table", "json_docs"), async (route) => {
+    const response = await route.fetch();
+    const body = (await response.json()) as { rows: Record<string, string>[] };
+    const doc = JSON.stringify({ text: "5", num: 5, on: true });
+    await route.fulfill({ response, json: { ...body, rows: [{ ...body.rows[0], doc }] } });
+  });
+  await selectTable(page, "json_docs");
+  await rows(page).first().locator(".record-btn").click();
+  const clauses = page.locator("#record-dialog .filter-eq[title^='doc->']");
+  await expect(clauses).toHaveCount(3);
+  const titles = await clauses.evaluateAll((all) => all.map((b) => (b as HTMLElement).title));
+  expect(titles).toEqual(["doc->text = '5'", "doc->num = 5", "doc->on = 'true'"]);
 });

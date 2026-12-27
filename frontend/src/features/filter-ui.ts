@@ -390,7 +390,7 @@ function updateFilterSuggestions(): void {
         .filter((v) => !v.number || numberFilterable(v.text))
         .map((v) => ({
           label: v.text,
-          insert: quoteFilterValue(v.text),
+          insert: quoteFilterValue(v.text, v.number ? "number" : "text"),
           note: String(v.count),
         }));
       showFilterSuggestions(ctx, rows, `values in ${loaded.rows} loaded rows`);

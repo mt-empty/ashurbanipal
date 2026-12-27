@@ -779,7 +779,7 @@
           "labels": ["id"]
         },
         "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t1.\"id\" = t0.\"user_id\" where (CAST(t1.\"email\" AS TEXT) = ?) order by t0.\"id\" asc limit ? offset ?",
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t1.\"email\" = ?) order by t0.\"id\" asc limit ? offset ?",
           "values": ["ada@example.com"],
           "labels": ["id"]
         }
@@ -795,12 +795,12 @@
       "filter": [{"column": "total_cents", "op": ">", "value": "100"}, {"logic": "OR", "not": true, "column": "total_cents", "op": "<=", "value": "10.5"}],
       "expect": {
         "postgres": {
-          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" > $3::int8) OR (NOT (t0.\"total_cents\" <= $4::numeric)) order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
+          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" > $3::\"pg_catalog\".\"int4\") OR (NOT (t0.\"total_cents\" <= $4::\"pg_catalog\".\"int4\")) order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
           "values": ["100", "10.5"],
           "labels": ["id"]
         },
         "mysql": {
-          "sql": "CAST(t0.`id` AS CHAR) as c0 from (select t0.`id` as r0_0, t0.`id` as k0 from `ashurbanipal`.`orders` t0 inner join `ashurbanipal`.`users` t1 on t1.`id` = t0.`user_id` where (t0.`total_cents` > CAST(? AS DECIMAL(65,30))) OR (NOT (t0.`total_cents` <= CAST(? AS DECIMAL(65,30)))) order by t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`orders` t0 on t0.`id` = s.r0_0 order by s.k0 asc",
+          "sql": "CAST(t0.`id` AS CHAR) as c0 from (select t0.`id` as r0_0, t0.`id` as k0 from `ashurbanipal`.`orders` t0 inner join `ashurbanipal`.`users` t1 on t1.`id` = t0.`user_id` where (t0.`total_cents` > ?) OR (NOT (t0.`total_cents` <= ?)) order by t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`orders` t0 on t0.`id` = s.r0_0 order by s.k0 asc",
           "values": ["100", "10.5"],
           "labels": ["id"]
         },
@@ -824,17 +824,17 @@
       ],
       "expect": {
         "postgres": {
-          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" IN ($3::int8, $4::int8, $5::int8)) AND (t1.\"created_at\" BETWEEN $6::timestamptz AND $7::timestamptz) order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
+          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" IN ($3::\"pg_catalog\".\"int4\", $4::\"pg_catalog\".\"int4\", $5::\"pg_catalog\".\"int4\")) AND (t1.\"created_at\" BETWEEN $6::\"pg_catalog\".\"timestamptz\" AND $7::\"pg_catalog\".\"timestamptz\") order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
           "values": ["1", "2", "3", "2024-01-01 00:00:00", "2024-12-31 23:59:59"],
           "labels": ["id"]
         },
         "mysql": {
-          "sql": "CAST(t0.`id` AS CHAR) as c0 from (select t0.`id` as r0_0, t0.`id` as k0 from `ashurbanipal`.`orders` t0 inner join `ashurbanipal`.`users` t1 on t1.`id` = t0.`user_id` where (t0.`total_cents` IN (CAST(? AS DECIMAL(65,30)), CAST(? AS DECIMAL(65,30)), CAST(? AS DECIMAL(65,30)))) AND (t1.`created_at` BETWEEN ? AND ?) order by t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`orders` t0 on t0.`id` = s.r0_0 order by s.k0 asc",
+          "sql": "CAST(t0.`id` AS CHAR) as c0 from (select t0.`id` as r0_0, t0.`id` as k0 from `ashurbanipal`.`orders` t0 inner join `ashurbanipal`.`users` t1 on t1.`id` = t0.`user_id` where (t0.`total_cents` IN (?, ?, ?)) AND (t1.`created_at` BETWEEN ? AND ?) order by t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`orders` t0 on t0.`id` = s.r0_0 order by s.k0 asc",
           "values": ["1", "2", "3", "2024-01-01 00:00:00", "2024-12-31 23:59:59"],
           "labels": ["id"]
         },
         "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" IN (?, ?, ?)) AND (CAST(t1.\"created_at\" AS TEXT) BETWEEN ? AND ?) order by t0.\"id\" asc limit ? offset ?",
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" IN (?, ?, ?)) AND (t1.\"created_at\" BETWEEN ? AND ?) order by t0.\"id\" asc limit ? offset ?",
           "values": ["1", "2", "3", "2024-01-01 00:00:00", "2024-12-31 23:59:59"],
           "labels": ["id"]
         }
@@ -850,12 +850,12 @@
       "filter": [{"column": "total_cents", "op": "BETWEEN", "value": ["1", "9.5"]}, {"logic": "OR", "column": "total_cents", "op": "LIKE", "value": "1%"}],
       "expect": {
         "postgres": {
-          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" BETWEEN $3::int8 AND $4::numeric) OR (t0.\"total_cents\"::text LIKE $5) order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
+          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" BETWEEN $3::\"pg_catalog\".\"int4\" AND $4::\"pg_catalog\".\"int4\") OR (t0.\"total_cents\"::text LIKE $5) order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
           "values": ["1", "9.5", "1%"],
           "labels": ["id"]
         },
         "mysql": {
-          "sql": "CAST(t0.`id` AS CHAR) as c0 from (select t0.`id` as r0_0, t0.`id` as k0 from `ashurbanipal`.`orders` t0 inner join `ashurbanipal`.`users` t1 on t1.`id` = t0.`user_id` where (t0.`total_cents` BETWEEN CAST(? AS DECIMAL(65,30)) AND CAST(? AS DECIMAL(65,30))) OR (CAST(t0.`total_cents` AS CHAR) LIKE ?) order by t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`orders` t0 on t0.`id` = s.r0_0 order by s.k0 asc",
+          "sql": "CAST(t0.`id` AS CHAR) as c0 from (select t0.`id` as r0_0, t0.`id` as k0 from `ashurbanipal`.`orders` t0 inner join `ashurbanipal`.`users` t1 on t1.`id` = t0.`user_id` where (t0.`total_cents` BETWEEN ? AND ?) OR (CAST(t0.`total_cents` AS CHAR) LIKE ?) order by t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`orders` t0 on t0.`id` = s.r0_0 order by s.k0 asc",
           "values": ["1", "9.5", "1%"],
           "labels": ["id"]
         },
@@ -876,7 +876,7 @@
       "filter": [{"join": 1, "column": "full_name", "op": "ILIKE", "value": "%ada%"}],
       "expect": {
         "postgres": {
-          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t1.\"full_name\"::text ILIKE $3) order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
+          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t1.\"full_name\" ILIKE $3) order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
           "values": ["%ada%"],
           "labels": ["id"]
         },
@@ -912,7 +912,7 @@
           "labels": ["id"]
         },
         "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 left join \"order_extra\" t1 on t1.\"order_id\" = t0.\"id\" where (CAST(t1.\"gift_message\" AS TEXT) IS NULL) AND (t0.\"discount_pct\" IS NOT NULL) order by t0.\"id\" asc limit ? offset ?",
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 left join \"order_extra\" t1 on t1.\"order_id\" = t0.\"id\" where (t1.\"gift_message\" IS NULL) AND (t0.\"discount_pct\" IS NOT NULL) order by t0.\"id\" asc limit ? offset ?",
           "values": [],
           "labels": ["id"]
         }
@@ -957,8 +957,16 @@
       },
       "filter": [{"column": "total_cents", "op": "=", "value": "abc"}],
       "expect": {
-        "postgres": {"error": "invalid_filter"},
-        "mysql": {"error": "invalid_filter"},
+        "postgres": {
+          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" = $3::\"pg_catalog\".\"int4\") order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
+          "values": ["abc"],
+          "labels": ["id"]
+        },
+        "mysql": {
+          "sql": "CAST(t0.`id` AS CHAR) as c0 from (select t0.`id` as r0_0, t0.`id` as k0 from `ashurbanipal`.`orders` t0 inner join `ashurbanipal`.`users` t1 on t1.`id` = t0.`user_id` where (t0.`total_cents` = ?) order by t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`orders` t0 on t0.`id` = s.r0_0 order by s.k0 asc",
+          "values": ["abc"],
+          "labels": ["id"]
+        },
         "sqlite": {
           "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" = ?) order by t0.\"id\" asc limit ? offset ?",
           "values": ["abc"],
@@ -975,9 +983,13 @@
       },
       "filter": [{"column": "date_v", "op": "=", "value": "0000-00-00"}],
       "expect": {
-        "postgres": {"error": "invalid_filter"},
+        "postgres": {
+          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"typed_samples\" t0 inner join \"public\".\"typed_samples\" t1 on t1.\"id\" = t0.\"id\" where (t0.\"date_v\" = $3::\"pg_catalog\".\"date\") order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
+          "values": ["0000-00-00"],
+          "labels": ["id"]
+        },
         "mysql": {
-          "sql": "CAST(t0.`id` AS CHAR) as c0 from (select t0.`id` as r0_0, t0.`id` as k0 from `ashurbanipal`.`typed_samples` t0 inner join `ashurbanipal`.`typed_samples` t1 on t1.`id` = t0.`id` where (CAST(t0.`date_v` AS CHAR) = ?) order by t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`typed_samples` t0 on t0.`id` = s.r0_0 order by s.k0 asc",
+          "sql": "CAST(t0.`id` AS CHAR) as c0 from (select t0.`id` as r0_0, t0.`id` as k0 from `ashurbanipal`.`typed_samples` t0 inner join `ashurbanipal`.`typed_samples` t1 on t1.`id` = t0.`id` where (t0.`date_v` = ?) order by t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`typed_samples` t0 on t0.`id` = s.r0_0 order by s.k0 asc",
           "values": ["0000-00-00"],
           "labels": ["id"]
         },
@@ -998,7 +1010,7 @@
       "filter": [{"column": "date_v", "op": "=", "value": "2016-02-29"}],
       "expect": {
         "postgres": {
-          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"typed_samples\" t0 inner join \"public\".\"typed_samples\" t1 on t1.\"id\" = t0.\"id\" where (t0.\"date_v\" = $3::date) order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
+          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"typed_samples\" t0 inner join \"public\".\"typed_samples\" t1 on t1.\"id\" = t0.\"id\" where (t0.\"date_v\" = $3::\"pg_catalog\".\"date\") order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
           "values": ["2016-02-29"],
           "labels": ["id"]
         },
@@ -1023,9 +1035,13 @@
       },
       "filter": [{"column": "date_v", "op": "IN", "value": ["2016-02-29", "0000-00-00"]}],
       "expect": {
-        "postgres": {"error": "invalid_filter"},
+        "postgres": {
+          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"typed_samples\" t0 inner join \"public\".\"typed_samples\" t1 on t1.\"id\" = t0.\"id\" where (t0.\"date_v\" IN ($3::\"pg_catalog\".\"date\", $4::\"pg_catalog\".\"date\")) order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
+          "values": ["2016-02-29", "0000-00-00"],
+          "labels": ["id"]
+        },
         "mysql": {
-          "sql": "CAST(t0.`id` AS CHAR) as c0 from (select t0.`id` as r0_0, t0.`id` as k0 from `ashurbanipal`.`typed_samples` t0 inner join `ashurbanipal`.`typed_samples` t1 on t1.`id` = t0.`id` where (CAST(t0.`date_v` AS CHAR) IN (?, ?)) order by t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`typed_samples` t0 on t0.`id` = s.r0_0 order by s.k0 asc",
+          "sql": "CAST(t0.`id` AS CHAR) as c0 from (select t0.`id` as r0_0, t0.`id` as k0 from `ashurbanipal`.`typed_samples` t0 inner join `ashurbanipal`.`typed_samples` t1 on t1.`id` = t0.`id` where (t0.`date_v` IN (?, ?)) order by t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`typed_samples` t0 on t0.`id` = s.r0_0 order by s.k0 asc",
           "values": ["2016-02-29", "0000-00-00"],
           "labels": ["id"]
         },
@@ -1052,17 +1068,17 @@
       ],
       "expect": {
         "postgres": {
-          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" > $3::int8) AND (NOT ((t1.\"email\" = $4::\"pg_catalog\".\"text\") OR (t0.\"total_cents\" <= $5::numeric))) order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
+          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" > $3::\"pg_catalog\".\"int4\") AND (NOT ((t1.\"email\" = $4::\"pg_catalog\".\"text\") OR (t0.\"total_cents\" <= $5::\"pg_catalog\".\"int4\"))) order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
           "values": ["100", "ada@example.com", "10.5"],
           "labels": ["id"]
         },
         "mysql": {
-          "sql": "CAST(t0.`id` AS CHAR) as c0 from (select t0.`id` as r0_0, t0.`id` as k0 from `ashurbanipal`.`orders` t0 inner join `ashurbanipal`.`users` t1 on t1.`id` = t0.`user_id` where (t0.`total_cents` > CAST(? AS DECIMAL(65,30))) AND (NOT ((t1.`email` = ?) OR (t0.`total_cents` <= CAST(? AS DECIMAL(65,30))))) order by t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`orders` t0 on t0.`id` = s.r0_0 order by s.k0 asc",
+          "sql": "CAST(t0.`id` AS CHAR) as c0 from (select t0.`id` as r0_0, t0.`id` as k0 from `ashurbanipal`.`orders` t0 inner join `ashurbanipal`.`users` t1 on t1.`id` = t0.`user_id` where (t0.`total_cents` > ?) AND (NOT ((t1.`email` = ?) OR (t0.`total_cents` <= ?))) order by t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`orders` t0 on t0.`id` = s.r0_0 order by s.k0 asc",
           "values": ["100", "ada@example.com", "10.5"],
           "labels": ["id"]
         },
         "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" > ?) AND (NOT ((CAST(t1.\"email\" AS TEXT) = ?) OR (t0.\"total_cents\" <= ?))) order by t0.\"id\" asc limit ? offset ?",
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" > ?) AND (NOT ((t1.\"email\" = ?) OR (t0.\"total_cents\" <= ?))) order by t0.\"id\" asc limit ? offset ?",
           "values": ["100", "ada@example.com", "10.5"],
           "labels": ["id"]
         }
@@ -1688,7 +1704,7 @@
           "labels": ["id"]
         },
         "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t1.\"id\" = t0.\"user_id\" where ((t0.\"created_at\" < t1.\"last_login_at\") OR (CAST(t1.\"last_login_at\" AS TEXT) IS NULL)) order by t0.\"id\" asc limit ? offset ?",
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t1.\"id\" = t0.\"user_id\" where ((t0.\"created_at\" < t1.\"last_login_at\") OR (t1.\"last_login_at\" IS NULL)) order by t0.\"id\" asc limit ? offset ?",
           "values": [],
           "labels": ["id"]
         }
@@ -1725,8 +1741,8 @@
       "filter": [{"join": 1, "column": "bit1_v", "op": "=", "value": "true"}],
       "expect": {
         "mysql": {
-          "sql": "CAST(LPAD(BIN(t1.`bit8_v` + 0), 8, '0') AS CHAR) as c0 from (select t1.`id` as r1_0, t0.`id` as k0 from `ashurbanipal`.`mysql_types` t0 inner join `ashurbanipal`.`mysql_types` t1 on t1.`id` = t0.`id` where (t1.`bit1_v` = CAST(CONV(?, 2, 10) AS UNSIGNED)) order by t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`mysql_types` t1 on t1.`id` = s.r1_0 order by s.k0 asc",
-          "values": ["1"],
+          "sql": "CAST(LPAD(BIN(t1.`bit8_v` + 0), 8, '0') AS CHAR) as c0 from (select t1.`id` as r1_0, t0.`id` as k0 from `ashurbanipal`.`mysql_types` t0 inner join `ashurbanipal`.`mysql_types` t1 on t1.`id` = t0.`id` where (t1.`bit1_v` = ?) order by t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`mysql_types` t1 on t1.`id` = s.r1_0 order by s.k0 asc",
+          "values": ["true"],
           "labels": ["bit8_v"]
         }
       }

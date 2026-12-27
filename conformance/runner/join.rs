@@ -8,7 +8,7 @@
 //! `COVERAGE.md`); each port covers the `query_timeout` label in its own tests.
 
 use crate::assert::{assert_exact, assert_problem_code, assert_status, key_cmp};
-use crate::backend::{Backend, SchemaModel, TypedValueCheck};
+use crate::backend::{Backend, SchemaModel};
 use crate::common::TestServer;
 use serde_json::{json, Value};
 
@@ -404,10 +404,9 @@ async fn a_filter_group_spans_join_positions() {
     );
 }
 
-/// P5.11-FILTER-TYPED: a joined number column compares numerically, and a
-/// value that does not fit it is `invalid_filter` where the engine checks it.
+/// P5.11-FILTER-TYPED: a joined number column compares numerically.
 #[tokio::test]
-async fn joined_columns_compare_by_their_class() {
+async fn joined_columns_compare_in_their_own_type() {
     let srv = TestServer::spawn().await;
     let mut join = orders_users("inner");
     join["columns"] = json!([{"join": 0, "column": "id"}, {"join": 1, "column": "age"}]);
@@ -425,14 +424,6 @@ async fn joined_columns_compare_by_their_class() {
         }),
         "{body:#?}"
     );
-
-    let bad = json!([{"join": 1, "column": "age", "op": "IN", "value": ["x"]}]);
-    let resp = get_join(&srv, &join, &[("filter", bad.to_string())]).await;
-    if Backend::current().typed_value_check() == TypedValueCheck::Enforced {
-        assert_problem_code(resp, 400, "invalid_filter", "age IN (x)").await;
-    } else {
-        assert_status(&resp, 200, "age IN (x), check skipped");
-    }
 }
 
 /// Every row of `join` matching `filter` ("" for none), paging past the page cap.

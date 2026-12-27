@@ -17,7 +17,7 @@
 //! staying inert bind params.
 
 use crate::assert::{assert_exact, assert_problem_code, assert_row_estimate, assert_status};
-use crate::backend::{Backend, TrailingLikeEscape, TypedValueCheck};
+use crate::backend::{Backend, TrailingLikeEscape};
 use crate::common::TestServer;
 
 const BUILDER_FIXTURES: &str = include_str!("../../spec/fixtures/filter-builder-tests.json");
@@ -255,7 +255,7 @@ async fn and_binds_tighter_than_or() {
     let ast = serde_json::json!([
         {"column": "category", "op": "=", "value": "electronics"},
         {"logic": "AND", "column": "created_on", "op": ">", "value": "2016-01-01"},
-        {"logic": "OR", "column": "in_stock", "op": "=", "value": "true"},
+        {"logic": "OR", "column": "in_stock", "op": "=", "value": true},
     ]);
     let body = assert_ast_accepted(&srv, "precedence", "products", ast).await;
     let rows = body["rows"].as_array().unwrap();
@@ -633,71 +633,98 @@ async fn temporal_ranges() {
     );
 }
 
-/// A value that does not fit a typed column is a 400, never a silent
-/// coercion (`'abc'` as 0) or a 5xx. Where the check is skipped (SQLite, but
-/// for a binary column) it is still never a 5xx.
-#[tokio::test]
-async fn a_value_that_does_not_fit_a_typed_column_is_invalid_filter() {
-    let srv = TestServer::spawn().await;
-    let enforced = Backend::current().typed_value_check() == TypedValueCheck::Enforced;
-    for (table, ast) in [
-        (
-            "users",
-            serde_json::json!([{"column": "age", "op": ">", "value": "abc"}]),
-        ),
-        (
-            "products",
-            serde_json::json!([{"column": "id", "op": "IN", "value": ["1", "x"]}]),
-        ),
-    ] {
-        let resp = fetch(&srv, table, &ast.to_string()).await;
-        if enforced {
-            assert_problem_code(resp, 400, "invalid_filter", &ast.to_string()).await;
-        } else {
-            assert_status(&resp, 200, &ast.to_string());
-        }
+/// A value as a click writes it (`spec/filter-dsl.md` §6): bare in a column of
+/// class `number`, `float` or `boolean` when SQL reads it so, else quoted.
+fn clicked(class: &str, text: &str) -> serde_json::Value {
+    let number =
+        matches!(class, "number" | "float") && text.parse::<f64>().is_ok_and(f64::is_finite);
+    match (class, text) {
+        ("boolean", "true") => serde_json::json!(true),
+        ("boolean", "false") => serde_json::json!(false),
+        _ if number => serde_json::json!({"number": text}),
+        _ => serde_json::json!(text),
     }
 }
 
-/// A boolean column takes `true` and `false` in any case, or `1` and `0`, on
-/// every engine (spec/protocol.md §5.4.2): each spelling matches the same rows.
-/// Another spelling is `invalid_filter` where the engine checks values.
+/// A value the column's type cannot read is the database's to answer
+/// (spec/protocol.md §5.4.2): Postgres refuses it, MySQL and MariaDB run it and
+/// warn, and SQLite compares it as text. The warning comes with the rows and the
+/// count, of a table and of a join.
+#[tokio::test]
+async fn a_value_the_type_cannot_read_is_refused_or_warned_about() {
+    let srv = TestServer::spawn().await;
+    let join = serde_json::json!({"table": "orders", "joins": [{"type": "inner", "table": "users",
+        "on": [{"left": {"join": 0, "column": "user_id"}, "op": "=", "right": "id"}]}]});
+    for (path, name, target) in [
+        ("/api/tables/data", "table", "users".to_string()),
+        ("/api/tables/count", "table", "users".to_string()),
+        ("/api/tables/join", "join", join.to_string()),
+        ("/api/tables/join/count", "join", join.to_string()),
+    ] {
+        let ask = async |value: &str| {
+            let mut c = serde_json::json!({"column": "created_at", "op": ">", "value": value});
+            if name == "join" {
+                c["join"] = serde_json::json!(1);
+            }
+            let filter = serde_json::json!([c]).to_string();
+            let request = srv.client().get(srv.url(path));
+            let query = [(name, target.clone()), ("filter", filter)];
+            request.query(&query).send().await.unwrap()
+        };
+        let resp = ask("junk").await;
+        match Backend::current() {
+            Backend::Postgres => assert_problem_code(resp, 400, "query_failed", path).await,
+            Backend::Mysql => {
+                assert_status(&resp, 200, path);
+                let body: serde_json::Value = resp.json().await.unwrap();
+                let first = body["warnings"]["first"].as_str().unwrap_or_default();
+                assert!(first.contains("junk"), "{path}: {body}");
+                assert!(
+                    body["warnings"]["count"].as_i64() >= Some(1),
+                    "{path}: {body}"
+                );
+            }
+            Backend::Sqlite => assert_status(&resp, 200, path),
+        }
+        let body: serde_json::Value = ask("2016-01-01").await.json().await.unwrap();
+        assert!(body.get("warnings").is_none(), "{path}: {body}");
+    }
+}
+
+/// `true` and `false` and the numbers 1 and 0 find the same rows of a boolean
+/// column on every engine (spec/protocol.md §5.4.2).
 #[tokio::test]
 async fn a_boolean_column_takes_true_false_1_and_0() {
     let srv = TestServer::spawn().await;
-    let rows = |v: &'static str| {
+    let rows = |v: serde_json::Value| {
         let ast = serde_json::json!([{"column": "in_stock", "op": "=", "value": v}]);
         let srv = &srv;
         async move { texts(&all_rows(srv, "products", &ast).await, "sku") }
     };
-    let (yes, no) = (rows("1").await, rows("0").await);
+    let yes = rows(serde_json::json!(true)).await;
+    let no = rows(serde_json::json!(false)).await;
     assert!(
         !yes.is_empty() && !no.is_empty(),
         "the seed has products in and out of stock"
     );
-    assert_eq!(rows("true").await, yes);
-    assert_eq!(rows("TRUE").await, yes);
-    assert_eq!(rows("False").await, no);
-    let ast = serde_json::json!([{"column": "in_stock", "op": "=", "value": "yes"}]);
-    let resp = fetch(&srv, "products", &ast.to_string()).await;
-    if Backend::current().typed_value_check() == TypedValueCheck::Enforced {
-        assert_problem_code(resp, 400, "invalid_filter", &ast.to_string()).await;
-    } else {
-        assert_status(&resp, 200, &ast.to_string());
-    }
+    assert_eq!(rows(serde_json::json!({"number": "1"})).await, yes);
+    assert_eq!(rows(serde_json::json!({"number": "0"})).await, no);
 }
 
-/// A value that is no label of an enum column is a 400 (spec/protocol.md
-/// §5.4.2), not a filter that matches nothing.
+/// A value that is no label of an enum column is refused by Postgres and
+/// matches nothing elsewhere (spec/protocol.md §5.4.2).
 #[tokio::test]
-async fn an_enum_value_that_is_no_label_is_a_client_error() {
+async fn an_enum_value_that_is_no_label_is_the_databases_to_answer() {
     let srv = TestServer::spawn().await;
     let ast = serde_json::json!([{"column": "status", "op": "=", "value": "complete"}]);
     let resp = fetch(&srv, "orders", &ast.to_string()).await;
     match Backend::current() {
         Backend::Postgres => assert_problem_code(resp, 400, "query_failed", &ast.to_string()).await,
-        Backend::Mysql => assert_problem_code(resp, 400, "invalid_filter", &ast.to_string()).await,
-        Backend::Sqlite => assert_status(&resp, 200, &ast.to_string()),
+        Backend::Mysql | Backend::Sqlite => {
+            assert_status(&resp, 200, &ast.to_string());
+            let body: serde_json::Value = resp.json().await.unwrap();
+            assert_exact(body["rows"].as_array().map(Vec::len), Some(0), "rows");
+        }
     }
 }
 
@@ -842,8 +869,9 @@ pub(crate) async fn ids(srv: &TestServer, table: &str, filter: &serde_json::Valu
 
 /// A typed cell's own text filters back to its row, as click-to-filter
 /// writes it (spec/protocol.md §5.4.2). `typed_samples` holds each engine's
-/// edge values (`NaN`, infinities, BC and five-digit years, `24:00`, MySQL's
-/// zero date and ±838-hour times); the other tables hold everyday values.
+/// edge values (`NaN`, infinities, BC and five-digit years, `24:00`, ±838-hour
+/// times); the other tables hold everyday values. A MySQL zero date and an
+/// SQLite infinity are left out: the database reads neither back from its text.
 #[tokio::test]
 async fn a_typed_cells_own_text_filters_back_to_its_row() {
     let srv = TestServer::spawn().await;
@@ -859,7 +887,8 @@ async fn a_typed_cells_own_text_filters_back_to_its_row() {
         }
     }
     let mut columns: Vec<(&str, String)> = classes
-        .into_keys()
+        .keys()
+        .cloned()
         .filter(|c| c != "id")
         .map(|c| ("typed_samples", c))
         .collect();
@@ -875,18 +904,25 @@ async fn a_typed_cells_own_text_filters_back_to_its_row() {
     }
 
     let mut failures = Vec::new();
+    let unreadable = |v: &str| match Backend::current() {
+        Backend::Postgres => false,
+        Backend::Mysql => v.starts_with("0000-00-00"),
+        Backend::Sqlite => v.ends_with("Inf"),
+    };
     for (table, column) in &columns {
+        let class = column_classes(&srv, table).await[column].clone();
         let all = all_rows(&srv, table, &serde_json::Value::Null).await;
         let mut distinct: Vec<String> = Vec::new();
         for row in &all {
             let Some(value) = row[column.as_str()].as_str() else {
                 continue;
             };
-            if distinct.iter().any(|d| d == value) {
+            if unreadable(value) || distinct.iter().any(|d| d == value) {
                 continue;
             }
             distinct.push(value.to_string());
-            let ast = serde_json::json!([{"column": column, "op": "=", "value": value}]);
+            let ast =
+                serde_json::json!([{"column": column, "op": "=", "value": clicked(&class, value)}]);
             let resp = fetch(&srv, table, &ast.to_string()).await;
             if resp.status() != 200 {
                 let status = resp.status();
@@ -909,10 +945,11 @@ async fn a_typed_cells_own_text_filters_back_to_its_row() {
         if *table == "typed_samples" && !distinct.is_empty() {
             let with_value: Vec<String> = all
                 .iter()
-                .filter(|r| r[column.as_str()].is_string())
+                .filter(|r| r[column.as_str()].as_str().is_some_and(|v| !unreadable(v)))
                 .map(|r| r["id"].as_str().unwrap().to_string())
                 .collect();
-            let ast = serde_json::json!([{"column": column, "op": "IN", "value": distinct}]);
+            let values: Vec<_> = distinct.iter().map(|v| clicked(&class, v)).collect();
+            let ast = serde_json::json!([{"column": column, "op": "IN", "value": values}]);
             let resp = fetch(&srv, table, &ast.to_string()).await;
             if resp.status() == 200 {
                 let mut got = ids(&srv, table, &ast).await;

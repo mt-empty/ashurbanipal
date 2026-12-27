@@ -383,16 +383,57 @@ pub fn check_path(path: &[PathStep]) -> Result<(), FilterError> {
     Ok(())
 }
 
-/// A string for most ops; an array for `IN` and `BETWEEN`.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-#[serde(untagged)]
+/// One value of a filter, by how the user typed it (`spec/protocol.md` §5.4.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FilterLiteral {
+    Text(String),
+    Bool(bool),
+    /// The digits as typed, matching [`is_number`].
+    Number(String),
+}
+
+impl FilterLiteral {
+    pub fn as_text(&self) -> &str {
+        match self {
+            Self::Text(v) | Self::Number(v) => v,
+            Self::Bool(true) => "true",
+            Self::Bool(false) => "false",
+        }
+    }
+}
+
+impl From<&str> for FilterLiteral {
+    fn from(v: &str) -> Self {
+        Self::Text(v.to_string())
+    }
+}
+
+/// An optional sign, digits with an optional `.` among or beside them, and an
+/// optional exponent: the numbers `spec/filter-dsl.md` §2 reads without quotes.
+pub fn is_number(v: &str) -> bool {
+    let unsigned = |v: &str| v.strip_prefix(['+', '-']).unwrap_or(v).to_string();
+    let digits = |v: &str| v.bytes().all(|b| b.is_ascii_digit());
+    let v = unsigned(v);
+    let (mantissa, exponent) = match v.split_once(['e', 'E']) {
+        Some((m, e)) => (m, Some(unsigned(e))),
+        None => (v.as_str(), None),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    !(whole.is_empty() && fraction.is_empty())
+        && digits(whole)
+        && digits(fraction)
+        && exponent.is_none_or(|e| !e.is_empty() && digits(&e))
+}
+
+/// One value for most ops; a list for `IN` and `BETWEEN`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FilterValue {
-    One(String),
-    List(Vec<String>),
+    One(FilterLiteral),
+    List(Vec<FilterLiteral>),
 }
 
 impl FilterValue {
-    pub fn items(&self) -> &[String] {
+    pub fn items(&self) -> &[FilterLiteral] {
         match self {
             Self::One(v) => std::slice::from_ref(v),
             Self::List(v) => v,
@@ -400,15 +441,82 @@ impl FilterValue {
     }
 }
 
-impl From<&str> for FilterValue {
-    fn from(v: &str) -> Self {
-        Self::One(v.to_string())
+impl<T: Into<FilterLiteral>> From<T> for FilterValue {
+    fn from(v: T) -> Self {
+        Self::One(v.into())
     }
 }
 
-impl From<String> for FilterValue {
-    fn from(v: String) -> Self {
-        Self::One(v)
+const VALUE_FORMS: &str = "a string, true, false or {\"number\": \"60\"}";
+
+struct LiteralVisitor;
+
+impl<'de> serde::de::Visitor<'de> for LiteralVisitor {
+    type Value = FilterLiteral;
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(VALUE_FORMS)
+    }
+    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<FilterLiteral, E> {
+        Ok(v.into())
+    }
+    fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<FilterLiteral, E> {
+        Ok(FilterLiteral::Bool(v))
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<FilterLiteral, A::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            number: String,
+        }
+        let Wire { number } =
+            serde::Deserialize::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+        if !is_number(&number) {
+            return Err(serde::de::Error::custom(format!(
+                "{number:?} is not a number"
+            )));
+        }
+        Ok(FilterLiteral::Number(number))
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for FilterLiteral {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_any(LiteralVisitor)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for FilterValue {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Value;
+        impl<'de> serde::de::Visitor<'de> for Value {
+            type Value = FilterValue;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                write!(f, "{VALUE_FORMS}, or an array of these")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<FilterValue, E> {
+                LiteralVisitor.visit_str(v).map(FilterValue::One)
+            }
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<FilterValue, E> {
+                LiteralVisitor.visit_bool(v).map(FilterValue::One)
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<FilterValue, A::Error> {
+                LiteralVisitor.visit_map(map).map(FilterValue::One)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<FilterValue, A::Error> {
+                let mut items = Vec::new();
+                while let Some(item) = seq.next_element()? {
+                    items.push(item);
+                }
+                Ok(FilterValue::List(items))
+            }
+        }
+        d.deserialize_any(Value)
     }
 }
 
@@ -445,51 +553,24 @@ pub fn check_value_shape(op: FilterOp, value: Option<&FilterValue>) -> Result<()
             Ok(())
         }
         (FilterOp::In, Some(_)) => Err(err(format!(
-            "op \"IN\" needs an array of 1 to {MAX_IN_ITEMS} strings"
+            "op \"IN\" needs an array of 1 to {MAX_IN_ITEMS} values"
         ))),
         (FilterOp::Between, Some(FilterValue::List(items))) if items.len() == 2 => Ok(()),
         (FilterOp::Between, Some(_)) => Err(err(
-            "op \"BETWEEN\" needs an array of two strings, [low, high]",
+            "op \"BETWEEN\" needs an array of two values, [low, high]",
         )),
+        (FilterOp::Like | FilterOp::Ilike, Some(FilterValue::One(FilterLiteral::Text(_)))) => {
+            Ok(())
+        }
+        (FilterOp::Like | FilterOp::Ilike, Some(_)) => {
+            Err(err(format!("op {wire:?} needs a string value")))
+        }
         (_, Some(FilterValue::One(_))) => Ok(()),
-        (_, Some(FilterValue::List(_))) => Err(err(format!("op {wire:?} needs a string value"))),
+        (_, Some(FilterValue::List(_))) => Err(err(format!("op {wire:?} needs one value"))),
     }
 }
 
-/// The form a value compared in its column's own type must have
-/// (`spec/protocol.md` §5.4.2): the common form, widened to every value the
-/// engine stores and renders for that type, so a cell's own text always
-/// filters back to its row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ValueForm {
-    /// At most 35 integer and 30 fraction digits: the `DECIMAL(65,30)` cast's bound.
-    MysqlDecimal,
-    MysqlFloat,
-    /// Years 0001–9999, or the zero date `0000-00-00`.
-    MysqlDate,
-    MysqlDatetime,
-    /// Hours up to ±838.
-    MysqlTime,
-    /// 1 to 64 binary digits, for a `BIT` column.
-    MysqlBits,
-    /// Any number of digits, `NaN` or `±Infinity`.
-    PgNumeric,
-    PgFloat,
-    /// Years from 0001 with an optional ` BC`, above 9999, or `±infinity`.
-    PgDate,
-    PgTimestamp,
-    /// A timestamp that may carry a time-zone offset.
-    PgTimestampTz,
-    /// Hours 00–23, or exactly `24:00`.
-    PgTime,
-    PgTimeTz,
-    /// `true` or `false` in any case, or `1` or `0`, on every engine.
-    Boolean,
-    /// `\x` and an even number of hex digits, on every engine.
-    Hex,
-}
-
-/// The bytes of a [`ValueForm::Hex`] value; `None` for any other.
+/// The bytes of a `\x00ff` value; `None` for any other text.
 pub fn hex_bytes(v: &str) -> Option<Vec<u8>> {
     let (pairs, []) = v.strip_prefix("\\x")?.as_bytes().as_chunks::<2>() else {
         return None;
@@ -499,259 +580,6 @@ pub fn hex_bytes(v: &str) -> Option<Vec<u8>> {
         .iter()
         .map(|&[hi, lo]| Some(nibble(hi)? << 4 | nibble(lo)?))
         .collect()
-}
-
-/// `1` or `0` for a value of `true` or `false` in any case.
-pub fn bool_word(v: &str) -> Option<&'static str> {
-    if v.eq_ignore_ascii_case("true") {
-        Some("1")
-    } else if v.eq_ignore_ascii_case("false") {
-        Some("0")
-    } else {
-        None
-    }
-}
-
-impl ValueForm {
-    pub fn accepts(self, v: &str) -> bool {
-        let b = v.as_bytes();
-        match self {
-            Self::MysqlDecimal => decimal(b, true) == Some(b.len()),
-            Self::MysqlFloat => float(b, true),
-            Self::MysqlDate => mysql_date(b),
-            Self::MysqlDatetime => timestamp(b, mysql_date, time),
-            Self::MysqlTime => mysql_time(b),
-            Self::MysqlBits => {
-                (1..=64).contains(&b.len()) && b.iter().all(|c| matches!(c, b'0' | b'1'))
-            }
-            Self::PgNumeric => pg_special_number(b) || decimal(b, false) == Some(b.len()),
-            Self::PgFloat => pg_special_number(b) || float(b, false),
-            Self::PgDate => pg_infinity(b) || pg_date_bc(b, |d, bc| date(d, true, bc)),
-            Self::PgTimestamp => {
-                pg_infinity(b)
-                    || pg_date_bc(b, |t, bc| timestamp(t, |d| date(d, true, bc), pg_time))
-            }
-            Self::PgTimestampTz => {
-                pg_infinity(b)
-                    || pg_date_bc(b, |t, bc| {
-                        timestamp(
-                            t,
-                            |d| date(d, true, bc),
-                            |c| without_offset(c, 5).is_some_and(pg_time),
-                        )
-                    })
-            }
-            Self::PgTime => pg_time(b),
-            Self::PgTimeTz => without_offset(b, 5).is_some_and(pg_time),
-            Self::Boolean => bool_word(v).is_some() || v == "1" || v == "0",
-            Self::Hex => hex_bytes(v).is_some(),
-        }
-    }
-
-    /// Names the expected form in an error title.
-    pub fn describe(self) -> &'static str {
-        match self {
-            Self::MysqlDecimal => "a decimal number such as -12 or 0.5",
-            Self::MysqlFloat => "a number such as 0.5 or 1.5e-3",
-            Self::MysqlDate => "a date such as 2016-01-31",
-            Self::MysqlDatetime | Self::PgTimestamp => {
-                "a date such as 2016-01-31, optionally with a time such as 10:30:00"
-            }
-            Self::MysqlTime => "a time such as 10:30 or -100:00:00",
-            Self::MysqlBits => "1 to 64 binary digits such as 101",
-            Self::PgNumeric => "a decimal number such as -12, 0.5 or NaN",
-            Self::PgFloat => "a number such as 0.5, 1.5e-3 or Infinity",
-            Self::PgDate => "a date such as 2016-01-31, 0044-03-15 BC or infinity",
-            Self::PgTimestampTz => {
-                "a date such as 2016-01-31, optionally with a time such as 10:30:00 and an offset such as +02:00"
-            }
-            Self::PgTime => "a time such as 10:30 or 10:30:00.5",
-            Self::PgTimeTz => "a time such as 10:30, optionally with an offset such as +02:00",
-            Self::Boolean => "true, false, 1 or 0",
-            Self::Hex => "hex bytes such as \\x00ff",
-        }
-    }
-}
-
-/// `b` without a trailing `Z`, `±HH`, `±HHMM`, `±HH:MM` or `±HH:MM:SS`
-/// offset searched for at or after `from`; `b` itself when there is none,
-/// `None` when the offset is malformed.
-fn without_offset(b: &[u8], from: usize) -> Option<&[u8]> {
-    if let Some(body) = b.strip_suffix(b"Z") {
-        return Some(body);
-    }
-    let Some(i) = b
-        .iter()
-        .skip(from)
-        .rposition(|c| matches!(c, b'+' | b'-'))
-        .map(|i| i + from)
-    else {
-        return Some(b);
-    };
-    let o = &b[i + 1..];
-    let ok = match o.len() {
-        2 | 4 => digits(o) == o.len(),
-        5 => o[2] == b':' && digits(&o[..2]) == 2 && digits(&o[3..]) == 2,
-        8 => {
-            o[2] == b':'
-                && o[5] == b':'
-                && [&o[..2], &o[3..5], &o[6..]].iter().all(|p| digits(p) == 2)
-        }
-        _ => false,
-    };
-    ok.then_some(&b[..i])
-}
-
-/// Length of a leading `[+-]?d+(.d+)?`, if there is one; `bounded` caps it
-/// at 35 integer and 30 fraction digits.
-fn decimal(b: &[u8], bounded: bool) -> Option<usize> {
-    let (max_int, max_frac) = if bounded {
-        (35, 30)
-    } else {
-        (usize::MAX, usize::MAX)
-    };
-    let mut i = usize::from(matches!(b.first(), Some(b'+' | b'-')));
-    let int = digits(&b[i..]);
-    if !(1..=max_int).contains(&int) {
-        return None;
-    }
-    i += int;
-    if b.get(i) == Some(&b'.') {
-        let frac = digits(&b[i + 1..]);
-        if !(1..=max_frac).contains(&frac) {
-            return None;
-        }
-        i += 1 + frac;
-    }
-    Some(i)
-}
-
-fn float(b: &[u8], bounded: bool) -> bool {
-    decimal(b, bounded).is_some_and(|n| n == b.len() || exponent(&b[n..]))
-}
-
-fn exponent(b: &[u8]) -> bool {
-    let Some((b'e' | b'E', rest)) = b.split_first() else {
-        return false;
-    };
-    let rest = match rest.first() {
-        Some(b'+' | b'-') => &rest[1..],
-        _ => rest,
-    };
-    (1..=3).contains(&rest.len()) && digits(rest) == rest.len()
-}
-
-fn pg_special_number(b: &[u8]) -> bool {
-    ["NaN", "Infinity", "+Infinity", "-Infinity"]
-        .iter()
-        .any(|s| b.eq_ignore_ascii_case(s.as_bytes()))
-}
-
-fn pg_infinity(b: &[u8]) -> bool {
-    b.eq_ignore_ascii_case(b"infinity") || b.eq_ignore_ascii_case(b"-infinity")
-}
-
-/// Calls `f` with `b` minus a trailing ` BC`, and whether it had one.
-fn pg_date_bc(b: &[u8], f: impl Fn(&[u8], bool) -> bool) -> bool {
-    match b.strip_suffix(b" BC") {
-        Some(rest) => f(rest, true),
-        None => f(b, false),
-    }
-}
-
-fn digits(b: &[u8]) -> usize {
-    b.iter().take_while(|c| c.is_ascii_digit()).count()
-}
-
-fn num(b: &[u8]) -> Option<u32> {
-    (!b.is_empty() && digits(b) == b.len())
-        .then(|| b.iter().fold(0, |n, c| n * 10 + u32::from(c - b'0')))
-}
-
-/// `YYYY-MM-DD`, a real calendar date from year 0001; `wide_years` allows up
-/// to 7 year digits. A `bc` year counts back from 1 BC, which is a leap year.
-fn date(b: &[u8], wide_years: bool, bc: bool) -> bool {
-    let year_len = digits(b);
-    let year_ok = if wide_years {
-        (4..=7).contains(&year_len)
-    } else {
-        year_len == 4
-    };
-    if !year_ok || b.len() != year_len + 6 || b[year_len] != b'-' || b[year_len + 3] != b'-' {
-        return false;
-    }
-    let (Some(y), Some(m), Some(d)) = (
-        num(&b[..year_len]),
-        num(&b[year_len + 1..year_len + 3]),
-        num(&b[year_len + 4..]),
-    ) else {
-        return false;
-    };
-    if y < 1 {
-        return false;
-    }
-    let leap_year = if bc { y - 1 } else { y };
-    let leap = leap_year % 4 == 0 && (leap_year % 100 != 0 || leap_year % 400 == 0);
-    let days = match m {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if leap => 29,
-        2 => 28,
-        _ => return false,
-    };
-    (1..=days).contains(&d)
-}
-
-fn mysql_date(b: &[u8]) -> bool {
-    b == b"0000-00-00" || date(b, false, false)
-}
-
-/// A date accepted by `date_ok`, optionally followed by a space or `T` and a
-/// time accepted by `time_ok`.
-fn timestamp(b: &[u8], date_ok: impl Fn(&[u8]) -> bool, time_ok: impl Fn(&[u8]) -> bool) -> bool {
-    match b.iter().position(|c| matches!(c, b' ' | b'T')) {
-        Some(i) => date_ok(&b[..i]) && time_ok(&b[i + 1..]),
-        None => date_ok(b),
-    }
-}
-
-/// `:MM[:SS[.f{1,6}]]`.
-fn clock_tail(b: &[u8]) -> bool {
-    let two = |s: &[u8]| s.len() == 2 && num(s).is_some_and(|n| n <= 59);
-    if b.len() < 3 || b[0] != b':' || !two(&b[1..3]) {
-        return false;
-    }
-    match &b[3..] {
-        [] => true,
-        [b':', rest @ ..] if rest.len() >= 2 && two(&rest[..2]) => match &rest[2..] {
-            [] => true,
-            [b'.', frac @ ..] => (1..=6).contains(&frac.len()) && digits(frac) == frac.len(),
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
-/// `HH:MM[:SS[.f{1,6}]]` with hours 00–23.
-fn time(b: &[u8]) -> bool {
-    b.len() >= 2 && num(&b[..2]).is_some_and(|h| h <= 23) && clock_tail(&b[2..])
-}
-
-/// A `time`, or `24:00` with any zero seconds and fraction.
-fn pg_time(b: &[u8]) -> bool {
-    time(b)
-        || (b.starts_with(b"24")
-            && clock_tail(&b[2..])
-            && b[2..].iter().all(|c| matches!(c, b'0' | b':' | b'.')))
-}
-
-/// `[-]HH[H]:MM[:SS[.f{1,6}]]` with hours up to 838.
-fn mysql_time(b: &[u8]) -> bool {
-    let b = b.strip_prefix(b"-").unwrap_or(b);
-    let hours = digits(b);
-    (2..=3).contains(&hours)
-        && num(&b[..hours]).is_some_and(|h| h <= 838)
-        && clock_tail(&b[hours..])
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -888,117 +716,35 @@ mod tests {
     }
 
     #[test]
-    fn value_forms() {
-        let cases: &[(ValueForm, &str, bool)] = &[
-            (ValueForm::Boolean, "TRUE", true),
-            (ValueForm::Boolean, "false", true),
-            (ValueForm::Boolean, "0", true),
-            (ValueForm::Boolean, "yes", false),
-            (ValueForm::Boolean, "t", false),
-            (ValueForm::Boolean, "01", false),
-            (ValueForm::MysqlDecimal, "-12", true),
-            (ValueForm::MysqlDecimal, "+3.25", true),
-            (ValueForm::MysqlDecimal, "0.5", true),
-            (ValueForm::MysqlDecimal, ".5", false),
-            (ValueForm::MysqlDecimal, "5.", false),
-            (ValueForm::MysqlDecimal, "1e3", false),
-            (ValueForm::MysqlDecimal, "abc", false),
-            (ValueForm::MysqlDecimal, "", false),
-            (ValueForm::MysqlDecimal, "NaN", false),
-            (ValueForm::MysqlDecimal, &"9".repeat(35), true),
-            (ValueForm::MysqlDecimal, &"9".repeat(36), false),
-            (ValueForm::MysqlFloat, "1.5e-3", true),
-            (ValueForm::MysqlFloat, "2E10", true),
-            (ValueForm::MysqlFloat, "1e", false),
-            (ValueForm::MysqlFloat, "NaN", false),
-            (ValueForm::MysqlDate, "2016-02-29", true),
-            (ValueForm::MysqlDate, "2015-02-29", false),
-            (ValueForm::MysqlDate, "2016-02-30", false),
-            (ValueForm::MysqlDate, "0000-00-00", true),
-            (ValueForm::MysqlDate, "0000-01-01", false),
-            (ValueForm::MysqlDate, "12000-01-01", false),
-            (ValueForm::MysqlDate, "2016-01-01 10:00", false),
-            (ValueForm::MysqlDatetime, "2016-01-01", true),
-            (ValueForm::MysqlDatetime, "2016-01-01 10:30", true),
-            (ValueForm::MysqlDatetime, "2016-01-01T10:30:00.123456", true),
-            (ValueForm::MysqlDatetime, "0000-00-00 00:00:00", true),
-            (
-                ValueForm::MysqlDatetime,
-                "2016-01-01T10:30:00.1234567",
-                false,
-            ),
-            (ValueForm::MysqlDatetime, "2016-01-01T10:30:00Z", false),
-            (ValueForm::MysqlDatetime, "2016-01-01 ", false),
-            (ValueForm::MysqlDatetime, "2016-01-01 24:00", false),
-            (ValueForm::MysqlTime, "23:59:59", true),
-            (ValueForm::MysqlTime, "-01:00:00", true),
-            (ValueForm::MysqlTime, "100:00:00.5", true),
-            (ValueForm::MysqlTime, "838:59:59", true),
-            (ValueForm::MysqlTime, "839:00:00", false),
-            (ValueForm::MysqlTime, "9:30", false),
-            (ValueForm::MysqlTime, "10:60", false),
-            (ValueForm::PgNumeric, "-12", true),
-            (ValueForm::PgNumeric, &"9".repeat(40), true),
-            (ValueForm::PgNumeric, "NaN", true),
-            (ValueForm::PgNumeric, "-Infinity", true),
-            (ValueForm::PgNumeric, "1e3", false),
-            (ValueForm::PgNumeric, "abc", false),
-            (ValueForm::PgFloat, "1e+300", true),
-            (ValueForm::PgFloat, "infinity", true),
-            (ValueForm::PgFloat, "1e", false),
-            (ValueForm::PgDate, "2016-02-29", true),
-            (ValueForm::PgDate, "2016-02-30", false),
-            (ValueForm::PgDate, "12000-01-01", true),
-            (ValueForm::PgDate, "0044-03-15 BC", true),
-            (ValueForm::PgDate, "0001-02-29 BC", true),
-            (ValueForm::PgDate, "0002-02-29 BC", false),
-            (ValueForm::PgDate, "infinity", true),
-            (ValueForm::PgDate, "-infinity", true),
-            (ValueForm::PgDate, "0000-01-01", false),
-            (ValueForm::PgDate, "0000-00-00", false),
-            (ValueForm::PgTimestamp, "2016-01-01 10:30", true),
-            (ValueForm::PgTimestamp, "0044-03-15 10:00:00 BC", true),
-            (ValueForm::PgTimestamp, "12000-01-01 10:00:00", true),
-            (ValueForm::PgTimestamp, "2016-01-01 24:00:00", true),
-            (ValueForm::PgTimestamp, "infinity", true),
-            (ValueForm::PgTimestamp, "2016-01-01T10:30:00Z", false),
-            (ValueForm::PgTime, "23:59:59", true),
-            (ValueForm::PgTime, "24:00", true),
-            (ValueForm::PgTime, "24:00:00.000", true),
-            (ValueForm::PgTime, "24:00:01", false),
-            (ValueForm::PgTime, "10:60", false),
-            (ValueForm::PgTime, "9:30", false),
-            (ValueForm::PgTime, "10:00+02", false),
-            (ValueForm::PgTimestampTz, "2016-01-01 10:00:00+00", true),
-            (
-                ValueForm::PgTimestampTz,
-                "2016-01-01T10:00:00.5+05:30",
-                true,
-            ),
-            (
-                ValueForm::PgTimestampTz,
-                "1890-01-01 00:00:00+00:53:28",
-                true,
-            ),
-            (
-                ValueForm::PgTimestampTz,
-                "0044-03-15 10:00:00+00:53:28 BC",
-                true,
-            ),
-            (ValueForm::PgTimestampTz, "2016-01-01 10:00-0300", true),
-            (ValueForm::PgTimestampTz, "2016-01-01 10:00Z", true),
-            (ValueForm::PgTimestampTz, "2016-01-01", true),
-            (ValueForm::PgTimestampTz, "-infinity", true),
-            (ValueForm::PgTimestampTz, "2016-01-01Z", false),
-            (ValueForm::PgTimestampTz, "2016-01-01 10:00+5", false),
-            (ValueForm::PgTimestampTz, "2016-01-01 10:00+05:3", false),
-            (ValueForm::PgTimeTz, "10:00:00+02", true),
-            (ValueForm::PgTimeTz, "24:00:00+00", true),
-            (ValueForm::PgTimeTz, "10:00", true),
-            (ValueForm::PgTimeTz, "10:00+", false),
-        ];
-        for &(form, v, ok) in cases {
-            assert_eq!(form.accepts(v), ok, "{form:?} {v:?}");
+    fn a_value_keeps_how_it_was_typed() {
+        let value = |v: &str| {
+            let raw = format!(r#"[{{"column":"a","op":"=","value":{v}}}]"#);
+            let items = parse(&raw).map_err(|e| e.0)?;
+            let FilterItem::Condition(c) = &items[0] else {
+                unreachable!()
+            };
+            Ok::<_, String>(c.value.clone().unwrap().items()[0].clone())
+        };
+        assert_eq!(value(r#""60""#).unwrap(), FilterLiteral::Text("60".into()));
+        assert_eq!(value("true").unwrap(), FilterLiteral::Bool(true));
+        for n in ["60", "-1.5e3", ".5", "+7.", "9007199254740993", "1E+9"] {
+            let got = value(&format!(r#"{{"number":"{n}"}}"#)).unwrap();
+            assert_eq!(got, FilterLiteral::Number(n.into()));
+        }
+        for bad in ["", "-", ".", "1e", "e5", "1 ", "0x1", "NaN", "1.2.3", "--1"] {
+            assert!(
+                value(&format!(r#"{{"number":"{bad}"}}"#)).is_err(),
+                "{bad:?}"
+            );
+        }
+        for bad in [
+            "60",
+            "null",
+            r#"{"number":60}"#,
+            r#"{"number":"1","x":1}"#,
+            "{}",
+        ] {
+            assert!(value(bad).is_err(), "{bad}");
         }
     }
 }

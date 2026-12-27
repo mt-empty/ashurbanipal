@@ -1045,6 +1045,8 @@ components:
             Whole-table row estimate (spec/protocol.md §5.4.4), summed over
             any Postgres inheritance children; unaffected by filter; may be
             stale or -1.
+        warnings:
+          $ref: "#/components/schemas/QueryWarnings"
 
     CountsResponse:
       type: object
@@ -1065,11 +1067,30 @@ components:
                   Summed over any inheritance children; may be stale or -1
                   before first ANALYZE.
 
+    QueryWarnings:
+      type: object
+      required: [first, count]
+      additionalProperties: false
+      description: >
+        What MySQL or MariaDB warned about while running the filter or join
+        (spec/protocol.md §5.4.5). Absent when there is nothing to report.
+      properties:
+        first:
+          type: string
+          description: The first warning, in the database's own words.
+        count:
+          type: integer
+          format: int64
+          minimum: 1
+          description: How many the statement raised.
+
     RowCountResponse:
       type: object
       required: [count]
       additionalProperties: false
       properties:
+        warnings:
+          $ref: "#/components/schemas/QueryWarnings"
         count:
           type: integer
           format: int64
@@ -1486,25 +1507,18 @@ components:
           enum: ["=", "!=", ">", "<", ">=", "<=", "LIKE", "ILIKE", "IN", "BETWEEN", "IS NULL", "IS NOT NULL"]
         value:
           oneOf:
-            - type: string
+            - $ref: "#/components/schemas/FilterLiteral"
             - type: array
               items:
-                type: string
+                $ref: "#/components/schemas/FilterLiteral"
               minItems: 1
           description: >
-            Absent for IS NULL / IS NOT NULL. An array of 1-1000 strings
-            for IN, exactly two strings (inclusive bounds) for BETWEEN,
-            and a string for every other op. Always bound as a query
-            parameter. Comparison ops compare the column in its own
-            type where the engine can: on Postgres every ordered type,
-            on MySQL/MariaDB and SQLite a number, float, temporal, time
-            or binary column, on SQLite a boolean column, and on
-            MySQL/MariaDB a BIT column. A value is first checked against
-            its column's form, where §5.4.2 gives one; SQLite checks only
-            binary. A MySQL/MariaDB utf8mb4 text, ENUM or SET column, and
-            a MariaDB UUID column, compare bare, so the collation decides
-            case. LIKE / ILIKE, and the remaining columns, compare as
-            text (spec/protocol.md §5.4.2).
+            Absent for IS NULL / IS NOT NULL. An array of 1-1000 values for
+            IN, exactly two (inclusive bounds) for BETWEEN, a string for
+            LIKE and ILIKE, and one value for every other op. Always bound
+            as a query parameter. The database decides how it compares with
+            the column; what it refuses yields 400 `query_failed`
+            (spec/protocol.md §5.4.2).
         value_column:
           $ref: "#/components/schemas/ColumnOperand"
       # Listed after `properties` so the op enum above stays the first one
@@ -1531,7 +1545,7 @@ components:
             required: [op]
           then:
             properties:
-              value: {type: string}
+              value: {$ref: "#/components/schemas/FilterLiteral"}
             oneOf:
               - required: [value]
               - required: [value_column]
@@ -1553,6 +1567,25 @@ components:
             required: [op]
           then:
             not: {required: [value]}
+
+    FilterLiteral:
+      description: >
+        One value, by how the user typed it: quoted text, true or false, or
+        a number with every digit kept (spec/protocol.md §5.4.2).
+      oneOf:
+        - type: string
+        - type: boolean
+        - type: object
+          required: [number]
+          additionalProperties: false
+          properties:
+            number:
+              type: string
+              pattern: '^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$'
+      examples:
+        - completed
+        - true
+        - {number: "60"}
 
     JoinColumnRef:
       type: object
@@ -1731,6 +1764,8 @@ components:
               type: ["string", "null"]
         has_more:
           type: boolean
+        warnings:
+          $ref: "#/components/schemas/QueryWarnings"
 
     ProblemDetails:
       type: object

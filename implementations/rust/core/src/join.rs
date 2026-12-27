@@ -5,15 +5,13 @@
 //! from its live catalog, [`plan`] resolves every name against it, and
 //! [`build_select`] emits SQL from catalog names and generated aliases only.
 
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::db::{ColumnInfo, ColumnRef, DbError, Ident, KeyKind, NotAllowedKind};
 use crate::filter::{
-    check_items, check_path, Condition, FilterItem, FilterOp, FilterValue, Logic, PathStep,
-    ValueForm,
+    check_items, check_path, FilterItem, FilterLiteral, FilterOp, FilterValue, Logic, PathStep,
 };
 
 pub const MAX_TABLES: usize = 4;
@@ -231,24 +229,6 @@ impl ColumnClass {
             ColumnClass::Other => "other",
         }
     }
-
-    /// The class of a typed column, read from its value form so a backend's
-    /// class and typed comparison can't disagree.
-    pub(crate) fn of_form(form: ValueForm) -> Self {
-        match form {
-            ValueForm::MysqlDecimal | ValueForm::PgNumeric => ColumnClass::Number,
-            ValueForm::MysqlFloat | ValueForm::PgFloat => ColumnClass::Float,
-            ValueForm::MysqlDate
-            | ValueForm::MysqlDatetime
-            | ValueForm::PgDate
-            | ValueForm::PgTimestamp
-            | ValueForm::PgTimestampTz => ColumnClass::Temporal,
-            ValueForm::MysqlTime | ValueForm::PgTime | ValueForm::PgTimeTz => ColumnClass::Time,
-            ValueForm::Boolean => ColumnClass::Boolean,
-            ValueForm::Hex => ColumnClass::Binary,
-            ValueForm::MysqlBits => ColumnClass::Other,
-        }
-    }
 }
 
 impl Serialize for ColumnClass {
@@ -258,67 +238,28 @@ impl Serialize for ColumnClass {
 }
 
 /// A filter value as a statement binds it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum BoundValue {
     Text(String),
-    /// Where [`TypedCompare::binds_bytes`].
     Bytes(Vec<u8>),
+    Int(i64),
+    Float(f64),
 }
 
-/// How a filter compares a column in its own type (`spec/protocol.md`
-/// §5.4.2): the form a value must have, and the engine's cast target for the
-/// bound value, from a hardcoded per-engine table or, on Postgres, the
-/// column's catalog type quoted as identifiers (`None` binds it bare).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TypedCompare {
-    /// `None` skips the value check: SQLite does not enforce column types
-    /// (only its hex values are checked), and a Postgres type outside the
-    /// hardcoded table reads the value itself.
-    pub form: Option<ValueForm>,
-    pub cast: Option<Cow<'static, str>>,
-    /// The target for a whole number that fits 64 bits, so an integer
-    /// column keeps its index (Postgres compares `int = numeric` by
-    /// converting the column).
-    pub int_cast: Option<&'static str>,
-    /// The column also takes `true` and `false`, bound as `1` and `0`.
-    pub bool_words: bool,
-    /// The column renders an infinity as `Inf` or `-Inf`, which SQLite does
-    /// not read as a number, so those are bound as `1e999` and `-1e999`.
-    pub inf_words: bool,
-    /// A [`ValueForm::Hex`] value is decoded and bound as its bytes, so the
-    /// column's index serves it; Postgres decodes its own.
-    pub binds_bytes: bool,
-}
-
-impl TypedCompare {
-    /// The value as bound: `true` and `false` become `1` and `0` where
-    /// [`Self::bool_words`], and `Inf` and `-Inf` become `1e999` and
-    /// `-1e999` where [`Self::inf_words`].
-    pub fn bound<'v>(&self, value: &'v str) -> &'v str {
-        match (crate::filter::bool_word(value), value) {
-            (Some(n), _) if self.bool_words => n,
-            (_, "Inf") if self.inf_words => "1e999",
-            (_, "-Inf") if self.inf_words => "-1e999",
-            _ => value,
-        }
-    }
-
-    /// The cast target for one bound value.
-    pub fn cast_for(&self, value: &str) -> Option<&str> {
-        match self.int_cast {
-            Some(target) if value.parse::<i64>().is_ok() => Some(target),
-            _ => self.cast.as_deref(),
-        }
-    }
-
-    /// MySQL's `NO_ZERO_DATE` mode rejects a zero-date literal (error 1525),
-    /// so a condition naming one compares the column's text instead.
-    pub fn names_zero_date(&self, values: &[String]) -> bool {
-        matches!(
-            self.form,
-            Some(ValueForm::MysqlDate | ValueForm::MysqlDatetime)
-        ) && values.iter().any(|v| v.starts_with("0000-00-00"))
-    }
+/// What a filter compares with a value (`spec/protocol.md` §5.4.2): the column
+/// itself, so its index serves and the database decides, or its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Comparison {
+    #[default]
+    Native,
+    /// `=`, `!=` and `IN` compare the text: the type has no `=`, or none that
+    /// takes the text the grid shows. Every other op is native.
+    TextEquality,
+    /// [`Self::TextEquality`] for a quoted value only (a SQLite column with no
+    /// declared type, where `'1'` never equals the integer 1).
+    QuotedTextEquality,
+    /// Every op compares the text: the role may not name the type in a cast.
+    Text,
 }
 
 /// How a column is read as text (`spec/protocol.md` §5.4.3); each dialect
@@ -377,44 +318,6 @@ fn sort_expr(d: &Dialect, expr: String, col: &ColMeta) -> String {
     }
 }
 
-/// The values a column can hold, as its catalog lists them (MySQL `ENUM`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Labels {
-    pub labels: Vec<String>,
-    /// The column's collation ignores case.
-    pub fold_case: bool,
-}
-
-impl Labels {
-    pub fn admits(&self, v: &str) -> bool {
-        if self.fold_case {
-            let v = v.to_lowercase();
-            self.labels.iter().any(|l| l.to_lowercase() == v)
-        } else {
-            self.labels.iter().any(|l| l == v)
-        }
-    }
-
-    /// Leaves out `''`, MySQL's value for an invalid one, which no one means to type.
-    pub fn describe(&self) -> String {
-        const SHOWN: usize = 10;
-        let named: Vec<&String> = self.labels.iter().filter(|l| !l.is_empty()).collect();
-        let mut out = String::from("one of ");
-        for (i, l) in named.iter().take(SHOWN).enumerate() {
-            if i > 0 {
-                out.push_str(", ");
-            }
-            out.push('\'');
-            out.push_str(&l.replace('\'', "''"));
-            out.push('\'');
-        }
-        if named.len() > SHOWN {
-            out.push_str(", …");
-        }
-        out
-    }
-}
-
 /// One column as the live catalog reports it.
 #[derive(Debug, Clone)]
 pub struct ColMeta {
@@ -422,18 +325,41 @@ pub struct ColMeta {
     pub type_name: String,
     pub class: ColumnClass,
     pub render: Render,
-    /// `None`: filters compare the column's text cast.
-    pub compare: Option<TypedCompare>,
+    pub comparison: Comparison,
+    /// `LIKE` and `ILIKE` match the column itself rather than its text.
+    pub native_like: bool,
+    /// The SQL type a compared value is converted to, as [`Dialect::value`]
+    /// reads it: a quoted catalog name or a fixed string, never request text.
+    pub cast: Option<String>,
+    /// Value counts break ties by the text, since the type has no order.
+    pub text_ties: bool,
     /// The column's collation, where the catalog reports one of its own.
     pub collation: Option<String>,
-    /// The only values a comparison may name, where the catalog lists them.
-    pub labels: Option<Labels>,
     pub key: Option<KeyKind>,
     pub references: Option<ColumnRef>,
     pub comment: Option<String>,
     /// MySQL compares a whole text or blob when sorting, and fails (error
     /// 1038) once one value outgrows the sort buffer, so it sorts on a prefix.
     pub sorts_by_prefix: bool,
+}
+
+impl ColMeta {
+    /// Whether `op` tests the column itself against `items`, not its text.
+    fn compares_natively(&self, op: FilterOp, items: &[FilterLiteral]) -> bool {
+        let equality = matches!(op, FilterOp::Eq | FilterOp::Ne | FilterOp::In);
+        match op {
+            FilterOp::IsNull | FilterOp::IsNotNull => true,
+            FilterOp::Like | FilterOp::Ilike => self.native_like,
+            _ => match self.comparison {
+                Comparison::Native => true,
+                Comparison::TextEquality => !equality,
+                Comparison::QuotedTextEquality => {
+                    !(equality && items.iter().any(|v| matches!(v, FilterLiteral::Text(_))))
+                }
+                Comparison::Text => false,
+            },
+        }
+    }
 }
 
 impl From<ColMeta> for ColumnInfo {
@@ -590,6 +516,8 @@ pub struct JoinData {
     pub columns: Vec<JoinColumnInfo>,
     pub rows: Vec<serde_json::Map<String, serde_json::Value>>,
     pub has_more: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warnings: Option<crate::db::Warnings>,
 }
 
 /// Request options other than the `join` object itself.
@@ -836,7 +764,6 @@ pub fn plan(spec: &JoinSpec, tables: Vec<TableMeta>, opts: &JoinOpts) -> Result<
         })?;
         let col = column_index(table, &c.column)?;
         check_path_column(at, &table.columns[col], c.path.as_deref())?;
-        check_typed_values(&table.columns[col], c)?;
         let rhs = c
             .value_column
             .as_ref()
@@ -933,22 +860,17 @@ pub struct Dialect {
     pub quote: fn(&Ident) -> String,
     /// The expression reading a column as text.
     pub render: fn(&str, Render) -> String,
-    /// Converts a bound placeholder to a [`TypedCompare::cast`] target.
-    pub cast_param: fn(&str, &str) -> String,
+    pub value: ValueFn,
     /// `$n` placeholders (Postgres) instead of `?`.
     pub numbered: bool,
     pub ilike: IlikeStyle,
     /// Appended to every `LIKE`, so `\` escapes `%`, `_` and itself
     /// (`spec/protocol.md` §5.4.2): SQLite has no default escape character.
     pub like_escape: &'static str,
-    /// Whether a condition without a typed comparison or a JSON path compares
-    /// the column as stored rather than its text.
-    pub compares_bare: fn(&ColMeta, FilterOp) -> bool,
     pub json_path: JsonPathFn,
     /// The value-counts statement without its leading `select`
     /// (`spec/protocol.md` §5.13), given the group expression, the text of
-    /// a column without a [`TypedCompare`] (whose type may have equality
-    /// but no ordering), the expression ties sort by where it is not the
+    /// a [`ColMeta::text_ties`] column, the expression ties sort by where it is not the
     /// group ([`ColMeta::sorts_by_prefix`]), the rendering of the subquery's
     /// group column `g.k`, and the `from … [where …]` it groups. Columns:
     /// the rendering, its count, the group count and the row total.
@@ -969,6 +891,11 @@ pub enum PageShape {
     /// read back by key.
     KeyFirst,
 }
+
+/// Binds a value compared with the column itself, and returns the SQL that
+/// converts it to what the column's type compares with. The value is
+/// converted, never the column, so an index still serves.
+pub type ValueFn = fn(&ColMeta, &FilterLiteral, &mut dyn FnMut(BoundValue) -> String) -> String;
 
 /// Renders the text at a validated `path` inside a JSON column expression;
 /// the callback binds each value it is given and returns its placeholder.
@@ -1003,41 +930,6 @@ fn check_path_column(at: &str, col: &ColMeta, path: Option<&[PathStep]>) -> Resu
             "condition {at}: column {:?} is not JSON; only json columns take a path",
             col.name.as_str()
         )));
-    }
-    Ok(())
-}
-
-/// The column-typed half of the `spec/protocol.md` §5.4.2 value check.
-fn check_typed_values(col: &ColMeta, c: &Condition) -> Result<(), DbError> {
-    let Some(value) = c.value.as_ref() else {
-        return Ok(());
-    };
-    if c.op.is_pattern() || c.path.is_some() {
-        return Ok(());
-    }
-    let bad = |v: &str, expected: &str| {
-        DbError::FilterParse(format!(
-            "value {v:?} for column {:?} must be {expected}",
-            col.name.as_str()
-        ))
-    };
-    for v in value.items() {
-        if let Some(labels) = col.labels.as_ref().filter(|l| !l.admits(v)) {
-            return Err(bad(v, &labels.describe()));
-        }
-        let Some(compare) = col.compare.as_ref() else {
-            continue;
-        };
-        let Some(form) = compare.form else { continue };
-        let bool_word = compare.bool_words && crate::filter::bool_word(v).is_some();
-        if !(form.accepts(v) || bool_word) {
-            let words = if compare.bool_words {
-                ", or true or false"
-            } else {
-                ""
-            };
-            return Err(bad(v, &format!("{}{words}", form.describe())));
-        }
     }
     Ok(())
 }
@@ -1114,26 +1006,17 @@ fn term_sql(t: &FilterTerm, d: &Dialect, bind: &mut dyn FnMut(BoundValue) -> Str
         return format!("{} {} {rhs}", t.expr, crate::db::op_sql(t.op));
     }
     let items = t.value.map(FilterValue::items).unwrap_or_default();
-    let typed = t
-        .col
-        .compare
-        .as_ref()
-        .filter(|c| t.path.is_none() && !t.op.is_pattern() && !c.names_zero_date(items));
-    let lhs = match (t.path, typed) {
-        (Some(path), _) => (d.json_path)(&t.expr, path, &mut |v| bind(BoundValue::Text(v))),
-        (None, Some(_)) => t.expr.clone(),
-        (None, None) if (d.compares_bare)(t.col, t.op) => t.expr.clone(),
-        (None, None) => (d.render)(&t.expr, t.col.render),
+    let native = t.path.is_none() && t.col.compares_natively(t.op, items);
+    let lhs = match t.path {
+        Some(path) => (d.json_path)(&t.expr, path, &mut |v| bind(BoundValue::Text(v))),
+        None if native => t.expr.clone(),
+        None => (d.render)(&t.expr, t.col.render),
     };
-    let mut placeholder = |value: &str| {
-        let value = typed.map_or(value, |c| c.bound(value));
-        let bytes = typed
-            .filter(|c| c.binds_bytes)
-            .and_then(|_| crate::filter::hex_bytes(value));
-        let p = bind(bytes.map_or_else(|| BoundValue::Text(value.to_string()), BoundValue::Bytes));
-        match typed.and_then(|c| c.cast_for(value)) {
-            Some(target) => (d.cast_param)(&p, target),
-            None => p,
+    let mut placeholder = |value: &FilterLiteral| {
+        if native && !t.op.is_pattern() {
+            (d.value)(t.col, value, bind)
+        } else {
+            bind(BoundValue::Text(value.as_text().to_string()))
         }
     };
     match t.op {
@@ -1141,7 +1024,7 @@ fn term_sql(t: &FilterTerm, d: &Dialect, bind: &mut dyn FnMut(BoundValue) -> Str
             format!("{lhs} {}", crate::db::op_sql(t.op))
         }
         FilterOp::In => {
-            let list = items.iter().map(|v| placeholder(v)).collect::<Vec<_>>();
+            let list = items.iter().map(&mut placeholder).collect::<Vec<_>>();
             format!("{lhs} IN ({})", list.join(", "))
         }
         FilterOp::Between => {
@@ -1179,7 +1062,6 @@ pub(crate) fn table_where_clause(
         let index = column_index(table, &c.column)?;
         let col = &table.columns[index];
         check_path_column(at, col, c.path.as_deref())?;
-        check_typed_values(col, c)?;
         let rhs = c
             .value_column
             .as_ref()
@@ -1377,10 +1259,7 @@ pub(crate) fn build_table_value_counts(
 /// column itself, and only the returned groups rendered (`spec/protocol.md`
 /// §5.13.1).
 fn value_counts_sql(d: &Dialect, col: &ColMeta, column: String, from_where: &str) -> String {
-    let text_tie = col
-        .compare
-        .is_none()
-        .then(|| (d.render)(&column, col.render));
+    let text_tie = col.text_ties.then(|| (d.render)(&column, col.render));
     let value = if col.render.orders_by_text() {
         "g.k".to_string()
     } else {
@@ -1486,9 +1365,11 @@ mod tests {
             type_name: ty.into(),
             class,
             render: Render::Cast,
-            compare: None,
+            comparison: Comparison::Native,
+            native_like: false,
+            cast: None,
+            text_ties: false,
             collation: None,
-            labels: None,
             key: None,
             references: None,
             comment: None,
@@ -1568,71 +1449,5 @@ mod tests {
             .collect();
         assert!(schemas.contains(&("orders".into(), None)));
         assert!(schemas.contains(&("users".into(), Some("warehouse".into()))));
-    }
-
-    #[test]
-    fn a_mysql_zero_date_compares_the_columns_text_on_the_table_route() {
-        let dialect = Dialect {
-            quote: crate::db::quote_ident,
-            render: |c, _| format!("{c}::text"),
-            cast_param: |p, t| format!("{p}::{t}"),
-            numbered: true,
-            ilike: IlikeStyle::Native,
-            like_escape: "",
-            compares_bare: |_, _| false,
-            json_path: |_, _, _| unreachable!(),
-            value_counts: |_, _, _, _, _| unreachable!(),
-            page: PageShape::RenderAfterLimit,
-        };
-        let table = TableMeta {
-            schema: None,
-            name: Ident::for_test("t"),
-            columns: vec![ColMeta {
-                compare: Some(TypedCompare {
-                    bool_words: false,
-                    inf_words: false,
-                    binds_bytes: false,
-                    form: Some(ValueForm::MysqlDate),
-                    cast: None,
-                    int_cast: None,
-                }),
-                ..col("d", "date", ColumnClass::Temporal)
-            }],
-            order_keys: Vec::new(),
-        };
-        let cond = |op, value| Condition {
-            logic: None,
-            not: false,
-            column: "d".into(),
-            op,
-            value: Some(value),
-            join: None,
-            path: None,
-            value_column: None,
-        };
-        let list = |v: &[&str]| FilterValue::List(v.iter().map(|s| s.to_string()).collect());
-        for (filter, want) in [
-            (
-                cond(FilterOp::Eq, "2016-02-29".into()),
-                " where (\"d\" = $3)",
-            ),
-            (
-                cond(FilterOp::Eq, "0000-00-00".into()),
-                " where (\"d\"::text = $3)",
-            ),
-            (
-                cond(FilterOp::In, list(&["2016-02-29", "0000-00-00"])),
-                " where (\"d\"::text IN ($3, $4))",
-            ),
-        ] {
-            let (sql, _) = table_where_clause(
-                &[FilterItem::Condition(filter)],
-                &table,
-                &dialect,
-                PAGE_FIRST_PARAM,
-            )
-            .unwrap();
-            assert_eq!(sql, want);
-        }
     }
 }

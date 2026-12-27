@@ -53,7 +53,7 @@ import { setActiveTable, setTableChipLoading } from "../features/table-chips.js"
 import { loadTableMeta, type TableMeta, tableMeta } from "../features/table-meta.js";
 import { syncValueCounts } from "../features/value-counts.js";
 import { syncUrl } from "../features/view-history.js";
-import { offerViewNotice, syncViewNotice } from "../features/view-notice.js";
+import { databaseWarning, offerViewNotice, syncViewNotice } from "../features/view-notice.js";
 import { joinLabel } from "../lib/join-def.js";
 import { changedRowsText, type RowChanges } from "../lib/row-diff.js";
 import { distinctRefs } from "../lib/table-ref.js";
@@ -405,5 +405,5 @@ async function runLoad({
     $("main").scrollTo({ top: 0, left: 0, behavior: reduce ? "instant" : "smooth" });
   }
   if (notice !== undefined) reportError(notice);
-  offerViewNotice(textOrderNotice(req.ast));
+  offerViewNotice(databaseWarning(data.warnings) ?? textOrderNotice(req.ast));
 }

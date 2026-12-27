@@ -2088,10 +2088,10 @@ function buildApiReference() {
         '`logic` ("AND" | "OR") must be absent on the first item of an array and present on every later one; AND binds tighter than OR (SQL precedence).',
         "a group's items follow the same rules and are wrapped in parentheses, so a AND (b OR c) can be written. A group holds at least one item, sits at most 3 deep, and carries only logic, not and group. The limit of 10 counts conditions inside groups; a group counts as none.",
         "`not: true` negates its condition or group; optional, defaults to false.",
-        "`value` is a JSON string, except: IN takes an array of 1 to 1000 strings, BETWEEN takes [low, high] (inclusive), and IS NULL / IS NOT NULL take none. There is no NOT IN op \u2014 use `not: true` with IN.",
+        'a value says how it was typed: a JSON string for text, true or false, or {"number": "60"} for a number, its digits as a string so none is lost. A bare JSON number is a 400. `value` is one of these, except: IN takes an array of 1 to 1000 of them, BETWEEN takes [low, high] (inclusive), LIKE and ILIKE take a string only, and IS NULL / IS NOT NULL take none. There is no NOT IN op: use `not: true` with IN.',
         "`value_column: {column, join?}` replaces `value` on =, !=, >, <, >= and <= to compare two columns of the same row in their own types: {column: resolved_at, op: <, value_column: {column: created_at}}. It takes no `path`. Any two columns may be compared; a pair the database refuses is a 400 query_failed with its own message, an unknown column a 400 unknown_column. A NULL on either side never matches.",
-        "a column whose `class` is number, float, temporal or time compares in its own type for every operator except LIKE/ILIKE, so age > 9 includes 10 and price = 1 matches 1.00. Its value must look like one: a decimal number (no exponent; float also allows one), YYYY-MM-DD for a date, an optional HH:MM[:SS[.ffffff]] after it for a timestamp, HH:MM[:SS[.ffffff]] for a time. A value is read in the database session's time zone; an offset (+02:00, Z) is allowed only on a column whose type has a time zone (Postgres timestamptz/timetz), which renders its own values with one \u2014 anything else is a 400 invalid_filter. Every value the database itself shows for such a column is also accepted (Postgres NaN, infinity, BC dates, 24:00; MySQL TIME beyond 24 hours, the zero date), so a cell's own text always filters back to its row.",
-        "on Postgres every other column whose type has an ordering (text, uuid, enum, boolean, jsonb, arrays of them, ...) also compares in its own type, so an enum orders by its declared labels, an uppercase uuid matches, and a value the type cannot read is a 400 invalid_filter. On MySQL and MariaDB a utf8mb4 text, ENUM or SET column and a MariaDB UUID column compare bare, so the collation decides case: comparisons, IN, BETWEEN and LIKE ignore case on a case-insensitive column but not on a binary one, and ILIKE ignores case on both. Every LIKE/ILIKE and every remaining column (json, geometric, composite, ...) compares as text: the column's text rendering, so a boolean is 1/0 on MySQL and SQLite.",
+        "the database decides how a value compares with a column, and what matches. Send a number as {number} and a boolean as true or false: on MySQL and MariaDB the text 'true' equals 0. A cell's own text finds its row: a binary cell as \\x and hex digits, a MySQL BIT cell as its binary digits. What the database refuses is a 400 query_failed with its own message. MySQL and MariaDB often run a value they can't read and only warn, so the response then has `warnings: {first, count}` with the first message.",
+        "LIKE and ILIKE match the column's text. ILIKE always ignores case; LIKE does so on SQLite (ASCII only), and on MySQL and MariaDB where the column's collation does. `\\` makes the next %, _ or \\ literal. A type with no = of its own (Postgres json, xml, point) compares its text for =, != and IN.",
         '`path` steps into a column whose `class` is json: 1 to 8 steps, each a key (a string of 1 to 255 UTF-8 bytes with no `"`, `\\` or control character) or an array index (an integer 0 to 2147483647). Its value always compares as text, case-sensitively: a string unquoted, a number or object as its JSON text, a boolean as true/false. A missing key, a JSON null and a step into the wrong kind all read as NULL. A path on any other column is a 400 invalid_filter.',
         "an empty condition array is treated identically to an absent `filter` param.",
         "on GET /tables/join a condition may carry `join` (the table position, default 0); on GET /tables/data any `join` is a 400.",
@@ -2101,8 +2101,9 @@ function buildApiReference() {
       example: [
         { column: "status", op: "=", value: "completed" },
         { logic: "AND", not: true, column: "created_at", op: ">", value: "2016-01-01" },
-        { logic: "AND", column: "id", op: "IN", value: ["7", "9"] },
-        { logic: "OR", column: "total_cents", op: "BETWEEN", value: ["100", "5000"] },
+        { logic: "AND", column: "id", op: "IN", value: [{ number: "7" }, { number: "9" }] },
+        { logic: "OR", column: "total_cents", op: "BETWEEN", value: [{ number: "100" }, { number: "5000" }] },
+        { logic: "AND", column: "is_active", op: "=", value: true },
         { logic: "OR", column: "deleted_at", op: "IS NULL" },
         { logic: "AND", column: "metadata", path: ["prefs", "theme"], op: "=", value: "dark" }
       ]
@@ -2123,7 +2124,9 @@ var PATH_MAX_KEY_BYTES = 255;
 var PATH_MAX_INDEX = 2 ** 31 - 1;
 var utf8 = new TextEncoder();
 var RESERVED_WORD_RE = /^(AND|OR|NOT)$/i;
-var BARE_VALUE_RE = /^(?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|true|false)$/i;
+var NUMBER_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+var BOOLEAN_RE = /^(?:true|false)$/i;
+var isBareValue = (text) => NUMBER_RE.test(text) || BOOLEAN_RE.test(text);
 var OPERATOR_TYPOS = [
   ["!==", "!="],
   ["==", "="],
@@ -2367,6 +2370,11 @@ function parseConditions(input3, aliases, columns, renames) {
   };
   const parseValue = (nullMessage) => {
     if (peek() === "'") return parseQuotedValue();
+    const bare = parseBareValue(nullMessage);
+    return BOOLEAN_RE.test(bare) ? bare.toLowerCase() === "true" : { number: bare };
+  };
+  const parsePattern = (op) => peek() === "'" ? parseQuotedValue() : parseBareValue(comparisonNull(op));
+  const parseBareValue = (nullMessage) => {
     const start = pos;
     let c = peek();
     while (c !== null && !isWs(c) && !"'(),".includes(c)) {
@@ -2375,7 +2383,7 @@ function parseConditions(input3, aliases, columns, renames) {
     }
     const value = input3.slice(start, pos);
     if (value === "") throw err(c === "(" ? "a value can't be in parentheses" : "expected value", start);
-    if (BARE_VALUE_RE.test(value)) return value;
+    if (isBareValue(value)) return value;
     if (RESERVED_WORD_RE.test(value))
       throw err(`bare ${value} is always a keyword here; quote it to use as a value`, start);
     if (/^NULL$/i.test(value)) throw err(nullMessage, start);
@@ -2391,7 +2399,7 @@ function parseConditions(input3, aliases, columns, renames) {
     if (c === '"') return true;
     if (c === null || !/^[a-zA-Z_]$/.test(c)) return false;
     const word = /^[A-Za-z_][A-Za-z0-9_]*/.exec(input3.slice(pos))?.[0] ?? "";
-    return !BARE_VALUE_RE.test(word) && !RESERVED_WORD_RE.test(word) && !/^NULL$/i.test(word);
+    return !BOOLEAN_RE.test(word) && !RESERVED_WORD_RE.test(word) && !/^NULL$/i.test(word);
   };
   const parseOperand = (op) => {
     const start = pos;
@@ -2483,14 +2491,14 @@ function parseConditions(input3, aliases, columns, renames) {
         const like = consumeKeyword("ILIKE") ? "ILIKE" : consumeKeyword("LIKE") ? "LIKE" : null;
         if (!like) throw err("NOT here must be followed by IN, BETWEEN, LIKE or ILIKE", notStart);
         skipWsOptional();
-        return { ...ref, op: like, value: parseValue(comparisonNull(like)), not: true };
+        return { ...ref, op: like, value: parsePattern(like), not: true };
       }
       pos = afterColumn;
     }
     skipWsOptional();
     const op = parseOperator();
     skipWsOptional();
-    if (op === "LIKE" || op === "ILIKE") return { ...ref, op, value: parseValue(comparisonNull(op)) };
+    if (op === "LIKE" || op === "ILIKE") return { ...ref, op, value: parsePattern(op) };
     const operandStart = pos;
     const operand = parseOperand(op);
     if (operand.valueColumn && ref.path) throw err("a column comparison takes no JSON path", operandStart);
@@ -2595,8 +2603,11 @@ function tryParseFilterDsl(input3, aliases) {
 }
 var quoted = (value) => `'${value.replace(/'/g, "''")}'`;
 function quoteFilterValue(value, cls) {
-  const bareClass = cls === void 0 || cls === "number" || cls === "float" || cls === "boolean";
-  return bareClass && BARE_VALUE_RE.test(value) ? value : quoted(value);
+  const number = (cls === "number" || cls === "float" || cls === "boolean") && NUMBER_RE.test(value);
+  return number || cls === "boolean" && BOOLEAN_RE.test(value) ? value : quoted(value);
+}
+function literalText(value) {
+  return typeof value === "object" ? value.number : String(value);
 }
 function filterClause(column, op, value, cls) {
   return value === void 0 ? `${column} ${op}` : `${column} ${op} ${quoteFilterValue(value, cls)}`;
@@ -2631,15 +2642,16 @@ function pathStepText(step) {
   if (badPathKey(step)) return null;
   return /^[A-Za-z_][A-Za-z0-9_]*$/.test(step) ? step : quoted(step);
 }
-function pathClickClauses(column, path, raw) {
+function pathClickClauses(column, path, raw, isNumber) {
   const lhs = pathText(column, path);
-  return lhs === null ? null : { eq: eqClause(lhs, raw), ne: neClause(lhs, raw) };
+  const cls = isNumber ? "number" : "text";
+  return lhs === null ? null : { eq: eqClause(lhs, raw, cls), ne: neClause(lhs, raw, cls) };
 }
 function columnText(name) {
   return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && !/^(?:NOT|AND|OR|NULL|TRUE|FALSE)$/i.test(name) ? name : `"${name.replace(/"/g, '""')}"`;
 }
 function filterClauses(pairs) {
-  return pairs.map((p) => filterClause(columnText(p.column), "=", p.value)).join(" AND ");
+  return pairs.map((p) => filterClause(columnText(p.column), "=", p.value, p.cls)).join(" AND ");
 }
 function filterDslErrorAt(input3, aliases, columns) {
   try {
@@ -3908,6 +3920,9 @@ var lastPayload = null;
 function getLastPayload() {
   return lastPayload;
 }
+function shownColumnClass(name) {
+  return lastPayload?.columns.find((c) => c.name === name)?.class;
+}
 var lastRowDiffKey = null;
 var lastPayloadView = null;
 function columnsInView() {
@@ -4408,9 +4423,15 @@ function showViewNotice(text) {
 var offeredFor = null;
 function offerViewNotice(text) {
   const key3 = noticeKey(state.view, state.filter);
-  if (key3 === offeredFor) return;
+  if (text === null || key3 === offeredFor) return;
   offeredFor = key3;
-  if (text !== null && shownFor !== key3) showViewNotice(text);
+  if (shownFor !== key3) showViewNotice(text);
+}
+function databaseWarning(warnings) {
+  if (!warnings) return null;
+  const { first, count: count2 } = warnings;
+  if (first === "") return `The database gave ${count2} warnings.`;
+  return count2 === 1 ? `The database warned: ${first}` : `The database gave ${count2} warnings. The first: ${first}`;
 }
 function showBootFallbackNote() {
   shownSwaps = swapsFrom(takeUrlIntent(), {
@@ -4431,7 +4452,9 @@ function setNoticePlace(label2) {
   if (shownFor !== null) renderNote();
 }
 function syncViewNotice(req) {
-  if (shownFor !== null && shownFor !== noticeKey(req?.view ?? null, req?.filter ?? "")) clearViewNotice();
+  const key3 = noticeKey(req?.view ?? null, req?.filter ?? "");
+  if (shownFor !== null && shownFor !== key3) clearViewNotice();
+  if (offeredFor !== key3) offeredFor = null;
 }
 $("view-notice-close").onclick = clearViewNotice;
 
@@ -6285,7 +6308,9 @@ function msg2(text) {
   return p;
 }
 function drillInClause(entry, row3) {
-  return filterClauses(entry.columns.map((c) => ({ column: c.from, value: row3[c.to] })));
+  return filterClauses(
+    entry.columns.map((c) => ({ column: c.from, value: row3[c.to], cls: shownColumnClass(c.to) }))
+  );
 }
 function renderList(container, target, entries2, row3, dismiss, column) {
   if (entries2.length === 0) {
@@ -6324,7 +6349,7 @@ function singleColumnButton(target, entry, row3, dismiss, column) {
   const pair = entry.columns.length > 1 ? entry.columns.find((c) => c.to === column) : void 0;
   const value = pair && row3[pair.to];
   if (!pair || value == null) return null;
-  const clause = filterClauses([{ column: pair.from, value }]);
+  const clause = filterClauses([{ column: pair.from, value, cls: shownColumnClass(pair.to) }]);
   const btn2 = el("button", "refby-entry refby-single");
   btn2.append(el("span", void 0, `only ${pair.from} = ${value}`));
   btn2.type = "button";
@@ -6952,7 +6977,9 @@ function fkLink(col, raw, row3, meta) {
     return { title: `go to ${refTarget(ref)} = ${raw}`, target: near(owner, ref.schema, ref.table), clause: clause2 };
   }
   if (!fk?.columns.every((c) => row3[c.from] != null)) return null;
-  const clause = filterClauses(fk.columns.map((c) => ({ column: c.to, value: row3[c.from] })));
+  const clause = filterClauses(
+    fk.columns.map((c) => ({ column: c.to, value: row3[c.from], cls: shownColumnClass(c.from) }))
+  );
   return { title: `go to ${fkTarget(fk)} where ${clause}`, target: near(owner, fk.schema, fk.table), clause };
 }
 function eqButton(isNull) {
@@ -9093,12 +9120,16 @@ function pathColumnProblem(ast) {
   }
   return null;
 }
+function literalsOf(c) {
+  if (c.value === void 0) return [];
+  return (Array.isArray(c.value) ? c.value : [c.value]).map(literalText);
+}
 var NUMBER_LIKE = /^\s*-?[0-9]+(?:\.[0-9]+)?\s*$/;
 function textOrderNotice(ast) {
   for (const { condition: c } of filterLeaves(ast)) {
     if (!c.path || !["<", ">", "<=", ">=", "BETWEEN"].includes(c.op)) continue;
-    const values = Array.isArray(c.value) ? c.value : [c.value ?? ""];
-    if (values.some((v) => NUMBER_LIKE.test(v))) return `${filterName(c)} is compared as text, so 10 comes before 9.`;
+    if (literalsOf(c).some((v) => NUMBER_LIKE.test(v)))
+      return `${filterName(c)} is compared as text, so 10 comes before 9.`;
   }
   return null;
 }
@@ -9141,9 +9172,9 @@ function matchedIn(doc, conditions) {
     const node = nodeAt(doc.root, path);
     const text = node ? compareText(doc, node) : null;
     if (text === null) continue;
-    if (c.op === "=" && text !== c.value) continue;
-    if (c.op === "!=" && text === c.value) continue;
-    if (c.op === "IN" && !(Array.isArray(c.value) && c.value.includes(text))) continue;
+    const listed2 = literalsOf(c).includes(text);
+    if ((c.op === "=" || c.op === "IN") && !listed2) continue;
+    if (c.op === "!=" && listed2) continue;
     paths.push(path);
   }
   return paths;
@@ -9546,7 +9577,7 @@ function updateFilterSuggestions() {
       if (!loaded) return;
       const rows3 = valuesAt(loaded.docs, ctx.path).filter((v) => !v.number || numberFilterable(v.text)).map((v) => ({
         label: v.text,
-        insert: quoteFilterValue(v.text),
+        insert: quoteFilterValue(v.text, v.number ? "number" : "text"),
         note: String(v.count)
       }));
       showFilterSuggestions(ctx, rows3, `values in ${loaded.rows} loaded rows`);
@@ -10343,7 +10374,7 @@ function leafActions(col, filterName2, act) {
     if (path.length === 0) return [];
     const acts = [];
     const reads = scalar !== "number" || value === null || numberFilterable(value);
-    const clauses = reads ? pathClickClauses(filterName2, path, value) : null;
+    const clauses = reads ? pathClickClauses(filterName2, path, value, scalar === "number") : null;
     if (clauses !== null) {
       const eq = eqButton(value === null);
       bindCompose(eq, clauses, act);
@@ -10675,13 +10706,16 @@ async function runCount() {
     keepFocus(focused2);
   };
   try {
-    const { count: n } = await api(await countPath(req), { signal: abort.signal });
+    const { count: n, warnings } = await api(await countPath(req), {
+      signal: abort.signal
+    });
     if (mine !== seq2) return;
     inFlight3 = null;
     count = n;
     countedAt = /* @__PURE__ */ new Date();
     settled(shown5?.refreshes === req.refreshes ? "done" : "stale");
     setStatus(announcement(n));
+    offerViewNotice(databaseWarning(warnings));
   } catch (e) {
     if (mine !== seq2) return;
     inFlight3 = null;
@@ -11364,7 +11398,7 @@ async function runLoad({
     $("main").scrollTo({ top: 0, left: 0, behavior: reduce ? "instant" : "smooth" });
   }
   if (notice !== void 0) reportError(notice);
-  offerViewNotice(textOrderNotice(req.ast));
+  offerViewNotice(databaseWarning(data.warnings) ?? textOrderNotice(req.ast));
 }
 
 // src/features/theme.ts

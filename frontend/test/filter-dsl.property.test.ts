@@ -75,7 +75,7 @@ test("property: an = button writes a clause that parses to that one condition", 
     fc.property(columnName, fc.array(pathStep, { maxLength: 8 }), cellValue, (column, path, raw) => {
       const clause =
         path.length > 0
-          ? (pathClickClauses(columnText(column), path, raw)?.eq ?? null)
+          ? (pathClickClauses(columnText(column), path, raw, false)?.eq ?? null)
           : eqClause(columnText(column), raw);
       assert.ok(clause !== null, "pathStep only makes writable keys");
       assert.deepEqual(parseFilterDsl(clause), [

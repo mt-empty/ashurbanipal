@@ -50,7 +50,7 @@ function leafActions(col: Column, filterName: string, act: Wrap): LeafActions | 
     if (path.length === 0) return [];
     const acts: Node[] = [];
     const reads = scalar !== "number" || value === null || numberFilterable(value);
-    const clauses = reads ? pathClickClauses(filterName, path, value) : null;
+    const clauses = reads ? pathClickClauses(filterName, path, value, scalar === "number") : null;
     if (clauses !== null) {
       const eq = eqButton(value === null);
       bindCompose(eq, clauses, act);

@@ -17,11 +17,11 @@ use ashurbanipal::page_encoding::{accepts_gzip, gzip_page};
 use ashurbanipal::protocol_wire::{
     CommonValuesParams, CommonValuesResponse, CountParams, CountsResponse, DataParams,
     ForeignKeysResponse, JoinCountParams, JoinParams, JoinValueCountsParams, ReferencedByResponse,
-    RowCountResponse, SchemaParams, SchemasResponse, SourceParams, SourcesResponse, TableParams,
-    TablesResponse, ValueCountsParams,
+    SchemaParams, SchemasResponse, SourceParams, SourcesResponse, TableParams, TablesResponse,
+    ValueCountsParams,
 };
 use ashurbanipal::{
-    resolve_source, Config, DbError, DbSource, HostAllowList, JoinData, ProblemDetails,
+    resolve_source, Config, DbError, DbSource, HostAllowList, JoinData, ProblemDetails, RowCount,
     SiblingChecker,
 };
 
@@ -349,10 +349,9 @@ async fn table_count<S: DbSource>(
 ) -> Result<HttpResponse, ApiError> {
     let source = resolve_source(&state.sources, params.source.as_deref())?;
     let opts = params.count_opts(&state.config.limits)?;
-    let count: RowCountResponse = source
+    let count: RowCount = source
         .count_table(params.schema.as_deref(), &params.table, opts)
-        .await?
-        .into();
+        .await?;
     Ok(HttpResponse::Ok().json(count))
 }
 
@@ -362,10 +361,9 @@ async fn table_join_count<S: DbSource>(
 ) -> Result<HttpResponse, ApiError> {
     let source = resolve_source(&state.sources, params.source.as_deref())?;
     let (spec, opts) = params.count_request(&state.config.limits)?;
-    let count: RowCountResponse = source
+    let count: RowCount = source
         .count_join(params.schema.as_deref(), &spec, opts)
-        .await?
-        .into();
+        .await?;
     Ok(HttpResponse::Ok().json(count))
 }
 
@@ -515,7 +513,7 @@ mod kill_switch_tests {
             _schema: Option<&str>,
             _table: &str,
             _opts: ashurbanipal::CountOpts,
-        ) -> Result<i64, DbError> {
+        ) -> Result<ashurbanipal::RowCount, DbError> {
             unreachable!("kill switch must 404 before reaching the handler")
         }
         async fn count_join(
@@ -523,7 +521,7 @@ mod kill_switch_tests {
             _schema: Option<&str>,
             _spec: &JoinSpec,
             _opts: ashurbanipal::CountOpts,
-        ) -> Result<i64, DbError> {
+        ) -> Result<ashurbanipal::RowCount, DbError> {
             unreachable!("kill switch must 404 before reaching the handler")
         }
         async fn value_counts(

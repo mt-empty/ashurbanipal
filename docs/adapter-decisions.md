@@ -128,13 +128,12 @@ Detail: [Postgres](adapter-decisions/postgres.md#nul-bytes-in-a-filter-value) ·
 
 ### Typed comparison
 
-Protocol property: a comparison op compares the column in its own type
-where §5.4.2 allows it, `LIKE`/`ILIKE` compare text, and a typed value on a
-`number`, `float`, `temporal`, `time`, `boolean`, `binary` or MySQL/MariaDB
-`BIT` column passes the form check first (on SQLite only `binary` is
-checked). The column is left as it is and the bound value is converted, so an
-index on the column serves the condition. Each port picks the conversion from
-the catalog, never from request text.
+Protocol property: a comparison op compares the column itself, and the bound
+value is converted to what the column's type compares with, so an index on the
+column serves the condition (`spec/protocol.md` §5.4.2). Each port picks the
+conversion from the catalog and from how the value was typed, never from
+request text. No port checks a value: the database reads it, refuses it, or
+runs it and warns.
 
 `IN` expands to one placeholder per item, each with the same conversion,
 on every engine; an `IN` list's cap (1000) is far below every engine's
@@ -150,17 +149,18 @@ Detail: [Postgres](adapter-decisions/postgres.md#typed-comparison) · [MySQL/Mar
 
 Postgres `boolean` and SQLite `BOOLEAN` columns are class `boolean`.
 MySQL/MariaDB have no boolean type: `BOOLEAN` is `TINYINT(1)`, a `number`
-column, and some frameworks use `BIT(1)`, class `other`. Every engine takes
-`true` and `false` in any case, and `1` and `0` (§5.4.2), so `in_stock = true`
-and `in_stock = 1` match the same rows everywhere.
+column, and some frameworks use `BIT(1)`, class `other`. An unquoted `true` or
+`false` and the numbers `1` and `0` match the same rows everywhere. Quoted
+`'true'` is text: Postgres reads it as true, MySQL and MariaDB read it as 0 and
+warn, and SQLite matches only a cell holding that text.
 
 Detail: [Postgres](adapter-decisions/postgres.md#boolean-values-in-a-filter-comparison) · [MySQL/MariaDB](adapter-decisions/mysql-mariadb.md#boolean-values-in-a-filter-comparison) · [SQLite](adapter-decisions/sqlite.md#boolean-values-in-a-filter-comparison).
 
 ### ENUM labels in a filter comparison
 
-Protocol property: a value that is not one of an enum column's labels is a 400
-`invalid_filter`, not a filter that matches nothing (`spec/protocol.md`
-§5.4.2). SQLite has no enum type.
+A value that is not one of an enum column's labels is the database's to answer
+(`spec/protocol.md` §5.4.2): Postgres refuses it, and MySQL and MariaDB find
+nothing, with no warning. SQLite has no enum type.
 
 Detail: [Postgres](adapter-decisions/postgres.md#enum-labels-in-a-filter-comparison) · [MySQL/MariaDB](adapter-decisions/mysql-mariadb.md#enum-labels-in-a-filter-comparison).
 
@@ -168,8 +168,7 @@ Detail: [Postgres](adapter-decisions/postgres.md#enum-labels-in-a-filter-compari
 
 Protocol property: a condition with a `value_column` compares two columns
 of the same row in their native types, `col OP other`, with no cast and
-nothing bound; the pair must be of one class, or float with number
-(`spec/protocol.md` §5.4.2). Both names come from the catalog lookup, as
+nothing bound (`spec/protocol.md` §5.4.2). Both names come from the catalog lookup, as
 `column` does. Each engine then compares the pair by its own rules.
 
 Detail: [Postgres](adapter-decisions/postgres.md#column-comparison-value_column) · [MySQL/MariaDB](adapter-decisions/mysql-mariadb.md#column-comparison-value_column) · [SQLite](adapter-decisions/sqlite.md#column-comparison-value_column).

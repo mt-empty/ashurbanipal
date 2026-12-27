@@ -32,8 +32,8 @@ pub use ashurbanipal::SqliteSource;
 pub use ashurbanipal::{
     ColumnInfo, ColumnPair, ConstraintCheck, ConstraintFk, ConstraintPk, ConstraintUnique,
     Constraints, CountOpts, DbError, DbSource, ForeignKey, ForeignKeyTarget, IndexInfo, QueryOpts,
-    ReferencedBy, Structure, TableData, TableInfo, TableKind, ValueCount, ValueCounts,
-    ValueCountsOpts,
+    ReferencedBy, RowCount, Structure, TableData, TableInfo, TableKind, ValueCount, ValueCounts,
+    ValueCountsOpts, Warnings,
 };
 pub use ashurbanipal::{
     Condition, FilterError, FilterGroup, FilterItem, FilterOp, FilterValue, Logic,

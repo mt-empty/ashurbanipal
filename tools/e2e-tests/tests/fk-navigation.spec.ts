@@ -95,3 +95,18 @@ test("a composite foreign key links each member cell with every column pair", as
   await expect(page.locator("#filter")).toHaveValue(`warehouse_code = '${warehouse}' AND bin_code = '${bin}'`);
   await expect(page.locator("#tbody tr")).toHaveCount(1);
 });
+
+test("a composite key link writes text that looks like a number in quotes", async ({ page }) => {
+  await gotoApp(page);
+  await page.route(dataWith("table", "inventory_counts"), async (route) => {
+    const response = await route.fetch();
+    const body = (await response.json()) as { rows: Record<string, string>[] };
+    await route.fulfill({ response, json: { ...body, rows: [{ ...body.rows[0], bin_code: "0123" }] } });
+  });
+  await selectTable(page, "inventory_counts");
+  const cell = page.locator('#tbody tr:first-child td[data-col="bin_code"] .fk-cell');
+  await expect(cell).toHaveText("0123");
+  await cell.click();
+  await waitForTable(page, "inventory_locations");
+  await expect(page.locator("#filter")).toHaveValue(/ AND bin_code = '0123'$/);
+});

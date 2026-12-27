@@ -50,12 +50,19 @@ export interface Row {
   [column: string]: string | null;
 }
 
+// What MySQL or MariaDB warned about while running the filter or join (spec/protocol.md §5.4.5).
+export interface QueryWarnings {
+  first: string;
+  count: number;
+}
+
 export interface ViewData {
   columns: Column[];
   rows: Row[];
   // /tables/data carries total_approx, /tables/join carries has_more (§5.11.4).
   total_approx?: number;
   has_more?: boolean;
+  warnings?: QueryWarnings;
 }
 
 // spec/openapi.yaml StructureResponse (§5.10): one table's indexes and
@@ -104,6 +111,10 @@ export type FilterOp =
 
 export type PathStep = string | number;
 
+// A value by how it was typed (spec/protocol.md §5.4.2): quoted text, true or false, or a
+// bare number with every digit kept.
+export type FilterLiteral = string | boolean | { number: string };
+
 export interface FilterCondition {
   logic?: "AND" | "OR";
   not?: boolean;
@@ -113,8 +124,8 @@ export interface FilterCondition {
   // Steps into a JSON column (spec/protocol.md §5.4.2): a key, or an array index.
   path?: PathStep[];
   op: FilterOp;
-  // A string for most ops; the items for IN, [lo, hi] for BETWEEN.
-  value?: string | string[];
+  // One value for most ops; the items for IN, [lo, hi] for BETWEEN.
+  value?: FilterLiteral | FilterLiteral[];
   // A column of the same row compared with in place of `value` (spec/protocol.md §5.4.2).
   value_column?: ColumnOperand;
 }

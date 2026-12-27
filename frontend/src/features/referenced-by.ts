@@ -1,6 +1,6 @@
 import { api } from "../core/api.js";
 import { $, el } from "../core/dom.js";
-import { tableInView } from "../core/state.js";
+import { shownColumnClass, tableInView } from "../core/state.js";
 import type { ReferencedByEntry, Row, TableRef } from "../core/types.js";
 import { fkTarget } from "../lib/column-key.js";
 import { filterClauses } from "../lib/filter-dsl.js";
@@ -50,7 +50,9 @@ function msg(text: string): HTMLParagraphElement {
 
 // Only called when no `to` value is null, so every pair has an expressible `=` clause.
 function drillInClause(entry: ReferencedByEntry, row: Row): string {
-  return filterClauses(entry.columns.map((c) => ({ column: c.from, value: row[c.to] as string })));
+  return filterClauses(
+    entry.columns.map((c) => ({ column: c.from, value: row[c.to] as string, cls: shownColumnClass(c.to) })),
+  );
 }
 
 function renderList(
@@ -116,7 +118,7 @@ function singleColumnButton(
   const pair = entry.columns.length > 1 ? entry.columns.find((c) => c.to === column) : undefined;
   const value = pair && row[pair.to];
   if (!pair || value == null) return null;
-  const clause = filterClauses([{ column: pair.from, value }]);
+  const clause = filterClauses([{ column: pair.from, value, cls: shownColumnClass(pair.to) }]);
   const btn = el("button", "refby-entry refby-single");
   btn.append(el("span", undefined, `only ${pair.from} = ${value}`));
   btn.type = "button";
