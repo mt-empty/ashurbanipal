@@ -147,6 +147,11 @@ for specific coverage:
   filters each cell by its own text with every comparison op. The list is
   written by hand in `tools/seed-gen/src/fixtures.rs`, so a type a new
   Postgres version adds goes in there.
+- **`comparable_types`** (MySQL/MariaDB and SQLite seeds only) — a column of
+  every type with a low row, a high row and a null row. Many cells hold a 1, or
+  text that reads as one, so comparing two columns shows how the engine
+  converts. `comparison_answers` compares every column with every other here,
+  and in `builtin_types` on Postgres.
 - **`other_schema.decoy_items`** — a second Postgres schema with its own
   table, so `current_schema()`-scoping (`spec/protocol.md` §6) is
   falsifiable: `decoy_items` must never appear in `/api/tables`, and

@@ -129,12 +129,8 @@ Postgres renders beyond the common ones: any number of digits, `NaN` and
 `±Infinity` for numbers, years above 9999, ` BC` dates and `±infinity` for
 dates and timestamps, and `24:00` for times (probed).
 
-A bad-value error (SQLSTATE `22000`, `22P02`, `22003`, `22007`, `22008`,
-`22015`, `22021`, `22023`, `22025`, `22P05`, `54000`) in a filtered query is a
-400; any other class-22 error is not the filter's. `22000` is a range whose
-lower bound exceeds its upper, `22015` an interval out of range, `22023` a
-`bytea[]` item with an odd number of hex digits and `54000` an array value with
-more than 6 dimensions.
+A value the type cannot read is a `query_failed` with Postgres's own message,
+as every error in a filtered query is.
 
 **Postgres, every other ordered type.** Each port works out one flag per
 column, `typed`, from the catalog, for the §5.4.2 rule. A domain counts as its
@@ -207,9 +203,14 @@ A `number` column against a `float` one compares at double precision, so
 `16777217::int = 16777216::real` is false but a `numeric` beyond 15-17 digits
 rounds (`1.0000000000000001::numeric = 1::float8` is true).
 
-Two enums compare by declared label order, as a value does. Two text columns
-of different collations are refused before the query: Postgres would raise
-`42P22` on the first row, for `=` as for `<`.
+Two enums of one type compare by declared label order, as a value does. Two
+text columns of different explicit collations fail with `42P22` on the first
+row, for `=` as for `<`, so an empty table hides it.
+
+**Which part was refused.** SQLSTATE `42883` covers a missing comparison, sort
+order and grouping alike. The error's position in the statement tells them
+apart: right after our `order by ` it is `unsortable_column`, right after
+`group by ` it is `ungroupable_column`, and anywhere else it is `query_failed`.
 
 A `timestamp` against a `timestamptz` is read in the session time zone (probed
 on Postgres 18).
@@ -520,20 +521,14 @@ varying`, `character`, `text`, and the `citext` extension type. `uuid`,
 `boolean`, `bytea` map to their own classes. `temporal`: `date`, `timestamp
 without time zone`, `timestamp with time zone`. `time`: `time without time
 zone`, `time with time zone`. `enum`: a `USER-DEFINED` type whose
-`pg_type.typtype` is `e`; two enum columns pair only when `(udt_schema,
-udt_name)` match, reported as `enum_type` `schema.name` (a domain over an enum
-reports the enum beneath it).
+`pg_type.typtype` is `e`, a domain over one included.
 
 `real`, `double precision` → `float`; `json`, `jsonb` → `json` (a domain
 reports its base type, so a domain over `jsonb` is `json`); `ARRAY` → `array`;
 `money`, `interval`, `inet`, `xml`, geometric types and every other type →
 `other`.
 
-Two `text` columns that carry different explicit collations are rejected like
-on MySQL, because Postgres raises SQLSTATE `42P22`; the `collation` is
-`pg_attribute.attcollation` through `pg_collation`, and the database default
-(oid 100) is not reported because it yields to an explicit one. Tables are
-gated by `readable_table_oid_in_tx`, as §5.4.
+Tables are gated by `readable_table_oid_in_tx`, as §5.4.
 
 **A table's own `schema` (§5.11.1):** `"schema"."table"` in `FROM`/`JOIN`;
 each table gated by `readable_table_oid_in_tx` in its own schema. Same
@@ -546,14 +541,12 @@ each table gated by `readable_table_oid_in_tx` in its own schema. Same
 composites group but may not order; `sum(count(*)) over ()` cast to `int8`;
 `nulls last`.
 
-A `42883` ("could not identify an equality operator") is `ungroupable_column`,
-mapped only on these routes.
+A `42883` for the grouped column is `ungroupable_column`, told from a refused
+comparison by its position (§5.4.2, column comparison).
 
 `json`, `xml`, `point` and the other geometric types have no equality, nor
 does an array (`json[]`) or composite that holds one, so each is refused even
-on an empty table (probed). `jsonb` groups. A `42883` from a join's `ON` pair
-is reported as `ungroupable_column` too (accepted gap, as `unsortable_column`
-above).
+on an empty table (probed). `jsonb` groups.
 
 ## §5.14 — foreign keys of a schema (`/api/foreign-keys`)
 

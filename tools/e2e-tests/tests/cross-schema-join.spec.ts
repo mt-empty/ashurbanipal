@@ -91,7 +91,7 @@ test("the form joins a table from another schema and suggests the foreign key pa
         type: "inner",
         table: "orders",
         schema: "public",
-        on: [{ left: { join: 0, column: "order_id" }, right: "id" }],
+        on: [{ left: { join: 0, column: "order_id" }, op: "=", right: "id" }],
       },
     ],
   });

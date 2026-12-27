@@ -32,7 +32,7 @@ design.
 
 - Free-form multi-table queries. A table is browsed on its own, or through
   one structured, server-checked join (`GET /tables/join`, up to four tables,
-  `INNER`/`LEFT` equality joins only, counted only when asked). Surfacing a foreign key
+  `INNER`/`LEFT` joins only, counted only when asked). Surfacing a foreign key
   as a clickable UI link that switches tables is not a join — it's two
   sequential single-table queries triggered by a click.
 - Multi-column sort (single column only; multi-column is a future addition).

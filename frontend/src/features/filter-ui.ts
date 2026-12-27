@@ -25,7 +25,7 @@ import {
 } from "../lib/filter-dsl.js";
 import { type Completion, completionAt, expectsValue, nameOf, optionsFor, stepOf } from "../lib/filter-tokens.js";
 import { formatCount, plural, shareLabel } from "../lib/format.js";
-import { compareMismatch, truncateType } from "../lib/join-types.js";
+import { truncateType } from "../lib/join-types.js";
 import { type Doc, keysAt, valuesAt } from "../lib/json-doc.js";
 import { stepIndex } from "../lib/list-keys.js";
 import { refKey, tableParams } from "../lib/table-ref.js";
@@ -307,14 +307,14 @@ function showFilterSuggestions(ctx: Completion, all: Suggestion[], heading?: str
   suggest.show(rows, ctx.head, heading);
 }
 
-// The shown columns a comparison's right side could name, once letters are typed: those the
-// server would compare with `left` (spec/protocol.md §5.4.2), matched on the label or the bare name.
+// The shown columns a comparison's right side could name, once letters are typed: all but
+// `left`, matched on the label or the bare name.
 function comparableColumns(ctx: Completion, left: Column): Suggestion[] {
   if (ctx.expect !== "operand" || ctx.partial === "" || ctx.partial.startsWith("'")) return [];
   const typed = nameOf(ctx.partial).toLowerCase();
   const leftKey = columnKey(left);
   return (getLastPayload()?.columns ?? [])
-    .filter((c) => columnKey(c) !== leftKey && compareMismatch(c, left) === null)
+    .filter((c) => columnKey(c) !== leftKey)
     .filter((c) => [columnKey(c), c.column ?? c.name].some((n) => n.toLowerCase().startsWith(typed)))
     .map((c) => ({ label: columnKey(c), insert: filterColumn(c), note: truncateType(c.type), tag: "column" }));
 }

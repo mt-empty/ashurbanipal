@@ -93,13 +93,33 @@ Top-level `catalogs` has one entry per engine (`postgres`, `mysql`,
   a shape no seed table has (a collation clash, no unique key, a label
   collision), carries `"synthetic": true`.
 
+## `comparison-answers.json` — how each database compares its column types
+
+Recorded from the databases themselves by `mise run conformance:record-answers`
+(`tools/record-comparison-answers.py`), never written by hand, and checked over
+HTTP by the black-box suite (`conformance/runner/comparison_answers.rs`). The
+tables are the seed's `builtin_types` (Postgres) and `comparable_types` (the
+others), one column per type.
+
+- `operators` — the six operators, in the order `joined_to_itself` uses.
+- `engines` — `postgres`, `mysql`, `mariadb` and `sqlite`, each with its
+  `table`, its `columns` and two groups of answers. An answer is one character:
+  how many rows match, or `x` (`refused`) when the database refuses.
+  - `equals` — per column `a`, one character for each column `b` in `columns`
+    order: `select count(*) … where a = b`.
+  - `joined_to_itself` — per column, one character for each operator:
+    `select count(*) from t a join t b on a.c <op> b.c`.
+
+A new engine version may answer differently. Record it again and read the diff.
+
 ## `filter-builder-tests.json` — backend AST validation + table-route WHERE building, per engine
 
 Consumed by every backend's unit runner, once per engine (Postgres, SQLite,
 MySQL/MariaDB), with no database, and over HTTP by the black-box suite
 (`conformance/runner/filter_dsl.rs`), which JSON-encodes each case into a
-real `filter` query param and asserts 200 where the engine under test builds
-it and 400 where it rejects it. A unit runner builds the case's table from
+real `filter` query param. Where the engine under test builds it, the answer
+must be a 200, or a 400 `query_failed` when the database refuses it; where the
+builder rejects it, a 400. A unit runner builds the case's table from
 the engine's catalog in `catalogs.json`, parses the conditions with the
 port's filter parser and builds the WHERE clause with the engine's dialect.
 
@@ -116,9 +136,8 @@ Each entry in `cases`:
   - `unknown_column` — structurally valid AST, column fails the schema
     allow-list (builder stage).
   - `invalid_value` — the builder's own 400 `invalid_filter` on a known
-    column: a `path` on a column whose class is not `json`, a
-    `value_column` pair that cannot be compared, or a `binary` value that
-    does not have its form (builder stage).
+    column: a `path` on a column whose class is not `json`, or a `binary`
+    value that does not have its form (builder stage).
   - `malformed`, `bad_op`, `bad_logic`, `missing_value`,
     `unexpected_value`, `bad_value` (wrong value shape for the op: an
     array where a string belongs, or a bad `IN`/`BETWEEN` list),

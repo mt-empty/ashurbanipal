@@ -2,15 +2,15 @@ use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
+use sqlx::postgres::{PgDatabaseError, PgErrorPosition};
 use sqlx::{PgPool, Postgres, Transaction};
 
 use super::{
-    column_key, filter_value_error, group_foreign_keys, group_referenced_by, merge_runs,
-    no_default_schema, quote_ident, row_to_json, ColumnPair, ColumnRef, ConstraintCheck,
-    ConstraintFk, ConstraintPk, ConstraintUnique, Constraints, CountOpts, DbError, DbSource,
-    Engine, ForeignKey, ForeignKeyTarget, Ident, IndexInfo, NotAllowedKind, QueryOpts,
-    ReferencedBy, SchemaListing, Structure, TableData, TableInfo, TableKind, ValueCounts,
-    ValueCountsOpts, CATALOG_TIMEOUT_SECS,
+    column_key, group_foreign_keys, group_referenced_by, merge_runs, no_default_schema,
+    query_error, quote_ident, row_to_json, ColumnPair, ColumnRef, ConstraintCheck, ConstraintFk,
+    ConstraintPk, ConstraintUnique, Constraints, CountOpts, DbError, DbSource, Engine, ForeignKey,
+    ForeignKeyTarget, Ident, IndexInfo, NotAllowedKind, QueryOpts, ReferencedBy, SchemaListing,
+    Structure, TableData, TableInfo, TableKind, ValueCounts, ValueCountsOpts, CATALOG_TIMEOUT_SECS,
 };
 use crate::filter::{FilterOp, ValueForm};
 use crate::join::{
@@ -430,8 +430,8 @@ fn column_compare(
     })
 }
 
-/// `spec/protocol.md` §5.11.2; the mapping is in `docs/adapter-decisions.md` §5.11.
-fn column_class(data_type: &str, udt_schema: &str, udt_name: &str, is_enum: bool) -> ColumnClass {
+/// `spec/protocol.md` §5.4.1; the mapping is in `docs/adapter-decisions.md` §5.11.
+fn column_class(data_type: &str, udt_name: &str, is_enum: bool) -> ColumnClass {
     if let Some(form) = typed_compare(data_type).and_then(|c| c.form) {
         return ColumnClass::of_form(form);
     }
@@ -442,7 +442,7 @@ fn column_class(data_type: &str, udt_schema: &str, udt_name: &str, is_enum: bool
         "bytea" => ColumnClass::Binary,
         "json" | "jsonb" => ColumnClass::Json,
         "ARRAY" => ColumnClass::Array,
-        "USER-DEFINED" if is_enum => ColumnClass::Enum(format!("{udt_schema}.{udt_name}")),
+        "USER-DEFINED" if is_enum => ColumnClass::Enum,
         "USER-DEFINED" if udt_name == "citext" => ColumnClass::Text,
         _ => ColumnClass::Other,
     }
@@ -476,7 +476,8 @@ impl PgPoolSource {
                  set local statement_timeout = '{timeout_secs}s'; \
                  set local datestyle = 'ISO'"
             )))
-            .await?;
+            .await
+            .map_err(DbError::Connection)?;
         Ok(tx)
     }
 
@@ -614,12 +615,7 @@ impl PgPoolSource {
                 ColMeta {
                     render: Render::Cast,
                     sorts_by_prefix: false,
-                    class: column_class(
-                        ty.data_type(),
-                        &ty.base.schema,
-                        &ty.base.name,
-                        ty.is_enum(),
-                    ),
+                    class: column_class(ty.data_type(), &ty.base.name, ty.is_enum()),
                     compare: column_compare(
                         ty.data_type(),
                         ty.base.schema.clone(),
@@ -651,8 +647,8 @@ async fn fetch_count(
     sql: String,
     values: Vec<BoundValue>,
     table: &str,
+    compares: bool,
 ) -> Result<i64, DbError> {
-    let filtered = !values.is_empty();
     // AssertSqlSafe: callers build sql from catalog-validated identifiers,
     // generated aliases and hardcoded operator fragments; all values are bound.
     let mut query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql));
@@ -662,61 +658,80 @@ async fn fetch_count(
     query
         .fetch_one(&mut **tx)
         .await
-        .map_err(|e| map_select_denied(e, table, None, filtered))
+        .map_err(|e| data_query_error(e, table, compares))
 }
 
-/// Runs a value-counts statement on `tx`, binding `values` in order. An
-/// "undefined function" error (SQLSTATE 42883) is `column`'s type having no
-/// equality operator (`json`, `xml`, geometric types).
+/// Runs a value-counts statement on `tx`, binding `values` in order.
 async fn fetch_value_counts(
     tx: &mut Transaction<'_, Postgres>,
     sql: String,
     values: Vec<BoundValue>,
     table: &str,
     column: &str,
+    compares: bool,
 ) -> Result<ValueCounts, DbError> {
-    let filtered = !values.is_empty();
     // AssertSqlSafe: callers build sql from catalog-validated identifiers,
     // generated aliases and hardcoded fragments; all values are bound.
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.clone()));
     for value in values {
         query = query.bind(value);
     }
-    let rows = query.fetch_all(&mut **tx).await.map_err(|e| match &e {
-        sqlx::Error::Database(db) if db.code().as_deref() == Some("42883") => {
+    let rows = query.fetch_all(&mut **tx).await.map_err(|e| {
+        if refuses_clause(&e, &sql, "group by ") {
             DbError::Ungroupable(column.to_string())
+        } else {
+            data_query_error(e, table, compares)
         }
-        _ => map_select_denied(e, table, None, filtered),
     })?;
     ValueCounts::from_rows(&rows)
 }
 
-/// Maps a driver error to a `spec/protocol.md` §2 code, never a raw 500: SELECT denied (42501) or
-/// SQLSTATE 55000 to `NotReadable`, 57014 (the `bounded_tx` timeout) to `QueryTimeout`, and a
-/// bad-value SQLSTATE with bound values to `FilterParse` (`docs/adapter-decisions.md` §5.2/§5.3,
-/// §5.4.2). With a sort, 42883 means the sort column's type has no ordering operator (`json`,
-/// `xml`, geometric).
-fn map_select_denied(e: sqlx::Error, table: &str, sort: Option<&str>, filtered: bool) -> DbError {
-    if let sqlx::Error::Database(db) = &e {
-        match db.code().as_deref() {
-            Some("42501" | "55000") => {
-                return DbError::not_allowed(
-                    NotAllowedKind::NotReadable,
-                    format!("table {table:?}"),
-                )
-            }
-            Some("42883") => {
-                if let Some(column) = sort {
-                    return DbError::Unsortable(column.to_string());
-                }
-            }
-            _ => {}
+/// Whether Postgres refused the first term of `clause` for want of an operator
+/// (SQLSTATE 42883). A comparison the type lacks has the same code, so the
+/// error's position in `sql` tells them apart.
+fn refuses_clause(e: &sqlx::Error, sql: &str, clause: &str) -> bool {
+    let sqlx::Error::Database(db) = e else {
+        return false;
+    };
+    let Some(pg) = db.try_downcast_ref::<PgDatabaseError>() else {
+        return false;
+    };
+    match pg.position() {
+        // 1-based, in characters.
+        Some(PgErrorPosition::Original(at)) if pg.code() == "42883" => sql
+            .char_indices()
+            .nth(at - 1)
+            .is_some_and(|(byte, _)| sql[..byte].ends_with(clause)),
+        _ => false,
+    }
+}
+
+/// [`data_query_error`] for a page: a sort the column's type has no order for
+/// (`json`, `xml`, geometric types) is `unsortable_column`.
+fn page_error(
+    e: sqlx::Error,
+    table: &str,
+    sql: &str,
+    sort: Option<&str>,
+    compares: bool,
+) -> DbError {
+    match sort {
+        Some(column) if refuses_clause(&e, sql, "order by ") => {
+            DbError::Unsortable(column.to_string())
         }
-        if let Some(err) = filter_value_error(db.as_ref(), filtered) {
-            return err;
+        _ => data_query_error(e, table, compares),
+    }
+}
+
+/// [`query_error`], with SELECT denied (42501) and SQLSTATE 55000 as
+/// `not_readable` (`docs/adapter-decisions.md` §5.2/§5.3).
+fn data_query_error(e: sqlx::Error, table: &str, compares: bool) -> DbError {
+    if let sqlx::Error::Database(db) = &e {
+        if matches!(db.code().as_deref(), Some("42501" | "55000")) {
+            return DbError::not_allowed(NotAllowedKind::NotReadable, format!("table {table:?}"));
         }
     }
-    DbError::from(e)
+    query_error(e, compares)
 }
 
 impl PgPoolSource {
@@ -843,15 +858,16 @@ impl DbSource for PgPoolSource {
 
         // AssertSqlSafe: the statement is built from catalog names and
         // generated aliases only; all values are bound.
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(format!("select {body}")))
+        let sql = format!("select {body}");
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
             .bind(opts.limit as i64)
             .bind(opts.offset as i64);
-        let filtered = !filter_values.is_empty();
         for value in filter_values {
             query = query.bind(value);
         }
         let pg_rows = query.fetch_all(&mut *tx).await.map_err(|e| {
-            map_select_denied(e, found.name.as_str(), opts.sort.as_deref(), filtered)
+            let sort = opts.sort.as_deref();
+            page_error(e, found.name.as_str(), &sql, sort, plan.compares())
         })?;
         let total_approx = sqlx::query_scalar::<_, i64>(concat!(
             "select ",
@@ -886,17 +902,17 @@ impl DbSource for PgPoolSource {
 
         // AssertSqlSafe: the statement is built from catalog names and
         // generated aliases only; all values are bound.
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(format!("select {body}")))
+        let sql = format!("select {body}");
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
             .bind(opts.limit as i64 + 1)
             .bind(opts.offset as i64);
-        let filtered = !values.is_empty();
         for value in values {
             query = query.bind(value);
         }
-        let mut pg_rows = query
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|e| map_select_denied(e, &spec.table, opts.sort.as_deref(), filtered))?;
+        let mut pg_rows = query.fetch_all(&mut *tx).await.map_err(|e| {
+            let sort = opts.sort.as_deref();
+            page_error(e, &spec.table, &sql, sort, plan.compares())
+        })?;
         tx.commit().await?;
 
         let has_more = pg_rows.len() > opts.limit as usize;
@@ -932,7 +948,8 @@ impl DbSource for PgPoolSource {
             quote_ident(&schema),
             quote_ident(&found.name)
         );
-        let count = fetch_count(&mut tx, sql, values, found.name.as_str()).await?;
+        let compares = !filter.is_empty();
+        let count = fetch_count(&mut tx, sql, values, found.name.as_str(), compares).await?;
         tx.commit().await?;
         Ok(count)
     }
@@ -948,7 +965,8 @@ impl DbSource for PgPoolSource {
             .join_plan_in_tx(&mut tx, schema, spec, &opts.join_opts())
             .await?;
         let (body, values) = join::build_count(&plan, &DIALECT);
-        let count = fetch_count(&mut tx, format!("select {body}"), values, &spec.table).await?;
+        let sql = format!("select {body}");
+        let count = fetch_count(&mut tx, sql, values, &spec.table, plan.compares()).await?;
         tx.commit().await?;
         Ok(count)
     }
@@ -970,8 +988,15 @@ impl DbSource for PgPoolSource {
         let (body, values) =
             join::build_table_value_counts(&meta, &from, &opts.column, filter, &DIALECT)?;
         let sql = format!("select {body}");
-        let counts =
-            fetch_value_counts(&mut tx, sql, values, found.name.as_str(), &opts.column).await?;
+        let counts = fetch_value_counts(
+            &mut tx,
+            sql,
+            values,
+            found.name.as_str(),
+            &opts.column,
+            !filter.is_empty(),
+        )
+        .await?;
         tx.commit().await?;
         Ok(counts)
     }
@@ -989,7 +1014,15 @@ impl DbSource for PgPoolSource {
             .await?;
         let (body, values) = join::build_value_counts(&plan, &DIALECT, column_join, &opts.column)?;
         let sql = format!("select {body}");
-        let counts = fetch_value_counts(&mut tx, sql, values, &spec.table, &opts.column).await?;
+        let counts = fetch_value_counts(
+            &mut tx,
+            sql,
+            values,
+            &spec.table,
+            &opts.column,
+            plan.compares(),
+        )
+        .await?;
         tx.commit().await?;
         Ok(counts)
     }
@@ -1466,24 +1499,14 @@ mod tests {
             ("money", Other),
             ("interval", Other),
         ] {
-            assert_eq!(
-                column_class(data_type, "", "", false),
-                expected,
-                "{data_type}"
-            );
+            assert_eq!(column_class(data_type, "", false), expected, "{data_type}");
         }
         assert_eq!(
-            column_class("USER-DEFINED", "public", "mood", true),
-            Enum("public.mood".into())
+            column_class("USER-DEFINED", "mood", true),
+            ColumnClass::Enum
         );
-        assert_eq!(
-            column_class("USER-DEFINED", "public", "citext", false),
-            Text
-        );
-        assert_eq!(
-            column_class("USER-DEFINED", "public", "geometry", false),
-            Other
-        );
+        assert_eq!(column_class("USER-DEFINED", "citext", false), Text);
+        assert_eq!(column_class("USER-DEFINED", "geometry", false), Other);
     }
 
     use super::*;
@@ -1850,7 +1873,6 @@ mod tests {
             type_name: s("type").to_string(),
             class: column_class(
                 s("data_type"),
-                s("udt_schema"),
                 s("udt_name"),
                 c["is_enum"].as_bool().unwrap(),
             ),

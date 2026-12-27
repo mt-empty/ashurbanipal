@@ -10,6 +10,7 @@ pragma foreign_keys = off;
 
 drop view if exists active_users;
 drop table if exists _conformance_meta;
+drop table if exists comparable_types;
 drop table if exists damaged_text;
 drop table if exists generated_columns;
 drop table if exists binary_refs;
@@ -263,6 +264,26 @@ create table generated_columns (
 create table damaged_text (
     id INTEGER primary key not null,
     note TEXT not null
+);
+
+-- A column of every type, each compared with every other by
+-- spec/fixtures/comparison-answers.json.
+create table comparable_types (
+    id INTEGER primary key not null,
+    integer_v INTEGER,
+    decimal_v DECIMAL(10,2),
+    real_v REAL,
+    boolean_v BOOLEAN,
+    text_v TEXT,
+    varchar_v VARCHAR(20),
+    nocase_v TEXT COLLATE NOCASE,
+    uuid_v UUID,
+    date_v DATE,
+    datetime_v DATETIME,
+    time_v TIME,
+    blob_v BLOB,
+    json_v JSON,
+    untyped_v
 );
 
 -- Conformance sentinel: the runner reads it to check the seed's version and
@@ -53123,6 +53144,11 @@ insert into binary_refs values
     (4, X'ffffffffffffffffffffffffffffff01'),
     (5, null);
 
+insert into comparable_types values
+    (1, 1, 1.00, 1, 0, '1', '01', '1', '1', '2016-01-01', '2016-01-01 00:00:00', '00:00:01', X'31', '1', 1),
+    (2, 9007199254740993, 2.5, 0.1, 1, 'b', 'B', 'B', 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', '2016-01-02', '2016-01-02', '10:30:00', X'62', '{"a": 1}', 'b'),
+    (3, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+
 insert into generated_columns (name, note, position) values
     ('pear', null, 1),
     ('fig', 'dried', 2),
@@ -53162,8 +53188,9 @@ analyze binary_keys;
 analyze binary_refs;
 analyze generated_columns;
 analyze damaged_text;
+analyze comparable_types;
 
 -- /api/tables lists views with their kind (spec §5.2); a view keeps no row estimate.
 create view active_users as select id, email, full_name from users where is_active;
 
-insert into _conformance_meta (seed_version, dialect, checksum, generated_at) values ('22', 'sqlite', '377d454a6bbaf244', datetime('2026-07-19 00:00:00', '-0 minutes'));
+insert into _conformance_meta (seed_version, dialect, checksum, generated_at) values ('23', 'sqlite', '38e43afb0d683a84', datetime('2026-07-19 00:00:00', '-0 minutes'));

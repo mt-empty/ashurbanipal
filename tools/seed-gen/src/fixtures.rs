@@ -234,6 +234,154 @@ insert into {q}binary_refs{q} values\n\
     )
 }
 
+/// The columns of `comparable_types` after its `id`: name, type, and the values
+/// of its low and its high row. Many hold a 1, or text that reads as one, so
+/// that comparing two of them says how the engine converts. Text columns name
+/// their collation, since each server version has its own default.
+type Comparable = (&'static str, &'static str, &'static str, &'static str);
+
+const MYSQL_COMPARABLE: &[Comparable] = &[
+    ("tinyint_v", "tinyint", "1", "2"),
+    ("boolean_v", "boolean", "false", "true"),
+    ("int_v", "int", "1", "2"),
+    ("bigint_v", "bigint", "1", "9007199254740993"),
+    ("unsigned_v", "bigint unsigned", "1", "18446744073709551615"),
+    ("decimal_v", "decimal(10,2)", "1.00", "2.50"),
+    ("float_v", "float", "1", "0.1"),
+    ("double_v", "double", "1", "0.1"),
+    ("bit_v", "bit(8)", "b'1'", "b'10'"),
+    (
+        "char_v",
+        "char(4) character set utf8mb4 collate utf8mb4_unicode_ci",
+        "'1'",
+        "'b'",
+    ),
+    (
+        "varchar_v",
+        "varchar(20) character set utf8mb4 collate utf8mb4_unicode_ci",
+        "'1'",
+        "'B'",
+    ),
+    (
+        "binary_text_v",
+        "varchar(20) character set utf8mb4 collate utf8mb4_bin",
+        "'01'",
+        "'b'",
+    ),
+    (
+        "general_text_v",
+        "varchar(20) character set utf8mb4 collate utf8mb4_general_ci",
+        "'1abc'",
+        "'b'",
+    ),
+    (
+        "latin_v",
+        "varchar(20) character set latin1 collate latin1_swedish_ci",
+        "'1'",
+        "'b'",
+    ),
+    (
+        "text_v",
+        "text character set utf8mb4 collate utf8mb4_unicode_ci",
+        "'2016-01-01'",
+        "'b'",
+    ),
+    ("fixed_bytes_v", "binary(2)", "X'3100'", "X'62ff'"),
+    ("varbinary_v", "varbinary(20)", "X'31'", "X'62'"),
+    ("blob_v", "blob", "X'31'", "X'ff'"),
+    (
+        "enum_v",
+        "enum('b','1') character set utf8mb4 collate utf8mb4_unicode_ci",
+        "'b'",
+        "'1'",
+    ),
+    (
+        "set_v",
+        "set('1','b') character set utf8mb4 collate utf8mb4_unicode_ci",
+        "'1'",
+        "'1,b'",
+    ),
+    ("date_v", "date", "'2016-01-01'", "'2016-01-02'"),
+    (
+        "datetime_v",
+        "datetime",
+        "'2016-01-01 00:00:00'",
+        "'2016-01-01 10:30:00'",
+    ),
+    (
+        "timestamp_v",
+        "timestamp null",
+        "'2016-01-01 00:00:00'",
+        "'2016-01-02 00:00:00'",
+    ),
+    ("time_v", "time", "'00:00:01'", "'10:30:00'"),
+    ("year_v", "year", "2016", "2017"),
+    ("json_v", "json", "'1'", "'{\"a\": 1, \"b\": 2}'"),
+    (
+        "json_reordered_v",
+        "json",
+        "'1.0'",
+        "'{\"b\": 2, \"a\": 1}'",
+    ),
+    (
+        "point_v",
+        "point",
+        "ST_GeomFromText('POINT(1 1)')",
+        "ST_GeomFromText('POINT(2 2)')",
+    ),
+];
+
+const SQLITE_COMPARABLE: &[Comparable] = &[
+    ("integer_v", "INTEGER", "1", "9007199254740993"),
+    ("decimal_v", "DECIMAL(10,2)", "1.00", "2.5"),
+    ("real_v", "REAL", "1", "0.1"),
+    ("boolean_v", "BOOLEAN", "0", "1"),
+    ("text_v", "TEXT", "'1'", "'b'"),
+    ("varchar_v", "VARCHAR(20)", "'01'", "'B'"),
+    ("nocase_v", "TEXT COLLATE NOCASE", "'1'", "'B'"),
+    (
+        "uuid_v",
+        "UUID",
+        "'1'",
+        "'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'",
+    ),
+    ("date_v", "DATE", "'2016-01-01'", "'2016-01-02'"),
+    (
+        "datetime_v",
+        "DATETIME",
+        "'2016-01-01 00:00:00'",
+        "'2016-01-02'",
+    ),
+    ("time_v", "TIME", "'00:00:01'", "'10:30:00'"),
+    ("blob_v", "BLOB", "X'31'", "X'62'"),
+    ("json_v", "JSON", "'1'", "'{\"a\": 1}'"),
+    ("untyped_v", "", "1", "'b'"),
+];
+
+/// `comparable_types`, whose third row is all nulls.
+fn comparable_table(types: &'static [Comparable]) -> Table {
+    let mut columns = vec![col("id", Ty::Int).pk()];
+    columns.extend(types.iter().map(|&(name, ty, ..)| col(name, Ty::Raw(ty))));
+    table("comparable_types", columns).note(
+        "A column of every type, each compared with every other by\n\
+         spec/fixtures/comparison-answers.json.",
+    )
+}
+
+/// The rows of [`comparable_table`]; `q` quotes an identifier.
+fn comparable_insert(types: &[Comparable], q: &str) -> String {
+    let row = |id: u8, value: fn(&Comparable) -> &'static str| {
+        let values: Vec<_> = types.iter().map(value).collect();
+        format!("    ({id}, {})", values.join(", "))
+    };
+    format!(
+        "insert into {q}comparable_types{q} values\n{},\n{},\n{};\n\n",
+        row(1, |t| t.2),
+        row(2, |t| t.3),
+        row(3, |_| "null")
+    )
+}
+
 /// Tables of types only one engine has, and binary keys where the engine has
 /// no built-in text form for bytes.
 pub fn engine_tables(d: &Dialect) -> Vec<Table> {
@@ -270,6 +418,7 @@ pub fn engine_tables(d: &Dialect) -> Vec<Table> {
                 ),
             ];
             tables.extend(binary_tables("binary(16)", "varbinary(32)", "binary(16)"));
+            tables.push(comparable_table(MYSQL_COMPARABLE));
             tables
         }
         Engine::Sqlite => {
@@ -316,6 +465,7 @@ pub fn engine_tables(d: &Dialect) -> Vec<Table> {
              the value must stay readable.",
                 ),
             );
+            tables.push(comparable_table(SQLITE_COMPARABLE));
             tables
         }
         Engine::Postgres => {
@@ -357,6 +507,7 @@ insert into `long_values` values\n\
     \x20   (3, null, null);\n\n"
                 .to_string()
                 + &binary_tables_insert("`")
+                + &comparable_insert(MYSQL_COMPARABLE, "`")
         }
         Engine::Sqlite => {
             "insert into strict_types values\n\
@@ -367,6 +518,7 @@ insert into `long_values` values\n\
     \x20   (5, null);\n\n"
                 .to_string()
                 + &binary_tables_insert("")
+                + &comparable_insert(SQLITE_COMPARABLE, "")
                 + "insert into generated_columns (name, note, position) values\n\
     \x20   ('pear', null, 1),\n\
     \x20   ('fig', 'dried', 2),\n\

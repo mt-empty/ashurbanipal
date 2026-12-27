@@ -64,13 +64,13 @@ fn opts(timeout_secs: u32) -> JoinOpts {
 fn on(left_table: &str, left_col: &str, right_table: &str, right_col: &str) -> JoinSpec {
     JoinSpec::parse(&format!(
         r#"{{"table":"{left_table}","joins":[{{"type":"inner","table":"{right_table}",
-            "on":[{{"left":{{"join":0,"column":"{left_col}"}},"right":"{right_col}"}}]}}]}}"#
+            "on":[{{"left":{{"join":0,"column":"{left_col}"}},"op":"=","right":"{right_col}"}}]}}]}}"#
     ))
     .unwrap()
 }
 
 #[tokio::test]
-async fn enums_pair_only_within_one_type_and_arrays_never_join() {
+async fn enums_of_one_type_and_arrays_join_and_two_enum_types_do_not() {
     let s = SCHEMA_TYPES;
     let (pool, _cleanup) = setup(
         s,
@@ -92,19 +92,18 @@ async fn enums_pair_only_within_one_type_and_arrays_never_join() {
         .unwrap();
     assert_eq!(same.rows.len(), 1);
 
-    assert!(matches!(
-        source
-            .query_join(Some(s), &on("a", "m", "b", "z"), opts(5))
-            .await,
-        Err(DbError::BadJoin(_))
-    ));
-    assert!(matches!(
-        source
-            .query_join(Some(s), &on("a", "tags", "b", "tags"), opts(5))
-            .await,
-        Err(DbError::BadJoin(_))
-    ));
-    // numeric and bigint are one class.
+    let refused = source
+        .query_join(Some(s), &on("a", "m", "b", "z"), opts(5))
+        .await;
+    assert!(
+        matches!(&refused, Err(DbError::QueryFailed(m)) if m.starts_with("operator does not exist")),
+        "two enum types: {refused:?}"
+    );
+    let arrays = source
+        .query_join(Some(s), &on("a", "tags", "b", "tags"), opts(5))
+        .await
+        .unwrap();
+    assert_eq!(arrays.rows.len(), 1);
     let mixed = source
         .query_join(Some(s), &on("a", "n", "b", "n"), opts(5))
         .await
@@ -261,10 +260,9 @@ async fn value_counts_group_by_type_and_time_out_like_any_query() {
 }
 
 // Postgres rejects a comparison of two different explicit collations, while
-// the default collation yields to an explicit one; the metadata reports only
-// the explicit ones.
+// the default collation yields to an explicit one.
 #[tokio::test]
-async fn text_columns_with_clashing_collations_do_not_join() {
+async fn clashing_text_collations_fail_with_postgress_own_message() {
     let s = SCHEMA_COLLATION;
     let (pool, _cleanup) = setup(
         s,
@@ -278,17 +276,6 @@ async fn text_columns_with_clashing_collations_do_not_join() {
     .await;
     let source = PgPoolSource::new(pool.clone());
 
-    let data = source
-        .query_table(Some(s), "a", table_opts())
-        .await
-        .unwrap();
-    let collations: Vec<_> = data
-        .columns
-        .iter()
-        .map(|c| c.collation.as_deref())
-        .collect();
-    assert_eq!(collations, [None, Some("C"), Some("POSIX"), None]);
-
     for (left, right) in [("c", "c"), ("c", "d"), ("d", "c"), ("d", "d")] {
         let joined = source
             .query_join(Some(s), &on("a", left, "b", right), opts(5))
@@ -300,7 +287,7 @@ async fn text_columns_with_clashing_collations_do_not_join() {
         .query_join(Some(s), &on("a", "p", "b", "p"), opts(5))
         .await;
     assert!(
-        matches!(&clash, Err(DbError::BadJoin(m)) if m.contains("different text collations")),
+        matches!(&clash, Err(DbError::QueryFailed(m)) if m.contains("collation")),
         "expected a collation clash, got {clash:?}"
     );
 }
@@ -353,6 +340,15 @@ async fn sorting_an_unorderable_column_is_a_client_error() {
         .await
         .unwrap_err();
     assert!(matches!(err, DbError::Unsortable(_)), "{err:?}");
+
+    // A refused comparison has the same SQLSTATE as a refused sort, and is not blamed on it.
+    let mut join_opts = opts(5);
+    join_opts.sort = Some("id".into());
+    let err = source
+        .query_join(Some(s), &on("a", "doc", "b", "id"), join_opts)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, DbError::QueryFailed(_)), "{err:?}");
 
     for column in ["bag", "dom", "id"] {
         source

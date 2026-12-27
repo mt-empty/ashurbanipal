@@ -1,4 +1,4 @@
-import type { JoinColumn, JoinDef, JoinTable, JoinType } from "../core/types.js";
+import type { JoinColumn, JoinDef, JoinTable, JoinType, PairOp } from "../core/types.js";
 
 // ==== Join form draft ====
 // What the form edits: a join that may still be incomplete (no table chosen
@@ -8,6 +8,7 @@ import type { JoinColumn, JoinDef, JoinTable, JoinType } from "../core/types.js"
 export interface DraftPair {
   leftJoin: number;
   leftColumn: string;
+  op: PairOp;
   rightColumn: string;
 }
 
@@ -31,7 +32,7 @@ export interface Draft {
   order: JoinColumn[] | null;
 }
 
-export const emptyPair = (): DraftPair => ({ leftJoin: 0, leftColumn: "", rightColumn: "" });
+export const emptyPair = (): DraftPair => ({ leftJoin: 0, leftColumn: "", op: "=", rightColumn: "" });
 
 export function newDraft(table: string, schema?: string): Draft {
   const draft: Draft = { ...schemaOf({ schema }), table, alias: "", joins: [], columns: [null], order: null };
@@ -54,7 +55,7 @@ export function defToDraft(def: JoinDef): Draft {
       ...schemaOf(def.tables[i + 1]),
       table: def.tables[i + 1].table,
       alias: def.tables[i + 1].alias ?? "",
-      on: j.on.map((p) => ({ leftJoin: p.left.join, leftColumn: p.left.column, rightColumn: p.right })),
+      on: j.on.map((p) => ({ leftJoin: p.left.join, leftColumn: p.left.column, op: p.op, rightColumn: p.right })),
     })),
     columns,
     order: def.columns,
@@ -100,7 +101,7 @@ export function draftToDef(draft: Draft): { def: JoinDef } | { error: string } {
     }
     joins.push({
       type: j.type,
-      on: j.on.map((p) => ({ left: { join: p.leftJoin, column: p.leftColumn }, right: p.rightColumn })),
+      on: j.on.map((p) => ({ left: { join: p.leftJoin, column: p.leftColumn }, op: p.op, right: p.rightColumn })),
     });
   }
   let columns: JoinColumn[] | null = null;

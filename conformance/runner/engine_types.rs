@@ -285,7 +285,7 @@ async fn mysql_geometry_and_vector_read_as_text_through_a_join() {
         "table": "mysql_types",
         "joins": [{
             "type": "inner", "table": "mysql_types",
-            "on": [{"left": {"join": 0, "column": "id"}, "right": "id"}]
+            "on": [{"left": {"join": 0, "column": "id"}, "op": "=", "right": "id"}]
         }]
     });
     let body = crate::join::ok_body(&srv, &join, &[]).await;
@@ -352,7 +352,7 @@ async fn mysql_long_text_and_blob_sort_and_count() {
         "table": "long_values",
         "joins": [{
             "type": "inner", "table": "long_values",
-            "on": [{"left": {"join": 0, "column": "id"}, "right": "id"}]
+            "on": [{"left": {"join": 0, "column": "id"}, "op": "=", "right": "id"}]
         }]
     });
     // The blob's cells are hex: `\x` and two digits a byte.
@@ -835,7 +835,7 @@ async fn a_binary_foreign_key_links_joins_sorts_and_counts() {
         "table": "binary_refs",
         "joins": [{
             "type": "inner", "table": "binary_keys",
-            "on": [{"left": {"join": 0, "column": "key_id"}, "right": "id"}]
+            "on": [{"left": {"join": 0, "column": "key_id"}, "op": "=", "right": "id"}]
         }]
     });
     for (order, want) in [

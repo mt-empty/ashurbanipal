@@ -1,4 +1,4 @@
-import type { JoinClause, JoinColumn, JoinDef, JoinPair, JoinTable } from "../core/types.js";
+import type { JoinClause, JoinColumn, JoinDef, JoinPair, JoinTable, PairOp } from "../core/types.js";
 
 // ==== Join DSL parser (join text → JoinDef) ====
 // The text never reaches the server, only the JoinDef built from it. One flat
@@ -7,6 +7,11 @@ import type { JoinClause, JoinColumn, JoinDef, JoinPair, JoinTable } from "../co
 // spec/protocol.md §5.11.1.
 export const JOIN_MAX_TABLES = 4;
 export const JOIN_MAX_PAIRS = 3;
+
+// The operators of an ON pair, in the order the form lists them.
+export const PAIR_OPS: readonly PairOp[] = ["=", "!=", "<", "<=", ">", ">="];
+// Each operator once its two columns trade sides.
+const SWAPPED: Record<PairOp, PairOp> = { "=": "=", "!=": "!=", "<": ">", "<=": ">=", ">": "<", ">=": "<=" };
 
 // Words a bare name may not be; printJoin quotes a name spelled like one.
 export const JOIN_KEYWORDS: ReadonlySet<string> = new Set([
@@ -73,7 +78,9 @@ export function printJoin(def: JoinDef): string {
   const lines = [`SELECT ${select}`, `FROM ${ref(0)}`];
   def.joins.forEach((j, i) => {
     const on = j.on
-      .map((p) => `${name(p.left.join)}.${quoteJoinName(p.left.column)} = ${name(i + 1)}.${quoteJoinName(p.right)}`)
+      .map(
+        (p) => `${name(p.left.join)}.${quoteJoinName(p.left.column)} ${p.op} ${name(i + 1)}.${quoteJoinName(p.right)}`,
+      )
       .join(" AND ");
     lines.push(`${j.type === "left" ? "LEFT" : "INNER"} JOIN ${ref(i + 1)} ON ${on}`);
   });
@@ -96,8 +103,7 @@ export type JoinErrorCode =
   | "too-many-tables"
   | "too-many-pairs"
   | "bad-select"
-  | "bad-identifier"
-  | "type-mismatch";
+  | "bad-identifier";
 
 export interface JoinError {
   code: JoinErrorCode;
@@ -120,15 +126,6 @@ export interface JoinParseOptions {
   schemas?: Readonly<Record<string, JoinCatalog | null>>;
   // A qualifier naming this schema is dropped as the table is read, so it and the bare name are one table.
   scopeSchema?: string;
-  // Says why two columns cannot be paired (their types), or null. Only the page
-  // knows the types, so the parser never checks them unless it is given this.
-  pairCheck?: (a: JoinPairSide, b: JoinPairSide) => string | null;
-}
-
-export interface JoinPairSide {
-  schema?: string;
-  table: string;
-  column: string;
 }
 
 // Table name → its column names, or null when only the table is known. Names
@@ -264,11 +261,16 @@ export function parseJoin(text: string, options: JoinParseOptions = {}): JoinPar
       if (JOIN_REJECTED_KEYWORDS.has(upper))
         return fail("unsupported-keyword", REJECTED_MESSAGE[upper] ?? `${upper} is not supported`, t.start);
       if (OPERATOR_WORDS.has(upper))
-        return fail("unsupported-syntax", `${upper} is not supported; ON takes = pairs joined by AND`, t.start);
+        return fail(
+          "unsupported-syntax",
+          `${upper} is not supported; ON takes pairs such as a.x = b.y, joined by AND`,
+          t.start,
+        );
     }
     if (isSym(t, "(") || isSym(t, ")"))
       return fail("unsupported-syntax", "parentheses, function calls and subqueries are not supported", t.start);
-    if (t.kind === "op") return fail("unsupported-syntax", `${t.text} is not supported; only = is`, t.start);
+    if (t.kind === "op")
+      return fail("unsupported-syntax", `${t.text} is not supported; ON takes ${PAIR_OPS.join(" ")}`, t.start);
     return fail(
       "expected",
       `expected ${wanted} but found ${t.kind === "end" ? "end of text" : `"${t.text}"`}`,
@@ -388,11 +390,17 @@ export function parseJoin(text: string, options: JoinParseOptions = {}): JoinPar
     return position;
   };
 
+  const pairOp = (): PairOp => {
+    const t = peek();
+    const op = t.text === "<>" ? "!=" : PAIR_OPS.find((o) => o === t.text);
+    if ((t.kind !== "sym" && t.kind !== "op") || op === undefined) return unexpected(t, "an operator such as =");
+    next();
+    return op;
+  };
+
   const pair = (newPosition: number): JoinPair => {
     const first = colref();
-    const op = peek();
-    if (!isSym(op, "=")) unexpected(op, '"="');
-    next();
+    const op = pairOp();
     const second = colref();
     const a = resolve(first);
     const b = resolve(second);
@@ -405,15 +413,9 @@ export function parseJoin(text: string, options: JoinParseOptions = {}): JoinPar
       );
     checkColumn(a, first);
     checkColumn(b, second);
-    const side = (position: number, column: string): JoinPairSide => {
-      const { schema, table } = tables[position];
-      return schema === undefined ? { table, column } : { schema, table, column };
-    };
-    const clash = options.pairCheck?.(side(a, first.column), side(b, second.column));
-    if (clash) fail("type-mismatch", clash, second.qualStart);
     return forward
-      ? { left: { join: a, column: first.column }, right: second.column }
-      : { left: { join: b, column: second.column }, right: first.column };
+      ? { left: { join: a, column: first.column }, op, right: second.column }
+      : { left: { join: b, column: second.column }, op: SWAPPED[op], right: first.column };
   };
 
   interface SelItem extends ColRef {

@@ -35,7 +35,7 @@ test("an incomplete draft says what is missing", () => {
   assert.deepEqual(draftToDef(draft), { error: "Choose a table for join 1." });
   draft.joins[0].table = "users";
   assert.deepEqual(draftToDef(draft), { error: "Finish the column pair of join 1." });
-  draft.joins[0].on[0] = { leftJoin: 0, leftColumn: "user_id", rightColumn: "id" };
+  draft.joins[0].on[0] = { leftJoin: 0, leftColumn: "user_id", op: "=", rightColumn: "id" };
   assert.ok("def" in draftToDef(draft));
 });
 
@@ -51,7 +51,7 @@ test("the same table twice needs an alias", () => {
     type: "inner",
     table: "orders",
     alias: "",
-    on: [{ leftJoin: 0, leftColumn: "id", rightColumn: "id" }],
+    on: [{ leftJoin: 0, leftColumn: "id", op: "=", rightColumn: "id" }],
   };
   assert.match((draftToDef(draft) as { error: string }).error, /second use an alias/);
   draft.joins[0].alias = "b";
@@ -64,7 +64,7 @@ test("selecting no column at all is rejected", () => {
     type: "inner",
     table: "users",
     alias: "",
-    on: [{ leftJoin: 0, leftColumn: "user_id", rightColumn: "id" }],
+    on: [{ leftJoin: 0, leftColumn: "user_id", op: "=", rightColumn: "id" }],
   };
   draft.columns = [[], []];
   assert.deepEqual(draftToDef(draft), { error: "Select at least one column." });
@@ -89,9 +89,9 @@ test("removing a middle join clears pairs that pointed at it and shifts later po
     draft.joins.map((j) => j.table),
     ["order_extra", "events"],
   );
-  assert.deepEqual(draft.joins[0].on[0], { leftJoin: 0, leftColumn: "id", rightColumn: "order_id" });
-  assert.deepEqual(draft.joins[1].on[0], { leftJoin: 0, leftColumn: "", rightColumn: "user_id" });
-  assert.deepEqual(draft.joins[1].on[1], { leftJoin: 1, leftColumn: "order_id", rightColumn: "id" });
+  assert.deepEqual(draft.joins[0].on[0], { leftJoin: 0, leftColumn: "id", op: "=", rightColumn: "order_id" });
+  assert.deepEqual(draft.joins[1].on[0], { leftJoin: 0, leftColumn: "", op: "=", rightColumn: "user_id" });
+  assert.deepEqual(draft.joins[1].on[1], { leftJoin: 1, leftColumn: "order_id", op: "=", rightColumn: "id" });
 });
 
 test("ticking a column keeps the written order and adds it after", () => {
@@ -122,10 +122,10 @@ test("a new start table resets join 1 and the later pairs that named its columns
   assert.equal(setTableAt(draft, 0, "reviews"), 0);
   assert.equal(draft.table, "reviews");
   assert.equal(draft.alias, "o");
-  assert.deepEqual(draft.joins[0].on, [{ leftJoin: 0, leftColumn: "", rightColumn: "" }]);
+  assert.deepEqual(draft.joins[0].on, [{ leftJoin: 0, leftColumn: "", op: "=", rightColumn: "" }]);
   assert.deepEqual(draft.joins[1].on, [
-    { leftJoin: 0, leftColumn: "", rightColumn: "order_id" },
-    { leftJoin: 1, leftColumn: "id", rightColumn: "order_id" },
+    { leftJoin: 0, leftColumn: "", op: "=", rightColumn: "order_id" },
+    { leftJoin: 1, leftColumn: "id", op: "=", rightColumn: "order_id" },
   ]);
   assert.deepEqual(draft.columns, [null, ["email"], ["is_gift"]]);
   assert.deepEqual(draft.order, [
@@ -142,10 +142,10 @@ test("a new join table resets its own pairs and the later pairs that named its c
   );
   assert.equal(setTableAt(draft, 1, "sessions"), 0);
   assert.equal(draft.joins[0].table, "sessions");
-  assert.deepEqual(draft.joins[0].on, [{ leftJoin: 0, leftColumn: "", rightColumn: "" }]);
+  assert.deepEqual(draft.joins[0].on, [{ leftJoin: 0, leftColumn: "", op: "=", rightColumn: "" }]);
   assert.deepEqual(draft.joins[1].on, [
-    { leftJoin: 0, leftColumn: "id", rightColumn: "order_id" },
-    { leftJoin: 1, leftColumn: "", rightColumn: "order_id" },
+    { leftJoin: 0, leftColumn: "id", op: "=", rightColumn: "order_id" },
+    { leftJoin: 1, leftColumn: "", op: "=", rightColumn: "order_id" },
   ]);
   assert.deepEqual(draft.columns, [["id"], null, ["is_gift"]]);
 });
@@ -162,7 +162,7 @@ test("a table's own schema survives the draft round trip and a table change", ()
   setTableAt(draft, 0, "shipments");
   const moved = draftToDef({
     ...draft,
-    joins: [{ ...draft.joins[0], on: [{ leftJoin: 0, leftColumn: "order_id", rightColumn: "id" }] }],
+    joins: [{ ...draft.joins[0], on: [{ leftJoin: 0, leftColumn: "order_id", op: "=", rightColumn: "id" }] }],
   });
   assert.ok("def" in moved);
   assert.equal(printJoin(moved.def), "SELECT *\nFROM shipments s\nINNER JOIN public.orders o ON s.order_id = o.id");

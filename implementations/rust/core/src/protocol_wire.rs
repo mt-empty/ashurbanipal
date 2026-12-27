@@ -444,7 +444,7 @@ mod tests {
             Err(DbError::BadParameter(_))
         ));
         let join: JoinParams = serde_json::from_value(json!({
-            "join": r#"{"table":"a","joins":[{"type":"left","table":"b","on":[{"left":{"join":0,"column":"id"},"right":"a_id"}]}]}"#,
+            "join": r#"{"table":"a","joins":[{"type":"left","table":"b","on":[{"left":{"join":0,"column":"id"},"op":"=","right":"a_id"}]}]}"#,
             "sort_join": "first",
         }))
         .unwrap();

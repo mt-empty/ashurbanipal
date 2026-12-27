@@ -77,7 +77,7 @@ async fn column_classes(
 const TYPED_CLASSES: [&str; 4] = ["number", "float", "temporal", "time"];
 
 /// Every builder-fixture case over HTTP, on this engine: a case it builds is
-/// a 200, a case it rejects (structurally, for an unknown column, or for a
+/// a 200, or a 400 `query_failed` where the database refuses it, a case it rejects (structurally, for an unknown column, or for a
 /// value that does not fit a typed column) is a 400, and a case with no
 /// expectation for it, or on a table the seed lacks, is skipped. One server
 /// for the whole sweep.
@@ -115,6 +115,9 @@ async fn builder_fixture_cases_over_http() {
         };
         let resp = fetch(&srv, case["table"].as_str().unwrap(), &filter).await;
         match rejected {
+            None if resp.status() == 400 => {
+                assert_problem_code(resp, 400, "query_failed", &format!("case {name}")).await
+            }
             None => assert_status(&resp, 200, &format!("case {name}: valid on {engine}")),
             Some(kind) => assert_status(&resp, 400, &format!("case {name}: {kind} on {engine}")),
         }
@@ -684,23 +687,23 @@ async fn a_boolean_column_takes_true_false_1_and_0() {
     }
 }
 
-/// A value that is no label of an enum column is `invalid_filter` where the
-/// engine checks values (spec/protocol.md §5.4.2), not a filter that matches nothing.
+/// A value that is no label of an enum column is a 400 (spec/protocol.md
+/// §5.4.2), not a filter that matches nothing.
 #[tokio::test]
-async fn an_enum_value_that_is_no_label_is_invalid_filter() {
+async fn an_enum_value_that_is_no_label_is_a_client_error() {
     let srv = TestServer::spawn().await;
     let ast = serde_json::json!([{"column": "status", "op": "=", "value": "complete"}]);
     let resp = fetch(&srv, "orders", &ast.to_string()).await;
-    if Backend::current().typed_value_check() == TypedValueCheck::Enforced {
-        assert_problem_code(resp, 400, "invalid_filter", &ast.to_string()).await;
-    } else {
-        assert_status(&resp, 200, &ast.to_string());
+    match Backend::current() {
+        Backend::Postgres => assert_problem_code(resp, 400, "query_failed", &ast.to_string()).await,
+        Backend::Mysql => assert_problem_code(resp, 400, "invalid_filter", &ast.to_string()).await,
+        Backend::Sqlite => assert_status(&resp, 200, &ast.to_string()),
     }
 }
 
 /// On Postgres a column compares in its own type (spec/protocol.md §5.4.2):
 /// a `uuid` matches its uppercase spelling, which its text does not, and a
-/// value the type cannot read is `invalid_filter`.
+/// value the type cannot read is `query_failed`.
 #[tokio::test]
 async fn a_postgres_uuid_compares_as_a_uuid() {
     let srv = TestServer::spawn().await;
@@ -719,7 +722,7 @@ async fn a_postgres_uuid_compares_as_a_uuid() {
     assert_problem_code(
         fetch(&srv, "users", &ast.to_string()).await,
         400,
-        "invalid_filter",
+        "query_failed",
         "a value no uuid can be",
     )
     .await;
@@ -728,7 +731,7 @@ async fn a_postgres_uuid_compares_as_a_uuid() {
     assert_problem_code(
         fetch(&srv, "orders", &ast.to_string()).await,
         400,
-        "invalid_filter",
+        "query_failed",
         "an array value with 7 dimensions",
     )
     .await;
@@ -737,7 +740,7 @@ async fn a_postgres_uuid_compares_as_a_uuid() {
 /// On Postgres an enum orders by its declared labels, as `ORDER BY` does:
 /// `orders.status` is `('pending', 'completed', 'cancelled', 'refunded')`, so
 /// `< 'cancelled'` holds `pending` and `completed`, though both sort after
-/// `cancelled` as text. A label the enum lacks is `invalid_filter`.
+/// `cancelled` as text. A label the enum lacks is `query_failed`.
 #[tokio::test]
 async fn a_postgres_enum_compares_in_declared_order() {
     let srv = TestServer::spawn().await;
@@ -767,7 +770,7 @@ async fn a_postgres_enum_compares_in_declared_order() {
     assert_problem_code(
         fetch(&srv, "orders", &ast.to_string()).await,
         400,
-        "invalid_filter",
+        "query_failed",
         "a label the enum lacks",
     )
     .await;
@@ -782,8 +785,8 @@ async fn a_like_pattern_ending_in_an_escape_is_not_a_server_error() {
         let ast = serde_json::json!([{"column": "email", "op": op, "value": "a\\"}]);
         let resp = fetch(&srv, "users", &ast.to_string()).await;
         match Backend::current().trailing_like_escape() {
-            TrailingLikeEscape::InvalidFilter => {
-                assert_problem_code(resp, 400, "invalid_filter", &ast.to_string()).await
+            TrailingLikeEscape::QueryFailed => {
+                assert_problem_code(resp, 400, "query_failed", &ast.to_string()).await
             }
             TrailingLikeEscape::Literal => assert_status(&resp, 200, &ast.to_string()),
             TrailingLikeEscape::MatchesNothing => {
@@ -1005,17 +1008,12 @@ async fn temporal_columns_compare_and_a_null_matches_neither_side() {
     );
 }
 
-/// A pair of columns that cannot be compared is `invalid_filter`; an
-/// unknown right-hand column is `unknown_column`, as a left-hand one is.
+/// An op that takes no column is `invalid_filter`; an unknown right-hand
+/// column is `unknown_column`, as a left-hand one is.
 #[tokio::test]
-async fn incomparable_and_unknown_value_columns_are_rejected() {
+async fn misplaced_and_unknown_value_columns_are_rejected() {
     let srv = TestServer::spawn().await;
     for (ast, code, what) in [
-        (
-            serde_json::json!([{"column": "age", "op": ">", "value_column": {"column": "email"}}]),
-            "invalid_filter",
-            "age > email",
-        ),
         (
             serde_json::json!([{"column": "email", "op": "=", "value_column": {"column": "pg_sleep"}}]),
             "unknown_column",

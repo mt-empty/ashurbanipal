@@ -48,10 +48,43 @@ pub struct ColumnPos {
     pub column: String,
 }
 
+/// How an `on` pair compares its two columns (`spec/protocol.md` §5.11.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum PairOp {
+    #[serde(rename = "=")]
+    Eq,
+    #[serde(rename = "!=")]
+    Ne,
+    #[serde(rename = "<")]
+    Lt,
+    #[serde(rename = "<=")]
+    Le,
+    #[serde(rename = ">")]
+    Gt,
+    #[serde(rename = ">=")]
+    Ge,
+}
+
+impl PairOp {
+    /// The SQL operator that means the same once the two columns trade sides.
+    fn swapped_sql(self) -> &'static str {
+        match self {
+            Self::Eq => "=",
+            Self::Ne => "!=",
+            Self::Lt => ">",
+            Self::Le => ">=",
+            Self::Gt => "<",
+            Self::Ge => "<=",
+        }
+    }
+}
+
+/// One comparison of an `on`: `left op right`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OnPair {
     pub left: ColumnPos,
+    pub op: PairOp,
     pub right: String,
 }
 
@@ -158,9 +191,8 @@ impl JoinSpec {
     }
 }
 
-/// Engine-neutral class of a column type (`spec/protocol.md` §5.4.1,
-/// §5.11.2). Each backend maps its native types onto these; `Float`, `Json`,
-/// `Array` and `Other` cannot be joined.
+/// Engine-neutral class of a column type (`spec/protocol.md` §5.4.1), for
+/// display. Each backend maps its native types onto these.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ColumnClass {
     Number,
@@ -170,11 +202,9 @@ pub enum ColumnClass {
     Temporal,
     Time,
     Binary,
-    /// Joinable only to an equal value: the enumerated type's identity.
-    Enum(String),
-    /// A SQLite column with no declared type; pairs only with itself.
+    Enum,
+    /// A SQLite column with no declared type.
     Untyped,
-    /// Floating point: not compared exactly.
     Float,
     Json,
     Array,
@@ -183,8 +213,7 @@ pub enum ColumnClass {
 }
 
 impl ColumnClass {
-    /// The class name on the wire (`spec/protocol.md` §5.4.1); an enum's
-    /// identity travels separately as `enum_type`.
+    /// The class name on the wire (`spec/protocol.md` §5.4.1).
     fn wire_name(&self) -> &'static str {
         match self {
             ColumnClass::Number => "number",
@@ -194,52 +223,12 @@ impl ColumnClass {
             ColumnClass::Temporal => "temporal",
             ColumnClass::Time => "time",
             ColumnClass::Binary => "binary",
-            ColumnClass::Enum(_) => "enum",
+            ColumnClass::Enum => "enum",
             ColumnClass::Untyped => "untyped",
             ColumnClass::Float => "float",
             ColumnClass::Json => "json",
             ColumnClass::Array => "array",
             ColumnClass::Other => "other",
-        }
-    }
-
-    /// The collation to send: only a text column's can clash in a comparison.
-    pub fn wire_collation(&self, collation: Option<&String>) -> Option<String> {
-        collation.filter(|_| *self == ColumnClass::Text).cloned()
-    }
-
-    fn is_joinable(&self) -> bool {
-        !matches!(
-            self,
-            ColumnClass::Float | ColumnClass::Json | ColumnClass::Array | ColumnClass::Other
-        )
-    }
-
-    /// Whether a filter may compare a column of this class with another
-    /// column (`spec/protocol.md` §5.4.2): ordering two floats of one row is
-    /// exact, unlike joining on float equality.
-    fn compares_with(&self, other: &ColumnClass) -> bool {
-        let usable = |c: &ColumnClass| {
-            !matches!(
-                c,
-                ColumnClass::Json | ColumnClass::Array | ColumnClass::Other
-            )
-        };
-        usable(self)
-            && usable(other)
-            && (self == other
-                || matches!(
-                    (self, other),
-                    (ColumnClass::Number, ColumnClass::Float)
-                        | (ColumnClass::Float, ColumnClass::Number)
-                ))
-    }
-
-    /// The enumerated type's identity, which two enum columns must share to join.
-    pub fn enum_type(&self) -> Option<String> {
-        match self {
-            ColumnClass::Enum(id) => Some(id.clone()),
-            _ => None,
         }
     }
 
@@ -435,7 +424,7 @@ pub struct ColMeta {
     pub render: Render,
     /// `None`: filters compare the column's text cast.
     pub compare: Option<TypedCompare>,
-    /// Set where two text collations can clash (`spec/protocol.md` §5.4.1).
+    /// The column's collation, where the catalog reports one of its own.
     pub collation: Option<String>,
     /// The only values a comparison may name, where the catalog lists them.
     pub labels: Option<Labels>,
@@ -452,8 +441,6 @@ impl From<ColMeta> for ColumnInfo {
         ColumnInfo {
             name: c.name.into_string(),
             type_name: c.type_name,
-            enum_type: c.class.enum_type(),
-            collation: c.class.wire_collation(c.collation.as_ref()),
             class: c.class,
             key: c.key,
             references: c.references,
@@ -591,10 +578,6 @@ pub struct JoinColumnInfo {
     pub column: String,
     pub class: ColumnClass,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub enum_type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub collation: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<KeyKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub references: Option<ColumnRef>,
@@ -633,13 +616,22 @@ struct ResolvedCondition {
     rhs: Option<(usize, usize)>,
 }
 
+/// An `on` pair as column indexes: `left` in the table at position `left_pos`,
+/// `right` in the joined table.
+struct ResolvedPair {
+    left_pos: usize,
+    left: usize,
+    op: PairOp,
+    right: usize,
+}
+
 /// A request resolved against the catalog. Everything that reaches SQL text
 /// in [`build_select`] comes from `tables`, never from the request.
 pub struct Plan {
     pub tables: Vec<TableMeta>,
     kinds: Vec<JoinType>,
-    /// Per join entry: `(left position, left column, right column)` triples.
-    ons: Vec<Vec<(usize, usize, usize)>>,
+    /// Per join entry, its `on` pairs.
+    ons: Vec<Vec<ResolvedPair>>,
     /// `(position, column index)` per returned column.
     selection: Vec<(usize, usize)>,
     labels: Vec<String>,
@@ -651,6 +643,11 @@ pub struct Plan {
 impl Plan {
     pub fn labels(&self) -> &[String] {
         &self.labels
+    }
+
+    /// Whether the request has a comparison the database could refuse: a join or a filter.
+    pub fn compares(&self) -> bool {
+        !self.kinds.is_empty() || !self.filter.is_empty()
     }
 
     /// The table route's columns, for a plan from [`plan_table`].
@@ -685,8 +682,6 @@ impl Plan {
                         .map(str::to_string),
                     column: c.name.as_str().to_string(),
                     class: c.class.clone(),
-                    enum_type: c.class.enum_type(),
-                    collation: c.class.wire_collation(c.collation.as_ref()),
                     key: c.key,
                     references: c.references.clone(),
                     comment: c.comment.clone(),
@@ -740,97 +735,10 @@ pub(crate) fn unknown_join_table(e: DbError) -> DbError {
     }
 }
 
-fn describe(table: &TableMeta, col: &ColMeta) -> String {
-    format!(
-        "{}.{} ({})",
-        table.name.as_str(),
-        col.name.as_str(),
-        col.type_name
-    )
-}
-
-fn unjoinable(position: usize, table: &TableMeta, col: &ColMeta) -> DbError {
-    let why = if col.class == ColumnClass::Float {
-        ": floating-point values are not compared exactly"
-    } else {
-        ""
-    };
-    DbError::BadJoin(format!(
-        "join {position} on: {} cannot be used in a join{why}",
-        describe(table, col)
-    ))
-}
-
-fn check_pair(
-    position: usize,
-    lt: &TableMeta,
-    lc: &ColMeta,
-    rt: &TableMeta,
-    rc: &ColMeta,
-) -> Result<(), DbError> {
-    for (table, col) in [(lt, lc), (rt, rc)] {
-        if !col.class.is_joinable() {
-            return Err(unjoinable(position, table, col));
-        }
-    }
-    let (a, b) = (&lc.class, &rc.class);
-    if a != b {
-        return Err(DbError::BadJoin(format!(
-            "join {position} on: {} cannot be joined to {}",
-            describe(lt, lc),
-            describe(rt, rc)
-        )));
-    }
-    if let Some((x, y)) = collation_clash(lc, rc) {
-        return Err(DbError::BadJoin(format!(
-            "join {position} on: {} and {} use different text collations ({x} and {y})",
-            describe(lt, lc),
-            describe(rt, rc)
-        )));
-    }
-    Ok(())
-}
-
-/// Two columns that both report a collation must report the same one, or the
-/// engine refuses to compare them (`spec/protocol.md` §5.11.2); on MySQL that
-/// includes two `ENUM`s of one label list (error 1267).
-fn collation_clash<'a>(lc: &'a ColMeta, rc: &'a ColMeta) -> Option<(&'a str, &'a str)> {
-    match (&lc.collation, &rc.collation) {
-        (Some(x), Some(y)) if x != y => Some((x, y)),
-        _ => None,
-    }
-}
-
-/// A condition's column and its `value_column` must be comparable
-/// (`spec/protocol.md` §5.4.2).
-fn check_compare(
-    at: &str,
-    lt: &TableMeta,
-    lc: &ColMeta,
-    rt: &TableMeta,
-    rc: &ColMeta,
-) -> Result<(), DbError> {
-    let (left, right) = (describe(lt, lc), describe(rt, rc));
-    if !lc.class.compares_with(&rc.class) {
-        return Err(DbError::FilterParse(format!(
-            "condition {at}: {left} cannot be compared with {right}"
-        )));
-    }
-    if let Some((x, y)) = collation_clash(lc, rc) {
-        return Err(DbError::FilterParse(format!(
-            "condition {at}: {left} and {right} use different text collations ({x} and {y})"
-        )));
-    }
-    Ok(())
-}
-
-/// The table and column index of a condition's `value_column`, checked
-/// against the condition's own column.
+/// The table and column index of a condition's `value_column`.
 fn resolve_operand(
     at: &str,
     tables: &[TableMeta],
-    pos: usize,
-    col: usize,
     operand: &crate::filter::ColumnOperand,
 ) -> Result<(usize, usize), DbError> {
     let rpos = operand.join.unwrap_or(0);
@@ -839,10 +747,7 @@ fn resolve_operand(
             "condition {at}: value_column join position {rpos} is not in the join"
         ))
     })?;
-    let rc = column_index(rt, &operand.column)?;
-    let lt = &tables[pos];
-    check_compare(at, lt, &lt.columns[col], rt, &rt.columns[rc])?;
-    Ok((rpos, rc))
+    Ok((rpos, column_index(rt, &operand.column)?))
 }
 
 /// Unique labels: a column keeps its own name when that is unique among the
@@ -887,17 +792,12 @@ pub fn plan(spec: &JoinSpec, tables: Vec<TableMeta>, opts: &JoinOpts) -> Result<
         let position = i + 1;
         let mut resolved = Vec::new();
         for pair in &entry.on {
-            let left_table = &tables[pair.left.join];
-            let lc = join_column_index(left_table, &pair.left.column)?;
-            let rc = join_column_index(&tables[position], &pair.right)?;
-            check_pair(
-                position,
-                left_table,
-                &left_table.columns[lc],
-                &tables[position],
-                &tables[position].columns[rc],
-            )?;
-            resolved.push((pair.left.join, lc, rc));
+            resolved.push(ResolvedPair {
+                left_pos: pair.left.join,
+                left: join_column_index(&tables[pair.left.join], &pair.left.column)?,
+                op: pair.op,
+                right: join_column_index(&tables[position], &pair.right)?,
+            });
         }
         ons.push(resolved);
     }
@@ -940,7 +840,7 @@ pub fn plan(spec: &JoinSpec, tables: Vec<TableMeta>, opts: &JoinOpts) -> Result<
         let rhs = c
             .value_column
             .as_ref()
-            .map(|v| resolve_operand(at, &tables, pos, col, v))
+            .map(|v| resolve_operand(at, &tables, v))
             .transpose()?;
         Ok::<_, DbError>(ResolvedCondition {
             logic: c.logic,
@@ -1000,22 +900,24 @@ pub fn plan_table(table: TableMeta, opts: &crate::db::QueryOpts) -> Result<Plan,
 }
 
 /// Each table's tie-break key as `(position, column)`, in position order. A
-/// key whose every column an `on` pair binds, at the same type and collation,
+/// key whose every column an `=` pair binds, at the same type and collation,
 /// to a table already fixed by earlier keys is left out: it cannot change the
 /// order (`spec/protocol.md` §5.11.3).
-fn join_order_keys(
-    tables: &[TableMeta],
-    ons: &[Vec<(usize, usize, usize)>],
-) -> Vec<(usize, usize)> {
+fn join_order_keys(tables: &[TableMeta], ons: &[Vec<ResolvedPair>]) -> Vec<(usize, usize)> {
     let mut fixed = Vec::with_capacity(tables.len());
     let mut keys = Vec::new();
     for (p, t) in tables.iter().enumerate() {
         let bound = p > 0
             && !t.order_keys.is_empty()
             && t.order_keys.iter().all(|&k| {
-                ons[p - 1].iter().any(|&(lp, lc, rc)| {
-                    let (l, r) = (&tables[lp].columns[lc], &t.columns[rc]);
-                    rc == k && fixed[lp] && l.type_name == r.type_name && l.collation == r.collation
+                ons[p - 1].iter().any(|pair| {
+                    let l = &tables[pair.left_pos].columns[pair.left];
+                    let r = &t.columns[pair.right];
+                    pair.op == PairOp::Eq
+                        && pair.right == k
+                        && fixed[pair.left_pos]
+                        && l.type_name == r.type_name
+                        && l.collation == r.collation
                 })
             });
         if !bound {
@@ -1281,7 +1183,7 @@ pub(crate) fn table_where_clause(
         let rhs = c
             .value_column
             .as_ref()
-            .map(|v| resolve_operand(at, std::slice::from_ref(table), 0, index, v))
+            .map(|v| resolve_operand(at, std::slice::from_ref(table), v))
             .transpose()?
             .map(|(_, rc)| (d.quote)(&table.columns[rc].name));
         Ok::<_, DbError>(FilterTerm {
@@ -1541,7 +1443,14 @@ fn from_where(plan: &Plan, d: &Dialect, first_param: usize) -> (String, Vec<Boun
         let on = plan.ons[i]
             .iter()
             // Right column first: SQLite compares with the left operand's collation, which key pruning (join_order_keys) relies on.
-            .map(|&(lp, lc, rc)| format!("{} = {}", alias(position, rc), alias(lp, lc)))
+            .map(|pair| {
+                format!(
+                    "{} {} {}",
+                    alias(position, pair.right),
+                    pair.op.swapped_sql(),
+                    alias(pair.left_pos, pair.left)
+                )
+            })
             .collect::<Vec<_>>()
             .join(" and ");
         sql.push_str(&format!(" {} {} on {on}", kind.sql(), from_item(position)));
@@ -1624,37 +1533,7 @@ mod tests {
     }
 
     const JOIN: &str = r#"{"table":"orders","joins":[{"type":"left","table":"users",
-        "on":[{"left":{"join":0,"column":"user_id"},"right":"id"}]}]}"#;
-
-    #[test]
-    fn only_a_text_column_reports_its_collation() {
-        let mut text = col("name", "varchar(20)", ColumnClass::Text);
-        text.collation = Some("utf8mb4_bin".into());
-        let mut doc = col("doc", "json", ColumnClass::Json);
-        doc.collation = Some("utf8mb4_bin".into());
-        assert_eq!(
-            ColumnInfo::from(text).collation.as_deref(),
-            Some("utf8mb4_bin")
-        );
-        assert_eq!(ColumnInfo::from(doc).collation, None);
-    }
-
-    #[test]
-    fn a_float_key_says_why_it_cannot_join() {
-        let mut o = orders();
-        o.columns
-            .push(col("score", "double precision", ColumnClass::Float));
-        let mut spec = JoinSpec::parse(JOIN).unwrap();
-        spec.joins[0].on[0].left.column = "score".into();
-        let Err(DbError::BadJoin(msg)) = plan(&spec, vec![o, users()], &opts()) else {
-            panic!("expected BadJoin");
-        };
-        assert!(
-            msg.contains("orders.score (double precision)")
-                && msg.contains("floating-point values are not compared exactly"),
-            "{msg}"
-        );
-    }
+        "on":[{"left":{"join":0,"column":"user_id"},"op":"=","right":"id"}]}]}"#;
 
     #[test]
     fn a_key_with_an_unusable_part_is_dropped() {

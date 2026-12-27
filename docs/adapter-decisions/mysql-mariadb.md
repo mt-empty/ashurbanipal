@@ -245,9 +245,11 @@ does.
 Two columns of different collations either compare under one of them, by
 MySQL's coercibility rules (`utf8mb4_bin` against `utf8mb4_0900_ai_ci`
 compares as binary), or fail with error 1267 (`utf8mb4_general_ci` against
-`utf8mb4_unicode_ci`, for text and `ENUM` alike). The ports refuse every such
-pair before the query, as a join does, since the catalog does not say which
-pairs fail (probed on MySQL 8.4).
+`utf8mb4_unicode_ci`, for text and `ENUM` alike), which is a `query_failed`.
+
+MySQL and MariaDB answer differently for some pairs: MySQL refuses `<` on two
+geometries (error 1210), and MariaDB refuses `=` between a geometry and a
+number (error 4078). `spec/fixtures/comparison-answers.json` has both.
 
 ### JSON path conditions
 
@@ -533,22 +535,15 @@ columns. InnoDB has no foreign keys on partitioned tables.
 `text`: `char`, `varchar`, `tinytext`, `text`, `mediumtext`, `longtext`.
 `temporal`: `date`, `datetime`, `timestamp`. `time`: `time`. `binary`:
 `binary`, `varbinary`, and the `*blob` types. `uuid`: MariaDB's native `uuid`
-type. `enum`: `enum` columns pair only when `column_type` is identical; it is
-reported as both `type` and `enum_type`.
+type. `enum`: `enum`.
 
 No `boolean` class: `boolean` is `tinyint(1)` and is a `number`. `float`,
 `double` → `float`; `json` → `json`; `set`, `bit`, `year`, geometry types,
-`vector` → `other`. So the viewer doesn't join two `bit` columns or compare
-them with each other, as on Postgres, though the engine can.
+`vector` → `other`.
 
 MariaDB has no JSON type: a JSON column is `longtext` with a column check
 ``json_valid(`col`)``, so a column with exactly that check reports type `json`
 and class `json`.
-
-Two `text` columns with different `collation_name`, reported as `collation`,
-are rejected with a 400 naming the pair, before the statement runs, because
-the engine would raise "illegal mix of collations". An error 1267 that gets
-past this check is a 500 (accepted gap).
 
 **A table's own `schema` (§5.11.1):** `` `db`.`table` ``: a schema is a
 database, so a join reads across databases on one server. The table allow-list

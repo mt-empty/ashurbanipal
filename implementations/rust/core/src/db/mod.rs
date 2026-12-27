@@ -141,12 +141,6 @@ pub struct ColumnInfo {
     pub type_name: String,
     /// The §5.4.1 column class.
     pub class: ColumnClass,
-    /// The enumerated type's identity; set only when `class` is enum.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub enum_type: Option<String>,
-    /// The column's collation where two text columns can clash (§5.4.1).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub collation: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<KeyKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -366,11 +360,10 @@ pub struct NotAllowedDetail {
 pub enum DbError {
     /// A source, schema, table or column that doesn't exist or can't be read.
     NotAllowed(NotAllowedDetail),
-    /// An invalid filter, or a value the column's type can't hold.
+    /// An invalid filter (`spec/protocol.md` §5.4.2). Maps to `invalid_filter`.
     FilterParse(String),
     /// Anything wrong with a `join` value (`spec/protocol.md` §5.11.1): its
-    /// shape, an unknown table or column, an incompatible column pair. Maps to
-    /// `invalid_join`.
+    /// shape, or an unknown table or column. Maps to `invalid_join`.
     BadJoin(String),
     /// A request parameter outside the allowed values. Maps to
     /// `invalid_parameter`.
@@ -381,9 +374,15 @@ pub enum DbError {
     /// A value-counts `column` whose type has no equality (`spec/protocol.md`
     /// §5.13). Maps to `ungroupable_column`.
     Ungroupable(String),
+    /// The database's own message for a query it refused, where the request
+    /// had a filter or a join (`spec/protocol.md` §2). Maps to `query_failed`.
+    QueryFailed(String),
     /// The engine's own timeout signal (`impl From<sqlx::Error>`).
     QueryTimeout,
-    /// Any other database or connection failure.
+    /// No connection to the database. Its detail can name the host and user,
+    /// so it is only logged.
+    Connection(sqlx::Error),
+    /// Any other database or driver failure.
     Sqlx(sqlx::Error),
 }
 
@@ -396,8 +395,9 @@ impl DbError {
     }
 
     /// `(HTTP status, spec/protocol.md §2 code, human-readable title)`,
-    /// shared by both adapters. The title is `Display`'s rendering, except
-    /// a database error's, which carries no engine text (`spec/protocol.md` §2).
+    /// shared by both adapters. The title is `Display`'s rendering, except that
+    /// a failure the database didn't report itself stays generic
+    /// (`spec/protocol.md` §2).
     pub fn problem(&self) -> (u16, &'static str, String) {
         let (status, code) = match self {
             Self::NotAllowed(d) => (400, d.kind.code()),
@@ -406,20 +406,22 @@ impl DbError {
             Self::BadParameter(_) => (400, "invalid_parameter"),
             Self::Unsortable(_) => (400, "unsortable_column"),
             Self::Ungroupable(_) => (400, "ungroupable_column"),
+            Self::QueryFailed(_) => (400, "query_failed"),
             Self::QueryTimeout => (500, "query_timeout"),
-            Self::Sqlx(_) => (500, "database_error"),
+            Self::Connection(_) | Self::Sqlx(_) => (500, "database_error"),
         };
         let title = match self {
-            Self::Sqlx(_) => "database error".to_string(),
+            Self::Sqlx(sqlx::Error::Database(db)) => db.message().to_string(),
+            Self::Connection(_) | Self::Sqlx(_) => "database error".to_string(),
             _ => self.to_string(),
         };
         (status, code, title)
     }
 
-    /// Logs a database error's detail, which its `problem()` title leaves out.
-    /// Adapters call it once per response.
+    /// Logs a database error's detail, which its `problem()` title can leave
+    /// out. Adapters call it once per response.
     pub fn log_if_server_error(&self) {
-        if let Self::Sqlx(e) = self {
+        if let Self::Connection(e) | Self::Sqlx(e) = self {
             tracing::error!(error = %e, "ashurbanipal database error");
         }
     }
@@ -438,7 +440,9 @@ impl std::fmt::Display for DbError {
             Self::Ungroupable(column) => {
                 write!(f, "cannot group by {column}: its type has no equality")
             }
+            Self::QueryFailed(message) => f.write_str(message),
             Self::QueryTimeout => write!(f, "query timed out"),
+            Self::Connection(e) => write!(f, "database connection error: {e}"),
             Self::Sqlx(e) => write!(f, "database error: {e}"),
         }
     }
@@ -479,6 +483,53 @@ fn is_timeout(e: &sqlx::Error) -> bool {
         return db.code().as_deref() == Some("9");
     }
     false
+}
+
+/// Whether the server is shutting down, out of a resource or locked, which no
+/// request causes. An error missing here still shows the database's message,
+/// only as the request's fault.
+#[allow(unused_variables)]
+fn is_server_trouble(db: &dyn sqlx::error::DatabaseError) -> bool {
+    #[cfg(feature = "postgres")]
+    if let Some(pg) = db.try_downcast_ref::<sqlx::postgres::PgDatabaseError>() {
+        return postgres_trouble(pg.code());
+    }
+    #[cfg(feature = "mysql")]
+    if let Some(my) = db.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>() {
+        return mysql_trouble(my.number());
+    }
+    #[cfg(feature = "sqlite")]
+    if db.try_downcast_ref::<sqlx::sqlite::SqliteError>().is_some() {
+        return db
+            .code()
+            .and_then(|c| c.parse().ok())
+            .is_some_and(sqlite_trouble);
+    }
+    false
+}
+
+/// By SQLSTATE class: connection, transaction rollback, resources, operator
+/// intervention (a shutdown) and system errors; and a lock not available.
+#[cfg(feature = "postgres")]
+fn postgres_trouble(code: &str) -> bool {
+    matches!(code.get(..2), Some("08" | "40" | "53" | "57" | "58")) || code == "55P03"
+}
+
+/// Disk or memory full, too many threads, a shutdown, a full temporary table,
+/// a lock timeout, a deadlock, or a killed query.
+#[cfg(feature = "mysql")]
+fn mysql_trouble(number: u16) -> bool {
+    matches!(
+        number,
+        1021 | 1037 | 1041 | 1053 | 1114 | 1205 | 1213 | 1317
+    )
+}
+
+/// `SQLITE_BUSY`, `LOCKED`, `NOMEM`, `IOERR`, `CORRUPT`, `FULL` and `NOTADB`;
+/// the low byte of an extended code is its primary one.
+#[cfg(feature = "sqlite")]
+fn sqlite_trouble(code: i32) -> bool {
+    matches!(code & 0xff, 5 | 6 | 7 | 10 | 11 | 13 | 26)
 }
 
 /// RFC 9457 Problem Details body (`spec/protocol.md` §2). Shared by both
@@ -648,32 +699,16 @@ pub(crate) fn quote_ident(ident: &Ident) -> String {
 /// Bounds catalog queries (`spec/protocol.md` §6).
 pub(crate) const CATALOG_TIMEOUT_SECS: u32 = 5;
 
-/// Maps a bad-value SQLSTATE to a filter error when the query bound filter
-/// values; only then is the bad value the filter's (`spec/protocol.md` §5.4.2).
-/// `54000` is a Postgres array value with more than 6 dimensions.
-pub(crate) fn filter_value_error(
-    db: &dyn sqlx::error::DatabaseError,
-    filtered: bool,
-) -> Option<DbError> {
-    if !filtered {
-        return None;
+/// What a failed data query means. With a comparison from the request in it (a
+/// filter or a join), whatever the database reports is its answer to that
+/// request, unless the server itself is in trouble (`spec/protocol.md` §2).
+pub(crate) fn query_error(e: sqlx::Error, compares: bool) -> DbError {
+    match DbError::from(e) {
+        DbError::Sqlx(sqlx::Error::Database(db)) if compares && !is_server_trouble(&*db) => {
+            DbError::QueryFailed(db.message().to_string())
+        }
+        other => other,
     }
-    let code = db.code()?;
-    matches!(
-        code.as_ref(),
-        "22000"
-            | "22P02"
-            | "22003"
-            | "22007"
-            | "22008"
-            | "22015"
-            | "22021"
-            | "22023"
-            | "22025"
-            | "22P05"
-            | "54000"
-    )
-    .then(|| DbError::FilterParse(format!("value invalid for this backend: {}", db.message())))
 }
 
 impl<DB: sqlx::Database> sqlx::Type<DB> for BoundValue
@@ -826,13 +861,35 @@ mod tests {
     use super::{quote_ident, resolve_source, DbError, Ident};
 
     #[test]
-    fn database_error_title_carries_no_engine_text() {
-        let err = DbError::Sqlx(sqlx::Error::Protocol("select secret from t".into()));
-        assert_eq!(
-            err.problem(),
-            (500, "database_error", "database error".to_string())
-        );
-        assert!(err.to_string().contains("select secret from t"));
+    fn a_failure_the_database_did_not_report_keeps_its_detail_in_the_log() {
+        let detail = || sqlx::Error::Protocol("no route to db.internal".into());
+        for err in [DbError::Sqlx(detail()), DbError::Connection(detail())] {
+            assert_eq!(
+                err.problem(),
+                (500, "database_error", "database error".to_string())
+            );
+            assert!(err.to_string().contains("no route to db.internal"));
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "postgres")]
+    fn a_shutdown_is_not_the_requests_fault() {
+        for code in ["57P01", "53200", "40001", "08006", "55P03"] {
+            assert!(super::postgres_trouble(code), "{code}");
+        }
+        // No operator, a bad value, a program limit, an extension's own error.
+        for code in ["42883", "22P02", "54000", "XX000"] {
+            assert!(!super::postgres_trouble(code), "{code}");
+        }
+    }
+
+    #[test]
+    #[cfg(all(feature = "mysql", feature = "sqlite"))]
+    fn mysql_and_sqlite_trouble_is_not_the_requests_fault() {
+        assert!(super::mysql_trouble(1053) && !super::mysql_trouble(1267));
+        // 261 is SQLITE_BUSY_RECOVERY; 1 is a plain error.
+        assert!(super::sqlite_trouble(261) && !super::sqlite_trouble(1));
     }
 
     #[test]

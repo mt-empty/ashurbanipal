@@ -193,7 +193,7 @@ async fn the_join_route_takes_a_path_on_a_joined_table() {
     let srv = TestServer::spawn().await;
     let join = json!({
         "table": "json_docs",
-        "joins": [{"type": "inner", "table": "json_docs", "on": [{"left": {"join": 0, "column": "id"}, "right": "id"}]}],
+        "joins": [{"type": "inner", "table": "json_docs", "on": [{"left": {"join": 0, "column": "id"}, "op": "=", "right": "id"}]}],
         "columns": [{"join": 0, "column": "id"}]
     });
     let filter =

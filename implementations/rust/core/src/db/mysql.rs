@@ -5,9 +5,9 @@ use std::sync::{Arc, OnceLock};
 use sqlx::{MySql, MySqlPool, Transaction};
 
 use super::{
-    column_key, filter_value_error, group_foreign_keys, group_referenced_by, merge_runs,
-    no_default_schema, row_to_json, ColumnPair, ColumnRef, ConstraintCheck, ConstraintFk,
-    ConstraintPk, ConstraintUnique, Constraints, CountOpts, DbError, DbSource, Engine, ForeignKey,
+    column_key, group_foreign_keys, group_referenced_by, merge_runs, no_default_schema,
+    query_error, row_to_json, ColumnPair, ColumnRef, ConstraintCheck, ConstraintFk, ConstraintPk,
+    ConstraintUnique, Constraints, CountOpts, DbError, DbSource, Engine, ForeignKey,
     ForeignKeyTarget, Ident, IndexInfo, NotAllowedKind, QueryOpts, ReferencedBy, SchemaListing,
     Structure, TableData, TableInfo, TableKind, ValueCounts, ValueCountsOpts, CATALOG_TIMEOUT_SECS,
 };
@@ -192,7 +192,7 @@ fn compares_bare(col: &ColMeta, op: FilterOp) -> bool {
         .as_deref()
         .is_some_and(|c| c.starts_with("utf8mb4"));
     match col.class {
-        ColumnClass::Text | ColumnClass::Enum(_) => utf8mb4,
+        ColumnClass::Text | ColumnClass::Enum => utf8mb4,
         ColumnClass::Uuid => !op.is_pattern(),
         _ => utf8mb4 && col.type_name.starts_with("set("),
     }
@@ -283,7 +283,7 @@ fn enum_labels(data_type: &str, column_type: &str, collation: Option<&str>) -> O
     None
 }
 
-/// `spec/protocol.md` §5.11.2; the mapping is in `docs/adapter-decisions.md` §5.11.
+/// `spec/protocol.md` §5.4.1; the mapping is in `docs/adapter-decisions.md` §5.11.
 fn column_class(data_type: &str, column_type: &str) -> ColumnClass {
     if let Some(form) = typed_compare(data_type, column_type).and_then(|c| c.form) {
         return ColumnClass::of_form(form);
@@ -291,7 +291,7 @@ fn column_class(data_type: &str, column_type: &str) -> ColumnClass {
     match data_type.to_ascii_lowercase().as_str() {
         "char" | "varchar" | "tinytext" | "text" | "mediumtext" | "longtext" => ColumnClass::Text,
         "uuid" => ColumnClass::Uuid,
-        "enum" => ColumnClass::Enum(column_type.to_string()),
+        "enum" => ColumnClass::Enum,
         "json" => ColumnClass::Json,
         _ => ColumnClass::Other,
     }
@@ -322,7 +322,11 @@ impl MySqlSource {
         }
         // The variant picks the server-side timeout syntax, so this probe is
         // bounded on the client instead.
-        let probe = sqlx::query_scalar::<_, String>("select version()").fetch_one(&self.pool);
+        let probe = async {
+            let mut conn = self.pool.acquire().await.map_err(DbError::Connection)?;
+            let version = sqlx::query_scalar::<_, String>("select version()");
+            Ok::<_, DbError>(version.fetch_one(&mut *conn).await?)
+        };
         let version = tokio::time::timeout(
             std::time::Duration::from_secs(CATALOG_TIMEOUT_SECS.into()),
             probe,
@@ -341,7 +345,10 @@ impl MySqlSource {
     /// Pins schema resolution to one connection (`spec/protocol.md` §5), in
     /// a read-only transaction (§6).
     async fn pinned_tx(&self) -> Result<Transaction<'static, MySql>, DbError> {
-        Ok(self.pool.begin_with("start transaction read only").await?)
+        self.pool
+            .begin_with("start transaction read only")
+            .await
+            .map_err(DbError::Connection)
     }
 
     async fn list_schemas_in_tx(
@@ -743,8 +750,8 @@ async fn fetch_count(
     sql: String,
     values: Vec<BoundValue>,
     table: &str,
+    compares: bool,
 ) -> Result<i64, DbError> {
-    let filtered = !values.is_empty();
     // AssertSqlSafe: callers build sql from catalog-validated identifiers,
     // generated aliases and hardcoded operator fragments; all values are bound.
     let mut query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql));
@@ -754,7 +761,7 @@ async fn fetch_count(
     query
         .fetch_one(&mut **tx)
         .await
-        .map_err(|e| map_select_denied(e, table, filtered))
+        .map_err(|e| data_query_error(e, table, compares))
 }
 
 /// Runs a value-counts statement on `tx`, binding `values` in order.
@@ -763,8 +770,8 @@ async fn fetch_value_counts(
     sql: String,
     values: Vec<BoundValue>,
     table: &str,
+    compares: bool,
 ) -> Result<ValueCounts, DbError> {
-    let filtered = !values.is_empty();
     // AssertSqlSafe: callers build sql from catalog-validated identifiers,
     // generated aliases and hardcoded fragments; all values are bound.
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
@@ -774,14 +781,14 @@ async fn fetch_value_counts(
     let rows = query
         .fetch_all(&mut **tx)
         .await
-        .map_err(|e| map_select_denied(e, table, filtered))?;
+        .map_err(|e| data_query_error(e, table, compares))?;
     ValueCounts::from_rows(&rows)
 }
 
-/// Maps to `NotAllowed` what MySQL's missing SELECT gate lets through: error 1142, and a view that
-/// no longer resolves (1356) or whose definer is gone (1449, reported as 1045 to a role without
-/// SET_USER_ID). A bad value in a filtered query is a filter error (`spec/protocol.md` §2).
-fn map_select_denied(e: sqlx::Error, table: &str, filtered: bool) -> DbError {
+/// [`query_error`], with what MySQL's missing SELECT gate lets through as `not_readable`: error
+/// 1142, and a view that no longer resolves (1356) or whose definer is gone (1449, reported as
+/// 1045 to a role without SET_USER_ID).
+fn data_query_error(e: sqlx::Error, table: &str, compares: bool) -> DbError {
     if let sqlx::Error::Database(db) = &e {
         if db
             .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
@@ -789,11 +796,8 @@ fn map_select_denied(e: sqlx::Error, table: &str, filtered: bool) -> DbError {
         {
             return DbError::not_allowed(NotAllowedKind::NotReadable, format!("table {table:?}"));
         }
-        if let Some(err) = filter_value_error(db.as_ref(), filtered) {
-            return err;
-        }
     }
-    DbError::from(e)
+    query_error(e, compares)
 }
 
 impl MySqlSource {
@@ -1029,7 +1033,7 @@ impl DbSource for MySqlSource {
         let mysql_rows = query
             .fetch_all(&mut *tx)
             .await
-            .map_err(|e| map_select_denied(e, table.as_str(), !filter_values.is_empty()))?;
+            .map_err(|e| data_query_error(e, table.as_str(), plan.compares()))?;
         let rows = mysql_rows
             .iter()
             .map(|r| row_to_json(r, columns.iter().map(|c| c.name.as_str())))
@@ -1079,7 +1083,7 @@ impl DbSource for MySqlSource {
         let mut mysql_rows = query
             .fetch_all(&mut *tx)
             .await
-            .map_err(|e| map_select_denied(e, &spec.table, !values.is_empty()))?;
+            .map_err(|e| data_query_error(e, &spec.table, plan.compares()))?;
         tx.commit().await?;
 
         let has_more = mysql_rows.len() > opts.limit as usize;
@@ -1125,7 +1129,7 @@ impl DbSource for MySqlSource {
                 quote_ident_mysql(table)
             ),
         );
-        let count = fetch_count(&mut tx, sql, values, table.as_str()).await?;
+        let count = fetch_count(&mut tx, sql, values, table.as_str(), !filter.is_empty()).await?;
         tx.commit().await?;
         Ok(count)
     }
@@ -1144,7 +1148,7 @@ impl DbSource for MySqlSource {
             .await?;
         let (body, values) = join::build_count(&plan, &DIALECT);
         let sql = timed_select(variant, timeout, &body);
-        let count = fetch_count(&mut tx, sql, values, &spec.table).await?;
+        let count = fetch_count(&mut tx, sql, values, &spec.table, plan.compares()).await?;
         tx.commit().await?;
         Ok(count)
     }
@@ -1177,7 +1181,8 @@ impl DbSource for MySqlSource {
         let (body, values) =
             join::build_table_value_counts(&meta, &from, &opts.column, filter, &DIALECT)?;
         let sql = timed_select(variant, timeout, &body);
-        let counts = fetch_value_counts(&mut tx, sql, values, table.as_str()).await?;
+        let counts =
+            fetch_value_counts(&mut tx, sql, values, table.as_str(), !filter.is_empty()).await?;
         tx.commit().await?;
         Ok(counts)
     }
@@ -1197,7 +1202,7 @@ impl DbSource for MySqlSource {
             .await?;
         let (body, values) = join::build_value_counts(&plan, &DIALECT, column_join, &opts.column)?;
         let sql = timed_select(variant, timeout, &body);
-        let counts = fetch_value_counts(&mut tx, sql, values, &spec.table).await?;
+        let counts = fetch_value_counts(&mut tx, sql, values, &spec.table, plan.compares()).await?;
         tx.commit().await?;
         Ok(counts)
     }
@@ -2103,7 +2108,7 @@ mod tests {
         let source = MySqlSource::new(db.pool.clone());
         let left = spec(
             r#"{"table":"users","joins":[{"type":"left","table":"orders",
-                "on":[{"left":{"join":0,"column":"id"},"right":"user_id"}]}]}"#,
+                "on":[{"left":{"join":0,"column":"id"},"op":"=","right":"user_id"}]}]}"#,
         );
         let all = source.query_join(None, &left, join_opts()).await.unwrap();
         assert_eq!(all.rows.len(), 3);
@@ -2133,10 +2138,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn differing_text_collations_are_a_bad_join_not_a_database_error() {
+    async fn a_failed_login_names_no_user_or_host() {
+        let url = std::env::var("MYSQL_TEST_URL").expect("MYSQL_TEST_URL must be set");
+        let (_, server) = url.split_once('@').expect("a URL with a user");
+        let pool = MySqlPool::connect_lazy(&format!("mysql://app_user:wrong@{server}")).unwrap();
+        let err = MySqlSource::new(pool).list_tables(None).await.unwrap_err();
+        assert!(matches!(err, DbError::Connection(_)), "{err:?}");
+        assert_eq!(
+            err.problem(),
+            (500, "database_error", "database error".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn clashing_text_collations_fail_with_mysqls_own_message() {
         let db = seeded_db().await;
         for ddl in [
-            "create table ca (v varchar(20) collate utf8mb4_bin)",
+            "create table ca (v varchar(20) collate utf8mb4_unicode_ci)",
             "create table cb (v varchar(20) collate utf8mb4_general_ci)",
         ] {
             sqlx::query(sqlx::AssertSqlSafe(ddl.to_string()))
@@ -2147,12 +2165,16 @@ mod tests {
         let source = MySqlSource::new(db.pool.clone());
         let clash = spec(
             r#"{"table":"ca","joins":[{"type":"inner","table":"cb",
-                "on":[{"left":{"join":0,"column":"v"},"right":"v"}]}]}"#,
+                "on":[{"left":{"join":0,"column":"v"},"op":"=","right":"v"}]}]}"#,
         );
-        assert!(matches!(
-            source.query_join(None, &clash, join_opts()).await,
-            Err(DbError::BadJoin(_))
-        ));
+        let err = source
+            .query_join(None, &clash, join_opts())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, DbError::QueryFailed(m) if m.contains("Illegal mix of collations")),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]
@@ -2272,10 +2294,7 @@ mod tests {
         assert_eq!(column_class("time", "time"), Time);
         assert_eq!(column_class("float", "float"), Float);
         assert_eq!(column_class("year", "year"), Other);
-        assert_eq!(
-            column_class("enum", "enum('a','b')"),
-            Enum("enum('a','b')".into())
-        );
+        assert_eq!(column_class("enum", "enum('a','b')"), ColumnClass::Enum);
         assert_eq!(column_class("json", "json"), Json);
         assert_eq!(column_class("double", "double"), Float);
         assert_eq!(column_class("uuid", "uuid"), Uuid);

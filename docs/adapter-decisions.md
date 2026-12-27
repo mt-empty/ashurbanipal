@@ -140,10 +140,9 @@ the catalog, never from request text.
 on every engine; an `IN` list's cap (1000) is far below every engine's
 parameter limit (Postgres 65535, MySQL 65535, SQLite 32766).
 
-Accepted gap: a view's own expression can raise a bad-value error too (a cast
-that fails on some row), and in a filtered read it is reported as
-`invalid_filter`, since the error does not say whether the bound value caused
-it.
+Accepted gap: a view's own expression can fail too (a cast that fails on some
+row), and in a filtered read it is a `query_failed` like any other error, since
+the database does not say whose fault it was.
 
 Detail: [Postgres](adapter-decisions/postgres.md#typed-comparison) · [MySQL/MariaDB](adapter-decisions/mysql-mariadb.md#typed-comparison) · [SQLite](adapter-decisions/sqlite.md#typed-comparison).
 
@@ -335,22 +334,21 @@ Detail: [Postgres](adapter-decisions/postgres.md#510--table-structure-apitabless
 
 ## §5.11 — table join (`/api/tables/join`)
 
-Protocol property: each `on` pair joins columns of one column class
-(`spec/protocol.md` §5.11.2), checked from the catalog before the statement
-runs, with a 400 naming the pair. The classes are engine-neutral; how a native
-type reaches a class is not. The `float`, `json`, `array` and `other` classes
-are not joinable. `/tables/data` and the join route report each column's class
-(§5.4.1 `class`) from the same lookup, so the browser never re-derives it.
+Protocol property: any two columns may be paired, and the database decides
+whether they compare (`spec/protocol.md` §5.11.2). `/tables/data` and the join
+route report each column's class (§5.4.1 `class`) from the same lookup, so the
+browser never re-derives it. The classes are engine-neutral; how a native type
+reaches a class is on each engine's page.
 
 **Statement shape.** `ON` compares the columns' native types. Filters on
 joined columns compare by each column's class, as §5.4.2.
 
 **Key pruning (§5.11.3).** Each port's `join_order_keys`
 (`joinOrderKeys` in Go, Node and Kotlin) applies the rule, comparing
-`type` strings and reported collations. Postgres reports no collation for
-the database default, so an explicit one on either side keeps the key.
-SQLite reports none at all; there the rule is safe only because every port
-writes `on` as `right = left`, and SQLite compares with the left operand's
+`type` strings and the catalog's collations. The Postgres catalog query leaves
+out the database default, so an explicit one on either side keeps the key.
+SQLite's catalog has none at all; there the rule is safe only because every port
+writes the pair's right column first, turning `<` and `>` with it, and SQLite compares with the left operand's
 collation, the key column's own. A join that includes a table with no
 tie-break key still MAY repeat or skip rows (tie-break keys, above).
 

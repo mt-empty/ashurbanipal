@@ -4,11 +4,11 @@ use std::time::{Duration, Instant};
 use sqlx::SqlitePool;
 
 use super::{
-    column_key, group_foreign_keys, group_referenced_by, merge_runs, quote_ident, row_to_json,
-    ColumnPair, ColumnRef, ConstraintFk, ConstraintPk, ConstraintUnique, Constraints, CountOpts,
-    DbError, DbSource, Engine, ForeignKey, ForeignKeyTarget, Ident, IndexInfo, NotAllowedKind,
-    QueryOpts, ReferencedBy, SchemaListing, Structure, TableData, TableInfo, TableKind,
-    ValueCounts, ValueCountsOpts, CATALOG_TIMEOUT_SECS,
+    column_key, group_foreign_keys, group_referenced_by, merge_runs, query_error, quote_ident,
+    row_to_json, ColumnPair, ColumnRef, ConstraintFk, ConstraintPk, ConstraintUnique, Constraints,
+    CountOpts, DbError, DbSource, Engine, ForeignKey, ForeignKeyTarget, Ident, IndexInfo,
+    NotAllowedKind, QueryOpts, ReferencedBy, SchemaListing, Structure, TableData, TableInfo,
+    TableKind, ValueCounts, ValueCountsOpts, CATALOG_TIMEOUT_SECS,
 };
 use crate::filter::ValueForm;
 use crate::join::{
@@ -48,7 +48,7 @@ impl SqliteSource {
         timeout_secs: u32,
         query: impl AsyncFnOnce(&mut sqlx::SqliteConnection) -> Result<T, DbError>,
     ) -> Result<T, DbError> {
-        let mut conn = self.pool.acquire().await?;
+        let mut conn = self.pool.acquire().await.map_err(DbError::Connection)?;
         let deadline = Instant::now() + Duration::from_secs(timeout_secs as u64);
         {
             let mut handle = conn.lock_handle().await?;
@@ -322,7 +322,7 @@ fn typed_compare(class: &ColumnClass) -> Option<TypedCompare> {
     })
 }
 
-/// `spec/protocol.md` §5.11.2: recognised names first, then SQLite's own
+/// `spec/protocol.md` §5.4.1: recognised names first, then SQLite's own
 /// affinity rules (`docs/adapter-decisions.md` §5.11). An `ANY` column of a
 /// `STRICT` table has no affinity, so it is untyped.
 fn column_class(declared: &str, strict: bool) -> ColumnClass {
@@ -484,6 +484,7 @@ async fn fetch_count(
     conn: &mut sqlx::SqliteConnection,
     sql: String,
     values: Vec<BoundValue>,
+    compares: bool,
 ) -> Result<i64, DbError> {
     // AssertSqlSafe: callers build sql from catalog-validated identifiers,
     // generated aliases and hardcoded operator fragments; all values are bound.
@@ -491,7 +492,10 @@ async fn fetch_count(
     for value in values {
         query = query.bind(value);
     }
-    Ok(query.fetch_one(conn).await?)
+    query
+        .fetch_one(conn)
+        .await
+        .map_err(|e| query_error(e, compares))
 }
 
 /// Runs a value-counts statement on `conn`, binding `values` in order.
@@ -499,6 +503,7 @@ async fn fetch_value_counts(
     conn: &mut sqlx::SqliteConnection,
     sql: String,
     values: Vec<BoundValue>,
+    compares: bool,
 ) -> Result<ValueCounts, DbError> {
     // AssertSqlSafe: callers build sql from catalog-validated identifiers,
     // generated aliases and hardcoded fragments; all values are bound.
@@ -506,7 +511,11 @@ async fn fetch_value_counts(
     for value in values {
         query = query.bind(value);
     }
-    ValueCounts::from_rows(&query.fetch_all(conn).await?)
+    let rows = query
+        .fetch_all(conn)
+        .await
+        .map_err(|e| query_error(e, compares))?;
+    ValueCounts::from_rows(&rows)
 }
 
 /// Resolves every table of `spec` on `conn` and plans the join
@@ -598,7 +607,10 @@ impl DbSource for SqliteSource {
                     query = query.bind(value);
                 }
                 query = query.bind(opts.limit as i64).bind(opts.offset as i64);
-                let sqlite_rows = query.fetch_all(&mut *conn).await?;
+                let sqlite_rows = query
+                    .fetch_all(&mut *conn)
+                    .await
+                    .map_err(|e| query_error(e, plan.compares()))?;
 
                 let rows = sqlite_rows
                     .iter()
@@ -638,7 +650,10 @@ impl DbSource for SqliteSource {
                 query = query.bind(value);
             }
             query = query.bind(opts.limit as i64 + 1).bind(opts.offset as i64);
-            let mut sqlite_rows = query.fetch_all(&mut *conn).await?;
+            let mut sqlite_rows = query
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(|e| query_error(e, plan.compares()))?;
 
             let has_more = sqlite_rows.len() > opts.limit as usize;
             sqlite_rows.truncate(opts.limit as usize);
@@ -669,7 +684,7 @@ impl DbSource for SqliteSource {
             let (where_clause, values) =
                 join::table_where_clause(filter, &meta, &DIALECT, join::COUNT_FIRST_PARAM)?;
             let sql = format!("select count(*) from {}{where_clause}", quote_ident(table));
-            fetch_count(conn, sql, values).await
+            fetch_count(conn, sql, values, !filter.is_empty()).await
         })
         .await
     }
@@ -686,7 +701,7 @@ impl DbSource for SqliteSource {
         self.bounded(timeout, async |conn| {
             let plan = join_plan_on(conn, spec, &join_opts).await?;
             let (body, values) = join::build_count(&plan, &DIALECT);
-            fetch_count(conn, format!("select {body}"), values).await
+            fetch_count(conn, format!("select {body}"), values, plan.compares()).await
         })
         .await
     }
@@ -710,7 +725,7 @@ impl DbSource for SqliteSource {
                 filter,
                 &DIALECT,
             )?;
-            fetch_value_counts(conn, format!("select {body}"), values).await
+            fetch_value_counts(conn, format!("select {body}"), values, !filter.is_empty()).await
         })
         .await
     }
@@ -728,7 +743,7 @@ impl DbSource for SqliteSource {
             let plan = join_plan_on(conn, spec, &join_opts).await?;
             let (body, values) =
                 join::build_value_counts(&plan, &DIALECT, column_join, &opts.column)?;
-            fetch_value_counts(conn, format!("select {body}"), values).await
+            fetch_value_counts(conn, format!("select {body}"), values, plan.compares()).await
         })
         .await
     }
@@ -2046,7 +2061,7 @@ mod tests {
     }
 
     const USERS_ORDERS: &str = r#"{"table":"users","joins":[{"type":"TYPE","table":"orders",
-        "on":[{"left":{"join":0,"column":"id"},"right":"user_id"}]}]}"#;
+        "on":[{"left":{"join":0,"column":"id"},"op":"=","right":"user_id"}]}]}"#;
 
     #[tokio::test]
     async fn left_join_keeps_unmatched_rows_and_inner_drops_them() {
@@ -2086,7 +2101,7 @@ mod tests {
         let source = SqliteSource::new(seeded_pool().await);
         let self_join = spec(
             r#"{"table":"users","joins":[{"type":"inner","table":"users",
-                "on":[{"left":{"join":0,"column":"age"},"right":"age"}]}],
+                "on":[{"left":{"join":0,"column":"age"},"op":"=","right":"age"}]}],
                 "columns":[{"join":0,"column":"id"},{"join":1,"column":"id"}]}"#,
         );
         let mut opts = join_opts();
@@ -2104,8 +2119,8 @@ mod tests {
         let source = SqliteSource::new(seeded_pool().await);
         let three = spec(
             r#"{"table":"orders","joins":[
-                {"type":"left","table":"users","on":[{"left":{"join":0,"column":"user_id"},"right":"id"}]},
-                {"type":"left","table":"order_extra","on":[{"left":{"join":0,"column":"id"},"right":"order_id"}]}],
+                {"type":"left","table":"users","on":[{"left":{"join":0,"column":"user_id"},"op":"=","right":"id"}]},
+                {"type":"left","table":"order_extra","on":[{"left":{"join":0,"column":"id"},"op":"=","right":"order_id"}]}],
                 "columns":[{"join":0,"column":"id"},{"join":1,"column":"email"},{"join":2,"column":"gift_message"}]}"#,
         );
         let mut opts = join_opts();
@@ -2129,24 +2144,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_hostile_names_and_incompatible_pairs() {
+    async fn rejects_hostile_names_and_joins_any_two_types() {
         let source = SqliteSource::new(seeded_pool().await);
         let hostile = spec(
             r#"{"table":"users\"; drop table users; --","joins":[{"type":"left","table":"orders",
-                "on":[{"left":{"join":0,"column":"id"},"right":"user_id"}]}]}"#,
+                "on":[{"left":{"join":0,"column":"id"},"op":"=","right":"user_id"}]}]}"#,
         );
         assert!(matches!(
             source.query_join(None, &hostile, join_opts()).await,
             Err(DbError::BadJoin(_))
         ));
-        let mismatch = spec(
+        let mixed = spec(
             r#"{"table":"users","joins":[{"type":"left","table":"orders",
-                "on":[{"left":{"join":0,"column":"email"},"right":"user_id"}]}]}"#,
+                "on":[{"left":{"join":0,"column":"email"},"op":"=","right":"user_id"}]}]}"#,
         );
-        assert!(matches!(
-            source.query_join(None, &mismatch, join_opts()).await,
-            Err(DbError::BadJoin(_))
-        ));
+        source.query_join(None, &mixed, join_opts()).await.unwrap();
         assert!(matches!(
             source
                 .query_join(

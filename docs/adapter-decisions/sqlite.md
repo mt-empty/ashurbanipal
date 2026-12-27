@@ -139,7 +139,7 @@ only a cell holding that text.
 
 ### Column comparison (`value_column`)
 
-No collation is reported, so no pair is refused for one: SQLite compares with
+SQLite refuses no pair. It compares with
 the left operand's collation, which is the condition's own column (`a COLLATE
 NOCASE = b` matches `'A'` and `'a'`; `b = a` does not).
 
@@ -360,18 +360,15 @@ or `DOUB` → `float`; any other non-empty type (`NUMERIC`, `DECIMAL`) →
 `number`.
 
 An empty declared type, and `ANY` in a `STRICT` table
-(`pragma_table_list.strict`), have no affinity: class `untyped`, which pairs
-only with another `untyped` column and compares as text, so a cell's own text
-finds its row. `ANY` in any other table has numeric affinity, so it is
+(`pragma_table_list.strict`), have no affinity: class `untyped`, which a filter
+compares as text, so a cell's own text finds its row. `ANY` in any other table has numeric affinity, so it is
 `number`.
 
-No `collation` is reported: a column's collation is in no pragma, and SQLite
-resolves a clash silently (the left operand's collation wins) instead of
-raising an error.
+A column's collation is in no pragma. SQLite resolves a clash silently: the left
+operand's collation wins.
 
-Types are affinities, not enforced: a pair that passes the check can still
-hold mismatched values, which simply match no rows. This is a weaker guarantee
-than on the other engines and an accepted gap.
+Types are affinities, not enforced: a pair can hold mismatched values, which
+simply match no rows.
 
 **SQLite connection.** The whole operation, catalog lookups and select,
 runs on one connection inside the timeout wrapper, as §6 requires of any

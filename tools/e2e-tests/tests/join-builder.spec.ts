@@ -20,8 +20,8 @@ import {
 const ORDERS_USERS_EXTRA = {
   table: "orders",
   joins: [
-    { type: "left", table: "users", on: [{ left: { join: 0, column: "user_id" }, right: "id" }] },
-    { type: "left", table: "order_extra", on: [{ left: { join: 0, column: "id" }, right: "order_id" }] },
+    { type: "left", table: "users", on: [{ left: { join: 0, column: "user_id" }, op: "=", right: "id" }] },
+    { type: "left", table: "order_extra", on: [{ left: { join: 0, column: "id" }, op: "=", right: "order_id" }] },
   ],
 };
 
@@ -66,7 +66,7 @@ test("the start table can be changed in the form, and the pair follows it", asyn
   const response = await showResult(page);
   expect(joinParam(response.url())).toEqual({
     table: "reviews",
-    joins: [{ type: "inner", table: "users", on: [{ left: { join: 0, column: "user_id" }, right: "id" }] }],
+    joins: [{ type: "inner", table: "users", on: [{ left: { join: 0, column: "user_id" }, op: "=", right: "id" }] }],
   });
   // A join in view is not its start table.
   await page.getByRole("button", { name: "edit join" }).click();
@@ -160,32 +160,31 @@ test("each part the join text may not contain gets its own message", async ({ pa
   );
 });
 
-test("an incompatible pair is refused in the text before any request", async ({ page }) => {
+test("the form picks a pair's operator, and the text keeps it when the sides are swapped", async ({ page }) => {
   await openJoinOverlay(page);
-  let requests = 0;
-  await page.route("**/api/tables/join*", (route) => {
-    requests++;
-    return route.continue();
+  await pick(page, "join 1 table", "users");
+  await expect(page.locator(".j-types")).toHaveText("uuid = uuid");
+  await pick(page, "join 1: column of an earlier table", "0|created_at");
+  await pick(page, "join 1: operator", ">=");
+  await pick(page, "join 1: column of users", "created_at");
+  await expect(page.locator("#join-preview")).toContainText("ON orders.created_at >= users.created_at");
+  await page.locator("#join-mode-sql").click();
+  await writeSql(page, "FROM orders JOIN users ON users.created_at <= orders.created_at");
+  await page.locator("#join-mode-form").click();
+  await expect(page.getByRole("button", { name: "join 1: operator" })).toHaveText(">= ▾");
+  const response = await showResult(page);
+  expect(joinParam(response.url())).toEqual({
+    table: "orders",
+    joins: [
+      {
+        type: "inner",
+        table: "users",
+        on: [{ left: { join: 0, column: "created_at" }, op: ">=", right: "created_at" }],
+      },
+    ],
   });
-  await writeSql(page, "FROM orders o LEFT JOIN users u ON u.id = o.status");
-  await expect(page.locator("#join-sql-error")).toHaveText(
-    "Line 1: uuid cannot be joined to enum. Pick columns of the same kind.",
-  );
-  await expect(page.locator("#join-sql-hl-text .t-err")).toHaveText(["o", ".", "status"]);
-  await expect(page.locator("#join-run")).toBeDisabled();
-  expect(requests).toBe(0);
-});
-
-test("two different enums are refused in the text, the same enum is not", async ({ page }) => {
-  await openJoinOverlay(page);
-  await writeSql(page, "FROM orders o JOIN support_tickets t ON t.status = o.status");
-  await expect(page.locator("#join-sql-error")).toHaveText(
-    "Line 1: ticket_status cannot be joined to order_status: they are different enumerated types.",
-  );
-  await expect(page.locator("#join-run")).toBeDisabled();
-
-  await writeSql(page, "FROM orders o JOIN orders p ON p.status = o.status");
-  await expect(page.locator("#join-sql-error")).toBeEmpty();
+  expect(response.status()).toBe(200);
+  await expect(page.locator("#tbody tr").first()).toBeVisible();
 });
 
 test("an unknown table is caught before any request, with a suggestion", async ({ page }) => {
@@ -195,20 +194,16 @@ test("an unknown table is caught before any request, with a suggestion", async (
   await expect(page.locator("#join-run")).toBeDisabled();
 });
 
-test("the form greys columns that cannot pair and says why", async ({ page }) => {
+test("the form offers every column with its type, whatever the other side is", async ({ page }) => {
   await openJoinOverlay(page);
   await pick(page, "join 1 table", "users");
   await page.getByRole("button", { name: "join 1: column of users" }).click();
   const menu = page.locator("#dd-pop");
-  const email = menu.locator('.dd-row[data-value="email"]');
-  await expect(email).toHaveAttribute("aria-disabled", "true");
-  await expect(email).toContainText("text ≠ uuid");
-  await expect(menu.locator('.dd-row[data-value="metadata"]')).toContainText("jsonb: not joinable");
-  await expect(menu.locator('.dd-row[data-value="id"]')).not.toHaveAttribute("aria-disabled", "true");
-  await email.click({ force: true });
-  await expect(menu).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(page.locator(".j-ok")).toHaveText("uuid = uuid ✓");
+  const metadata = menu.locator('.dd-row[data-value="metadata"]');
+  await expect(metadata).toContainText("jsonb");
+  await expect(menu.locator(".dd-row.blocked")).toHaveCount(0);
+  await metadata.click();
+  await expect(page.locator(".j-types")).toHaveText("uuid = jsonb");
 });
 
 test("suggestions after JOIN offer a foreign key clause first, then tables with counts", async ({ page }) => {
@@ -224,9 +219,7 @@ test("suggestions after JOIN offer a foreign key clause first, then tables with 
   await expect(sql).toHaveValue("FROM orders o JOIN users u ON o.user_id = u.id ");
 });
 
-test("suggestions after ON x.col = alias. list columns, grey the ones that cannot pair, and tag indexed ones", async ({
-  page,
-}) => {
+test("suggestions after ON x.col = alias. list every column with its type and tag indexed ones", async ({ page }) => {
   await openJoinOverlay(page);
   await writeSql(page, "FROM orders o JOIN users u ON o.user_id = ");
   const sql = page.locator("#join-sql");
@@ -234,10 +227,9 @@ test("suggestions after ON x.col = alias. list columns, grey the ones that canno
   await sql.pressSequentially("u.");
   const options = page.locator("#join-sql-suggest button");
   await expect(options.filter({ hasText: /^id/ })).toContainText("indexed");
-  const email = options.filter({ hasText: /^email/ });
-  await expect(email).toHaveAttribute("aria-disabled", "true");
-  await expect(email).toContainText("text ≠ uuid");
-  await expect(options.filter({ hasText: /^metadata/ })).toContainText("jsonb: not joinable");
+  await expect(options.filter({ hasText: /^email/ })).toContainText("text");
+  await expect(options.filter({ hasText: /^metadata/ })).toContainText("jsonb");
+  await expect(options.and(page.locator('[aria-disabled="true"]'))).toHaveCount(0);
 });
 
 test("a self-join with aliases shows one band per use", async ({ page }) => {
@@ -586,7 +578,7 @@ test("Enter in the name shows the result and saves the join", async ({ page }) =
   await page.locator("#join-name").press("Enter");
   expect((await response).status()).toBe(200);
   await expect(page.locator("#join-dialog")).toBeHidden();
-  expect(await storedSavedJoins(page)).toContain("by enter");
+  await expect.poll(() => storedSavedJoins(page)).toContain("by enter");
 });
 
 test("a click on another field closes an open menu and the field keeps the focus", async ({ page }) => {

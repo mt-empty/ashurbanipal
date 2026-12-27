@@ -100,7 +100,7 @@ pub(crate) fn users_orders() -> Value {
         "table": "users",
         "joins": [{
             "type": "left", "table": "orders",
-            "on": [{"left": {"join": 0, "column": "id"}, "right": "user_id"}]
+            "on": [{"left": {"join": 0, "column": "id"}, "op": "=", "right": "user_id"}]
         }]
     })
 }
@@ -273,7 +273,7 @@ async fn join_count_rejects_what_the_join_route_rejects() {
             vec![(
                 "join",
                 json!({"table": "orders", "joins": [{"type": "left", "table": "nope",
-                    "on": [{"left": {"join": 0, "column": "id"}, "right": "id"}]}]})
+                    "on": [{"left": {"join": 0, "column": "id"}, "op": "=", "right": "id"}]}]})
                 .to_string(),
             )],
         ),

@@ -32,11 +32,12 @@ ALL_PORTS = ["rust", "go", "node", "flask", "spring"]
 PREFIX = "/__ashurbanipal/api"
 
 FILTER = json.dumps([{"column": "status", "op": "=", "value": "shipped"}])
+ON = [{"left": {"join": 0, "column": "user_id"}, "op": "=", "right": "id"}]
 JOIN = json.dumps(
     {
         "table": "perf_events",
         "joins": [
-            {"type": "inner", "table": "users", "on": [{"left": {"join": 0, "column": "user_id"}, "right": "id"}]}
+            {"type": "inner", "table": "users", "on": ON}
         ],
     }
 )

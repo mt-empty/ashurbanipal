@@ -2187,26 +2187,34 @@
       }
     },
     {
-      "name": "column-compare-classes-differ",
+      "name": "column-compare-types-differ",
       "table": "users",
       "conditions": [{"column": "age", "op": ">", "value_column": {"column": "email"}}],
-      "expect_error": "invalid_value"
+      "expect": {
+        "postgres": {"where": "(\"age\" > \"email\")", "values": []},
+        "mysql": {"where": "(`age` > `email`)", "values": []},
+        "sqlite": {"where": "(\"age\" > \"email\")", "values": []}
+      }
     },
     {
       "name": "column-compare-collations-differ",
       "table": "collated",
       "conditions": [{"column": "name_a", "op": "=", "value_column": {"column": "name_b"}}],
       "expect": {
-        "postgres": {"error": "invalid_value"},
-        "mysql": {"error": "invalid_value"},
+        "postgres": {"where": "(\"name_a\" = \"name_b\")", "values": []},
+        "mysql": {"where": "(`name_a` = `name_b`)", "values": []},
         "sqlite": {"where": "(\"name_a\" = \"name_b\")", "values": []}
       }
     },
     {
-      "name": "column-compare-json-never-compares",
+      "name": "column-compare-json",
       "table": "json_docs",
       "conditions": [{"column": "doc", "op": "=", "value_column": {"column": "doc"}}],
-      "expect_error": "invalid_value"
+      "expect": {
+        "postgres": {"where": "(\"doc\" = \"doc\")", "values": []},
+        "mysql": {"where": "(`doc` = `doc`)", "values": []},
+        "sqlite": {"where": "(\"doc\" = \"doc\")", "values": []}
+      }
     },
     {
       "name": "column-compare-unknown-right-column",
@@ -2291,7 +2299,7 @@
       "table": "compare_kinds",
       "conditions": [{"column": "legacy_kind", "op": "<", "value_column": {"column": "kind"}}],
       "expect": {
-        "mysql": {"error": "invalid_value"}
+        "mysql": {"where": "(`legacy_kind` < `kind`)", "values": []}
       }
     },
     {
@@ -2559,10 +2567,10 @@
       "expect": {"mysql": {"error": "invalid_value"}}
     },
     {
-      "name": "bit-refuses-a-bit-column",
+      "name": "bit-compares-with-a-bit-column",
       "table": "mysql_types",
       "conditions": [{"column": "bit8_v", "op": "=", "value_column": {"column": "bit1_v"}}],
-      "expect": {"mysql": {"error": "invalid_value"}}
+      "expect": {"mysql": {"where": "(`bit8_v` = `bit1_v`)", "values": []}}
     }
   ]
 }

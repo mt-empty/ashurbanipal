@@ -683,7 +683,7 @@ export function dropStaleSort(req: ViewRequest, code: string | undefined): ViewR
   persist();
   return { ...req, sort: null, order: "asc", restoredSort: false };
 }
-const FILTER_FAULTS = new Set(["unknown_column", "invalid_filter", "invalid_parameter"]);
+const FILTER_FAULTS = new Set(["unknown_column", "invalid_filter", "invalid_parameter", "query_failed"]);
 
 // Records the active schema against the current source (ui-guidelines R12),
 // so #source-select's onchange can restore it instead of resetting to the

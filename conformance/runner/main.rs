@@ -8,6 +8,7 @@ mod assert;
 mod backend;
 mod common;
 mod common_values;
+mod comparison_answers;
 mod count;
 mod engine_types;
 mod filter_dsl;

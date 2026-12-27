@@ -13,6 +13,7 @@ drop database if exists `other_schema`;
 drop database if exists `warehouse`;
 drop view if exists active_users;
 drop table if exists `_conformance_meta`;
+drop table if exists `comparable_types`;
 drop table if exists `binary_refs`;
 drop table if exists `binary_keys`;
 drop table if exists `long_values`;
@@ -296,6 +297,40 @@ create table `binary_refs` (
     `id` int primary key,
     `key_id` binary(16),
     constraint `binary_refs_key_id_fkey` foreign key (`key_id`) references `binary_keys`(`id`)
+);
+
+-- A column of every type, each compared with every other by
+-- spec/fixtures/comparison-answers.json.
+create table `comparable_types` (
+    `id` int primary key,
+    `tinyint_v` tinyint,
+    `boolean_v` boolean,
+    `int_v` int,
+    `bigint_v` bigint,
+    `unsigned_v` bigint unsigned,
+    `decimal_v` decimal(10,2),
+    `float_v` float,
+    `double_v` double,
+    `bit_v` bit(8),
+    `char_v` char(4) character set utf8mb4 collate utf8mb4_unicode_ci,
+    `varchar_v` varchar(20) character set utf8mb4 collate utf8mb4_unicode_ci,
+    `binary_text_v` varchar(20) character set utf8mb4 collate utf8mb4_bin,
+    `general_text_v` varchar(20) character set utf8mb4 collate utf8mb4_general_ci,
+    `latin_v` varchar(20) character set latin1 collate latin1_swedish_ci,
+    `text_v` text character set utf8mb4 collate utf8mb4_unicode_ci,
+    `fixed_bytes_v` binary(2),
+    `varbinary_v` varbinary(20),
+    `blob_v` blob,
+    `enum_v` enum('b','1') character set utf8mb4 collate utf8mb4_unicode_ci,
+    `set_v` set('1','b') character set utf8mb4 collate utf8mb4_unicode_ci,
+    `date_v` date,
+    `datetime_v` datetime,
+    `timestamp_v` timestamp null,
+    `time_v` time,
+    `year_v` year,
+    `json_v` json,
+    `json_reordered_v` json,
+    `point_v` point
 );
 
 -- Conformance sentinel: the runner reads it to check the seed's version and
@@ -53221,6 +53256,11 @@ insert into `binary_refs` values
     (4, X'ffffffffffffffffffffffffffffff01'),
     (5, null);
 
+insert into `comparable_types` values
+    (1, 1, false, 1, 1, 1, 1.00, 1, 1, b'1', '1', '1', '01', '1abc', '1', '2016-01-01', X'3100', X'31', X'31', 'b', '1', '2016-01-01', '2016-01-01 00:00:00', '2016-01-01 00:00:00', '00:00:01', 2016, '1', '1.0', ST_GeomFromText('POINT(1 1)')),
+    (2, 2, true, 2, 9007199254740993, 18446744073709551615, 2.50, 0.1, 0.1, b'10', 'b', 'B', 'b', 'b', 'b', 'b', X'62ff', X'62', X'ff', '1', '1,b', '2016-01-02', '2016-01-01 10:30:00', '2016-01-02 00:00:00', '10:30:00', 2017, '{"a": 1, "b": 2}', '{"b": 2, "a": 1}', ST_GeomFromText('POINT(2 2)')),
+    (3, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+
 insert into `warehouse`.`carriers` (`id`, `name`, `contact_email`, `is_active`) values
     (1, 'Northwind Freight', 'keira@example.com', true),
     (2, 'BlueDart Logistics', 'maryjane@example.com', true),
@@ -53693,9 +53733,9 @@ insert into `warehouse`.`users` (`id`, `username`, `shift`) values
 
 -- Refreshes the row estimates; feature_flags is left out: the
 -- never-analyzed fixture.
-analyze table `users`, `orders`, `order_extra`, `products`, `events`, `sessions`, `reviews`, `support_tickets`, `payments`, `audit_log`, `saved_reports`, `inventory_locations`, `inventory_counts`, `page_hits`, `typed_samples`, `json_docs`, `mysql_types`, `long_values`, `binary_keys`, `binary_refs`, `warehouse`.`carriers`, `warehouse`.`shipments`, `warehouse`.`shipment_events`, `warehouse`.`users`;
+analyze table `users`, `orders`, `order_extra`, `products`, `events`, `sessions`, `reviews`, `support_tickets`, `payments`, `audit_log`, `saved_reports`, `inventory_locations`, `inventory_counts`, `page_hits`, `typed_samples`, `json_docs`, `mysql_types`, `long_values`, `binary_keys`, `binary_refs`, `comparable_types`, `warehouse`.`carriers`, `warehouse`.`shipments`, `warehouse`.`shipment_events`, `warehouse`.`users`;
 
 -- /api/tables lists views with their kind (spec §5.2); a view keeps no row estimate.
 create view active_users as select id, email, full_name from users where is_active;
 
-insert into `_conformance_meta` (seed_version, dialect, checksum, generated_at) values ('22', 'mysql', 'c2224051c68e4e14', TIMESTAMP('2026-07-19 00:00:00') - INTERVAL 0 MINUTE);
+insert into `_conformance_meta` (seed_version, dialect, checksum, generated_at) values ('23', 'mysql', '6c5bd22f822389c1', TIMESTAMP('2026-07-19 00:00:00') - INTERVAL 0 MINUTE);

@@ -48,7 +48,7 @@ fn orders_users(kind: &str) -> Value {
         "table": "orders",
         "joins": [{
             "type": kind, "table": "users",
-            "on": [{"left": {"join": 0, "column": "user_id"}, "right": "id"}]
+            "on": [{"left": {"join": 0, "column": "user_id"}, "op": "=", "right": "id"}]
         }]
     })
 }
@@ -58,7 +58,7 @@ fn orders_extra(kind: &str) -> Value {
         "table": "orders",
         "joins": [{
             "type": kind, "table": "order_extra",
-            "on": [{"left": {"join": 0, "column": "id"}, "right": "order_id"}]
+            "on": [{"left": {"join": 0, "column": "id"}, "op": "=", "right": "order_id"}]
         }],
         "columns": [{"join": 0, "column": "id"}, {"join": 1, "column": "order_id"}]
     })
@@ -69,9 +69,9 @@ pub(crate) fn three_tables() -> Value {
         "table": "orders",
         "joins": [
             {"type": "left", "table": "users",
-             "on": [{"left": {"join": 0, "column": "user_id"}, "right": "id"}]},
+             "on": [{"left": {"join": 0, "column": "user_id"}, "op": "=", "right": "id"}]},
             {"type": "left", "table": "order_extra",
-             "on": [{"left": {"join": 0, "column": "id"}, "right": "order_id"}]}
+             "on": [{"left": {"join": 0, "column": "id"}, "op": "=", "right": "order_id"}]}
         ]
     })
 }
@@ -81,7 +81,7 @@ fn self_join() -> Value {
         "table": "orders",
         "joins": [{
             "type": "inner", "table": "orders",
-            "on": [{"left": {"join": 0, "column": "user_id"}, "right": "user_id"}]
+            "on": [{"left": {"join": 0, "column": "user_id"}, "op": "=", "right": "user_id"}]
         }],
         "columns": [{"join": 0, "column": "id"}, {"join": 1, "column": "id"}]
     })
@@ -174,15 +174,7 @@ async fn column_metadata_is_carried_per_table() {
                 .iter()
                 .find(|c| c["join"] == pos && c["column"] == col["name"])
                 .unwrap();
-            for field in [
-                "type",
-                "class",
-                "enum_type",
-                "collation",
-                "key",
-                "references",
-                "comment",
-            ] {
+            for field in ["type", "class", "key", "references", "comment"] {
                 assert_exact(
                     joined.get(field),
                     col.get(field),
@@ -658,7 +650,7 @@ pub(crate) fn shipments_orders(base_schema: Option<&str>, orders_schema: Option<
         "table": "shipments",
         "joins": [{
             "type": "inner", "table": "orders",
-            "on": [{"left": {"join": 0, "column": "order_id"}, "right": "id"}]
+            "on": [{"left": {"join": 0, "column": "order_id"}, "op": "=", "right": "id"}]
         }]
     });
     if let Some(s) = base_schema {
@@ -766,9 +758,9 @@ async fn same_named_tables_from_two_schemas_join_as_two_tables() {
         "schema": "warehouse",
         "joins": [
             {"type": "left", "table": "users",
-             "on": [{"left": {"join": 0, "column": "handled_by_user_id"}, "right": "id"}]},
+             "on": [{"left": {"join": 0, "column": "handled_by_user_id"}, "op": "=", "right": "id"}]},
             {"type": "left", "table": "users", "schema": "warehouse",
-             "on": [{"left": {"join": 0, "column": "id"}, "right": "id"}]}
+             "on": [{"left": {"join": 0, "column": "id"}, "op": "=", "right": "id"}]}
         ]
     });
     let body = ok_body(&srv, &join, &[("limit", "5".into())]).await;
@@ -896,11 +888,11 @@ async fn unknown_and_malicious_names_are_rejected() {
     }
 }
 
-/// P5.11-JOIN-STRUCTURE: positions, pair count, equality-only shape, join type.
+/// P5.11-JOIN-STRUCTURE: positions, pair count, pair operator, join type.
 #[tokio::test]
 async fn invalid_join_structures_are_rejected() {
     let srv = TestServer::spawn().await;
-    let pair = json!({"left": {"join": 0, "column": "id"}, "right": "order_id"});
+    let pair = json!({"left": {"join": 0, "column": "id"}, "op": "=", "right": "order_id"});
 
     let mut forward = orders_extra("left");
     forward["joins"][0]["on"][0]["left"]["join"] = json!(1);
@@ -915,7 +907,10 @@ async fn invalid_join_structures_are_rejected() {
     let mut upper_type = orders_extra("left");
     upper_type["joins"][0]["type"] = json!("LEFT");
     let mut operator = orders_extra("left");
-    operator["joins"][0]["on"][0]["op"] = json!(">");
+    operator["joins"][0]["on"][0]["op"] = json!("LIKE");
+    let mut no_operator = orders_extra("left");
+    no_operator["joins"][0]["on"] =
+        json!([{"left": {"join": 0, "column": "id"}, "right": "order_id"}]);
     let mut no_joins = orders_extra("left");
     no_joins["joins"] = json!([]);
     let mut empty_columns = orders_extra("left");
@@ -935,7 +930,8 @@ async fn invalid_join_structures_are_rejected() {
         ("no pairs", no_pairs),
         ("type right", right_type),
         ("type LEFT is not lowercase", upper_type),
-        ("operator key", operator),
+        ("an operator other than the six", operator),
+        ("no operator", no_operator),
         ("no joins", no_joins),
         ("empty columns", empty_columns),
         ("duplicate columns", dup_columns),
@@ -1068,76 +1064,100 @@ async fn a_join_over_8192_bytes_is_not_refused_for_length() {
     assert_status(&resp, 200, "join padded past 8192 bytes");
 }
 
-/// P5.11-COMPATIBILITY: a pair across classes is a 400 `invalid_join`;
-/// columns of class `float`, `json`, `array` and `other` are never joinable.
+/// P2-QUERY-FAILED: a comparison the database refuses is a 400 `query_failed`
+/// that carries its own message, on the page, the count and the value counts.
 #[tokio::test]
-async fn incompatible_column_pairs_are_rejected() {
+async fn a_refused_comparison_carries_the_databases_message() {
     let srv = TestServer::spawn().await;
-    let mut cross = orders_users("left");
-    cross["joins"][0]["on"][0]["left"]["column"] = json!("total_cents");
-    let resp = get_join(&srv, &cross, &[]).await;
-    assert_problem_code(resp, 400, "invalid_join", "orders.total_cents to users.id").await;
-
-    let json_pair = json!({
-        "table": "users",
-        "joins": [{
-            "type": "inner", "table": "users",
-            "on": [{"left": {"join": 0, "column": "metadata"}, "right": "metadata"}]
-        }]
-    });
-    let resp = get_join(&srv, &json_pair, &[]).await;
-    assert_problem_code(resp, 400, "invalid_join", "json to json").await;
-
-    let float_pair = json!({
-        "table": "products",
-        "joins": [{
-            "type": "inner", "table": "products",
-            "on": [{"left": {"join": 0, "column": "weight_kg"}, "right": "weight_kg"}]
-        }]
-    });
-    let resp = get_join(&srv, &float_pair, &[]).await;
-    assert_problem_code(resp, 400, "invalid_join", "float to float").await;
+    let (table, column, op, message) = match Backend::current() {
+        Backend::Postgres => (
+            "json_docs",
+            "doc_json",
+            "=",
+            "operator does not exist: json = json",
+        ),
+        // MariaDB runs `point < point`, so its answer to a clash of collations is used for both.
+        Backend::Mysql => (
+            "comparable_types",
+            "general_text_v",
+            "=",
+            "Illegal mix of collations",
+        ),
+        // SQLite refuses no comparison.
+        Backend::Sqlite => return,
+    };
+    let right = if table == "json_docs" {
+        column
+    } else {
+        "varchar_v"
+    };
+    let join = json!({"table": table, "joins": [{"type": "inner", "table": table,
+        "on": [{"left": {"join": 0, "column": column}, "op": op, "right": right}]}]});
+    for (path, extra) in [
+        ("/api/tables/join", &[][..]),
+        ("/api/tables/join/count", &[]),
+        (
+            "/api/tables/join/value-counts",
+            &[("column", "id".to_string())],
+        ),
+        ("/api/tables/join", &[("sort", "id".to_string())]),
+    ] {
+        let resp = srv
+            .client()
+            .get(srv.url(path))
+            .query(&[("join", join.to_string())])
+            .query(extra)
+            .send()
+            .await
+            .unwrap();
+        assert_status(&resp, 400, path);
+        let body: Value = resp.json().await.unwrap();
+        assert_exact(body["code"].as_str(), Some("query_failed"), path);
+        let title = body["title"].as_str().unwrap();
+        assert!(title.contains(message), "{path}: {title:?}");
+    }
 }
 
-/// P5.11-ENUM-IDENTITY: two enum columns join only when they share one
-/// enumerated type. Only the Postgres seed has enums.
+/// P5.11-DATABASE-DECIDES: `<` and `>=` split the rows `=` does not decide, with
+/// the operator read from the earlier table to the later one.
 #[tokio::test]
-async fn enum_columns_join_only_to_the_same_enum() {
+async fn an_ordering_pair_reads_from_left_to_right() {
     let srv = TestServer::spawn().await;
-    if Backend::current() != Backend::Postgres {
-        return;
-    }
-    let status_join_to = |table: &str| {
+    let joined = |op: &str| {
         json!({
-            "table": "orders",
+            "table": "products",
             "joins": [{
-                "type": "inner", "table": table,
-                "on": [{"left": {"join": 0, "column": "status"}, "right": "status"}]
+                "type": "inner", "table": "products",
+                "on": [{"left": {"join": 0, "column": "id"}, "op": op, "right": "id"}]
             }],
-            "columns": [{"join": 0, "column": "id"}]
+            "columns": [{"join": 0, "column": "id"}, {"join": 1, "column": "id"}]
         })
     };
-    let resp = get_join(&srv, &status_join_to("support_tickets"), &[]).await;
-    assert_problem_code(resp, 400, "invalid_join", "order_status to ticket_status").await;
-    let resp = get_join(&srv, &status_join_to("orders"), &[("limit", "1".into())]).await;
-    assert_status(&resp, 200, "order_status to order_status");
-}
-
-/// P5.11-SAME-CLASS: an exact numeric pair joins even when the
-/// native types differ in width.
-#[tokio::test]
-async fn same_class_pairs_with_different_types_join() {
-    let srv = TestServer::spawn().await;
-    let join = json!({
-        "table": "orders",
-        "joins": [{
-            "type": "inner", "table": "orders",
-            "on": [{"left": {"join": 0, "column": "total_cents"}, "right": "total_cents"}]
-        }],
-        "columns": [{"join": 0, "column": "id"}]
-    });
-    let resp = get_join(&srv, &join, &[("limit", "1".into())]).await;
-    assert_status(&resp, 200, "number to number");
+    let ids = |body: &Value| -> Vec<(i64, i64)> {
+        let id = |r: &Value, label: &str| r[label].as_str().unwrap().parse().unwrap();
+        let rows = body["rows"].as_array().unwrap();
+        rows.iter()
+            .map(|r| (id(r, "id_0"), id(r, "id_1")))
+            .collect()
+    };
+    type Holds = fn(i64, i64) -> bool;
+    let cases: [(&str, Holds); 6] = [
+        ("=", |a, b| a == b),
+        ("!=", |a, b| a != b),
+        ("<", |a, b| a < b),
+        ("<=", |a, b| a <= b),
+        (">", |a, b| a > b),
+        (">=", |a, b| a >= b),
+    ];
+    for (op, holds) in cases {
+        let resp = get_join(&srv, &joined(op), &[("limit", "50".into())]).await;
+        assert_status(&resp, 200, op);
+        let pairs = ids(&resp.json().await.unwrap());
+        assert!(!pairs.is_empty(), "{op} finds rows");
+        for (a, b) in pairs {
+            assert!(holds(a, b), "{a} {op} {b}");
+        }
+    }
 }
 
 /// P5.11-SORT-PARAMS: `sort_join` needs `sort` and a real position;

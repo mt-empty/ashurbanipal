@@ -138,8 +138,9 @@ operators, not types.
   code. The message's position is left out, since it points into SQL the user
   didn't write.
 - **Every error from a query with a filter or a join is a `query_failed`,**
-  apart from a timeout, a lost connection and `not_readable`. No list of error
-  codes decides, since MySQL and MariaDB report many refusals under the
+  apart from a timeout, `not_readable`, and trouble on the server's side: a
+  lost connection, a shutdown, a lock or a full disk. No list of codes says what
+  counts as a refusal, since MySQL and MariaDB report many refusals under the
   catch-all `HY000` (1267 for clashing collations, say). `invalid_filter` and
   `invalid_join` stay for what the server refuses itself: shape, names,
   operators and limits.

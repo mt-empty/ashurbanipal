@@ -1194,10 +1194,8 @@ thead tr.bands + tr th { top: var(--band-h); }
 .j-line { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; font-size: .8125rem; }
 .j-line + .j-line { margin-top: .4rem; }
 .j-kw { font-size: .6875rem; letter-spacing: .04em; text-transform: uppercase; color: var(--text-muted); }
-.j-eq { color: var(--text-muted); }
-.j-ok { font-size: .75rem; color: var(--type-date); }
+.j-types { font-size: .75rem; color: var(--text-muted); }
 .j-hint { margin: .5rem 0 0; font-size: .75rem; color: var(--text-muted); display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
-.j-bad { margin: .4rem 0 0; font-size: .75rem; color: var(--danger); }
 .j-rm { margin-left: auto; min-width: var(--target); min-height: var(--target); background: none; border: none;
         color: var(--text-muted); cursor: pointer; font: inherit; padding: .1rem .4rem; border-radius: 6px; }
 .j-rm:hover { background: var(--hover); color: inherit; }
@@ -1213,8 +1211,6 @@ thead tr.bands + tr th { top: var(--band-h); }
       white-space: nowrap; cursor: pointer; }
 .dd.mono { font-family: var(--font-mono); }
 .dd.empty { color: var(--text-muted); }
-.dd.bad { box-shadow: 0 0 0 2px var(--danger); }
-@media (forced-colors: active) { .dd.bad { border: 2px dashed; } }
 .dd:hover { background: var(--hover); }
 .dd:focus-visible, .j-alias:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
 #dd-pop { position: fixed; position-anchor: --dd-anchor; position-try-fallbacks: flip-block;
@@ -1249,7 +1245,7 @@ thead tr.bands + tr th { top: var(--band-h); }
 .j-card input { margin: 0; }
 .j-sql { margin: 0; padding: .6rem .85rem; background: var(--surface); border-radius: 8px; font-family: var(--font-mono);
          font-size: .75rem; line-height: 1.25rem; white-space: pre-wrap; overflow-wrap: anywhere; max-height: none; }
-#join-error { margin: .6rem 0 0; font-size: .8125rem; color: var(--danger); }
+#join-error { margin: .6rem 1.5rem 0; font-size: .8125rem; color: var(--danger); }
 #join-error:empty { display: none; }
 .dialog-foot { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; padding: .85rem 1.5rem 1.1rem; margin-top: 1rem;
                border-top: 1px solid var(--rule); }
@@ -1486,11 +1482,11 @@ thead tr.bands + tr th { top: var(--band-h); }
       <pre class="j-sql j-grammar">SELECT alias.column, …                       optional
 FROM table [alias]
 {INNER | LEFT} JOIN table [alias]
-  ON a.col = b.col [AND …]    up to 3 pairs</pre>
+  ON a.col = b.col [AND …]    up to 3 pairs, with = != &lt; &lt;= &gt; &gt;=</pre>
       <p class="j-tip">At most 4 tables. Filter and sort with the controls above the grid.</p>
     </div>
-    <p id="join-error" role="alert"></p>
   </div>
+  <p id="join-error" role="alert"></p>
   <form id="join-foot" class="dialog-foot">
     <label id="join-name-label" for="join-name">Name</label>
     <input id="join-name" maxlength="60" autocomplete="off" spellcheck="false" placeholder="name it to save it">
@@ -1948,7 +1944,7 @@ function buildApiReference() {
       {
         method: "GET",
         path: `${base}/tables/join`,
-        summary: "Rows of up to 4 tables joined server-side (INNER or LEFT, equality on 1-3 column pairs per join), read-only. Every table and column name is checked against the live catalog; each pair must join columns of one column class (number, text, uuid, boolean, temporal, time, binary, enum, untyped), reported as each column's `class` in /tables/data, where two enums must also have an equal `enum_type`; columns of class float, json, array or other cannot be joined. Positions: the start table is 0 and `joins[]` entries are 1..n; a `left` reference may only point at an earlier position. The response has `has_more` and never a total. A column carries `join`, `table` and `column` beside a unique `name` label (never parse the label), plus `schema` when its table is outside the request's schema; its `references.schema` stays relative to that table's own schema. Rows are keyed by label and a LEFT-join miss is null. Anything wrong with `join` itself (shape, an unknown schema, table or column, an incompatible pair, the size limit) is a 400 with `code: invalid_join`; a bad `filter`, `sort` or `order` keeps its usual code. A join that runs over the query timeout is a 500 with `code: query_timeout`.",
+        summary: "Rows of up to 4 tables joined server-side (INNER or LEFT, 1-3 column pairs per join), read-only. Every table and column name is checked against the live catalog. A pair is `left op right`, with `op` one of = != < <= > >=, and may compare any two columns: the database decides whether their types compare. Positions: the start table is 0 and `joins[]` entries are 1..n; a `left` reference may only point at an earlier position. The response has `has_more` and never a total. A column carries `join`, `table` and `column` beside a unique `name` label (never parse the label), plus `schema` when its table is outside the request's schema; its `references.schema` stays relative to that table's own schema. Rows are keyed by label and a LEFT-join miss is null. Anything wrong with `join` itself (shape, an unknown schema, table or column, the size limit) is a 400 with `code: invalid_join`; a comparison the database refuses is a 400 with `code: query_failed` and the database's own message as `title`; a bad `filter`, `sort` or `order` keeps its usual code. A join that runs over the query timeout is a 500 with `code: query_timeout`.",
         params: [
           { name: "source", required: false, notes: "same as GET /schemas" },
           {
@@ -1959,7 +1955,7 @@ function buildApiReference() {
           {
             name: "join",
             required: true,
-            notes: 'URL-encoded JSON object `{table, schema?, joins: [{type: "inner" | "left", table, schema?, on: [{left: {join, column}, right}]}], columns?: [{join, column}]}`; a table\'s own `schema` must be one GET /schemas lists, and the table must be in it'
+            notes: 'URL-encoded JSON object `{table, schema?, joins: [{type: "inner" | "left", table, schema?, on: [{left: {join, column}, op, right}]}], columns?: [{join, column}]}`; a table\'s own `schema` must be one GET /schemas lists, and the table must be in it'
           },
           {
             name: "filter",
@@ -2093,7 +2089,7 @@ function buildApiReference() {
         "a group's items follow the same rules and are wrapped in parentheses, so a AND (b OR c) can be written. A group holds at least one item, sits at most 3 deep, and carries only logic, not and group. The limit of 10 counts conditions inside groups; a group counts as none.",
         "`not: true` negates its condition or group; optional, defaults to false.",
         "`value` is a JSON string, except: IN takes an array of 1 to 1000 strings, BETWEEN takes [low, high] (inclusive), and IS NULL / IS NOT NULL take none. There is no NOT IN op \u2014 use `not: true` with IN.",
-        "`value_column: {column, join?}` replaces `value` on =, !=, >, <, >= and <= to compare two columns of the same row in their own types: {column: resolved_at, op: <, value_column: {column: created_at}}. It takes no `path`. The pair must be of one `class` (two enums of one `enum_type`, and one `collation` where both report one), or float with number; json, array and other never compare. Any other pair is a 400 invalid_filter, an unknown column a 400 unknown_column. A NULL on either side never matches.",
+        "`value_column: {column, join?}` replaces `value` on =, !=, >, <, >= and <= to compare two columns of the same row in their own types: {column: resolved_at, op: <, value_column: {column: created_at}}. It takes no `path`. Any two columns may be compared; a pair the database refuses is a 400 query_failed with its own message, an unknown column a 400 unknown_column. A NULL on either side never matches.",
         "a column whose `class` is number, float, temporal or time compares in its own type for every operator except LIKE/ILIKE, so age > 9 includes 10 and price = 1 matches 1.00. Its value must look like one: a decimal number (no exponent; float also allows one), YYYY-MM-DD for a date, an optional HH:MM[:SS[.ffffff]] after it for a timestamp, HH:MM[:SS[.ffffff]] for a time. A value is read in the database session's time zone; an offset (+02:00, Z) is allowed only on a column whose type has a time zone (Postgres timestamptz/timetz), which renders its own values with one \u2014 anything else is a 400 invalid_filter. Every value the database itself shows for such a column is also accepted (Postgres NaN, infinity, BC dates, 24:00; MySQL TIME beyond 24 hours, the zero date), so a cell's own text always filters back to its row.",
         "on Postgres every other column whose type has an ordering (text, uuid, enum, boolean, jsonb, arrays of them, ...) also compares in its own type, so an enum orders by its declared labels, an uppercase uuid matches, and a value the type cannot read is a 400 invalid_filter. On MySQL and MariaDB a utf8mb4 text, ENUM or SET column and a MariaDB UUID column compare bare, so the collation decides case: comparisons, IN, BETWEEN and LIKE ignore case on a case-insensitive column but not on a binary one, and ILIKE ignores case on both. Every LIKE/ILIKE and every remaining column (json, geometric, composite, ...) compares as text: the column's text rendering, so a boolean is 1/0 on MySQL and SQLite.",
         '`path` steps into a column whose `class` is json: 1 to 8 steps, each a key (a string of 1 to 255 UTF-8 bytes with no `"`, `\\` or control character) or an array index (an integer 0 to 2147483647). Its value always compares as text, case-sensitively: a string unquoted, a number or object as its JSON text, a boolean as true/false. A missing key, a JSON null and a step into the wrong kind all read as NULL. A path on any other column is a 400 invalid_filter.',
@@ -2907,6 +2903,8 @@ function dropScopeSchema(def, scopeSchema) {
 // src/lib/join-dsl.ts
 var JOIN_MAX_TABLES = 4;
 var JOIN_MAX_PAIRS = 3;
+var PAIR_OPS = ["=", "!=", "<", "<=", ">", ">="];
+var SWAPPED = { "=": "=", "!=": "!=", "<": ">", "<=": ">=", ">": "<", ">=": "<=" };
 var JOIN_KEYWORDS = /* @__PURE__ */ new Set([
   "SELECT",
   "FROM",
@@ -2957,7 +2955,9 @@ function printJoin(def) {
   const select = def.columns === null ? "*" : def.columns.map((c) => `${name(c.join)}.${"all" in c ? "*" : quoteJoinName(c.column)}`).join(", ");
   const lines = [`SELECT ${select}`, `FROM ${ref(0)}`];
   def.joins.forEach((j, i) => {
-    const on = j.on.map((p) => `${name(p.left.join)}.${quoteJoinName(p.left.column)} = ${name(i + 1)}.${quoteJoinName(p.right)}`).join(" AND ");
+    const on = j.on.map(
+      (p) => `${name(p.left.join)}.${quoteJoinName(p.left.column)} ${p.op} ${name(i + 1)}.${quoteJoinName(p.right)}`
+    ).join(" AND ");
     lines.push(`${j.type === "left" ? "LEFT" : "INNER"} JOIN ${ref(i + 1)} ON ${on}`);
   });
   return lines.join("\n");
@@ -3075,11 +3075,16 @@ function parseJoin(text, options = {}) {
       if (JOIN_REJECTED_KEYWORDS.has(upper))
         return fail("unsupported-keyword", REJECTED_MESSAGE[upper] ?? `${upper} is not supported`, t.start);
       if (OPERATOR_WORDS.has(upper))
-        return fail("unsupported-syntax", `${upper} is not supported; ON takes = pairs joined by AND`, t.start);
+        return fail(
+          "unsupported-syntax",
+          `${upper} is not supported; ON takes pairs such as a.x = b.y, joined by AND`,
+          t.start
+        );
     }
     if (isSym(t, "(") || isSym(t, ")"))
       return fail("unsupported-syntax", "parentheses, function calls and subqueries are not supported", t.start);
-    if (t.kind === "op") return fail("unsupported-syntax", `${t.text} is not supported; only = is`, t.start);
+    if (t.kind === "op")
+      return fail("unsupported-syntax", `${t.text} is not supported; ON takes ${PAIR_OPS.join(" ")}`, t.start);
     return fail(
       "expected",
       `expected ${wanted} but found ${t.kind === "end" ? "end of text" : `"${t.text}"`}`,
@@ -3181,11 +3186,16 @@ function parseJoin(text, options = {}) {
       return fail("unknown-alias", `no table or alias named "${c.qual}" in this join`, c.qualStart);
     return position;
   };
+  const pairOp = () => {
+    const t = peek();
+    const op = t.text === "<>" ? "!=" : PAIR_OPS.find((o) => o === t.text);
+    if (t.kind !== "sym" && t.kind !== "op" || op === void 0) return unexpected(t, "an operator such as =");
+    next();
+    return op;
+  };
   const pair = (newPosition) => {
     const first = colref();
-    const op = peek();
-    if (!isSym(op, "=")) unexpected(op, '"="');
-    next();
+    const op = pairOp();
     const second = colref();
     const a = resolve(first);
     const b = resolve(second);
@@ -3198,13 +3208,7 @@ function parseJoin(text, options = {}) {
       );
     checkColumn(a, first);
     checkColumn(b, second);
-    const side = (position, column) => {
-      const { schema, table: table2 } = tables[position];
-      return schema === void 0 ? { table: table2, column } : { schema, table: table2, column };
-    };
-    const clash = options.pairCheck?.(side(a, first.column), side(b, second.column));
-    if (clash) fail("type-mismatch", clash, second.qualStart);
-    return forward ? { left: { join: a, column: first.column }, right: second.column } : { left: { join: b, column: second.column }, right: first.column };
+    return forward ? { left: { join: a, column: first.column }, op, right: second.column } : { left: { join: b, column: second.column }, op: SWAPPED[op], right: first.column };
   };
   const run = () => {
     if (peek().kind === "end")
@@ -3839,7 +3843,7 @@ function dropStaleSort(req, code) {
   persist();
   return { ...req, sort: null, order: "asc", restoredSort: false };
 }
-var FILTER_FAULTS = /* @__PURE__ */ new Set(["unknown_column", "invalid_filter", "invalid_parameter"]);
+var FILTER_FAULTS = /* @__PURE__ */ new Set(["unknown_column", "invalid_filter", "invalid_parameter", "query_failed"]);
 function rememberSchema() {
   if (state.scope.kind === "known") {
     state.schemaBySource[state.scope.source] = state.scope.schema;
@@ -4906,7 +4910,7 @@ function render4() {
 attachOverlayHighlight(input, render4);
 
 // src/lib/join-draft.ts
-var emptyPair = () => ({ leftJoin: 0, leftColumn: "", rightColumn: "" });
+var emptyPair = () => ({ leftJoin: 0, leftColumn: "", op: "=", rightColumn: "" });
 function newDraft(table2, schema) {
   const draft = { ...schemaOf({ schema }), table: table2, alias: "", joins: [], columns: [null], order: null };
   addJoin(draft);
@@ -4927,7 +4931,7 @@ function defToDraft(def) {
       ...schemaOf(def.tables[i + 1]),
       table: def.tables[i + 1].table,
       alias: def.tables[i + 1].alias ?? "",
-      on: j.on.map((p) => ({ leftJoin: p.left.join, leftColumn: p.left.column, rightColumn: p.right }))
+      on: j.on.map((p) => ({ leftJoin: p.left.join, leftColumn: p.left.column, op: p.op, rightColumn: p.right }))
     })),
     columns,
     order: def.columns
@@ -4964,7 +4968,7 @@ function draftToDef(draft) {
     }
     joins.push({
       type: j.type,
-      on: j.on.map((p) => ({ left: { join: p.leftJoin, column: p.leftColumn }, right: p.rightColumn }))
+      on: j.on.map((p) => ({ left: { join: p.leftJoin, column: p.leftColumn }, op: p.op, right: p.rightColumn }))
     });
   }
   let columns = null;
@@ -5060,9 +5064,12 @@ function tokenizeJoinText(text) {
       i = start + (WORD.exec(text)?.[0].length ?? 1);
       const upper = text.slice(start, i).toUpperCase();
       tokens.push({ kind: KEYWORDS.has(upper) ? "keyword" : REJECTED.has(upper) ? "plain" : "name", start, end: i });
+    } else if (/[<>!=]/.test(c)) {
+      while (i < text.length && /[<>!=]/.test(text[i])) i++;
+      tokens.push({ kind: "punct", start, end: i });
     } else {
       i++;
-      tokens.push({ kind: ".,;*=".includes(c) ? "punct" : "plain", start, end: i });
+      tokens.push({ kind: ".,;*".includes(c) ? "punct" : "plain", start, end: i });
     }
   }
   return tokens;
@@ -5097,7 +5104,7 @@ function joinCompletionAt(text) {
   let from = false;
   let table2 = "";
   let pending = null;
-  let afterEq = false;
+  let afterOp = false;
   let refs = [];
   const flush = () => {
     if (pending) declared.push(pending);
@@ -5116,7 +5123,7 @@ function joinCompletionAt(text) {
       } else if (upper === "ON" || upper === "AND") {
         flush();
         state2 = "colref";
-        afterEq = false;
+        afterOp = false;
         refs = [];
       } else if (upper === "AS") state2 = "alias";
       else if (upper === "SELECT") state2 = "select";
@@ -5144,9 +5151,9 @@ function joinCompletionAt(text) {
         k += 2;
         state2 = "after-colref";
       }
-    } else if (t.kind === "punct" && w === "=" && state2 === "after-colref") {
+    } else if (t.kind === "punct" && /^[<>!=]/.test(w) && state2 === "after-colref") {
       state2 = "colref";
-      afterEq = true;
+      afterOp = true;
     }
   }
   flush();
@@ -5169,71 +5176,13 @@ function joinCompletionAt(text) {
     head,
     qualifier,
     declared,
-    otherSide: afterEq && refs.length > 0 ? refs.at(-1) ?? null : null,
+    otherSide: afterOp && refs.length > 0 ? refs.at(-1) ?? null : null,
     keywords
   };
 }
 
 // src/lib/join-types.ts
-var NOT_JOINABLE = /* @__PURE__ */ new Set(["float", "json", "array", "other"]);
-var NOT_COMPARABLE = /* @__PURE__ */ new Set(["json", "array", "other"]);
-var LABEL = {
-  number: "number",
-  text: "text",
-  uuid: "uuid",
-  boolean: "boolean",
-  temporal: "date/time",
-  time: "time",
-  binary: "binary",
-  enum: "enum",
-  untyped: "untyped",
-  float: "float",
-  json: "json",
-  array: "array",
-  other: "other"
-};
 var truncateType = (type) => type.length > 24 ? `${type.slice(0, 23)}\u2026` : type;
-function joinMismatch(candidate, other) {
-  const candidateReason = unjoinableReason(candidate);
-  const blocked = candidateReason ?? unjoinableReason(other);
-  if (blocked) {
-    const type = truncateType(candidateReason ? candidate.type : other.type);
-    return { note: blocked, message: `${type} columns cannot be joined. Pick another column.` };
-  }
-  const a = candidate.class;
-  const b = other.class;
-  const left = truncateType(candidate.type);
-  const right = truncateType(other.type);
-  if (a === b && (a !== "enum" || candidate.enum_type === other.enum_type)) return collationClash(candidate, other);
-  return {
-    note: `${left} \u2260 ${right}`,
-    message: a === b ? `${left} cannot be joined to ${right}: they are different enumerated types.` : `${LABEL[a]} cannot be joined to ${LABEL[b]}. Pick columns of the same kind.`
-  };
-}
-function collationClash(candidate, other) {
-  const [x, y] = [candidate.collation, other.collation];
-  if (!x || !y || x === y) return null;
-  const [left, right] = [truncateType(candidate.type), truncateType(other.type)];
-  return {
-    note: "different collations",
-    message: `${left} and ${right} use different text collations (${x} and ${y}).`
-  };
-}
-function compareMismatch(candidate, other) {
-  const [a, b] = [candidate.class, other.class];
-  const pair = /* @__PURE__ */ new Set([a, b]);
-  const sameKind = a === b && (a !== "enum" || candidate.enum_type === other.enum_type);
-  const numeric = pair.has("float") && [...pair].every((c) => c === "float" || c === "number");
-  if (NOT_COMPARABLE.has(a) || NOT_COMPARABLE.has(b) || !(sameKind || numeric))
-    return `${truncateType(candidate.type)} \u2260 ${truncateType(other.type)}`;
-  return collationClash(candidate, other)?.note ?? null;
-}
-function unjoinableReason(column) {
-  return NOT_JOINABLE.has(column.class) ? `${truncateType(column.type)}: not joinable` : null;
-}
-function pairNote(column, other) {
-  return other === void 0 ? unjoinableReason(column) : joinMismatch(column, other)?.note ?? null;
-}
 function refersTo(c, from, to) {
   const r = c.references;
   return r !== void 0 && r.table === to.table && (r.schema ?? from.schema) === to.schema && from.source === to.source;
@@ -5411,7 +5360,7 @@ function open(button2, opts) {
 function createDropdown(opts) {
   const button2 = el("button");
   button2.type = "button";
-  button2.className = `dd${opts.mono ? " mono" : ""}${opts.invalid ? " bad" : ""}`;
+  button2.className = `dd${opts.mono ? " mono" : ""}`;
   button2.setAttribute("aria-label", opts.ariaLabel);
   button2.setAttribute("aria-haspopup", "listbox");
   const picked2 = typeof opts.options === "function" ? void 0 : opts.options.find((o) => o.value === opts.value);
@@ -6459,15 +6408,10 @@ function mountJoinForm(root4, onChange) {
   const nameAt = (pos) => slot(pos).alias.trim() || tableAt(pos);
   const columnsAt = (pos) => tableAt(pos) ? cachedColumns(refAt(pos)) ?? [] : [];
   const columnOf = (pos, column) => columnsAt(pos).find((c) => c.name === column);
-  const mismatch = (pos, pair) => {
-    const leftCol = columnOf(pair.leftJoin, pair.leftColumn);
-    const rightCol = columnOf(pos, pair.rightColumn);
-    return leftCol && rightCol ? joinMismatch(leftCol, rightCol) : null;
-  };
   const earlierAt = (pos) => Array.from({ length: pos }, (_, p) => ({ table: refAt(p), columns: columnsAt(p) }));
   function foreignKey(pos) {
     const fk = findForeignKey(earlierAt(pos), refAt(pos), columnsAt(pos));
-    return fk && { leftJoin: fk.at, leftColumn: fk.leftColumn, rightColumn: fk.rightColumn };
+    return fk && { leftJoin: fk.at, leftColumn: fk.leftColumn, op: "=", rightColumn: fk.rightColumn };
   }
   const relatedAt = (pos) => relatedTables(earlierAt(pos).map((e) => ({ ...e, referrers: peekReferencedBy(e.table) })));
   const namedRefs = () => distinctRefs([draft, ...draft.joins].filter((t) => t.table !== "").map(refFor));
@@ -6582,24 +6526,16 @@ function mountJoinForm(root4, onChange) {
   function pairParts(join, pos, pair, k) {
     const first = k === 0;
     const which = first ? "" : ` pair ${k + 1}`;
-    const clash = mismatch(pos, pair);
     const rightCol = columnOf(pos, pair.rightColumn);
     const leftCol = columnOf(pair.leftJoin, pair.leftColumn);
     const leftOptions = Array.from({ length: pos }, (_, p) => p).flatMap(
-      (p) => columnsAt(p).map((c) => {
-        const note3 = pairNote(c, rightCol);
-        return {
-          value: `${p}|${c.name}`,
-          label: `${nameAt(p)}.${c.name}`,
-          note: note3 ?? truncateType(c.type),
-          blocked: note3 !== null
-        };
-      })
+      (p) => columnsAt(p).map((c) => ({
+        value: `${p}|${c.name}`,
+        label: `${nameAt(p)}.${c.name}`,
+        note: truncateType(c.type)
+      }))
     );
-    const rightOptions = columnsAt(pos).map((c) => {
-      const note3 = pairNote(c, leftCol);
-      return { value: c.name, label: c.name, note: note3 ?? truncateType(c.type), blocked: note3 !== null };
-    });
+    const rightOptions = columnsAt(pos).map((c) => ({ value: c.name, label: c.name, note: truncateType(c.type) }));
     const parts = [
       el("span", "j-kw", first ? "on" : "and"),
       createDropdown({
@@ -6616,7 +6552,17 @@ function mountJoinForm(root4, onChange) {
           changed(true);
         }
       }),
-      el("span", "j-eq", "="),
+      createDropdown({
+        ariaLabel: `join ${pos}${which}: operator`,
+        options: PAIR_OPS.map((op) => ({ value: op, label: op })),
+        value: pair.op,
+        placeholder: "=",
+        mono: true,
+        onPick: (v) => {
+          pair.op = v;
+          changed(true);
+        }
+      }),
       createDropdown({
         ariaLabel: `join ${pos}${which}: column of ${nameAt(pos) || "this table"}`,
         options: rightOptions,
@@ -6624,15 +6570,14 @@ function mountJoinForm(root4, onChange) {
         display: pair.rightColumn ? `${nameAt(pos)}.${pair.rightColumn}` : void 0,
         placeholder: "choose column",
         mono: true,
-        invalid: clash !== null,
         onPick: (v) => {
           pair.rightColumn = v;
           changed(true);
         }
       })
     ];
-    if (leftCol && rightCol && !clash) {
-      parts.push(el("span", "j-ok", `${truncateType(leftCol.type)} = ${truncateType(rightCol.type)} \u2713`));
+    if (leftCol && rightCol) {
+      parts.push(el("span", "j-types", `${truncateType(leftCol.type)} ${pair.op} ${truncateType(rightCol.type)}`));
     }
     if (!first) {
       parts.push(
@@ -6681,7 +6626,7 @@ function mountJoinForm(root4, onChange) {
       });
       const first = join.on[0];
       const fk = foreignKey(pos);
-      const suggested = fk && first && first.leftJoin === fk.leftJoin && first.leftColumn === fk.leftColumn && first.rightColumn === fk.rightColumn;
+      const suggested = fk && first && first.leftJoin === fk.leftJoin && first.leftColumn === fk.leftColumn && first.op === fk.op && first.rightColumn === fk.rightColumn;
       const hint = el("p", "j-hint");
       if (suggested)
         hint.append(
@@ -6710,8 +6655,6 @@ function mountJoinForm(root4, onChange) {
         hint.append(el("span", "jmuted", `up to ${JOIN_MAX_PAIRS}`));
       }
       box2.appendChild(hint);
-      const bad = join.on.map((p) => mismatch(pos, p)).find((m) => m !== null);
-      if (bad) box2.appendChild(el("p", "j-bad", bad.message));
     }
     head.appendChild(
       textButton("\u2715", "j-rm", `remove join ${pos}`, () => {
@@ -6803,7 +6746,7 @@ function mountJoinForm(root4, onChange) {
       el(
         "span",
         "jmuted",
-        full ? `Joins are limited to ${JOIN_MAX_TABLES} tables. Remove one to add another.` : "\xB7 inner and left joins only \xB7 equality only"
+        full ? `Joins are limited to ${JOIN_MAX_TABLES} tables. Remove one to add another.` : "\xB7 inner and left joins only"
       )
     );
     parts.push(add);
@@ -6819,16 +6762,7 @@ function mountJoinForm(root4, onChange) {
       draft = next;
       render9();
     },
-    draft: () => draft,
-    problem() {
-      for (const [i, j] of draft.joins.entries()) {
-        for (const p of j.on) {
-          const m = mismatch(i + 1, p);
-          if (m) return m.message;
-        }
-      }
-      return null;
-    }
+    draft: () => draft
   };
 }
 
@@ -6924,12 +6858,18 @@ function savedJoins() {
 function savedJoinFor(text) {
   return savedJoins().find((s) => s.text === text);
 }
-function saveJoin(name, text, replacing) {
+function prepareSaveJoin(name, text, replacing) {
   const scope2 = knownScopeKey();
-  if (scope2 === null) return "Saved joins need the source and schema, which didn't load.";
-  const result2 = withSaved(read(), scope2, { name, text }, replacing);
-  if ("error" in result2) return result2.error;
-  return write(result2.store) ? null : "This browser would not store the join.";
+  if (scope2 === null) return { error: "Saved joins need the source and schema, which didn't load." };
+  const entry = () => withSaved(read(), scope2, { name, text }, replacing);
+  const check = entry();
+  if ("error" in check) return check;
+  const save = () => {
+    const result2 = entry();
+    if ("error" in result2) return result2.error;
+    return write(result2.store) ? null : "This browser would not store the join.";
+  };
+  return { save };
 }
 function deleteSavedJoin(name) {
   const scope2 = knownScopeKey();
@@ -7158,7 +7098,7 @@ function draftText(draft) {
   draft.joins.forEach((j, i) => {
     if (!j.table) return;
     const on = j.on.filter((p) => p.leftColumn && p.rightColumn).map(
-      (p) => `${nameAt(p.leftJoin)}.${quoteJoinName(p.leftColumn)} = ${nameAt(i + 1)}.${quoteJoinName(p.rightColumn)}`
+      (p) => `${nameAt(p.leftJoin)}.${quoteJoinName(p.leftColumn)} ${p.op} ${nameAt(i + 1)}.${quoteJoinName(p.rightColumn)}`
     );
     lines.push(
       `${j.type === "left" ? "LEFT" : "INNER"} JOIN ${ref(j.table, j.alias)} ON ${on.join(" AND ")}`.trimEnd()
@@ -7195,11 +7135,6 @@ function aliasFor(table2, taken) {
 function mountJoinSql(onChange) {
   const field = $("join-sql");
   const hlText = $("join-sql-hl-text");
-  const pairCheck = (a, b) => {
-    const ac = cachedColumns(refFor(a))?.find((c) => c.name === a.column);
-    const bc = cachedColumns(refFor(b))?.find((c) => c.name === b.column);
-    return ac && bc ? joinMismatch(ac, bc)?.message ?? null : null;
-  };
   let memo = null;
   const parse = () => {
     const text = field.value;
@@ -7210,7 +7145,7 @@ function mountJoinSql(onChange) {
       memo = {
         text,
         version: version2,
-        result: parseJoin(text, { catalog, schemas: knownSchemas(catalog), scopeSchema, pairCheck })
+        result: parseJoin(text, { catalog, schemas: knownSchemas(catalog), scopeSchema })
       };
     }
     return memo.result;
@@ -7267,19 +7202,13 @@ function mountJoinSql(onChange) {
       void indexedColumns(table2).then(() => {
         if (document.activeElement === field) void update2();
       });
-    const otherTable = ctx.otherSide ? tableOf(ctx, ctx.otherSide.qualifier) : void 0;
-    const other = (otherTable ? cachedColumns(otherTable) ?? [] : []).find((c) => c.name === ctx.otherSide?.column);
     const starts = startsWith2(ctx);
-    return columns.filter((c) => starts(c.name)).map((c) => {
-      const note3 = pairNote(c, other);
-      return {
-        label: c.name,
-        insert: `${quoteJoinName(c.name)} `,
-        note: note3 ?? truncateType(c.type),
-        ...note3 === null && indexed?.has(c.name) ? { tag: "indexed" } : {},
-        ...note3 !== null ? { blocked: true } : {}
-      };
-    });
+    return columns.filter((c) => starts(c.name)).map((c) => ({
+      label: c.name,
+      insert: `${quoteJoinName(c.name)} `,
+      note: truncateType(c.type),
+      ...indexed?.has(c.name) ? { tag: "indexed" } : {}
+    }));
   }
   function foreignKeyClause(ctx, earlier, taken, ref) {
     const { table: table2 } = ref;
@@ -7411,7 +7340,7 @@ function startDraft() {
 var handoff = null;
 var untouched = () => handoff !== null && sql.text() === handoff.text;
 function problem() {
-  if (mode === "form") return form.problem() ?? "";
+  if (mode === "form") return "";
   const result2 = sql.text().trim() ? sql.parse() : null;
   return result2 && "error" in result2 ? `Line ${result2.error.line}: ${result2.error.message}` : "";
 }
@@ -7433,8 +7362,11 @@ function coloured(text) {
     return span;
   });
 }
+var showError = (message) => {
+  $("join-error").textContent = message;
+};
 var clearError2 = (e) => {
-  if (!e.target.closest("#join-run")) $("join-error").textContent = "";
+  if (!e.target.closest("#join-run")) showError("");
 };
 dialog.addEventListener("input", clearError2);
 dialog.addEventListener("click", clearError2);
@@ -7450,23 +7382,26 @@ function setMode(next) {
   $("join-sql-tip").hidden = true;
 }
 var editingSaved;
+var unsaved;
 function openJoinDialog(opts = {}) {
   if (!scopeSettled()) return;
   if (opts.error !== void 0 && dialog.open) {
-    $("join-error").textContent = opts.error;
+    showError(opts.error);
     return;
   }
   const def = opts.fresh ? void 0 : opts.def ?? joinInView()?.def;
-  const saved = def ? savedJoinFor(printJoin(def)) : void 0;
-  editingSaved = saved?.name;
-  $("join-name").value = saved?.name ?? "";
-  $("join-delete").hidden = saved === void 0;
+  const text = def && printJoin(def);
+  const refused = text !== void 0 && unsaved?.text === text ? unsaved : void 0;
+  const saved = text === void 0 ? void 0 : savedJoinFor(text)?.name;
+  editingSaved = refused ? refused.replacing : saved;
+  $("join-name").value = refused?.name ?? saved ?? "";
+  $("join-delete").hidden = editingSaved === void 0;
   form.setDraft(def ? defToDraft(def) : startDraft());
   handoff = null;
   setMode("form");
   $("join-sql-error").textContent = "";
   refresh();
-  $("join-error").textContent = opts.error ?? "";
+  showError(opts.error ?? "");
   if (!dialog.open) dialog.showModal();
   if (opts.focusName) $("join-name").focus();
   else $("join-form").querySelector("button")?.focus();
@@ -7490,26 +7425,42 @@ $("join-foot").onsubmit = (e) => {
   e.preventDefault();
   const result2 = mode === "sql" ? sql.parse() : draftToDef(form.draft());
   if ("error" in result2) {
-    $("join-error").textContent = typeof result2.error === "string" ? result2.error : problem();
+    showError(typeof result2.error === "string" ? result2.error : problem());
     return;
   }
   const req = joinRequest(result2.def);
+  const { text } = req.view;
   const name = $("join-name").value.trim();
+  let onAccepted;
+  unsaved = void 0;
   if (name !== "") {
-    const failure = saveJoin(name, req.view.text, editingSaved);
-    if (failure) {
-      $("join-error").textContent = failure;
-      return;
+    const prepared = prepareSaveJoin(name, text, editingSaved);
+    if ("error" in prepared) return showError(prepared.error);
+    if (viewIsShown() && joinInView()?.text === text) {
+      const failure = prepared.save();
+      if (failure !== null) return showError(failure);
+    } else {
+      unsaved = { text, name, replacing: editingSaved };
+      onAccepted = () => {
+        unsaved = void 0;
+        const failure = prepared.save();
+        refreshSavedChips();
+        if (failure !== null) reportError(failure);
+      };
     }
   }
   committed = true;
   dialog.close();
-  loadData({ next: req });
+  loadData({ next: req, onAccepted });
 };
 var committed = false;
 dialog.addEventListener("close", () => {
-  if (committed) committed = false;
-  else if (joinInView() && !viewIsShown()) {
+  if (committed) {
+    committed = false;
+    return;
+  }
+  unsaved = void 0;
+  if (joinInView() && !viewIsShown()) {
     const start = startOf(state.view);
     if (start?.schema !== void 0 && state.schemas.includes(start.schema)) {
       openTableUnfiltered(refFor(start));
@@ -7522,6 +7473,7 @@ dialog.addEventListener("close", () => {
 });
 window.addEventListener("popstate", () => {
   if (!dialog.open) return;
+  unsaved = void 0;
   committed = true;
   dialog.close();
 });
@@ -9533,7 +9485,7 @@ function comparableColumns(ctx, left) {
   if (ctx.expect !== "operand" || ctx.partial === "" || ctx.partial.startsWith("'")) return [];
   const typed = nameOf(ctx.partial).toLowerCase();
   const leftKey = columnKey(left);
-  return (getLastPayload()?.columns ?? []).filter((c) => columnKey(c) !== leftKey && compareMismatch(c, left) === null).filter((c) => [columnKey(c), c.column ?? c.name].some((n) => n.toLowerCase().startsWith(typed))).map((c) => ({ label: columnKey(c), insert: filterColumn(c), note: truncateType(c.type), tag: "column" }));
+  return (getLastPayload()?.columns ?? []).filter((c) => columnKey(c) !== leftKey).filter((c) => [columnKey(c), c.column ?? c.name].some((n) => n.toLowerCase().startsWith(typed))).map((c) => ({ label: columnKey(c), insert: filterColumn(c), note: truncateType(c.type), tag: "column" }));
 }
 function loadedDocs(column) {
   const col = columnNamed(column);
@@ -11181,16 +11133,17 @@ async function joinPath(def, params) {
 }
 function reportJoinFailure(e, def, next, replaceHistory) {
   if (e.code === "query_timeout") {
-    showJoinNotice(
-      "This join took longer than the time limit and was stopped. Add a filter, remove a table, or join on key columns.",
-      [
-        { label: "Retry", run: () => loadData2({ next, replaceHistory }) },
-        { label: "Edit join", run: () => openJoinDialog({ def }) }
-      ]
-    );
+    const remedy = def.joins.every((j) => j.on.some((p) => p.op === "=")) ? "Add a filter, remove a table, or join on key columns." : "Every join needs an = pair to be fast. Add one, or a filter.";
+    showJoinNotice(`This join took longer than the time limit and was stopped. ${remedy}`, [
+      { label: "Retry", run: () => loadData2({ next, replaceHistory }) },
+      { label: "Edit join", run: () => openJoinDialog({ def }) }
+    ]);
     return true;
   }
-  if (e.code === "invalid_join" || e.code === "not_readable") {
+  const shown6 = shownRequest();
+  const neverShown = shown6 === null || viewKey(shown6.view) !== viewKey(next?.view ?? state.view);
+  const refused = e.code === "query_failed" && neverShown;
+  if (refused || e.code === "invalid_join" || e.code === "not_readable") {
     openJoinDialog({ error: e.message, def });
     return true;
   }
@@ -11286,7 +11239,8 @@ async function runLoad({
   replaceHistory = false,
   askNextPage = false,
   reason,
-  notice
+  notice,
+  onAccepted
 }) {
   if (!auto) {
     clearError();
@@ -11315,6 +11269,8 @@ async function runLoad({
   try {
     data = await fetchViewData(req);
   } catch (e) {
+    const code = e instanceof ApiError ? e.code : void 0;
+    if (code === "query_timeout") onAccepted?.();
     if (superseded()) return;
     syncRowCount(shownRequest());
     syncFilterApplied(shownRequest());
@@ -11323,10 +11279,9 @@ async function runLoad({
       noteTickFailed(plainError(e, view));
       return;
     }
-    const code = e instanceof ApiError ? e.code : void 0;
     if (!next && dropOneStaleInput(code)) return runLoad({ resetScroll, highlightNew, replaceHistory, reason });
     const retry = next && dropStaleSort(next, code);
-    if (retry) return runLoad({ next: retry, resetScroll, highlightNew, replaceHistory, reason });
+    if (retry) return runLoad({ next: retry, resetScroll, highlightNew, replaceHistory, reason, onAccepted });
     if (view.kind === "join" && e instanceof ApiError && reportJoinFailure(e, view.def, next, replaceHistory)) return;
     if (!next && code === "unsortable_column") {
       setSort(null);
@@ -11335,6 +11290,7 @@ async function runLoad({
     reportError(failedLoadError(e, view, next));
     return;
   }
+  onAccepted?.();
   if (superseded()) return;
   let before = null;
   let shown6;

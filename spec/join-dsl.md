@@ -6,7 +6,7 @@ join overlay parses into the structured `join` object of
 `GET {mount}/api/tables/join` (`spec/protocol.md` §5.11). Parsing is
 client-side only: no backend receives join text. The
 backend contract is the JSON object; everything a server must do with it
-(catalog checks, type compatibility, limits) lives in `spec/protocol.md`.
+(catalog checks, limits) lives in `spec/protocol.md`.
 
 This is a sibling of `spec/filter-dsl.md` and follows its shape. It is not
 SQL: it accepts a small subset and rejects everything else with a message
@@ -33,7 +33,8 @@ from        = "FROM" , ws , tableref ;
 tableref    = [ schema , "." ] , ident , [ ws , [ "AS" , ws ] , alias ] ;
 joinclause  = [ ( "INNER" | "LEFT" , [ ws , "OUTER" ] ) , ws ] , "JOIN" , ws ,
               tableref , ws , "ON" , ws , pair , { ws , "AND" , ws , pair } ;
-pair        = colref , ows , "=" , ows , colref ;
+pair        = colref , ows , operator , ows , colref ;
+operator    = "=" | "!=" | "<>" | "<=" | ">=" | "<" | ">" ;
 colref      = name , "." , ident ;
 name        = ident ;                               (* a table's alias, or its name when unaliased *)
 alias       = ident ;
@@ -50,6 +51,7 @@ Notes:
 - **Keywords** (`SELECT FROM JOIN INNER LEFT OUTER ON AND AS`) are
   case-insensitive. A bare identifier may not be a keyword, `OR`, or a rejected
   word (§4); quote it (`"left"`) to use it as a name.
+- **`<>`** means `!=`, as in SQL.
 - **Names are case-sensitive**, matched exactly against the catalog, as in
   `spec/protocol.md` §5.11.1.
 - **A bare `JOIN` means `INNER JOIN`.** `LEFT JOIN` and `LEFT OUTER JOIN` are
@@ -70,7 +72,7 @@ Notes:
 
   ```json
   { "tables":  [ { "table": "orders", "alias": "o" }, { "table": "users", "alias": null } ],
-    "joins":   [ { "type": "left", "on": [ { "left": { "join": 0, "column": "user_id" }, "right": "id" } ] } ],
+    "joins":   [ { "type": "left", "on": [ { "left": { "join": 0, "column": "user_id" }, "op": "=", "right": "id" } ] } ],
     "columns": null }
   ```
 
@@ -93,8 +95,9 @@ Notes:
   resolves: `orders o … orders.id` is an unknown alias.
 - **Pairs.** One side of each pair must be a column of the table being
   joined, the other a column of an earlier table, in either order in the
-  text. The parser rewrites it to the wire's `left` (earlier table) and
-  `right` (this table's column).
+  text. The parser rewrites it to the wire's `left` (earlier table), `op` and
+  `right` (this table's column). When the text has them the other way round,
+  the operator turns with them: `u.age < o.total` becomes `o.total > u.age`.
 - **Limits.** At most 4 tables and 3 pairs per `ON`, matching
   `spec/protocol.md` §5.11.1. The parser rejects a 5th table or a 4th pair
   rather than emit an object the server would refuse.
@@ -108,11 +111,8 @@ Notes:
   unknown name suggests the closest catalog name (Levenshtein distance ≤ 2,
   ties in catalog order). Without a catalog, names are not checked; the
   server answers 400. The parser makes no request.
-- **Type hints.** Type compatibility is not a parse rule. The frontend greys
-  columns that cannot pair, using a table that mirrors
-  `spec/protocol.md` §5.11.2 (`docs/adapter-decisions.md` §5.11 has the
-  per-engine mapping). An unknown type is allowed; the server is the
-  authority.
+- **Types.** The parser checks no types: the database decides which columns
+  compare (`spec/protocol.md` §5.11.2).
 - **Canonical text.** `print(def)` writes one canonical form, so text →
   definition → text is stable:
 
@@ -146,7 +146,7 @@ the `code` and position are what the fixtures pin.
 | `empty` | no text |
 | `expected` | a required token is missing or the wrong one is present |
 | `unsupported-keyword` | `RIGHT FULL CROSS NATURAL USING WHERE GROUP HAVING ORDER LIMIT OFFSET UNION DISTINCT` |
-| `unsupported-syntax` | parentheses or subqueries, function calls, `OR`, an `ON` operator other than `=`, comments (`--`, `/* */`) |
+| `unsupported-syntax` | parentheses or subqueries, function calls, `OR`, any other operator in `ON` (`LIKE`, `==`), comments (`--`, `/* */`) |
 | `multiple-statements` | anything but whitespace after the `;` |
 | `no-join` | a start table with no join clause |
 | `bad-pair` | a pair that does not have exactly one side on the table being joined and one on an earlier table, or a column with no alias |
@@ -156,13 +156,12 @@ the `code` and position are what the fixtures pin.
 | `too-many-tables`, `too-many-pairs` | limits in §3 |
 | `bad-select` | `*` mixed with items, or the same column selected twice (including `alias.*` with `alias.col`) |
 | `bad-identifier` | an unterminated or empty quoted name, or a character that cannot start a token |
-| `type-mismatch` | only when the caller supplies a type check (the page knows the column types, the parser does not): the second column of a pair cannot be joined to the first. Never raised on the fixture cases |
 
 Messages for `WHERE` and `ORDER` say to use the filter bar and the header
 sort; `RIGHT` says to use `LEFT` with the tables swapped.
 
-Server rejections (type mismatch, unknown names the page's catalog did not
-have, a timeout) arrive as HTTP 400 or 500 per
+Server rejections (columns the database will not compare, unknown names the
+page's catalog did not have, a timeout) arrive as HTTP 400 or 500 per
 `spec/protocol.md` §2 and §5.11.5 and are shown in the overlay.
 
 ## 5. Test table
@@ -204,6 +203,10 @@ named only; `other_schema`, with no tables loaded) unless marked
 | V22 | `FROM "my schema".t JOIN b ON t.x = b.y` *(no catalog)* | a schema name that needs quoting stays quoted in the canonical text |
 | V23 | `FROM other_schema.decoy_items d JOIN orders o ON d.ref = o.id` | a schema whose tables are not loaded: table and columns not checked |
 | V24 | `SELECT s.tracking_number, o.* FROM warehouse.shipments s JOIN warehouse.carriers c ON … JOIN orders o ON …` | three tables, two schemas, a column list |
+| V25 | `FROM orders JOIN users ON orders.total_cents > users.age` | an ordering pair: `op: ">"` |
+| V26 | `… ON users.age < orders.total_cents` | sides swapped, so the operator turns: same def as V25 |
+| V27 | `… ON orders.user_id <> users.id` | `<>` is `!=` |
+| V28 | `… ON orders.user_id=users.id AND orders.created_at<=users.created_at AND users.age>=orders.total_cents` | no spaces around the operators; the third pair turns |
 
 ### Rejected
 
@@ -229,7 +232,7 @@ named only; `other_schema`, with no tables loaded) unless marked
 | R18 | `… ON (orders.user_id = users.id)` | `unsupported-syntax` |
 | R19 | `SELECT count(o.id) FROM …` | `unsupported-syntax` |
 | R20 | `… ON a.x = b.y OR a.z = b.w` | `unsupported-syntax` |
-| R21 | `… ON orders.total_cents > users.age` (also `<>`, `!=`, `<`, `>=`, `LIKE`) | `unsupported-syntax` |
+| R21 | `… ON orders.total_cents LIKE users.email` (also `==`, `=>`) | `unsupported-syntax` |
 | R22 | `FROM orders -- note` and `/* x */ FROM orders …` | `unsupported-syntax` |
 | R23 | `FROM orders JOIN users ON … ; SELECT 1` | `multiple-statements` |
 | R24 | `FROM orders JOIN orders ON orders.id = orders.user_id` | `duplicate-name` |

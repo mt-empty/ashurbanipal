@@ -2,7 +2,7 @@ import { $ } from "../core/dom.js";
 import { manySchemas, refFor, schemaRefFor, state } from "../core/state.js";
 import type { Column, TableRef } from "../core/types.js";
 import { type Draft, draftToDef } from "../lib/join-draft.js";
-import { type JoinPairSide, type JoinParse, parseJoin, printJoin, quoteJoinName } from "../lib/join-dsl.js";
+import { type JoinParse, parseJoin, printJoin, quoteJoinName } from "../lib/join-dsl.js";
 import {
   type DeclaredTable,
   type JoinCompletion,
@@ -10,7 +10,7 @@ import {
   joinCompletionAt,
   tokenizeJoinText,
 } from "../lib/join-tokens.js";
-import { findForeignKey, joinMismatch, pairNote, truncateType } from "../lib/join-types.js";
+import { findForeignKey, truncateType } from "../lib/join-types.js";
 import { distinctRefs } from "../lib/table-ref.js";
 import {
   cachedColumns,
@@ -34,7 +34,7 @@ import { createSuggestList, type Suggestion } from "./suggest-list.js";
 export interface JoinSql {
   setText(text: string): void;
   text(): string;
-  // The text parsed against the catalog and column types the page holds.
+  // The text parsed against the catalog the page holds.
   parse(): JoinParse;
 }
 
@@ -56,7 +56,7 @@ export function draftText(draft: Draft): string {
       .filter((p) => p.leftColumn && p.rightColumn)
       .map(
         (p) =>
-          `${nameAt(p.leftJoin)}.${quoteJoinName(p.leftColumn)} = ${nameAt(i + 1)}.${quoteJoinName(p.rightColumn)}`,
+          `${nameAt(p.leftJoin)}.${quoteJoinName(p.leftColumn)} ${p.op} ${nameAt(i + 1)}.${quoteJoinName(p.rightColumn)}`,
       );
     lines.push(
       `${j.type === "left" ? "LEFT" : "INNER"} JOIN ${ref(j.table, j.alias)} ON ${on.join(" AND ")}`.trimEnd(),
@@ -112,12 +112,6 @@ export function mountJoinSql(onChange: () => void): JoinSql {
   const field = $<HTMLTextAreaElement>("join-sql");
   const hlText = $("join-sql-hl-text");
 
-  // Known for the tables whose columns were read; an unknown pair is allowed.
-  const pairCheck = (a: JoinPairSide, b: JoinPairSide): string | null => {
-    const ac = cachedColumns(refFor(a))?.find((c) => c.name === a.column);
-    const bc = cachedColumns(refFor(b))?.find((c) => c.name === b.column);
-    return ac && bc ? (joinMismatch(ac, bc)?.message ?? null) : null;
-  };
   // Highlight, dialog and suggestions all ask on each keystroke; parse once per text and catalog.
   let memo: { text: string; version: number; result: JoinParse } | null = null;
   const parse = (): JoinParse => {
@@ -129,7 +123,7 @@ export function mountJoinSql(onChange: () => void): JoinSql {
       memo = {
         text,
         version,
-        result: parseJoin(text, { catalog, schemas: knownSchemas(catalog), scopeSchema, pairCheck }),
+        result: parseJoin(text, { catalog, schemas: knownSchemas(catalog), scopeSchema }),
       };
     }
     return memo.result;
@@ -197,21 +191,15 @@ export function mountJoinSql(onChange: () => void): JoinSql {
       void indexedColumns(table).then(() => {
         if (document.activeElement === field) void update();
       });
-    const otherTable = ctx.otherSide ? tableOf(ctx, ctx.otherSide.qualifier) : undefined;
-    const other = (otherTable ? (cachedColumns(otherTable) ?? []) : []).find((c) => c.name === ctx.otherSide?.column);
     const starts = startsWith(ctx);
     return columns
       .filter((c) => starts(c.name))
-      .map((c: Column) => {
-        const note = pairNote(c, other);
-        return {
-          label: c.name,
-          insert: `${quoteJoinName(c.name)} `,
-          note: note ?? truncateType(c.type),
-          ...(note === null && indexed?.has(c.name) ? { tag: "indexed" } : {}),
-          ...(note !== null ? { blocked: true } : {}),
-        };
-      });
+      .map((c: Column) => ({
+        label: c.name,
+        insert: `${quoteJoinName(c.name)} `,
+        note: truncateType(c.type),
+        ...(indexed?.has(c.name) ? { tag: "indexed" } : {}),
+      }));
   }
 
   type Earlier = { table: TableRef; columns: readonly Column[] }[];
@@ -311,7 +299,7 @@ export function mountJoinSql(onChange: () => void): JoinSql {
     suggest.show(rows, ctx.head);
   }
 
-  // Column names and types are what catches an unknown column or a mismatched pair; read them for every
+  // Column names are what catches an unknown column; read them for every
   // table the text names that its schema lists, so a half-typed name is never asked for.
   function prefetch(): void {
     const declared = joinCompletionAt(field.value).declared;
