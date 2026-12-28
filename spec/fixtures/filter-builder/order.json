@@ -5,6 +5,7 @@
       "name": "date-infinity-is-the-databases-to-read",
       "table": "products",
       "conditions": [{"column": "created_on", "op": "<", "value": "infinity"}],
+      "may_be_refused_by": ["mysql"],
       "expect": {
         "postgres": {"where": "(\"created_on\" < $3::\"pg_catalog\".\"date\")", "values": ["infinity"]},
         "mysql": {"where": "(`created_on` < ?)", "values": ["infinity"]},

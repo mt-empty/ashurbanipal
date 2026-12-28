@@ -35,12 +35,12 @@
     },
     {
       "name": "parse-missing-right",
-      "join": {"table": "orders", "joins": [{"type": "inner", "table": "users", "on": [{"left": {"join": 0, "column": "user_id"}}]}]},
+      "join": {"table": "orders", "joins": [{"type": "inner", "table": "users", "on": [{"left": {"join": 0, "column": "user_id"}, "op": "="}]}]},
       "expect_error": "invalid_join"
     },
     {
       "name": "parse-trailing-data",
-      "join_raw": "{\"table\":\"orders\",\"joins\":[{\"type\":\"inner\",\"table\":\"users\",\"on\":[{\"left\":{\"join\":0,\"column\":\"user_id\"},\"right\":\"id\"}]}]} {}",
+      "join_raw": "{\"table\":\"orders\",\"joins\":[{\"type\":\"inner\",\"table\":\"users\",\"on\":[{\"left\":{\"join\":0,\"column\":\"user_id\"},\"op\":\"=\",\"right\":\"id\"}]}]} {}",
       "expect_error": "invalid_join"
     },
     {

@@ -100,11 +100,12 @@ fn strings(list: &Value) -> Vec<&str> {
 #[tokio::test]
 async fn columns_compare_as_the_database_compares_them() {
     let srv = TestServer::spawn().await;
-    // MySQL and MariaDB load one seed but answer differently, and the protocol
-    // reports both as `mysql`, so the target must match either one in full.
+    // The protocol reports MySQL and MariaDB both as `mysql`, and MySQL answers
+    // some conditions another way when a driver writes the values into the SQL
+    // text. The target must match one of the three in full.
     let engines: &[&str] = match Backend::current() {
         Backend::Postgres => &["postgres"],
-        Backend::Mysql => &["mysql", "mariadb"],
+        Backend::Mysql => &["mysql", "mysql_values_in_sql", "mariadb"],
         Backend::Sqlite => &["sqlite"],
     };
     let asked = questions(engines[0]);

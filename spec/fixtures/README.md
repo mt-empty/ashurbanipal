@@ -105,10 +105,13 @@ and record again: every column type meets every condition.
 - `operators` — the six operators, in the order `joined_to_itself` uses.
 - `conditions`, `json_conditions` — what each column and each JSON value is
   asked: filter conditions in wire form, without the column.
-- `engines` — `postgres`, `mysql`, `mariadb` and `sqlite`. An answer is one
-  character: how many rows match, `x` (`refused`) when the database refuses, or
-  `?` (`varies`) when it depends on the server version, or on how a driver sends
-  the value. A `?` only has to be no error.
+- `engines` — `postgres`, `mysql`, `mysql_values_in_sql`, `mariadb` and
+  `sqlite`. MySQL has two sets of answers: with the values bound, and with the
+  values written into the SQL text, as some drivers send them. A port on MySQL
+  must match one set in full. An answer is one character: how many rows match,
+  `x` (`refused`) when the database refuses, or `?` (`varies`) when it depends on
+  the server version, or on how a driver sends the value. A `?` passes with any
+  count or a refusal.
   - `tables` — the seed's `comparable_types`, and `builtin_types` on Postgres,
     each with its `columns` (`id` left out) and, for each one:
     - `equals` — one answer for each column `b` in `columns` order:

@@ -200,8 +200,12 @@ Five columns need something of their own:
   mixes quoted dates with numbers it reads `20160101` as no date, and the viewer
   reads it as that day.
 - `created_at > 'junk'` finds nothing on MySQL and every row on MariaDB, each
-  with a warning (`spec/protocol.md` §5.4.5). A driver that writes the value
-  into the SQL text gets an error from MySQL instead (1525).
+  with a warning (`spec/protocol.md` §5.4.5). A driver that writes the values
+  into the SQL text gets other answers from MySQL: an error (1525) for text that
+  is no date, and other rows for some text beside a `TIME` or a `YEAR`
+  (`time_v != 'b'` finds every row, and none when bound). A port sends values as
+  its driver does by default, and `spec/fixtures/comparison-answers.json` has both
+  sets of answers.
 - A zero date (`0000-00-00`) does not filter back to its row where the
   `NO_ZERO_DATE` mode refuses it (accepted gap). `IS NULL` on a `NOT NULL` date
   column also matches it, since MySQL treats it as NULL there.

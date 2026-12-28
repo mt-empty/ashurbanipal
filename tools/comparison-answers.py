@@ -11,6 +11,8 @@ spec is right.
     comparison-answers.py explore ENGINE URL [--seed N] [--count N]
         Asks a running viewer random conditions and prints each answer that is not the database's
         own. ENGINE is postgres, mysql, mariadb or sqlite; URL is the viewer's, prefix included.
+        `mysql_values_in_sql` and `mariadb_values_in_sql` are for a viewer whose driver writes the
+        values into the SQL text, which these two answer another way than values that are bound.
 
 The columns are the conformance seed's, `id` left out: Postgres at DATABASE_URL, MySQL at MYSQL_TEST_URL, MariaDB
 at MARIADB_TEST_URL. SQLite is read from seed.sqlite.sql, which `explore`'s viewer must serve too.
@@ -70,7 +72,7 @@ CONDITIONS = conditions(
         ["00:00:01", "10:30:00"],
     ],
     [
-        *(("=", n(form)) for form in ("+1", "01", "1.", "1e0", "10.0", "18446744073709551615")),
+        *(("=", n(form)) for form in ("+1", "01", "1.", "1e0", "10.0", "9007199254740993", "18446744073709551615")),
         (">", n(".5")),
         ("<", n("1E1")),
         *((op, n("20160101")) for op in ("=", ">=")),
@@ -94,6 +96,7 @@ JSON_CONDITIONS = conditions(
 CHANGED: dict[str, dict[str, list]] = {
     "postgres": {c: ["b", "2016-01-01"] for c in ("xid_v", "cid_v", "xid8_v")},
     "mysql": {"date_v": [["1", "b"]], "time_v": [["1", "b"], ["b", "1"]]},
+    "mysql_values_in_sql": {"time_v": [["b", "1"]], "year_v": [["2016-01-01", "2016-01-02"]]},
     "mariadb": {"year_v": [n("1.5"), n(".5"), [n("0.1"), n("1.5")]]},
 }
 
@@ -278,8 +281,8 @@ class Mysql:
     tables = ("comparable_types",)
     quote = "`"
 
-    def __init__(self, variable: str) -> None:
-        self.url = urllib.parse.urlparse(os.environ[variable])
+    def __init__(self, variable: str, values_in_sql: bool = False) -> None:
+        self.url, self.values_in_sql = urllib.parse.urlparse(os.environ[variable]), values_in_sql
         rows = self.run(
             "select column_name, column_type from information_schema.columns where table_schema = database() "
             "and table_name = 'comparable_types' and column_name <> 'id' order by ordinal_position;"
@@ -294,12 +297,16 @@ class Mysql:
         return subprocess.run(command, input=sql, capture_output=True, text=True, env=env, check=False).stdout
 
     def counts(self, froms: list[str]) -> list[int | None]:
-        return self.prepared([(f, []) for f in froms])
+        return self.sent([(f, []) for f in froms])
 
-    def prepared(self, froms: list[tuple[str, list[str]]]) -> list[int | None]:
-        """Each source with the SQL of the values bound to its `?`s. Text is bound, as every driver
-        sends it: written out, MySQL refuses some that it reads when bound. Each statement is
-        prepared anew, since one keeps the types it first ran with."""
+    def sent(self, froms: list[tuple[str, list[str]]], names: str = "utf8mb4") -> list[int | None]:
+        """Each source with the SQL of the values for its `?`s, sent as a driver does: bound, or
+        written into the text on a connection that has `set names` run. Each statement is prepared
+        anew, since one keeps the types it first ran with."""
+        if self.values_in_sql:
+            texts = ["".join(map("".join, zip(f.split("?"), [*values, ""], strict=True))) for f, values in froms]
+            asked = "".join(f"select {i}, count(*) from {t};\n" for i, t in enumerate(texts))
+            return numbered(self.run(f"set names {names};\n{asked}"), len(froms))
         sql = []
         for i, (source, values) in enumerate(froms):
             names = [f"@v{k}" for k in range(len(values))]
@@ -313,11 +320,16 @@ class Mysql:
         return quoted(text.replace("\\", "\\\\"))
 
     def ask(self, table: str, asked: list[tuple[str, Condition]]) -> list[int | str | None]:
-        typed, bound = (self.prepared([self.where(table, c, x, b) for c, x in asked]) for b in (False, True))
+        typed, bound = (self.sent([self.where(table, c, x, b) for c, x in asked]) for b in (False, True))
         # A year, a date or a time reads some numbers its own way (1 as 2001) only where the SQL
         # text holds them, not where a driver binds them. Any other type must give the typed answer.
         own_way = ("year", "date", "time")
         varies = [self.types[table][c].startswith(own_way) and a != b for (c, _), a, b in zip(asked, typed, bound)]
+        if self.values_in_sql:
+            # MySQL compares text that is no time under the connection's collation, the driver's choice.
+            froms = [self.where(table, c, x, True) for c, x in asked]
+            other = self.sent(froms, "utf8mb4 collate utf8mb4_general_ci")
+            varies = [v or a != b for v, a, b in zip(varies, bound, other)]
         return [VARIES if v else a for v, a in zip(varies, typed)]
 
     def where(self, table: str, column: str, condition: Condition, bound: bool) -> tuple[str, list[str]]:
@@ -437,7 +449,9 @@ class Sqlite:
 ENGINES = {
     "postgres": Postgres,
     "mysql": lambda: Mysql("MYSQL_TEST_URL"),
+    "mysql_values_in_sql": lambda: Mysql("MYSQL_TEST_URL", values_in_sql=True),
     "mariadb": lambda: Mysql("MARIADB_TEST_URL"),
+    "mariadb_values_in_sql": lambda: Mysql("MARIADB_TEST_URL", values_in_sql=True),
     "sqlite": Sqlite,
 }
 
@@ -481,9 +495,11 @@ def by_column(columns: list[str], rows: list) -> dict[str, str]:
 
 
 def record() -> None:
+    # MariaDB answers these conditions the same way whether a value is bound or in the SQL text.
+    names = [name for name in ENGINES if name != "mariadb_values_in_sql"]
     with ThreadPoolExecutor() as pool:
-        recorded = pool.map(lambda name: answers(ENGINES[name](), CHANGED.get(name, {})), ENGINES)
-        found = dict(zip(ENGINES, recorded))
+        recorded = pool.map(lambda name: answers(ENGINES[name](), CHANGED.get(name, {})), names)
+        found = dict(zip(names, recorded))
     # One condition to a line.
     listed = {"conditions": CONDITIONS, "json_conditions": JSON_CONDITIONS}
     legend = {"operators": OPS, "refused": REFUSED, "varies": VARIES}

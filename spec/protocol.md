@@ -101,13 +101,15 @@ interpreted as described in RFC 2119.
     stay generic, since the detail can name the host and user, and SHOULD be
     logged server-side.
   - `query_failed` — the database refused a request that has a filter or a
-    join. Every error the database reports for such a request MUST be this
-    400, whatever its error code, except a timeout (`query_timeout`), the
-    errors above that have a code of their own, and a failure no request
-    causes, such as a server that is shutting down, out of memory or disk, or locked,
-    which stays a `database_error`. The `title` MUST hold the
-    database's own message, without its position in the SQL text, which the
-    user did not write.
+    join. Every error the database reports for the query that reads its rows,
+    count or value counts MUST be this 400, whatever its error code, except a
+    timeout (`query_timeout`), the errors above that have a code of their own,
+    and a failure no request causes, such as a server that is shutting down,
+    out of memory or disk, or locked, which stays a `database_error`. The
+    `title` MUST hold the database's own message, without its position in the
+    SQL text, which the user did not write. A value that a driver refuses to
+    send, such as text with a NUL byte, is this 400 too, with the driver's
+    message.
 - Every API response (§5.2–§5.14), success or error, MUST carry the
   protocol version header (§7).
 - Every API response (§5.2–§5.14), success or error, MUST carry
@@ -517,8 +519,8 @@ Evaluation rules:
   engine. A pattern ending in a lone `\` is a 400 `query_failed` where
   the engine rejects it (Postgres) and otherwise matches by the engine's
   own rule, never a 5xx.
-- Each `value` MUST be bound as a query parameter, never concatenated
-  into SQL text.
+- Each `value` MUST go to the driver as a query parameter; a port never
+  concatenates one into SQL text.
 - A `value_column`'s `column` is validated against the real columns exactly
   as `column` is; unknown → 400. The condition compares the two columns of
   the same row in their native types, with no cast and no bound value, so a
@@ -563,7 +565,8 @@ Evaluation rules:
   index reads an array item. Any column MAY take a path; the database refuses
   one it cannot read.
   - The SQL text MUST depend only on the column, the number and kind
-    (key or index) of the steps, the op and the kinds of its values. Every key
+    (key or index) of the steps, the op, and the kind and form (whole,
+    decimal or with an exponent) of its values. Every key
     and index reaches the query as a bound parameter, or inside one bound path
     string built from the validated steps; keys a path string could not hold
     literally are the ones the structural rule rejects, so no escaping is
@@ -1148,9 +1151,8 @@ the types of the conformance seeds.
   MUST match a real column of the table at that position. A `path`
   applies to that column, as §5.4.2. A `value_column` MAY carry `join` by
   the same rules, so a condition can compare columns of two tables.
-- The comparison follows that column's class and the value checks of §5.4.2.
-  Conditions are combined as §5.4.2 specifies, and the conditions of one
-  group MAY name different positions.
+- Conditions compare and combine as §5.4.2 specifies, and the conditions of
+  one group MAY name different positions.
 - On §5.4, a condition or a `value_column` that carries `join`, at any
   depth → 400 `invalid_filter`.
 - `sort` orders by the native type of the column at `sort_join`, as §5.4,

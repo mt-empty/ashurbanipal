@@ -179,8 +179,8 @@ Protocol property: a condition's `path` reads the value at that path; a
 number or a boolean compares with the JSON value itself, and quoted text with
 its text. A missing key, JSON `null`, SQL NULL or wrong-kind step is NULL
 (`spec/protocol.md` §5.4.2). No key reaches SQL text: the SQL depends only on
-the column, the kind of each step and value, and the op, and every key and index
-is bound.
+the column, the kind of each step, the kind and form of each value, and the op,
+and every key and index is bound.
 
 What a number finds besides numbers is each database's own answer, measured on
 Postgres 18, MySQL 8.4, MariaDB 11.8 and SQLite 3.40:

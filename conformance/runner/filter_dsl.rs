@@ -670,9 +670,10 @@ fn clicked(class: &str, text: &str) -> serde_json::Value {
 }
 
 /// A value the column's type cannot read is the database's to answer
-/// (spec/protocol.md §5.4.2): Postgres refuses it, MySQL and MariaDB run it and
-/// warn, and SQLite compares it as text. The warning comes with the rows and the
-/// count, of a table and of a join.
+/// (spec/protocol.md §5.4.2): Postgres refuses it, MariaDB runs it and warns,
+/// MySQL does either, by whether the driver writes the value into the SQL text,
+/// and SQLite compares it as text. The warning comes with the rows and the count,
+/// of a table and of a join.
 #[tokio::test]
 async fn a_value_the_type_cannot_read_is_refused_or_warned_about() {
     let srv = TestServer::spawn().await;
@@ -694,6 +695,12 @@ async fn a_value_the_type_cannot_read_is_refused_or_warned_about() {
         let resp = ask("junk").await;
         match Backend::current() {
             Backend::Postgres => assert_problem_code(resp, 400, "query_failed", path).await,
+            Backend::Mysql if resp.status() == 400 => {
+                let body: serde_json::Value = resp.json().await.unwrap();
+                assert_eq!(body["code"], "query_failed", "{path}: {body}");
+                let title = body["title"].as_str().unwrap_or_default();
+                assert!(title.contains("junk"), "{path}: {body}");
+            }
             Backend::Mysql => {
                 assert_status(&resp, 200, path);
                 let body: serde_json::Value = resp.json().await.unwrap();
