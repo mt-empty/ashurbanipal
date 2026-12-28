@@ -373,7 +373,8 @@ function runSuiteFor(label: string, envVar: "MYSQL_TEST_URL" | "MARIADB_TEST_URL
       const url = new URL(baseUrl ?? "");
       url.username = "app_user";
       url.password = "wrong";
-      const pool = mysql.createPool({ uri: url.toString(), allowPublicKeyRetrieval: true });
+      url.searchParams.set("allowPublicKeyRetrieval", "true");
+      const pool = mysql.createPool(url.toString());
       const log = vi.spyOn(console, "error").mockImplementation(() => {});
       try {
         const err = await new MySqlSource(pool).listTables(undefined, 5000).catch((e: unknown) => e);
