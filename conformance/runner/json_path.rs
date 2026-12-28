@@ -6,7 +6,7 @@
 
 use serde_json::{json, Value};
 
-use crate::assert::assert_problem_code;
+use crate::assert::{assert_problem_code, ok_or_query_failed};
 use crate::backend::Backend;
 use crate::common::TestServer;
 use crate::filter_dsl::{fetch, ids};
@@ -158,12 +158,83 @@ async fn json_and_jsonb_columns_read_the_same() {
     assert_eq!(doc_ids(&srv, filter).await, ["1"]);
 }
 
+/// Which JSON values a number or a boolean finds is in
+/// `spec/fixtures/comparison-answers.json`; this pins what every engine shares.
 #[tokio::test]
-async fn a_path_on_a_column_that_is_not_json_is_invalid_filter() {
+async fn numbers_and_booleans_compare_as_json_values() {
+    let srv = TestServer::spawn().await;
+    let n = |v: &str| json!({ "number": v });
+    let ask = |p: &str, op: &str, v: Value| path(json!([p]), op, Some(v));
+    assert_eq!(doc_ids(&srv, ask("n", ">", n("9"))).await, ["1"], "10 > 9");
+    assert_eq!(
+        doc_ids(&srv, ask("n", "IN", json!([n("9"), n("10")]))).await,
+        ["1", "2"]
+    );
+    assert_eq!(
+        doc_ids(&srv, ask("n", "BETWEEN", json!([n("9"), n("10")]))).await,
+        ["1", "2"]
+    );
+    assert_eq!(
+        doc_ids(&srv, ask("price", "=", n("1.5"))).await,
+        ["1"],
+        "1.50 is 1.5"
+    );
+    assert_eq!(doc_ids(&srv, ask("flag", "=", json!(true))).await, ["1"]);
+    assert_eq!(doc_ids(&srv, ask("flag", "=", json!(false))).await, ["2"]);
+    // Every kind of a mixed list finds its own rows.
+    let mixed = json!([n("9"), "10", true]);
+    assert_eq!(
+        doc_ids(&srv, ask("n", "IN", mixed.clone())).await,
+        ["1", "2"]
+    );
+    assert_eq!(doc_ids(&srv, ask("flag", "IN", mixed)).await, ["1"]);
+}
+
+/// A JSON `null` and a missing key are NULL to every kind of value, so `!=` and
+/// `NOT` leave their rows out.
+#[tokio::test]
+async fn json_null_matches_no_number_or_boolean() {
+    let srv = TestServer::spawn().await;
+    for value in [
+        json!({"number": "5"}),
+        json!(true),
+        json!([{"number": "5"}, "x", true]),
+    ] {
+        let op = if value.is_array() { "IN" } else { "=" };
+        let c = json!({"column": "doc", "path": ["status"], "op": op, "value": value, "not": true});
+        assert_eq!(
+            doc_ids(&srv, json!([c])).await,
+            ["1", "2"],
+            "NOT status {op} {value}"
+        );
+    }
+}
+
+/// A step that is a path, `$` or one starting with `$.` or `$[`, is one on the
+/// engines with a path language, and the name of a key on Postgres. Any other
+/// key that starts with `$` is a key everywhere.
+#[tokio::test]
+async fn a_dollar_step_is_a_path_where_the_engine_has_one() {
+    let srv = TestServer::spawn().await;
+    let reads = Backend::current() != Backend::Postgres;
+    let found = |ids: &'static [&'static str]| if reads { ids } else { &[][..] };
+    let gt = path(json!(["$.n"]), ">", Some(json!({"number": "5"})));
+    assert_eq!(doc_ids(&srv, gt).await, found(&["1", "2"]));
+    let deep = path(json!(["$.arr[0]", "user id"]), "=", Some(json!("42")));
+    assert_eq!(doc_ids(&srv, deep).await, found(&["1"]));
+    let key = path(json!(["$n"]), "IS NOT NULL", None);
+    assert_eq!(doc_ids(&srv, key).await, Vec::<String>::new());
+}
+
+/// Any column may take a path, and the database answers.
+#[tokio::test]
+async fn a_path_on_a_text_column_is_the_databases_to_answer() {
     let srv = TestServer::spawn().await;
     let filter = json!([{"column": "email", "path": ["domain"], "op": "=", "value": "x"}]);
     let resp = fetch(&srv, "users", &filter.to_string()).await;
-    assert_problem_code(resp, 400, "invalid_filter", "path on users.email").await;
+    if let Some(body) = ok_or_query_failed(resp, "path on users.email").await {
+        assert_eq!(body["rows"], json!([]), "no email is JSON");
+    }
 }
 
 #[tokio::test]

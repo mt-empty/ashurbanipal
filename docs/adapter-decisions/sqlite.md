@@ -142,7 +142,9 @@ library: Flask uses the Python build's own, and Spring the host's
 ### Boolean values in a filter comparison
 
 **Comparison:** `true` and `false` are the integers 1 and 0, as in SQL. Quoted
-`'true'` matches only a cell holding that text.
+`'true'` matches only a cell holding that text. A click on a `boolean` cell
+writes `true` without quotes, so on one holding the text it finds the rows that
+hold 1 instead (accepted gap).
 
 ### Column comparison (`value_column`)
 
@@ -158,7 +160,9 @@ stored strings are equal: `'2016-01-01'` is below `'2016-01-01 00:00:00'`
 
 **Mechanism:** `CAST(CASE WHEN json_valid(col) THEN CASE json_type(col, ?)
 WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE json_extract(col, ?)
-END END AS TEXT)`, path string bound twice.
+END END AS TEXT)`, path string bound twice. A number or a boolean compares with
+`CASE WHEN json_valid(col) THEN json_extract(col, ?) END`, which reads a JSON
+`true` as 1 and a JSON `null` as NULL.
 
 SQLite does not enforce a declared `JSON` type, and `json_extract` raises on a
 cell that is not JSON, so `json_valid` guards it (such a cell is NULL).
@@ -367,9 +371,9 @@ or `DOUB` → `float`; any other non-empty type (`NUMERIC`, `DECIMAL`) →
 `number`.
 
 An empty declared type, and `ANY` in a `STRICT` table
-(`pragma_table_list.strict`), have no affinity: class `untyped`, which a filter
-compares as text, so a cell's own text finds its row. `ANY` in any other table has numeric affinity, so it is
-`number`.
+(`pragma_table_list.strict`), have no affinity: class `untyped`, whose quoted
+values compare as text (§5.4.2), so a cell's own text finds its row. `ANY` in any
+other table has numeric affinity, so it is `number`.
 
 A column's collation is in no pragma. SQLite resolves a clash silently: the left
 operand's collation wins.

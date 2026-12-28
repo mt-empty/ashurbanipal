@@ -8,7 +8,7 @@
 //! in the keys of `binary_keys` and `binary_refs`. The vector column exists only
 //! on servers that have the type.
 
-use crate::assert::{assert_exact, assert_problem_code, assert_status};
+use crate::assert::{assert_exact, assert_problem_code, assert_status, ok_or_query_failed};
 use crate::backend::Backend;
 use crate::common::TestServer;
 use crate::filter_dsl::{all_rows, fetch};
@@ -749,12 +749,7 @@ async fn binary_cells_read_as_hex_and_filter_by_their_bytes() {
         for value in ["abc", "\\x0", "\\xzz", "\\X00"] {
             let ast = json!([{"column": column, "op": "=", "value": value}]);
             let resp = fetch(&srv, table, &ast.to_string()).await;
-            let what = format!("{table}.{column} = {value:?}");
-            if resp.status() == 400 {
-                assert_problem_code(resp, 400, "query_failed", &what).await;
-            } else {
-                assert_status(&resp, 200, &what);
-            }
+            ok_or_query_failed(resp, &format!("{table}.{column} = {value:?}")).await;
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

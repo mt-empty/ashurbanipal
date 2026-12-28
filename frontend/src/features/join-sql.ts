@@ -293,8 +293,7 @@ export function mountJoinSql(onChange: () => void): JoinSql {
         .map((k) => ({ label: k, insert: `${k} ` }));
     }
     if (token !== suggest.token() || document.activeElement !== field || rows.length === 0) return;
-    const only =
-      rows.length === 1 && !rows[0].blocked && rows[0].insert.trim().toLowerCase() === ctx.partial.toLowerCase();
+    const only = rows.length === 1 && rows[0].insert.trim().toLowerCase() === ctx.partial.toLowerCase();
     if (only) return;
     suggest.show(rows, ctx.head);
   }

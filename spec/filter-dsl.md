@@ -105,7 +105,9 @@ Notes:
   (U+0000 to U+001F), and an index is at most 2147483647: the limits of
   `spec/protocol.md` §5.4.2, which refuses such keys rather than escaping
   them. A dot never starts a path (`data.status` is a qualified column),
-  and neither `data["k"]` nor `data#>'{k}'` is a path.
+  and neither `data["k"]` nor `data#>'{k}'` is a path. The parser knows no
+  column types, and a quoted step such as `'$.a[0]'` is sent as a key: the
+  server decides whether its engine reads it as a path.
 - **Longest-match on arrows**: `->>` is tried before `->`, and an arrow
   counts only right after a column or a step, so `metadata->n>5` is the
   path `[n]`, `>` and `5`, and `metadata->>n>5` is the same.

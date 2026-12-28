@@ -143,10 +143,17 @@ typed:
 
 | Value | Bound as |
 |---|---|
-| A whole number that fits 64 bits | an integer |
+| A whole number that fits 64 bits | `CAST(? AS SIGNED)`, an integer bound |
+| 6, 8, 12 or 14 digits in a `DATE`, `DATETIME` or `TIMESTAMP` column | text, which both engines read as that day (`20160101`, `20160101103000`), as they read the number in the SQL |
 | Any other number | `CAST(? AS DECIMAL(65,n))` with the `n` fraction digits typed, or `CAST(? AS DOUBLE)` where it has an exponent, over 65 digits or over 30 after the point |
-| `true`, `false` | the integers 1 and 0 |
+| `true`, `false` | `CAST(? AS SIGNED)`, 1 or 0 bound |
 | Quoted text | text |
+
+The casts give a number other SQL text than quoted text has. sqlx reuses a
+prepared statement by its text, and MySQL (not MariaDB) keeps the types one last
+ran with: after `sku = ?` has run with 123, running it with `'123'` still compares
+numbers and finds `0123` too. The index still serves a cast value, on both
+engines.
 
 A bare `DECIMAL` cast is `DECIMAL(10,0)` and rounds `1.75` to `2`, and a fixed
 `DECIMAL(65,30)` cuts a value of over 35 whole digits down without an error.
@@ -154,10 +161,15 @@ A bare `DECIMAL` cast is `DECIMAL(10,0)` and rounds `1.75` to `2`, and a fixed
 Four columns need a conversion of their own:
 
 - **`FLOAT`:** a number is `CAST(? AS FLOAT)`, since `0.1` is not the `FLOAT`
-  the grid shows as `0.1`.
-- **`JSON` (MySQL):** every value is `CAST(? AS JSON)`. MySQL reads the string
-  `{"a": 1}` as a JSON string, never as the document. Text that is not JSON is
-  refused (error 3141). MariaDB's `JSON` is `LONGTEXT` and compares as text.
+  the grid shows as `0.1`. So MySQL refuses a number a `FLOAT` cannot hold
+  (`< 1e39`), which it compares when written in the SQL (accepted gap; MariaDB
+  compares it).
+- **`JSON` (MySQL):** quoted text, `true` and `false` are `CAST(? AS JSON)`.
+  MySQL reads the string `{"a": 1}` as a JSON string, never as the document. Text
+  that is not JSON is refused (error 3141). A number is bound as on any other
+  column, since `.5` and `+1` are not JSON. `BETWEEN` runs as `>=` and `<=`: MySQL
+  has none for JSON (warning 1235, lost when the statement is prepared), and it
+  misses rows in the range or counts an object as 0. MariaDB's `JSON` is `LONGTEXT` and compares as text.
   A document built with a real date, time or binary member (`JSON_OBJECT('at',
   created_at)`) never equals its own text, whose member is a string, so it does
   not filter back to its row (accepted gap: comparing the text as well would
@@ -179,6 +191,9 @@ Four columns need a conversion of their own:
   `latin1`, `ascii` or `utf8mb3` column (error 1267 or 3988).
 - An `ENUM` compares with a string by its label under the collation, while
   `ORDER BY` follows label position, and with a number by position.
+- MySQL reads a short number written beside a `YEAR` or a date its own way
+  (`year = 1` is 2001, `date < 101` is before 2000-01-01), and 14 digits beside a
+  `DATE` as that day, but not one that is bound (accepted gap).
 - `created_at > 'junk'` finds nothing on MySQL and every row on MariaDB, each
   with a warning (`spec/protocol.md` §5.4.5). A driver that writes the value
   into the SQL text gets an error from MySQL instead (1525).
@@ -237,6 +252,12 @@ number (error 4078). `spec/fixtures/comparison-answers.json` has both.
 **Mechanism:** `CASE WHEN JSON_TYPE(JSON_EXTRACT(col, ?)) = CONVERT('NULL'
 USING utf8mb4) THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(col, ?)) END`, with
 the path string `$."k"[0]` bound twice.
+
+A number or a boolean compares inside the `CASE`:
+`… THEN NULL ELSE JSON_EXTRACT(col, ?) > ? END`. Outside it, MariaDB would read a
+JSON `true` as text rather than 1. A number is bound as on any other column. A
+boolean is `CAST(? AS JSON)` on MySQL, whose JSON `true` equals no number, and 1
+or 0 on MariaDB.
 
 `JSON_EXTRACT` is the only form that takes a bound path (`->`, `->>` and
 MySQL's `JSON_VALUE` need a literal). Every key is quoted: unquoted, `$.*`
@@ -541,10 +562,6 @@ page's own §5.4.3 expression.
 A `text` or `blob` ties by its first 3072 characters, as it sorts (§5.4):
 groups whose values share that prefix come back in either order, and at the
 25-entry cut either may be kept (accepted gap).
-
-A text column that is not `utf8mb4` compares its cast, which ignores case even
-on `_bin` (§5.4.2), so its `value` may filter back to more rows than `count`
-(accepted gap).
 
 The zero date has the §5.4.2 gaps. MySQL's `GROUP BY` puts a date with a zero
 month or day in the `0000-00-00` group, though `=` tells them apart, so that

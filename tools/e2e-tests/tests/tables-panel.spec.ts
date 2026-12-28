@@ -94,6 +94,7 @@ for (const mode of ["open", "hidden"]) {
   });
 
   test(`the load bar, grid and pager line up with the filter (${mode})`, async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 900 }); // no '+ N more' among the chips
     if (mode === "hidden") await hideTablesPanel(page);
     await gotoApp(page);
     await selectTable(page, "orders");
@@ -109,6 +110,7 @@ for (const mode of ["open", "hidden"]) {
   });
 
   test(`a table's spinner takes its count's place without moving the list (${mode})`, async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 900 }); // no '+ N more' among the chips
     if (mode === "hidden") await hideTablesPanel(page);
     await gotoApp(page);
     const before = await box(page, '[data-table="users"]');

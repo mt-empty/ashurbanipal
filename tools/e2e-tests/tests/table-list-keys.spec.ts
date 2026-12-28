@@ -7,6 +7,7 @@ const newJoin = (page: Page) => page.locator("#tables li.new-join button");
 
 for (const mode of ["panel", "chips"]) {
   test(`the list is one Tab stop, at the table in view (${mode})`, async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 900 }); // no '+ N more' among the chips
     if (mode === "chips") await hideTablesPanel(page);
     await gotoApp(page, "#table=orders");
     await page.locator("#tables-panel-toggle").focus();
@@ -22,6 +23,7 @@ for (const mode of ["panel", "chips"]) {
   });
 
   test(`arrow keys, Home and End move through tables and joins, and wrap (${mode})`, async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 900 }); // no '+ N more' among the chips
     if (mode === "chips") await hideTablesPanel(page);
     await gotoApp(page, "#table=orders");
     await entry(page, "orders").focus();

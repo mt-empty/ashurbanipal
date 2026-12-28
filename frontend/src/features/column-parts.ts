@@ -32,6 +32,13 @@ export interface FkLink {
   clause: string;
 }
 
+// `column = value` for each pair, with the value the row holds in its `from` column.
+export function rowClauses(row: Row, pairs: readonly { column: string; from: string }[]): string {
+  return filterClauses(
+    pairs.map(({ column, from }) => ({ column, value: row[from] as string, cls: shownColumnClass(from) })),
+  );
+}
+
 // Where a foreign key value leads: its single-column reference, or every pair
 // of a composite key (from `meta`, so table views only). Null when a composite
 // member is null. A reference's schema is
@@ -47,8 +54,9 @@ export function fkLink(col: Column, raw: string, row: Row, meta: TableMeta | und
     return { title: `go to ${refTarget(ref)} = ${raw}`, target: near(owner, ref.schema, ref.table), clause };
   }
   if (!fk?.columns.every((c) => row[c.from] != null)) return null;
-  const clause = filterClauses(
-    fk.columns.map((c) => ({ column: c.to, value: row[c.from] as string, cls: shownColumnClass(c.from) })),
+  const clause = rowClauses(
+    row,
+    fk.columns.map((c) => ({ column: c.to, from: c.from })),
   );
   return { title: `go to ${fkTarget(fk)} where ${clause}`, target: near(owner, fk.schema, fk.table), clause };
 }

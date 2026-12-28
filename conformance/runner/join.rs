@@ -43,12 +43,23 @@ async fn table_data(srv: &TestServer, table: &str, extra: &[(&str, String)]) -> 
         .unwrap()
 }
 
-fn orders_users(kind: &str) -> Value {
+pub(crate) fn orders_users(kind: &str) -> Value {
     json!({
         "table": "orders",
         "joins": [{
             "type": kind, "table": "users",
             "on": [{"left": {"join": 0, "column": "user_id"}, "op": "=", "right": "id"}]
+        }]
+    })
+}
+
+/// `table` joined to itself on `left op right`.
+pub(crate) fn joined_to_itself(table: &str, left: &str, op: &str, right: &str) -> Value {
+    json!({
+        "table": table,
+        "joins": [{
+            "type": "inner", "table": table,
+            "on": [{"left": {"join": 0, "column": left}, "op": op, "right": right}]
         }]
     })
 }
@@ -404,26 +415,39 @@ async fn a_filter_group_spans_join_positions() {
     );
 }
 
-/// P5.11-FILTER-TYPED: a joined number column compares numerically.
+/// P5.11-FILTER-TYPED: a joined number column compares numerically, and a
+/// joined boolean one takes `true`.
 #[tokio::test]
 async fn joined_columns_compare_in_their_own_type() {
     let srv = TestServer::spawn().await;
     let mut join = orders_users("inner");
-    join["columns"] = json!([{"join": 0, "column": "id"}, {"join": 1, "column": "age"}]);
-    let filter = json!([{"join": 1, "column": "age", "op": "BETWEEN", "value": ["9", "30"]}]);
-    let body = ok_body(&srv, &join, &[("filter", filter.to_string())]).await;
-    let age = label(&body, 1, "age");
-    assert!(
-        !rows(&body).is_empty(),
-        "some orders belong to users aged 18-30"
-    );
-    assert!(
-        rows(&body).iter().all(|r| {
-            let n: i64 = r[&age].as_str().unwrap().parse().unwrap();
-            (9..=30).contains(&n)
-        }),
-        "{body:#?}"
-    );
+    join["columns"] = json!([
+        {"join": 0, "column": "id"},
+        {"join": 1, "column": "age"},
+        {"join": 1, "column": "is_active"},
+    ]);
+    for range in [
+        json!(["9", "30"]),
+        json!([{"number": "9"}, {"number": "30"}]),
+    ] {
+        let filter = json!([
+            {"join": 1, "column": "age", "op": "BETWEEN", "value": range},
+            {"logic": "AND", "join": 1, "column": "is_active", "op": "=", "value": true},
+        ]);
+        let body = ok_body(&srv, &join, &[("filter", filter.to_string())]).await;
+        let (age, active) = (label(&body, 1, "age"), label(&body, 1, "is_active"));
+        assert!(
+            !rows(&body).is_empty(),
+            "some orders belong to active users aged 18-30, {range}"
+        );
+        assert!(
+            rows(&body).iter().all(|r| {
+                let n: i64 = r[&age].as_str().unwrap().parse().unwrap();
+                (9..=30).contains(&n) && matches!(r[&active].as_str(), Some("true" | "t" | "1"))
+            }),
+            "{range}: {body:#?}"
+        );
+    }
 }
 
 /// Every row of `join` matching `filter` ("" for none), paging past the page cap.
@@ -1060,30 +1084,24 @@ async fn a_join_over_8192_bytes_is_not_refused_for_length() {
 #[tokio::test]
 async fn a_refused_comparison_carries_the_databases_message() {
     let srv = TestServer::spawn().await;
-    let (table, column, op, message) = match Backend::current() {
+    let (table, left, right, message) = match Backend::current() {
         Backend::Postgres => (
             "json_docs",
             "doc_json",
-            "=",
+            "doc_json",
             "operator does not exist: json = json",
         ),
         // MariaDB runs `point < point`, so its answer to a clash of collations is used for both.
         Backend::Mysql => (
             "comparable_types",
             "general_text_v",
-            "=",
+            "varchar_v",
             "Illegal mix of collations",
         ),
         // SQLite refuses no comparison.
         Backend::Sqlite => return,
     };
-    let right = if table == "json_docs" {
-        column
-    } else {
-        "varchar_v"
-    };
-    let join = json!({"table": table, "joins": [{"type": "inner", "table": table,
-        "on": [{"left": {"join": 0, "column": column}, "op": op, "right": right}]}]});
+    let join = joined_to_itself(table, left, "=", right).to_string();
     for (path, extra) in [
         ("/api/tables/join", &[][..]),
         ("/api/tables/join/count", &[]),
@@ -1093,14 +1111,9 @@ async fn a_refused_comparison_carries_the_databases_message() {
         ),
         ("/api/tables/join", &[("sort", "id".to_string())]),
     ] {
-        let resp = srv
-            .client()
-            .get(srv.url(path))
-            .query(&[("join", join.to_string())])
-            .query(extra)
-            .send()
-            .await
-            .unwrap();
+        let mut query = vec![("join", join.clone())];
+        query.extend_from_slice(extra);
+        let resp = crate::count::get(&srv, path, &query).await;
         assert_status(&resp, 400, path);
         let body: Value = resp.json().await.unwrap();
         assert_exact(body["code"].as_str(), Some("query_failed"), path);
@@ -1115,14 +1128,9 @@ async fn a_refused_comparison_carries_the_databases_message() {
 async fn an_ordering_pair_reads_from_left_to_right() {
     let srv = TestServer::spawn().await;
     let joined = |op: &str| {
-        json!({
-            "table": "products",
-            "joins": [{
-                "type": "inner", "table": "products",
-                "on": [{"left": {"join": 0, "column": "id"}, "op": op, "right": "id"}]
-            }],
-            "columns": [{"join": 0, "column": "id"}, {"join": 1, "column": "id"}]
-        })
+        let mut join = joined_to_itself("products", "id", op, "id");
+        join["columns"] = json!([{"join": 0, "column": "id"}, {"join": 1, "column": "id"}]);
+        join
     };
     let ids = |body: &Value| -> Vec<(i64, i64)> {
         let id = |r: &Value, label: &str| r[label].as_str().unwrap().parse().unwrap();

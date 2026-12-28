@@ -58,8 +58,8 @@ text that is not valid UTF-8.
 
 **Accepted gap:** a server, role or database set to `bytea_output = 'escape'`,
 the format from before Postgres 9.0, shows `\000\377a` where the default shows
-`\x00ff61`. A filter on that text is a 400 that names the hex form; a filter on
-the hex finds the row. The ports do not set `bytea_output` themselves.
+`\x00ff61`. A filter on either form finds the row. The ports do not set
+`bytea_output` themselves.
 
 ## §5.4.2 — filter operator mapping (`ILIKE`)
 
@@ -97,7 +97,8 @@ of the same limit.
 
 **Conversion:** a cast to the column's own type, named from the catalog row
 with each part quoted (`$n::"pg_catalog"."uuid"`). A domain takes its base type,
-since a cast to the domain would run its checks (`23514`).
+through every domain in between, since a cast to a domain would run its checks
+(`23514`).
 
 A number in a `smallint`, `integer`, `bigint` or `numeric` column is the
 exception: `$n::int8` for a whole number that fits 64 bits, else `$n::numeric`.
@@ -105,10 +106,14 @@ So `int_col > 1.5` runs, where a cast to the column's type would refuse it.
 Postgres compares `int = numeric` by converting the column, which rules out its
 index, and `int8` compares with every integer width inside the index's operator
 family. One condition mixing a whole number with a fraction (`id IN (1, 2.5)`)
-compares as `numeric` throughout, without the index (accepted gap).
+compares as `numeric` throughout, without the index (accepted gap). Quoted text
+in such a list still takes the column's type, so `id IN ('1.5', 2.5)` is refused
+where Postgres would read `'1.5'` as `numeric` (accepted gap).
 
 A `float` column does take its own type, because `0.1::real = 0.1::float8` is
-false and the grid shows `0.1`.
+false and the grid shows `0.1`. So a number a `real` cannot hold (`real_col >
+1e-50`, `< 1e39`) is refused, where Postgres would compare it as `float8`
+(accepted gap).
 
 Every other number is cast like text, so `sku = 123` finds the text `123`,
 where Postgres itself has no `text = integer`.
@@ -116,7 +121,8 @@ where Postgres itself has no `text = integer`.
 **What has no comparison.** The column catalog query asks `pg_operator`
 whether the search path has an `=` for the type, or for a type it is implicitly
 binary-coercible to (`varchar` to `text`); enums, ranges and multiranges have
-one. Without one, `=`, `!=` and `IN` compare the column's text.
+one, but a domain over an enum does not. Without one, `=`, `!=` and `IN` compare
+the column's text.
 
 Postgres compares an array or a composite part by part, using each part type's
 default B-tree or hash class, and fails on the first part that has none:
@@ -130,7 +136,9 @@ in an array, in a composite and nested, but for `int2vector` inside another
 type, which compares as text though it need not.
 
 Every other op goes to the database: `point < point` is refused, and so is
-`!=` on a type with `=` but no `<>` (`box`, `path`, `cid`).
+`!=` on a type with `=` but no `<>` (`box`, `path`, `cid`). Postgres's own `=`
+on `box` and `circle` compares the area, and on `path` the number of points, so
+a cell's text also finds other shapes of the same size.
 
 A type the role may not name (no `USAGE` on it or its schema,
 `has_type_privilege` and `has_schema_privilege`) would fail the cast with
@@ -194,8 +202,19 @@ on Postgres 18).
 
 ### JSON path conditions
 
-**Mechanism:** `(col -> $3::text -> $4::int ->> $5::text)`: one bind per step,
-`->>` on the last.
+**Mechanism:** for text, `(col -> $3::text -> $4::int ->> $5::text)`: one bind
+per step, `->>` on the last. For a number or a boolean the last is `->` too, and
+the value compares as `jsonb`:
+`nullif((col -> $3::text)::jsonb, 'null'::jsonb) > to_jsonb($4::numeric)`.
+`json` has no comparison, so the value found is cast, not the whole document.
+
+**Accepted gaps:**
+
+- Postgres refuses a path into a `json` document that holds `\u0000` anywhere,
+  with or without the cast, so one such row fails every path filter on its
+  column. `jsonb` cannot store it.
+- An `hstore` takes a path only with a number or a boolean. Its `->` returns
+  text and it has no `->>`, so quoted text and `IS NULL` are refused.
 
 The cast picks the key or index operator; the same form serves `json` and
 `jsonb`. `#>>`, `@>`, `@?` and `jsonb_path_*` would need a second quoting
@@ -297,11 +316,8 @@ an ordering operator") for `json`, `xml`, `jsonpath` and the geometric types;
 `jsonb`, ranges, `tsvector` and `interval` sort. A `42883` is mapped only when
 the request has a `sort`, in both the data and join routes.
 
-A filter cannot raise `42883` itself: it compares a column in its own type
-only when that type has an ordering, else as text (§5.4.2). A `42883` from
-another part of a join statement, such as an `ON` pair of one class with no
-cross-type operator, is reported as `unsortable_column` too when the request
-sorts (accepted gap).
+A filter or an `ON` pair can raise `42883` as well: §5.4.2 (column comparison)
+has how the error's position tells them apart.
 
 ## §5.4 / §5.11.3 — tie-break keys
 
@@ -557,6 +573,11 @@ transaction.
 
 Genuinely transaction-scoped in Postgres — set once, applies to every query in
 that transaction, no explicit cleanup needed.
+
+The same statement sets `jit` to `off`. The planner puts the column catalog query
+near 20,000, and several times that on a database with wide tables; past
+`jit_above_cost` (100,000) Postgres would compile it for 60 ms or more on every
+request, and it runs in 1 to 3 ms.
 
 **Timeout signal:** SQLSTATE `57014` (`query_canceled`), what `SET LOCAL
 statement_timeout` produces.

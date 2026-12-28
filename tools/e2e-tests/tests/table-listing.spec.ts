@@ -6,6 +6,7 @@ const SEEDED_TABLES = [
   "active_users",
   "audit_log",
   "builtin_types",
+  "comparable_types",
   "events",
   "feature_flags",
   "inventory_counts",

@@ -13,6 +13,7 @@ drop schema if exists warehouse cascade;
 drop materialized view if exists order_totals_by_status;
 drop view if exists active_users;
 drop table if exists _conformance_meta cascade;
+drop table if exists comparable_types cascade;
 drop table if exists builtin_types cascade;
 drop table if exists json_docs cascade;
 drop table if exists typed_samples cascade;
@@ -35,6 +36,16 @@ drop type if exists payment_status cascade;
 drop type if exists ticket_status cascade;
 drop type if exists product_category cascade;
 drop type if exists order_status cascade;
+drop domain if exists comparable_nested_list, comparable_list, comparable_nested_label, comparable_label_domain, comparable_price, comparable_amount cascade;
+drop type if exists comparable_pair, comparable_label cascade;
+create type comparable_label as enum ('b', '1', '10');
+create type comparable_pair as (n integer, note text);
+create domain comparable_amount as numeric check (value > 0);
+create domain comparable_price as comparable_amount;
+create domain comparable_label_domain as comparable_label;
+create domain comparable_nested_label as comparable_label_domain;
+create domain comparable_list as integer[];
+create domain comparable_nested_list as comparable_list;
 
 create schema other_schema;
 
@@ -334,6 +345,44 @@ create table builtin_types (
     tsmultirange_v tsmultirange,
     tstzmultirange_v tstzmultirange,
     datemultirange_v datemultirange
+);
+
+-- A column of every type, each compared with every other by
+-- spec/fixtures/comparison-answers.json.
+create table comparable_types (
+    id integer primary key,
+    smallint_v smallint,
+    int_v integer,
+    bigint_v bigint,
+    numeric_v numeric(10,2),
+    real_v real,
+    double_v double precision,
+    money_v money,
+    boolean_v boolean,
+    char_v char(4),
+    varchar_v varchar(20),
+    text_v text,
+    c_text_v text collate "C",
+    bytes_v bytea,
+    enum_v comparable_label,
+    date_v date,
+    timestamp_v timestamp,
+    timestamptz_v timestamptz,
+    time_v time,
+    interval_v interval,
+    uuid_v uuid,
+    json_v json,
+    jsonb_v jsonb,
+    int_array_v integer[],
+    range_v int4range,
+    bit_v bit(4),
+    inet_v inet,
+    composite_v comparable_pair,
+    domain_v comparable_amount,
+    nested_domain_v comparable_price,
+    nested_enum_v comparable_nested_label,
+    nested_array_v comparable_nested_list,
+    domain_array_v comparable_amount[]
 );
 
 -- Conformance sentinel: the runner reads it to check the seed's version and
@@ -53222,7 +53271,7 @@ insert into typed_samples values
     (8, null, null, null, null, null, null, null, null, null, null, null);
 
 insert into json_docs (id, doc, doc_json) values
-    (1, '{"status": "failed", "n": 10, "flag": true, "price": 1.50, "nested": {"k": "V"}, "arr": [{"user id": 42}], "a.b": "dot", "a b": "space", "*": "star", "ü": "umlaut"}', '{"status": "failed", "n": 10, "flag": true, "price": 1.50, "nested": {"k": "V"}, "arr": [{"user id": 42}], "a.b": "dot", "a b": "space", "*": "star", "ü": "umlaut"}'),
+    (1, '{"status": "failed", "n": 10, "flag": true, "price": 1.50, "nested": {"k": "V"}, "arr": [{"user id": 42}], "a.b": "dot", "a b": "space", "*": "star", "ü": "umlaut", "kinds": {"five": 5, "ten": 10, "text": "5", "word": "abc", "yes": true, "no": false, "none": null, "list": [1], "object": {"a": 1}, "price": 1.50, "exponent": 1e2, "big": 12345678901234567890, "tenth": 0.1}}', '{"status": "failed", "n": 10, "flag": true, "price": 1.50, "nested": {"k": "V"}, "arr": [{"user id": 42}], "a.b": "dot", "a b": "space", "*": "star", "ü": "umlaut", "kinds": {"five": 5, "ten": 10, "text": "5", "word": "abc", "yes": true, "no": false, "none": null, "list": [1], "object": {"a": 1}, "price": 1.50, "exponent": 1e2, "big": 12345678901234567890, "tenth": 0.1}}'),
     (2, '{"status": "FAILED", "n": 9, "flag": false, "nested": null}', '{"status": "FAILED", "n": 9, "flag": false, "nested": null}'),
     (3, '{"status": null}', '{"status": null}'),
     (4, '{}', '{}'),
@@ -53232,6 +53281,12 @@ insert into json_docs (id, doc, doc_json) values
 insert into builtin_types values
     (1, true, '\x00ff', 'a', 'abc', 5, 5, '1 2', 5, 'now', 'abc', 5, '(0,1)', '5', '5', '1 2', '{"a": 1}', '<?xml version="1.0" encoding="UTF-8"?><a>1</a>', '{<a>1</a>}', '5', '(1,2)', '[(1,2),(3,4)]', '((1,2),(3,4))', '(3,4),(1,2)', '((1,2),(3,4))', '{1,2,3}', '<(1,2),3>', 0.1, 0.1, 1234.5::numeric::money, '08:00:2b:01:02:03', '08:00:2b:01:02:03:04:05', '10.0.0.1/8', '10.0.0.0/8', 'pg_monitor=r/pg_monitor', 'ab', 'abc', '2020-01-02', '01:02:03', '2020-01-02 01:02:03', '2020-01-02 01:02:03+00', '1 day 02:00:00', '01:02:03+00', '101', '101', 1.50, 'abc', 'abs(integer)', '||/', '+(integer,integer)', 'pg_class', '"C"', 'integer', 'pg_monitor', 'pg_catalog', 'english', 'simple', 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', '16/B374D848', 'a b', 'a & b', '{"a": 1}', '$.a', '10:20:10,14', '10:20:10,14', '[1,5)', '[1,5)', '[1.5,5)', '[2020-01-01,2020-01-02)', '[2020-01-01,2020-01-02)', '[2020-01-01,2020-01-02)', '{[1,5)}', '{[1,5)}', '{[1.5,5)}', '{[2020-01-01,2020-01-02)}', '{[2020-01-01,2020-01-02)}', '{[2020-01-01,2020-01-02)}'),
     (2, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+
+insert into comparable_types values
+    (1, 1, 1, 1, 1.00, 1, 1, '1', false, '1', '1', '2016-01-01', '01', '\x31', 'b', '2016-01-01', '2016-01-01', '2016-01-01 00:00+00', '00:00:01', '1 day', 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', '1', '1.0', '{1}', '[1,2)', '0001', '10.0.0.1', '(1,b)', 1.00, 1.00, 'b', '{1}', '{1.0}'),
+    (2, 2, 2, 9007199254740993, 2.50, 0.1, 0.1, '2.50', true, 'b', 'B', 'b', 'b', '\xff', '1', '2016-01-02', '2016-01-01 10:30', '2016-01-02 00:00+00', '10:30', '24:00:00', '00000000-0000-0000-0000-000000000001', '{"a": 1, "b": 2}', '{"b": 2, "a": 1}', '{1,2}', '[1,10)', '0010', '10.0.0.1/8', '(2,a)', 2.50, 2.50, '1', '{1,2}', '{1,2}'),
+    (3, 10, 10, -7, 10, 1.5, 'NaN', '10', true, '10', ' 1', '10', 'B', '\x3130', '10', 'infinity', '1999-12-31 23:59:59', '1999-12-31 23:59:59+00', '23:59:59.5', '1', 'ffffffff-ffff-ffff-ffff-ffffffffffff', '10', '"b"', '{10}', 'empty', '1010', '::1', '(10,)', 10, 10, '10', '{10}', '{10}'),
+    (4, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
 
 insert into warehouse.carriers (name, contact_email, is_active) values
     ('Northwind Freight', 'keira@example.com', true),
@@ -53722,6 +53777,7 @@ analyze page_hits;
 analyze typed_samples;
 analyze json_docs;
 analyze builtin_types;
+analyze comparable_types;
 analyze warehouse.carriers;
 analyze warehouse.shipments;
 analyze warehouse.shipment_events;
@@ -53733,4 +53789,4 @@ create materialized view order_totals_by_status as
     select status, count(*) as order_count, sum(total_cents) as total_cents from orders group by status;
 analyze order_totals_by_status;
 
-insert into _conformance_meta (seed_version, dialect, checksum, generated_at) values ('23', 'postgres', '821047ca091a794e', TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '0 minutes');
+insert into _conformance_meta (seed_version, dialect, checksum, generated_at) values ('23', 'postgres', '534d4c777c8447f0', TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '0 minutes');

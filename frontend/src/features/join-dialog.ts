@@ -92,8 +92,10 @@ function setMode(next: "form" | "sql"): void {
 
 // The name of the saved join being edited, so a new name renames it.
 let editingSaved: string | undefined;
-// A named join the database has not accepted. If it is refused, the dialog reopens with this name.
-let unsaved: { text: string; name: string; replacing?: string } | undefined;
+// The join last run from here, until the database accepts it. If it fails, the dialog reopens with it.
+let pending: { text: string; name: string; replacing?: string } | undefined;
+
+export const isPendingJoin = (text: string): boolean => pending?.text === text;
 
 // `def` is the join to edit, by default the one in view; `fresh` starts from
 // the table in view instead. `focusName` is the `Save…` chip, which only wants
@@ -110,10 +112,10 @@ export function openJoinDialog(
   }
   const def = opts.fresh ? undefined : (opts.def ?? joinInView()?.def);
   const text = def && printJoin(def);
-  const refused = text !== undefined && unsaved?.text === text ? unsaved : undefined;
+  const failed = text !== undefined && pending?.text === text ? pending : undefined;
   const saved = text === undefined ? undefined : savedJoinFor(text)?.name;
-  editingSaved = refused ? refused.replacing : saved;
-  $<HTMLInputElement>("join-name").value = refused?.name ?? saved ?? "";
+  editingSaved = failed ? failed.replacing : saved;
+  $<HTMLInputElement>("join-name").value = failed?.name ?? saved ?? "";
   $("join-delete").hidden = editingSaved === undefined;
   form.setDraft(def ? defToDraft(def) : startDraft());
   handoff = null;
@@ -156,24 +158,25 @@ $<HTMLFormElement>("join-foot").onsubmit = (e) => {
   const req = joinRequest(result.def);
   const { text } = req.view;
   const name = $<HTMLInputElement>("join-name").value.trim();
+  const prepared = name === "" ? undefined : prepareSaveJoin(name, text, editingSaved);
+  if (prepared && "error" in prepared) return showError(prepared.error);
   let onAccepted: (() => void) | undefined;
-  unsaved = undefined;
-  if (name !== "") {
-    const prepared = prepareSaveJoin(name, text, editingSaved);
-    if ("error" in prepared) return showError(prepared.error);
-    // The database already accepted the join on screen; any other is saved once it does.
-    if (viewIsShown() && joinInView()?.text === text) {
+  pending = undefined;
+  // The database already accepted the join on screen; any other is saved once it does.
+  if (viewIsShown() && joinInView()?.text === text) {
+    const failure = prepared?.save() ?? null;
+    if (failure !== null) return showError(failure);
+  } else {
+    const mine = { text, name, replacing: editingSaved };
+    pending = mine;
+    onAccepted = () => {
+      // A slow join can answer after a newer one was run.
+      if (pending === mine) pending = undefined;
+      if (!prepared) return;
       const failure = prepared.save();
-      if (failure !== null) return showError(failure);
-    } else {
-      unsaved = { text, name, replacing: editingSaved };
-      onAccepted = () => {
-        unsaved = undefined;
-        const failure = prepared.save();
-        refreshSavedChips();
-        if (failure !== null) reportError(failure);
-      };
-    }
+      refreshSavedChips();
+      if (failure !== null) reportError(failure);
+    };
   }
   committed = true;
   dialog.close();
@@ -188,7 +191,7 @@ dialog.addEventListener("close", () => {
     committed = false;
     return;
   }
-  unsaved = undefined;
+  pending = undefined;
   if (joinInView() && !viewIsShown()) {
     // The server may have refused the join for its schema; only a listed one is switched to.
     const start = startOf(state.view);
@@ -204,7 +207,7 @@ dialog.addEventListener("close", () => {
 // A history step replaces the view the dialog was built on; its own close handling would act on the new one.
 window.addEventListener("popstate", () => {
   if (!dialog.open) return;
-  unsaved = undefined;
+  pending = undefined;
   committed = true;
   dialog.close();
 });

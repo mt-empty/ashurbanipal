@@ -97,29 +97,36 @@ Top-level `catalogs` has one entry per engine (`postgres`, `mysql`,
 ## `comparison-answers.json` — how each database compares its column types
 
 Recorded from the databases themselves by `mise run conformance:record-answers`
-(`tools/record-comparison-answers.py`), never written by hand, and checked over
-HTTP by the black-box suite (`conformance/runner/comparison_answers.rs`). The
-tables are the seed's `builtin_types` (Postgres) and `comparable_types` (the
-others), one column per type.
+(`tools/comparison-answers.py`), never written by hand, and checked over HTTP by
+the black-box suite (`conformance/runner/comparison_answers.rs`). To cover an
+operator, a kind of value or a type, add it to the tool's lists or to the seed
+and record again: every column type meets every condition.
 
 - `operators` — the six operators, in the order `joined_to_itself` uses.
-- `engines` — `postgres`, `mysql`, `mariadb` and `sqlite`, each with its
-  `table`, its `columns` and three groups of answers. An answer is one
+- `conditions`, `json_conditions` — what each column and each JSON value is
+  asked: filter conditions in wire form, without the column.
+- `engines` — `postgres`, `mysql`, `mariadb` and `sqlite`. An answer is one
   character: how many rows match, `x` (`refused`) when the database refuses, or
-  `?` (`varies`) when it depends on the server version, or on whether a
-  Postgres driver sends the value as `text`. A `?` only has to be no error.
-  - `equals` — per column `a`, one character for each column `b` in `columns`
-    order: `select count(*) … where a = b`.
-  - `joined_to_itself` — per column, one character for each operator:
-    `select count(*) from t a join t b on a.c <op> b.c`.
-  - `with_a_value` — per column, one character for each operator, for each of
-    the engine's `values` in turn: `select count(*) … where c <op> value`, with
-    the conversion a person would write (`'1'::uuid`, `cast(? as json)`) and,
-    where §5.4.2 compares the text, the column's text. `values` are in wire
-    form. Postgres is asked only the quoted ones, since the viewer casts a
-    number to the column's type where SQL refuses `text = 1`.
+  `?` (`varies`) when it depends on the server version, or on how a driver sends
+  the value. A `?` only has to be no error.
+  - `tables` — the seed's `comparable_types`, and `builtin_types` on Postgres,
+    each with its `columns` (`id` left out) and, for each one:
+    - `equals` — one answer for each column `b` in `columns` order:
+      `select count(*) … where a = b`.
+    - `joined_to_itself` — one for each operator:
+      `select count(*) from t a join t b on a.c <op> b.c`.
+    - `with_a_value` — one for each of `conditions`, written as a person would
+      (`'1'::uuid`, `cast(? as json)`) and, where §5.4.2 compares the text, on
+      the column's text. `builtin_types` is asked only the first 18.
+  - `json_kinds` — per member of `kinds` in `json_docs` row 1, one answer for
+    each of `json_conditions`.
 
 A new engine version may answer differently. Record it again and read the diff.
+
+`mise run conformance:explore-answers <engine> <url>` asks a running viewer
+thousands of random conditions on `comparable_types` and prints every answer that
+is not the database's own. Run it after changing how a condition is built, and
+add what it finds to `conditions`.
 
 ## `filter-builder-tests.json` — backend AST validation + table-route WHERE building, per engine
 
@@ -127,8 +134,7 @@ Consumed by every backend's unit runner, once per engine (Postgres, SQLite,
 MySQL/MariaDB), with no database, and over HTTP by the black-box suite
 (`conformance/runner/filter_dsl.rs`), which JSON-encodes each case into a
 real `filter` query param. Where the engine under test builds it, the answer
-must be a 200, or a 400 `query_failed` when the database refuses it; where the
-builder rejects it, a 400. A unit runner builds the case's table from
+must be a 200 (but see `may_be_refused_by`); where the builder rejects it, a 400. A unit runner builds the case's table from
 the engine's catalog in `catalogs.json`, parses the conditions with the
 port's filter parser and builds the WHERE clause with the engine's dialect.
 
@@ -144,8 +150,6 @@ Each entry in `cases`:
   and implies the stage:
   - `unknown_column` — structurally valid AST, column fails the schema
     allow-list (builder stage).
-  - `invalid_value` — the builder's own 400 `invalid_filter` on a known
-    column: a `path` on a column whose class is not `json` (builder stage).
   - `malformed`, `bad_op`, `bad_logic`, `missing_value`,
     `unexpected_value`, `bad_value` (a value that is none of §5.4.2's kinds,
     or the wrong shape for the op: an array where one value belongs, a
@@ -177,6 +181,10 @@ Each entry in `cases`:
     path step (Postgres) or the path string, once per placeholder
     (MySQL, SQLite). A string is bound as text, `{"hex": "00ff"}` as those
     bytes, `{"int": "60"}` as an integer and `{"float": 0.5}` as a double.
+
+- Optional `may_be_refused_by`, beside `expect` — the engines whose database can
+  refuse the statement, so the black-box suite also takes a 400 `query_failed`
+  there. `mysql` covers MariaDB, which may answer where MySQL refuses.
 
   An engine missing from `expect` doesn't run the case (no such column
   there). A case whose table is `synthetic` in `catalogs.json` runs only in

@@ -9,7 +9,6 @@ import {
   type FilterColumns,
   filterClauses,
   isFilterGroup,
-  literalText,
   neClause,
   parseFilterDsl,
   parseFilterText,
@@ -107,7 +106,6 @@ test("a value keeps how it was typed, and a pattern is always text", () => {
   assert.deepEqual(firstCondition("a IN (1, 'a', false)").value, [{ number: "1" }, "a", false]);
   assert.equal(firstCondition("a LIKE 5").value, "5");
   assert.equal(firstCondition("a NOT ILIKE TRUE").value, "TRUE");
-  assert.deepEqual(["x", { number: "1.50" }, false].map(literalText), ["x", "1.50", "false"]);
 });
 
 // spec/filter-dsl.md fixes only accept or reject; these pin what the box says.

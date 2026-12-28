@@ -36,7 +36,7 @@ pub use ashurbanipal::{
     ValueCountsOpts, Warnings,
 };
 pub use ashurbanipal::{
-    Condition, FilterError, FilterGroup, FilterItem, FilterOp, FilterValue, Logic,
+    Condition, FilterError, FilterGroup, FilterItem, FilterLiteral, FilterOp, FilterValue, Logic,
 };
 pub use ashurbanipal::{Config, ConfigError, Instance, Limits, Sibling};
 pub use ashurbanipal::{JoinColumnInfo, JoinData, JoinError, JoinOpts, JoinSpec};

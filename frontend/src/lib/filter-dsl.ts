@@ -604,11 +604,6 @@ export function quoteFilterValue(value: string, cls?: ColumnClass): string {
   return number || (cls === "boolean" && BOOLEAN_RE.test(value)) ? value : quoted(value);
 }
 
-// A filter value as text, however it was typed.
-export function literalText(value: FilterLiteral): string {
-  return typeof value === "object" ? value.number : String(value);
-}
-
 // `column` is already as the box writes it (columnText, or the join view's
 // filterColumn); value is omitted for a valueless predicate (IS NULL).
 // quoteFilterValue guarantees the clause parses like a hand-typed one.

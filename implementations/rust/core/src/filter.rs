@@ -50,7 +50,7 @@ impl FilterOp {
         !matches!(self, Self::IsNull | Self::IsNotNull)
     }
 
-    /// `LIKE`/`ILIKE` always compare the text cast, whatever the column's class.
+    /// The ops whose value is a pattern, which is always bound as text.
     pub fn is_pattern(self) -> bool {
         matches!(self, Self::Like | Self::Ilike)
     }
@@ -411,18 +411,20 @@ impl From<&str> for FilterLiteral {
 /// An optional sign, digits with an optional `.` among or beside them, and an
 /// optional exponent: the numbers `spec/filter-dsl.md` §2 reads without quotes.
 pub fn is_number(v: &str) -> bool {
-    let unsigned = |v: &str| v.strip_prefix(['+', '-']).unwrap_or(v).to_string();
+    fn unsigned(v: &str) -> &str {
+        v.strip_prefix(['+', '-']).unwrap_or(v)
+    }
     let digits = |v: &str| v.bytes().all(|b| b.is_ascii_digit());
     let v = unsigned(v);
     let (mantissa, exponent) = match v.split_once(['e', 'E']) {
         Some((m, e)) => (m, Some(unsigned(e))),
-        None => (v.as_str(), None),
+        None => (v, None),
     };
     let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
     !(whole.is_empty() && fraction.is_empty())
         && digits(whole)
         && digits(fraction)
-        && exponent.is_none_or(|e| !e.is_empty() && digits(&e))
+        && exponent.is_none_or(|e| !e.is_empty() && digits(e))
 }
 
 /// One value for most ops; a list for `IN` and `BETWEEN`.
@@ -507,13 +509,10 @@ impl<'de> serde::Deserialize<'de> for FilterValue {
             }
             fn visit_seq<A: serde::de::SeqAccess<'de>>(
                 self,
-                mut seq: A,
+                seq: A,
             ) -> Result<FilterValue, A::Error> {
-                let mut items = Vec::new();
-                while let Some(item) = seq.next_element()? {
-                    items.push(item);
-                }
-                Ok(FilterValue::List(items))
+                serde::Deserialize::deserialize(serde::de::value::SeqAccessDeserializer::new(seq))
+                    .map(FilterValue::List)
             }
         }
         d.deserialize_any(Value)

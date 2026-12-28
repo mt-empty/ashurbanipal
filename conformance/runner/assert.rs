@@ -29,6 +29,17 @@ pub fn assert_exact<T: PartialEq + Debug>(actual: T, expected: T, what: &str) {
     assert_eq!(actual, expected, "{what} (tier: exact match)");
 }
 
+/// The body of a 200, or `None` for a 400 `query_failed`: whether a comparison
+/// runs is the database's to decide.
+pub async fn ok_or_query_failed(resp: reqwest::Response, what: &str) -> Option<serde_json::Value> {
+    if resp.status() == 400 {
+        assert_problem_code(resp, 400, "query_failed", what).await;
+        return None;
+    }
+    assert_status(&resp, 200, what);
+    Some(resp.json().await.unwrap())
+}
+
 /// Tier: type/range only, specialized for `total_approx`
 /// (`spec/protocol.md` §5.4.4) and `table-counts`' `approx_rows` (§5.3),
 /// which share the same rule: a whole-table catalog estimate that MAY be

@@ -286,163 +286,6 @@
       }
     },
     {
-      "name": "pair-json",
-      "join": {
-        "table": "users",
-        "joins": [{"type": "inner", "table": "orders", "on": [{"left": {"join": 0, "column": "metadata"}, "op": "=", "right": "status"}]}],
-        "columns": [{"join": 0, "column": "id"}, {"join": 1, "column": "id"}]
-      },
-      "expect": {
-        "postgres": {
-          "sql": "s.c0::text as c0, s.c1::text as c1 from (select t0.\"id\" as c0, t1.\"id\" as c1, t0.\"id\" as k0, t1.\"id\" as k1 from \"public\".\"users\" t0 inner join \"public\".\"orders\" t1 on t1.\"status\" = t0.\"metadata\" order by t0.\"id\" asc, t1.\"id\" asc limit $1 offset $2) s order by s.k0 asc, s.k1 asc",
-          "values": [],
-          "labels": ["id_0", "id_1"]
-        },
-        "mysql": {
-          "sql": "CAST(t0.`id` AS CHAR) as c0, CAST(t1.`id` AS CHAR) as c1 from (select t0.`id` as r0_0, t1.`id` as r1_0, t0.`id` as k0, t1.`id` as k1 from `ashurbanipal`.`users` t0 inner join `ashurbanipal`.`orders` t1 on t1.`status` = t0.`metadata` order by t0.`id` asc, t1.`id` asc limit ? offset ?) s left join `ashurbanipal`.`users` t0 on t0.`id` = s.r0_0 left join `ashurbanipal`.`orders` t1 on t1.`id` = s.r1_0 order by s.k0 asc, s.k1 asc",
-          "values": [],
-          "labels": ["id_0", "id_1"]
-        },
-        "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0, CAST(t1.\"id\" AS TEXT) as c1 from \"users\" t0 inner join \"orders\" t1 on t1.\"status\" = t0.\"metadata\" order by t0.\"id\" asc, t1.\"id\" asc limit ? offset ?",
-          "values": [],
-          "labels": ["id_0", "id_1"]
-        }
-      }
-    },
-    {
-      "name": "pair-float",
-      "join": {"table": "orders", "joins": [{"type": "inner", "table": "products", "on": [{"left": {"join": 0, "column": "discount_pct"}, "op": "=", "right": "weight_kg"}]}], "columns": [{"join": 0, "column": "id"}]},
-      "expect": {
-        "postgres": {
-          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0, t1.\"id\" as k1 from \"public\".\"orders\" t0 inner join \"public\".\"products\" t1 on t1.\"weight_kg\" = t0.\"discount_pct\" order by t0.\"id\" asc, t1.\"id\" asc limit $1 offset $2) s order by s.k0 asc, s.k1 asc",
-          "values": [],
-          "labels": ["id"]
-        },
-        "mysql": {
-          "sql": "CAST(t0.`id` AS CHAR) as c0 from (select t0.`id` as r0_0, t0.`id` as k0, t1.`id` as k1 from `ashurbanipal`.`orders` t0 inner join `ashurbanipal`.`products` t1 on t1.`weight_kg` = t0.`discount_pct` order by t0.`id` asc, t1.`id` asc limit ? offset ?) s left join `ashurbanipal`.`orders` t0 on t0.`id` = s.r0_0 order by s.k0 asc, s.k1 asc",
-          "values": [],
-          "labels": ["id"]
-        },
-        "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"products\" t1 on t1.\"weight_kg\" = t0.\"discount_pct\" order by t0.\"id\" asc, t1.\"id\" asc limit ? offset ?",
-          "values": [],
-          "labels": ["id"]
-        }
-      }
-    },
-    {
-      "name": "pair-array",
-      "join": {"table": "orders", "joins": [{"type": "inner", "table": "orders", "on": [{"left": {"join": 0, "column": "tags"}, "op": "=", "right": "tags"}]}], "columns": [{"join": 0, "column": "id"}]},
-      "expect": {
-        "postgres": {
-          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0, t1.\"id\" as k1 from \"public\".\"orders\" t0 inner join \"public\".\"orders\" t1 on t1.\"tags\" = t0.\"tags\" order by t0.\"id\" asc, t1.\"id\" asc limit $1 offset $2) s order by s.k0 asc, s.k1 asc",
-          "values": [],
-          "labels": ["id"]
-        }
-      }
-    },
-    {
-      "name": "pair-enums-of-different-types",
-      "join": {
-        "table": "orders",
-        "joins": [{"type": "inner", "table": "products", "on": [{"left": {"join": 0, "column": "status"}, "op": "=", "right": "category"}]}],
-        "columns": [{"join": 0, "column": "id"}, {"join": 1, "column": "id"}]
-      },
-      "expect": {
-        "postgres": {
-          "sql": "s.c0::text as c0, s.c1::text as c1 from (select t0.\"id\" as c0, t1.\"id\" as c1, t0.\"id\" as k0, t1.\"id\" as k1 from \"public\".\"orders\" t0 inner join \"public\".\"products\" t1 on t1.\"category\" = t0.\"status\" order by t0.\"id\" asc, t1.\"id\" asc limit $1 offset $2) s order by s.k0 asc, s.k1 asc",
-          "values": [],
-          "labels": ["id_0", "id_1"]
-        },
-        "mysql": {
-          "sql": "CAST(t0.`id` AS CHAR) as c0, CAST(t1.`id` AS CHAR) as c1 from (select t0.`id` as r0_0, t1.`id` as r1_0, t0.`id` as k0, t1.`id` as k1 from `ashurbanipal`.`orders` t0 inner join `ashurbanipal`.`products` t1 on t1.`category` = t0.`status` order by t0.`id` asc, t1.`id` asc limit ? offset ?) s left join `ashurbanipal`.`orders` t0 on t0.`id` = s.r0_0 left join `ashurbanipal`.`products` t1 on t1.`id` = s.r1_0 order by s.k0 asc, s.k1 asc",
-          "values": [],
-          "labels": ["id_0", "id_1"]
-        },
-        "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0, CAST(t1.\"id\" AS TEXT) as c1 from \"orders\" t0 inner join \"products\" t1 on t1.\"category\" = t0.\"status\" order by t0.\"id\" asc, t1.\"id\" asc limit ? offset ?",
-          "values": [],
-          "labels": ["id_0", "id_1"]
-        }
-      }
-    },
-    {
-      "name": "pair-enum-to-same-enum",
-      "join": {
-        "table": "orders",
-        "joins": [{"type": "inner", "table": "orders", "on": [{"left": {"join": 0, "column": "status"}, "op": "=", "right": "status"}]}],
-        "columns": [{"join": 0, "column": "id"}, {"join": 1, "column": "id"}]
-      },
-      "expect": {
-        "postgres": {
-          "sql": "s.c0::text as c0, s.c1::text as c1 from (select t0.\"id\" as c0, t1.\"id\" as c1, t0.\"id\" as k0, t1.\"id\" as k1 from \"public\".\"orders\" t0 inner join \"public\".\"orders\" t1 on t1.\"status\" = t0.\"status\" order by t0.\"id\" asc, t1.\"id\" asc limit $1 offset $2) s order by s.k0 asc, s.k1 asc",
-          "values": [],
-          "labels": ["id_0", "id_1"]
-        },
-        "mysql": {
-          "sql": "CAST(t0.`id` AS CHAR) as c0, CAST(t1.`id` AS CHAR) as c1 from (select t0.`id` as r0_0, t1.`id` as r1_0, t0.`id` as k0, t1.`id` as k1 from `ashurbanipal`.`orders` t0 inner join `ashurbanipal`.`orders` t1 on t1.`status` = t0.`status` order by t0.`id` asc, t1.`id` asc limit ? offset ?) s left join `ashurbanipal`.`orders` t0 on t0.`id` = s.r0_0 left join `ashurbanipal`.`orders` t1 on t1.`id` = s.r1_0 order by s.k0 asc, s.k1 asc",
-          "values": [],
-          "labels": ["id_0", "id_1"]
-        },
-        "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0, CAST(t1.\"id\" AS TEXT) as c1 from \"orders\" t0 inner join \"orders\" t1 on t1.\"status\" = t0.\"status\" order by t0.\"id\" asc, t1.\"id\" asc limit ? offset ?",
-          "values": [],
-          "labels": ["id_0", "id_1"]
-        }
-      }
-    },
-    {
-      "name": "pair-text-of-different-collations",
-      "join": {
-        "table": "collated",
-        "joins": [{"type": "inner", "table": "collated", "on": [{"left": {"join": 0, "column": "name_a"}, "op": "=", "right": "name_b"}]}],
-        "columns": [{"join": 0, "column": "id"}, {"join": 1, "column": "id"}]
-      },
-      "expect": {
-        "postgres": {
-          "sql": "s.c0::text as c0, s.c1::text as c1 from (select t0.\"id\" as c0, t1.\"id\" as c1, t0.\"id\" as k0, t1.\"id\" as k1 from \"public\".\"collated\" t0 inner join \"public\".\"collated\" t1 on t1.\"name_b\" = t0.\"name_a\" order by t0.\"id\" asc, t1.\"id\" asc limit $1 offset $2) s order by s.k0 asc, s.k1 asc",
-          "values": [],
-          "labels": ["id_0", "id_1"]
-        },
-        "mysql": {
-          "sql": "CAST(t0.`id` AS CHAR) as c0, CAST(t1.`id` AS CHAR) as c1 from (select t0.`id` as r0_0, t1.`id` as r1_0, t0.`id` as k0, t1.`id` as k1 from `ashurbanipal`.`collated` t0 inner join `ashurbanipal`.`collated` t1 on t1.`name_b` = t0.`name_a` order by t0.`id` asc, t1.`id` asc limit ? offset ?) s left join `ashurbanipal`.`collated` t0 on t0.`id` = s.r0_0 left join `ashurbanipal`.`collated` t1 on t1.`id` = s.r1_0 order by s.k0 asc, s.k1 asc",
-          "values": [],
-          "labels": ["id_0", "id_1"]
-        },
-        "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0, CAST(t1.\"id\" AS TEXT) as c1 from \"collated\" t0 inner join \"collated\" t1 on t1.\"name_b\" = t0.\"name_a\" order by t0.\"id\" asc, t1.\"id\" asc limit ? offset ?",
-          "values": [],
-          "labels": ["id_0", "id_1"]
-        }
-      }
-    },
-    {
-      "name": "pair-text-same-collation",
-      "join": {
-        "table": "collated",
-        "joins": [{"type": "inner", "table": "collated", "on": [{"left": {"join": 0, "column": "name_a"}, "op": "=", "right": "name_a"}]}],
-        "columns": [{"join": 0, "column": "id"}, {"join": 1, "column": "id"}]
-      },
-      "expect": {
-        "postgres": {
-          "sql": "s.c0::text as c0, s.c1::text as c1 from (select t0.\"id\" as c0, t1.\"id\" as c1, t0.\"id\" as k0, t1.\"id\" as k1 from \"public\".\"collated\" t0 inner join \"public\".\"collated\" t1 on t1.\"name_a\" = t0.\"name_a\" order by t0.\"id\" asc, t1.\"id\" asc limit $1 offset $2) s order by s.k0 asc, s.k1 asc",
-          "values": [],
-          "labels": ["id_0", "id_1"]
-        },
-        "mysql": {
-          "sql": "CAST(t0.`id` AS CHAR) as c0, CAST(t1.`id` AS CHAR) as c1 from (select t0.`id` as r0_0, t1.`id` as r1_0, t0.`id` as k0, t1.`id` as k1 from `ashurbanipal`.`collated` t0 inner join `ashurbanipal`.`collated` t1 on t1.`name_a` = t0.`name_a` order by t0.`id` asc, t1.`id` asc limit ? offset ?) s left join `ashurbanipal`.`collated` t0 on t0.`id` = s.r0_0 left join `ashurbanipal`.`collated` t1 on t1.`id` = s.r1_0 order by s.k0 asc, s.k1 asc",
-          "values": [],
-          "labels": ["id_0", "id_1"]
-        },
-        "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0, CAST(t1.\"id\" AS TEXT) as c1 from \"collated\" t0 inner join \"collated\" t1 on t1.\"name_a\" = t0.\"name_a\" order by t0.\"id\" asc, t1.\"id\" asc limit ? offset ?",
-          "values": [],
-          "labels": ["id_0", "id_1"]
-        }
-      }
-    },
-    {
       "name": "all-columns-with-label-collisions",
       "join": {"table": "orders", "joins": [{"type": "inner", "table": "users", "on": [{"left": {"join": 0, "column": "user_id"}, "op": "=", "right": "id"}]}]},
       "expect": {
@@ -792,21 +635,21 @@
         "joins": [{"type": "inner", "table": "users", "on": [{"left": {"join": 0, "column": "user_id"}, "op": "=", "right": "id"}]}],
         "columns": [{"join": 0, "column": "id"}]
       },
-      "filter": [{"column": "total_cents", "op": ">", "value": "100"}, {"logic": "OR", "not": true, "column": "total_cents", "op": "<=", "value": "10.5"}],
+      "filter": [{"column": "total_cents", "op": ">", "value": {"number": "100"}}, {"logic": "OR", "not": true, "column": "total_cents", "op": "<=", "value": {"number": "10.5"}}],
       "expect": {
         "postgres": {
-          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" > $3::\"pg_catalog\".\"int4\") OR (NOT (t0.\"total_cents\" <= $4::\"pg_catalog\".\"int4\")) order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
+          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" > $3::int8) OR (NOT (t0.\"total_cents\" <= $4::numeric)) order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
           "values": ["100", "10.5"],
           "labels": ["id"]
         },
         "mysql": {
-          "sql": "CAST(t0.`id` AS CHAR) as c0 from (select t0.`id` as r0_0, t0.`id` as k0 from `ashurbanipal`.`orders` t0 inner join `ashurbanipal`.`users` t1 on t1.`id` = t0.`user_id` where (t0.`total_cents` > ?) OR (NOT (t0.`total_cents` <= ?)) order by t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`orders` t0 on t0.`id` = s.r0_0 order by s.k0 asc",
-          "values": ["100", "10.5"],
+          "sql": "CAST(t0.`id` AS CHAR) as c0 from (select t0.`id` as r0_0, t0.`id` as k0 from `ashurbanipal`.`orders` t0 inner join `ashurbanipal`.`users` t1 on t1.`id` = t0.`user_id` where (t0.`total_cents` > CAST(? AS SIGNED)) OR (NOT (t0.`total_cents` <= CAST(? AS DECIMAL(65,1)))) order by t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`orders` t0 on t0.`id` = s.r0_0 order by s.k0 asc",
+          "values": [{"int": "100"}, "10.5"],
           "labels": ["id"]
         },
         "sqlite": {
           "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" > ?) OR (NOT (t0.\"total_cents\" <= ?)) order by t0.\"id\" asc limit ? offset ?",
-          "values": ["100", "10.5"],
+          "values": [{"int": "100"}, {"float": 10.5}],
           "labels": ["id"]
         }
       }
@@ -949,58 +792,6 @@
       "expect_error": "unknown_column"
     },
     {
-      "name": "filter-typed-value-check",
-      "join": {
-        "table": "orders",
-        "joins": [{"type": "inner", "table": "users", "on": [{"left": {"join": 0, "column": "user_id"}, "op": "=", "right": "id"}]}],
-        "columns": [{"join": 0, "column": "id"}]
-      },
-      "filter": [{"column": "total_cents", "op": "=", "value": "abc"}],
-      "expect": {
-        "postgres": {
-          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" = $3::\"pg_catalog\".\"int4\") order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
-          "values": ["abc"],
-          "labels": ["id"]
-        },
-        "mysql": {
-          "sql": "CAST(t0.`id` AS CHAR) as c0 from (select t0.`id` as r0_0, t0.`id` as k0 from `ashurbanipal`.`orders` t0 inner join `ashurbanipal`.`users` t1 on t1.`id` = t0.`user_id` where (t0.`total_cents` = ?) order by t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`orders` t0 on t0.`id` = s.r0_0 order by s.k0 asc",
-          "values": ["abc"],
-          "labels": ["id"]
-        },
-        "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" = ?) order by t0.\"id\" asc limit ? offset ?",
-          "values": ["abc"],
-          "labels": ["id"]
-        }
-      }
-    },
-    {
-      "name": "filter-zero-date",
-      "join": {
-        "table": "typed_samples",
-        "joins": [{"type": "inner", "table": "typed_samples", "on": [{"left": {"join": 0, "column": "id"}, "op": "=", "right": "id"}]}],
-        "columns": [{"join": 0, "column": "id"}]
-      },
-      "filter": [{"column": "date_v", "op": "=", "value": "0000-00-00"}],
-      "expect": {
-        "postgres": {
-          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"typed_samples\" t0 inner join \"public\".\"typed_samples\" t1 on t1.\"id\" = t0.\"id\" where (t0.\"date_v\" = $3::\"pg_catalog\".\"date\") order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
-          "values": ["0000-00-00"],
-          "labels": ["id"]
-        },
-        "mysql": {
-          "sql": "CAST(t0.`id` AS CHAR) as c0 from (select t0.`id` as r0_0, t0.`id` as k0 from `ashurbanipal`.`typed_samples` t0 inner join `ashurbanipal`.`typed_samples` t1 on t1.`id` = t0.`id` where (t0.`date_v` = ?) order by t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`typed_samples` t0 on t0.`id` = s.r0_0 order by s.k0 asc",
-          "values": ["0000-00-00"],
-          "labels": ["id"]
-        },
-        "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"typed_samples\" t0 inner join \"typed_samples\" t1 on t1.\"id\" = t0.\"id\" where (t0.\"date_v\" = ?) order by t0.\"id\" asc limit ? offset ?",
-          "values": ["0000-00-00"],
-          "labels": ["id"]
-        }
-      }
-    },
-    {
       "name": "filter-date-compares-in-its-own-type",
       "join": {
         "table": "typed_samples",
@@ -1022,32 +813,6 @@
         "sqlite": {
           "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"typed_samples\" t0 inner join \"typed_samples\" t1 on t1.\"id\" = t0.\"id\" where (t0.\"date_v\" = ?) order by t0.\"id\" asc limit ? offset ?",
           "values": ["2016-02-29"],
-          "labels": ["id"]
-        }
-      }
-    },
-    {
-      "name": "filter-zero-date-in-a-list",
-      "join": {
-        "table": "typed_samples",
-        "joins": [{"type": "inner", "table": "typed_samples", "on": [{"left": {"join": 0, "column": "id"}, "op": "=", "right": "id"}]}],
-        "columns": [{"join": 0, "column": "id"}]
-      },
-      "filter": [{"column": "date_v", "op": "IN", "value": ["2016-02-29", "0000-00-00"]}],
-      "expect": {
-        "postgres": {
-          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"typed_samples\" t0 inner join \"public\".\"typed_samples\" t1 on t1.\"id\" = t0.\"id\" where (t0.\"date_v\" IN ($3::\"pg_catalog\".\"date\", $4::\"pg_catalog\".\"date\")) order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
-          "values": ["2016-02-29", "0000-00-00"],
-          "labels": ["id"]
-        },
-        "mysql": {
-          "sql": "CAST(t0.`id` AS CHAR) as c0 from (select t0.`id` as r0_0, t0.`id` as k0 from `ashurbanipal`.`typed_samples` t0 inner join `ashurbanipal`.`typed_samples` t1 on t1.`id` = t0.`id` where (t0.`date_v` IN (?, ?)) order by t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`typed_samples` t0 on t0.`id` = s.r0_0 order by s.k0 asc",
-          "values": ["2016-02-29", "0000-00-00"],
-          "labels": ["id"]
-        },
-        "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"typed_samples\" t0 inner join \"typed_samples\" t1 on t1.\"id\" = t0.\"id\" where (t0.\"date_v\" IN (?, ?)) order by t0.\"id\" asc limit ? offset ?",
-          "values": ["2016-02-29", "0000-00-00"],
           "labels": ["id"]
         }
       }
@@ -1581,10 +1346,26 @@
       }
     },
     {
-      "name": "filter-path-on-a-non-json-joined-column",
+      "name": "filter-path-on-a-text-column-of-a-joined-table",
       "join": {"table": "orders", "joins": [{"type": "inner", "table": "users", "on": [{"left": {"join": 0, "column": "user_id"}, "op": "=", "right": "id"}]}], "columns": [{"join": 0, "column": "id"}]},
       "filter": [{"join": 1, "column": "email", "path": ["domain"], "op": "=", "value": "x"}],
-      "expect_error": "invalid_filter"
+      "expect": {
+        "postgres": {
+          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" where ((t1.\"email\" ->> $3::text) = $4) order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
+          "values": ["domain", "x"],
+          "labels": ["id"]
+        },
+        "mysql": {
+          "sql": "CAST(t0.`id` AS CHAR) as c0 from (select t0.`id` as r0_0, t0.`id` as k0 from `ashurbanipal`.`orders` t0 inner join `ashurbanipal`.`users` t1 on t1.`id` = t0.`user_id` where (CASE WHEN JSON_TYPE(JSON_EXTRACT(t1.`email`, ?)) = CONVERT('NULL' USING utf8mb4) THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(t1.`email`, ?)) END = ?) order by t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`orders` t0 on t0.`id` = s.r0_0 order by s.k0 asc",
+          "values": ["$.\"domain\"", "$.\"domain\"", "x"],
+          "labels": ["id"]
+        },
+        "sqlite": {
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t1.\"id\" = t0.\"user_id\" where (CAST(CASE WHEN json_valid(t1.\"email\") THEN CASE json_type(t1.\"email\", ?) WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE json_extract(t1.\"email\", ?) END END AS TEXT) = ?) order by t0.\"id\" asc limit ? offset ?",
+          "values": ["$.\"domain\"", "$.\"domain\"", "x"],
+          "labels": ["id"]
+        }
+      }
     },
     {
       "name": "filter-compares-columns-of-two-tables",
@@ -1659,32 +1440,6 @@
       "expect_error": "unknown_column"
     },
     {
-      "name": "filter-compares-columns-of-different-types",
-      "join": {
-        "table": "orders",
-        "joins": [{"type": "inner", "table": "users", "on": [{"left": {"join": 0, "column": "user_id"}, "op": "=", "right": "id"}]}],
-        "columns": [{"join": 0, "column": "id"}]
-      },
-      "filter": [{"column": "total_cents", "op": "=", "value_column": {"column": "email", "join": 1}}],
-      "expect": {
-        "postgres": {
-          "sql": "s.c0::text as c0 from (select t0.\"id\" as c0, t0.\"id\" as k0 from \"public\".\"orders\" t0 inner join \"public\".\"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" = t1.\"email\") order by t0.\"id\" asc limit $1 offset $2) s order by s.k0 asc",
-          "values": [],
-          "labels": ["id"]
-        },
-        "mysql": {
-          "sql": "CAST(t0.`id` AS CHAR) as c0 from (select t0.`id` as r0_0, t0.`id` as k0 from `ashurbanipal`.`orders` t0 inner join `ashurbanipal`.`users` t1 on t1.`id` = t0.`user_id` where (t0.`total_cents` = t1.`email`) order by t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`orders` t0 on t0.`id` = s.r0_0 order by s.k0 asc",
-          "values": [],
-          "labels": ["id"]
-        },
-        "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t1.\"id\" = t0.\"user_id\" where (t0.\"total_cents\" = t1.\"email\") order by t0.\"id\" asc limit ? offset ?",
-          "values": [],
-          "labels": ["id"]
-        }
-      }
-    },
-    {
       "name": "filter-value-column-in-a-group",
       "join": {
         "table": "orders",
@@ -1738,11 +1493,11 @@
         "joins": [{"type": "inner", "table": "mysql_types", "on": [{"left": {"join": 0, "column": "id"}, "op": "=", "right": "id"}]}],
         "columns": [{"join": 1, "column": "bit8_v"}]
       },
-      "filter": [{"join": 1, "column": "bit1_v", "op": "=", "value": "true"}],
+      "filter": [{"join": 1, "column": "bit1_v", "op": "=", "value": true}],
       "expect": {
         "mysql": {
-          "sql": "CAST(LPAD(BIN(t1.`bit8_v` + 0), 8, '0') AS CHAR) as c0 from (select t1.`id` as r1_0, t0.`id` as k0 from `ashurbanipal`.`mysql_types` t0 inner join `ashurbanipal`.`mysql_types` t1 on t1.`id` = t0.`id` where (t1.`bit1_v` = ?) order by t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`mysql_types` t1 on t1.`id` = s.r1_0 order by s.k0 asc",
-          "values": ["true"],
+          "sql": "CAST(LPAD(BIN(t1.`bit8_v` + 0), 8, '0') AS CHAR) as c0 from (select t1.`id` as r1_0, t0.`id` as k0 from `ashurbanipal`.`mysql_types` t0 inner join `ashurbanipal`.`mysql_types` t1 on t1.`id` = t0.`id` where (t1.`bit1_v` = CAST(? AS SIGNED)) order by t0.`id` asc limit ? offset ?) s left join `ashurbanipal`.`mysql_types` t1 on t1.`id` = s.r1_0 order by s.k0 asc",
+          "values": [{"int": "1"}],
           "labels": ["bit8_v"]
         }
       }

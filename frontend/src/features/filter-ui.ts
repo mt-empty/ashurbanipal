@@ -32,7 +32,7 @@ import { refKey, tableParams } from "../lib/table-ref.js";
 import { composedText, composeModeOf } from "./compose-keys.js";
 import { anchorOf, anchorPopover } from "./grid-anchor.js";
 import { columnKey, columnNamed, filterColumn, filterColumnsInView } from "./join-view.js";
-import { docsOf, numberFilterable, pathColumnProblem } from "./json-path.js";
+import { docsOf } from "./json-path.js";
 import { returnFocusOnClose } from "./popover-focus.js";
 import { holdSize, releaseSize } from "./popover-size.js";
 import { createSuggestList, type Suggestion } from "./suggest-list.js";
@@ -47,11 +47,6 @@ export function submitFilter(text: string): void {
       if (text !== $<HTMLInputElement>("filter").value.trim()) writeFilterBox(text);
     } catch (e) {
       reportError(e);
-      return;
-    }
-    const problem = pathColumnProblem(ast);
-    if (problem) {
-      reportError(new Error(problem));
       return;
     }
   }
@@ -386,13 +381,11 @@ function updateFilterSuggestions(): void {
     if (ctx.path.length > 0) {
       const loaded = loadedDocs(ctx.column);
       if (!loaded) return;
-      const rows = valuesAt(loaded.docs, ctx.path)
-        .filter((v) => !v.number || numberFilterable(v.text))
-        .map((v) => ({
-          label: v.text,
-          insert: quoteFilterValue(v.text, v.number ? "number" : "text"),
-          note: String(v.count),
-        }));
+      const rows = valuesAt(loaded.docs, ctx.path).map((v) => ({
+        label: v.text,
+        insert: quoteFilterValue(v.text, v.number ? "number" : "text"),
+        note: String(v.count),
+      }));
       showFilterSuggestions(ctx, rows, `values in ${loaded.rows} loaded rows`);
       return;
     }

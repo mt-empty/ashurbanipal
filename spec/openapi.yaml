@@ -1495,12 +1495,12 @@ components:
                 maximum: 2147483647
                 description: An array index.
           description: >
-            Reads the value at this path inside the column, which must be
-            of class json; any other class yields 400. Keys and indexes
-            are bound, never spliced into SQL. The value compares as text,
-            case-sensitive except for LIKE / ILIKE, which behave as on a
-            text column; a missing key, JSON null or
-            SQL NULL is NULL (spec/protocol.md §5.4.2).
+            Reads the value at this path inside the column. Keys and indexes
+            are bound, never spliced into SQL. On MySQL/MariaDB and SQLite a
+            key that is `$`, or starts with `$.` or `$[`, is a path in the
+            engine's own language. A number or boolean compares with the JSON
+            value, a string with its text; a missing key, JSON null or SQL
+            NULL is NULL (spec/protocol.md §5.4.2).
           example: ["prefs", "theme"]
         op:
           type: string

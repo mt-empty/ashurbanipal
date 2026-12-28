@@ -266,6 +266,59 @@ test("a join the database refuses is not saved, and keeps the name typed for it"
   expect(await storedSavedJoins(page)).not.toContain("kept");
 });
 
+test("a join that fails to load goes back to the overlay with all that was typed", async ({ page }) => {
+  await openJoinOverlay(page);
+  await page.route("**/api/tables/join*", (route) => route.abort());
+  await writeSql(page, ORDERS_USERS);
+  await page.locator("#join-name").fill("kept");
+  await page.locator("#join-run").click();
+  await expect(page.locator("#join-error")).toContainText("Couldn't open orders o ⟕ users u");
+  await expect(page.locator("#join-name")).toHaveValue("kept");
+  await expect(page.locator("#join-preview")).toContainText("JOIN users u ON o.user_id = u.id");
+  await expect(page.locator("#error")).toBeEmpty();
+  expect(await storedSavedJoins(page)).toBeNull();
+
+  await page.unroute("**/api/tables/join*");
+  const response = nextJoinResponse(page);
+  await page.locator("#join-run").click();
+  expect((await response).status()).toBe(200);
+  await expandTableChips(page);
+  await expect(page.locator("#tables li.join-chip.saved")).toHaveText("⋈ kept");
+});
+
+test("a slow join that loads late leaves the name of a newer one alone", async ({ page }) => {
+  await openJoinOverlay(page);
+  let answerSlow = () => {};
+  const slow = new Promise<void>((resolve) => {
+    answerSlow = resolve;
+  });
+  let requests = 0;
+  await page.route("**/api/tables/join?*", async (route) => {
+    requests++;
+    if (requests === 1) await slow;
+    await route.continue();
+  });
+  await writeSql(page, ORDERS_USERS);
+  await page.locator("#join-name").fill("slow one");
+  await page.locator("#join-run").click();
+  await expect.poll(() => requests).toBe(1);
+
+  await page.locator("#join-btn").click();
+  await writeSql(page, "FROM orders o JOIN users u ON o.status = u.id");
+  await page.locator("#join-name").fill("newer");
+  await page.route("**/api/tables/join?*", async (route) => {
+    // The older join answers first, then the database refuses the newer one.
+    const accepted = page.waitForResponse((r) => r.url().includes("/api/tables/join?") && r.status() === 200);
+    answerSlow();
+    await accepted;
+    await route.continue();
+  });
+  await page.locator("#join-run").click();
+  await expect(page.locator("#join-error")).toContainText("operator does not exist");
+  await expect(page.locator("#join-name")).toHaveValue("newer");
+  await expect.poll(() => storedSavedJoins(page)).toContain("slow one");
+});
+
 test("a join that only times out is saved", async ({ page }) => {
   await page.route("**/api/tables/join*", (route) => route.fulfill(problem(500, "query timed out", "query_timeout")));
   await openJoinOverlay(page);

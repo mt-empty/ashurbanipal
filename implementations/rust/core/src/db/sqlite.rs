@@ -10,7 +10,7 @@ use super::{
     NotAllowedKind, QueryOpts, ReferencedBy, RowCount, SchemaListing, Structure, TableData,
     TableInfo, TableKind, ValueCounts, ValueCountsOpts, CATALOG_TIMEOUT_SECS,
 };
-use crate::filter::{hex_bytes, FilterLiteral};
+use crate::filter::{hex_bytes, FilterLiteral, PathStep};
 use crate::join::{
     self, group_unique_keys, tie_break_keys, BoundValue, ColMeta, ColumnClass, Comparison, Dialect,
     IlikeStyle, JoinData, JoinOpts, JoinSpec, KeyPart, PageShape, Render, TableMeta, UniqueKey,
@@ -298,7 +298,7 @@ fn partial_index_predicate(sql: &str) -> Option<String> {
 
 /// A column with no declared type holds each value as it was stored and
 /// converts nothing, so `'1'` would miss the integer 1 the grid shows alike.
-fn comparison(class: &ColumnClass) -> Comparison {
+fn comparison(class: ColumnClass) -> Comparison {
     match class {
         ColumnClass::Untyped => Comparison::QuotedTextEquality,
         _ => Comparison::Native,
@@ -313,18 +313,24 @@ fn value(
     value: &FilterLiteral,
     bind: &mut dyn FnMut(BoundValue) -> String,
 ) -> String {
-    bind(match value {
+    let bytes = match value {
+        FilterLiteral::Text(v) if col.render == Render::Hex => hex_bytes(v),
+        _ => None,
+    };
+    bind(bytes.map_or_else(|| bound(value), BoundValue::Bytes))
+}
+
+/// A value as SQLite reads it unquoted, or quoted text.
+fn bound(value: &FilterLiteral) -> BoundValue {
+    match value {
         FilterLiteral::Bool(b) => BoundValue::Int(i64::from(*b)),
         FilterLiteral::Number(n) => n
             .parse()
             .map(BoundValue::Int)
             .or_else(|_| n.parse().map(BoundValue::Float))
             .unwrap_or_else(|_| BoundValue::Text(n.clone())),
-        FilterLiteral::Text(v) => match hex_bytes(v) {
-            Some(bytes) if col.render == Render::Hex => BoundValue::Bytes(bytes),
-            _ => BoundValue::Text(v.clone()),
-        },
-    })
+        FilterLiteral::Text(v) => BoundValue::Text(v.clone()),
+    }
 }
 
 /// `spec/protocol.md` §5.4.1: recognised names first, then SQLite's own
@@ -369,10 +375,25 @@ fn render(column: &str, render: Render) -> String {
     }
 }
 
-fn column_render(class: &ColumnClass) -> Render {
+fn column_render(class: ColumnClass) -> Render {
     match class {
         ColumnClass::Binary => Render::Hex,
         _ => Render::Cast,
+    }
+}
+
+/// A column with everything its declared type decides.
+fn typed_column(name: Ident, declared: &str, strict: bool) -> ColMeta {
+    let class = column_class(declared, strict);
+    let type_name = if declared.is_empty() {
+        "unknown"
+    } else {
+        declared
+    };
+    ColMeta {
+        render: column_render(class),
+        comparison: comparison(class),
+        ..ColMeta::new(name, type_name, class)
     }
 }
 
@@ -380,11 +401,7 @@ fn column_render(class: &ColumnClass) -> Render {
 /// a cell that is not JSON, hence `json_valid`. `json_extract` returns 1/0 for
 /// booleans and an INTEGER for a number, hence the `json_type` branch and the
 /// `CAST`.
-fn json_path(
-    column: &str,
-    path: &[crate::filter::PathStep],
-    bind: &mut dyn FnMut(String) -> String,
-) -> String {
+fn json_text(column: &str, path: &[PathStep], bind: &mut dyn FnMut(String) -> String) -> String {
     let p = crate::join::json_path_string(path);
     let (first, second) = (bind(p.clone()), bind(p));
     format!(
@@ -394,13 +411,18 @@ fn json_path(
     )
 }
 
-fn value_counts(
-    group: &str,
-    _text_tie: Option<&str>,
-    _sort_tie: Option<&str>,
-    value: &str,
-    from_where: &str,
-) -> String {
+/// `json_extract` reads a JSON `null` as NULL by itself.
+fn json_value(
+    column: &str,
+    path: &[PathStep],
+    bind: &mut dyn FnMut(String) -> String,
+) -> (String, &'static str) {
+    let p = bind(crate::join::json_path_string(path));
+    let value = format!("CASE WHEN json_valid({column}) THEN json_extract({column}, {p}) END");
+    (value, "")
+}
+
+fn value_counts(group: &str, _tie: Option<&str>, value: &str, from_where: &str) -> String {
     format!(
         "{value} as v, n, group_count, total from (select {group} as k, count(*) as n, \
          count(*) over () as group_count, sum(count(*)) over () as total \
@@ -417,7 +439,9 @@ const DIALECT: Dialect = Dialect {
     numbered: false,
     ilike: IlikeStyle::Like,
     like_escape: " ESCAPE '\\'",
-    json_path,
+    json_text,
+    json_value,
+    json_literal: |value, bind| bind(bound(value)),
     value_counts,
     page: PageShape::Plain,
 };
@@ -451,25 +475,10 @@ async fn table_meta(
         .into_iter()
         .map(|(_, name, declared)| {
             let (key, references) = column_key(&name, pk_columns.contains(&name), &fk_columns);
-            let class = column_class(&declared, strict);
             ColMeta {
-                render: column_render(&class),
-                sorts_by_prefix: false,
-                comparison: comparison(&class),
-                native_like: false,
-                cast: None,
-                text_ties: false,
-                class,
-                collation: None,
-                comment: None,
                 key,
                 references,
-                type_name: if declared.is_empty() {
-                    "unknown".to_string()
-                } else {
-                    declared
-                },
-                name: Ident::from_catalog(name),
+                ..typed_column(Ident::from_catalog(name), &declared, strict)
             }
         })
         .collect();
@@ -479,6 +488,21 @@ async fn table_meta(
         order_keys: tie_break_keys(&columns, &unique_keys),
         columns,
     })
+}
+
+/// [`query_error`] with SQLite's own codes for trouble.
+fn data_query_error(e: sqlx::Error, compares: bool) -> DbError {
+    query_error(e, compares, |db| {
+        db.code()
+            .and_then(|c| c.parse().ok())
+            .is_some_and(server_trouble)
+    })
+}
+
+/// `SQLITE_BUSY`, `LOCKED`, `NOMEM`, `IOERR`, `CORRUPT`, `FULL` and `NOTADB`;
+/// the low byte of an extended code is its primary one.
+fn server_trouble(code: i32) -> bool {
+    matches!(code & 0xff, 5 | 6 | 7 | 10 | 11 | 13 | 26)
 }
 
 /// Runs a `count(*)` statement on `conn`, binding `values` in order.
@@ -498,7 +522,7 @@ async fn fetch_count(
         .fetch_one(conn)
         .await
         .map(RowCount::from)
-        .map_err(|e| query_error(e, compares))
+        .map_err(|e| data_query_error(e, compares))
 }
 
 /// Runs a value-counts statement on `conn`, binding `values` in order.
@@ -517,7 +541,7 @@ async fn fetch_value_counts(
     let rows = query
         .fetch_all(conn)
         .await
-        .map_err(|e| query_error(e, compares))?;
+        .map_err(|e| data_query_error(e, compares))?;
     ValueCounts::from_rows(&rows)
 }
 
@@ -613,7 +637,7 @@ impl DbSource for SqliteSource {
                 let sqlite_rows = query
                     .fetch_all(&mut *conn)
                     .await
-                    .map_err(|e| query_error(e, plan.compares()))?;
+                    .map_err(|e| data_query_error(e, plan.compares()))?;
 
                 let rows = sqlite_rows
                     .iter()
@@ -657,7 +681,7 @@ impl DbSource for SqliteSource {
             let mut sqlite_rows = query
                 .fetch_all(&mut *conn)
                 .await
-                .map_err(|e| query_error(e, plan.compares()))?;
+                .map_err(|e| data_query_error(e, plan.compares()))?;
 
             let has_more = sqlite_rows.len() > opts.limit as usize;
             sqlite_rows.truncate(opts.limit as usize);
@@ -1683,7 +1707,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let classes: Vec<_> = data.columns.iter().map(|c| c.class.clone()).collect();
+        let classes: Vec<_> = data.columns.iter().map(|c| c.class).collect();
         assert_eq!(
             classes,
             [
@@ -2153,27 +2177,14 @@ mod tests {
     }
 
     fn fixture_column(c: &serde_json::Value) -> ColMeta {
-        let declared = c["declared"].as_str().unwrap();
-        let class = column_class(declared, false);
-        ColMeta {
-            name: Ident::for_test(c["name"].as_str().unwrap()),
-            type_name: if declared.is_empty() {
-                "unknown".to_string()
-            } else {
-                declared.to_string()
-            },
-            comparison: comparison(&class),
-            native_like: false,
-            cast: None,
-            text_ties: false,
-            render: column_render(&class),
-            class,
-            sorts_by_prefix: false,
-            collation: None,
-            key: None,
-            references: None,
-            comment: None,
-        }
+        let s = |k: &str| c[k].as_str().unwrap();
+        typed_column(Ident::for_test(s("name")), s("declared"), false)
+    }
+
+    #[test]
+    fn a_locked_database_is_not_the_requests_fault() {
+        // 261 is SQLITE_BUSY_RECOVERY; 1 is a plain error.
+        assert!(server_trouble(261) && !server_trouble(1));
     }
 
     fn fixture_engine() -> super::super::catalog_fixture::Engine {

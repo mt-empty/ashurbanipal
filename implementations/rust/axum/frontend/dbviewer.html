@@ -1278,7 +1278,6 @@ thead tr.bands + tr th { top: var(--band-h); }
                            color: inherit; text-align: left; padding: .25rem .5rem; border-radius: 4px; cursor: pointer;
                            white-space: nowrap; }
 #join-sql-suggest button:hover, #join-sql-suggest button.active { background: var(--hover); }
-#join-sql-suggest button[aria-disabled="true"] { color: var(--text-muted); opacity: .75; cursor: not-allowed; }
 .sg-note { font-family: system-ui, sans-serif; font-size: .6875rem; color: var(--text-muted); align-self: center;
            overflow: hidden; text-overflow: ellipsis; }
 .sg-tag { margin-left: .4rem; padding: 0 .3rem; border-radius: 3px; background: var(--hover); font-size: .625rem; }
@@ -2092,7 +2091,7 @@ function buildApiReference() {
         "`value_column: {column, join?}` replaces `value` on =, !=, >, <, >= and <= to compare two columns of the same row in their own types: {column: resolved_at, op: <, value_column: {column: created_at}}. It takes no `path`. Any two columns may be compared; a pair the database refuses is a 400 query_failed with its own message, an unknown column a 400 unknown_column. A NULL on either side never matches.",
         "the database decides how a value compares with a column, and what matches. Send a number as {number} and a boolean as true or false: on MySQL and MariaDB the text 'true' equals 0. A cell's own text finds its row: a binary cell as \\x and hex digits, a MySQL BIT cell as its binary digits. What the database refuses is a 400 query_failed with its own message. MySQL and MariaDB often run a value they can't read and only warn, so the response then has `warnings: {first, count}` with the first message.",
         "LIKE and ILIKE match the column's text. ILIKE always ignores case; LIKE does so on SQLite (ASCII only), and on MySQL and MariaDB where the column's collation does. `\\` makes the next %, _ or \\ literal. A type with no = of its own (Postgres json, xml, point) compares its text for =, != and IN.",
-        '`path` steps into a column whose `class` is json: 1 to 8 steps, each a key (a string of 1 to 255 UTF-8 bytes with no `"`, `\\` or control character) or an array index (an integer 0 to 2147483647). Its value always compares as text, case-sensitively: a string unquoted, a number or object as its JSON text, a boolean as true/false. A missing key, a JSON null and a step into the wrong kind all read as NULL. A path on any other column is a 400 invalid_filter.',
+        '`path` steps into a JSON value: 1 to 8 steps, each a key (a string of 1 to 255 UTF-8 bytes with no `"`, `\\` or control character) or an array index (an integer 0 to 2147483647). A number, true or false compares with the JSON value itself, so 10 > 9; a string compares with its text, case-sensitively, so "5" finds both 5 and "5". A missing key, a JSON null and a step into the wrong kind all read as NULL. On MySQL, MariaDB and SQLite a key that is $, or starts with $. or $[, is a path such as $.items[0]; on Postgres it is a key. A path on a column the database can\'t read as JSON is a 400 query_failed.',
         "an empty condition array is treated identically to an absent `filter` param.",
         "on GET /tables/join a condition may carry `join` (the table position, default 0); on GET /tables/data any `join` is a 400.",
         "at most 10 conditions \u2014 more is a 400. There is no length limit of ours, but the host's server, or a proxy in front of it, may refuse a long request with a 414, a 431 or a 400; such a refusal lacks the `x-ashurbanipal-protocol` header.",
@@ -2605,9 +2604,6 @@ var quoted = (value) => `'${value.replace(/'/g, "''")}'`;
 function quoteFilterValue(value, cls) {
   const number = (cls === "number" || cls === "float" || cls === "boolean") && NUMBER_RE.test(value);
   return number || cls === "boolean" && BOOLEAN_RE.test(value) ? value : quoted(value);
-}
-function literalText(value) {
-  return typeof value === "object" ? value.number : String(value);
 }
 function filterClause(column, op, value, cls) {
   return value === void 0 ? `${column} ${op}` : `${column} ${op} ${quoteFilterValue(value, cls)}`;
@@ -3619,8 +3615,8 @@ function markShown(req, refreshed) {
 function shownRequest() {
   return shown;
 }
-function viewIsShown() {
-  return shown !== null && viewKey(shown.view) === viewKey(state.view);
+function viewIsShown(view = state.view) {
+  return shown !== null && viewKey(shown.view) === viewKey(view);
 }
 function markFilterVerified() {
   filterRisk.set(false);
@@ -4430,8 +4426,9 @@ function offerViewNotice(text) {
 function databaseWarning(warnings) {
   if (!warnings) return null;
   const { first, count: count2 } = warnings;
-  if (first === "") return `The database gave ${count2} warnings.`;
-  return count2 === 1 ? `The database warned: ${first}` : `The database gave ${count2} warnings. The first: ${first}`;
+  const gave = `The database gave ${plural(count2, "warning", "warnings")}.`;
+  if (first === "") return gave;
+  return count2 === 1 ? `The database warned: ${first}` : `${gave} The first: ${first}`;
 }
 function showBootFallbackNote() {
   shownSwaps = swapsFrom(takeUrlIntent(), {
@@ -4926,8 +4923,7 @@ function render4() {
   const bad = tokens.find((t) => t.start <= at2 && at2 < t.end);
   if (bad && bad.end >= lead + trimmed.length && (endsInUnfinishedWord(text) || startsAColumn(bad, text, columns)))
     at2 = -1;
-  const notJson = (t) => (t.kind === "arrow" || t.kind === "key") && (columnNamed(t.column)?.class ?? "json") !== "json";
-  textEl.replaceChildren(...tokenSpans(text, tokens, (t) => t.start <= at2 && at2 < t.end || notJson(t)));
+  textEl.replaceChildren(...tokenSpans(text, tokens, (t) => t.start <= at2 && at2 < t.end));
   wrap.classList.toggle("plain", input.scrollWidth > input.clientWidth);
 }
 attachOverlayHighlight(input, render4);
@@ -5126,12 +5122,10 @@ function joinCompletionAt(text) {
   let state2 = "start";
   let from = false;
   let table2 = "";
-  let pending = null;
-  let afterOp = false;
-  let refs = [];
+  let pending2 = null;
   const flush = () => {
-    if (pending) declared.push(pending);
-    pending = null;
+    if (pending2) declared.push(pending2);
+    pending2 = null;
   };
   const before = all.slice(0, cut).filter((t) => t.kind !== "space");
   for (let k = 0; k < before.length; k++) {
@@ -5146,8 +5140,6 @@ function joinCompletionAt(text) {
       } else if (upper === "ON" || upper === "AND") {
         flush();
         state2 = "colref";
-        afterOp = false;
-        refs = [];
       } else if (upper === "AS") state2 = "alias";
       else if (upper === "SELECT") state2 = "select";
       else if (state2 !== "start") flush();
@@ -5156,27 +5148,25 @@ function joinCompletionAt(text) {
       const name = before[k + 2];
       if (dot && text[dot.start] === "." && name?.kind === "name") {
         table2 = unquote(text.slice(name.start, name.end));
-        pending = { name: table2, schema: unquote(w), table: table2 };
+        pending2 = { name: table2, schema: unquote(w), table: table2 };
         k += 2;
       } else {
         table2 = unquote(w);
-        pending = { name: table2, table: table2 };
+        pending2 = { name: table2, table: table2 };
       }
       state2 = "after-table";
     } else if (t.kind === "name" && (state2 === "after-table" || state2 === "alias")) {
-      if (pending) pending.name = unquote(w);
+      if (pending2) pending2.name = unquote(w);
       state2 = "after-table";
     } else if (t.kind === "name" && state2 === "colref") {
       const dot = before[k + 1];
       const col = before[k + 2];
       if (dot && text[dot.start] === "." && col?.kind === "name") {
-        refs.push({ qualifier: unquote(w), column: unquote(text.slice(col.start, col.end)) });
         k += 2;
         state2 = "after-colref";
       }
     } else if (t.kind === "punct" && /^[<>!=]/.test(w) && state2 === "after-colref") {
       state2 = "colref";
-      afterOp = true;
     }
   }
   flush();
@@ -5199,7 +5189,6 @@ function joinCompletionAt(text) {
     head,
     qualifier,
     declared,
-    otherSide: afterOp && refs.length > 0 ? refs.at(-1) ?? null : null,
     keywords
   };
 }
@@ -5463,8 +5452,8 @@ function createPromiseCache() {
   return {
     get(key3, load) {
       if (done.has(key3)) return Promise.resolve(done.get(key3));
-      const pending = inflight.get(key3);
-      if (pending) return pending;
+      const pending2 = inflight.get(key3);
+      if (pending2) return pending2;
       const request = load().then((value) => {
         if (inflight.get(key3) === request) done.set(key3, value);
         return value;
@@ -6081,6 +6070,59 @@ async function joinWire(def) {
   return JSON.stringify(toWire(def, (position) => names.get(position) ?? []));
 }
 
+// src/features/column-parts.ts
+function keyIcon(key3) {
+  const icon = el("span", "key-icon", key3?.icon ?? "");
+  icon.setAttribute("aria-hidden", "true");
+  if (key3) icon.title = key3.label;
+  return icon;
+}
+function typeChip(col) {
+  const chip = el("code", "col-type", col.type);
+  chip.title = col.type;
+  return chip;
+}
+function rowClauses(row3, pairs) {
+  return filterClauses(
+    pairs.map(({ column, from }) => ({ column, value: row3[from], cls: shownColumnClass(from) }))
+  );
+}
+function fkLink(col, raw, row3, meta) {
+  const ref = col.references;
+  const fk = ref ? void 0 : meta?.compositeFkOf.get(col.name);
+  if (!ref && !fk) return null;
+  const owner = columnTable(col);
+  if (owner === null) return null;
+  if (ref) {
+    const clause2 = filterClause(columnText(ref.column), "=", raw, col.class);
+    return { title: `go to ${refTarget(ref)} = ${raw}`, target: near(owner, ref.schema, ref.table), clause: clause2 };
+  }
+  if (!fk?.columns.every((c) => row3[c.from] != null)) return null;
+  const clause = rowClauses(
+    row3,
+    fk.columns.map((c) => ({ column: c.to, from: c.from }))
+  );
+  return { title: `go to ${fkTarget(fk)} where ${clause}`, target: near(owner, fk.schema, fk.table), clause };
+}
+function eqButton(isNull) {
+  const btn2 = el("button", "filter-eq");
+  btn2.type = "button";
+  btn2.setAttribute("aria-label", isNull ? "filter by null" : "filter by this value");
+  btn2.append(el("span", "eq-glyph", "="));
+  return btn2;
+}
+function copyButton(raw) {
+  const btn2 = el("button", "copy");
+  btn2.type = "button";
+  btn2.setAttribute("aria-label", "copy cell value");
+  btn2.append(el("span", "copy-icon", "\u29C9"));
+  btn2.onclick = (e) => {
+    e.stopPropagation();
+    copyText(raw, btn2);
+  };
+  return btn2;
+}
+
 // src/features/grid-anchor.ts
 var anchored = /* @__PURE__ */ new Map();
 function anchorPopover(pop4, name, el2, find2) {
@@ -6308,8 +6350,9 @@ function msg2(text) {
   return p;
 }
 function drillInClause(entry, row3) {
-  return filterClauses(
-    entry.columns.map((c) => ({ column: c.from, value: row3[c.to], cls: shownColumnClass(c.to) }))
+  return rowClauses(
+    row3,
+    entry.columns.map((c) => ({ column: c.from, from: c.to }))
   );
 }
 function renderList(container, target, entries2, row3, dismiss, column) {
@@ -6349,7 +6392,7 @@ function singleColumnButton(target, entry, row3, dismiss, column) {
   const pair = entry.columns.length > 1 ? entry.columns.find((c) => c.to === column) : void 0;
   const value = pair && row3[pair.to];
   if (!pair || value == null) return null;
-  const clause = filterClauses([{ column: pair.from, value, cls: shownColumnClass(pair.to) }]);
+  const clause = rowClauses(row3, [{ column: pair.from, from: pair.to }]);
   const btn2 = el("button", "refby-entry refby-single");
   btn2.append(el("span", void 0, `only ${pair.from} = ${value}`));
   btn2.type = "button";
@@ -6954,53 +6997,6 @@ function renderSavedChips(actions) {
   setJoinChips(chips, saved.length);
 }
 
-// src/features/column-parts.ts
-function keyIcon(key3) {
-  const icon = el("span", "key-icon", key3?.icon ?? "");
-  icon.setAttribute("aria-hidden", "true");
-  if (key3) icon.title = key3.label;
-  return icon;
-}
-function typeChip(col) {
-  const chip = el("code", "col-type", col.type);
-  chip.title = col.type;
-  return chip;
-}
-function fkLink(col, raw, row3, meta) {
-  const ref = col.references;
-  const fk = ref ? void 0 : meta?.compositeFkOf.get(col.name);
-  if (!ref && !fk) return null;
-  const owner = columnTable(col);
-  if (owner === null) return null;
-  if (ref) {
-    const clause2 = filterClause(columnText(ref.column), "=", raw, col.class);
-    return { title: `go to ${refTarget(ref)} = ${raw}`, target: near(owner, ref.schema, ref.table), clause: clause2 };
-  }
-  if (!fk?.columns.every((c) => row3[c.from] != null)) return null;
-  const clause = filterClauses(
-    fk.columns.map((c) => ({ column: c.to, value: row3[c.from], cls: shownColumnClass(c.from) }))
-  );
-  return { title: `go to ${fkTarget(fk)} where ${clause}`, target: near(owner, fk.schema, fk.table), clause };
-}
-function eqButton(isNull) {
-  const btn2 = el("button", "filter-eq");
-  btn2.type = "button";
-  btn2.setAttribute("aria-label", isNull ? "filter by null" : "filter by this value");
-  btn2.append(el("span", "eq-glyph", "="));
-  return btn2;
-}
-function copyButton(raw) {
-  const btn2 = el("button", "copy");
-  btn2.type = "button";
-  btn2.setAttribute("aria-label", "copy cell value");
-  btn2.append(el("span", "copy-icon", "\u29C9"));
-  btn2.onclick = (e) => {
-    e.stopPropagation();
-    copyText(raw, btn2);
-  };
-  return btn2;
-}
-
 // src/features/suggest-list.ts
 function createSuggestList(opts) {
   const { input: input3, popup, list: list2, idPrefix } = opts;
@@ -7019,7 +7015,7 @@ function createSuggestList(opts) {
     popup.hidden = true;
   };
   const accept = (i) => {
-    if (!matches[i] || matches[i].blocked) return;
+    if (!matches[i]) return;
     typed = true;
     opts.accept(matches[i], head);
   };
@@ -7041,7 +7037,6 @@ function createSuggestList(opts) {
           }
           btn2.appendChild(note3);
         }
-        if (suggestion.blocked) btn2.setAttribute("aria-disabled", "true");
         btn2.className = i === index ? "active" : "";
         btn2.id = `${idPrefix}-${i}`;
         btn2.setAttribute("role", "option");
@@ -7071,7 +7066,7 @@ function createSuggestList(opts) {
       e.preventDefault();
       accept(index);
     } else if (e.key === "Tab" && !e.shiftKey) {
-      const row3 = index >= 0 ? index : typed ? matches.findIndex((m) => !m.blocked) : -1;
+      const row3 = index >= 0 ? index : typed ? 0 : -1;
       if (row3 < 0) {
         close();
         return;
@@ -7306,7 +7301,7 @@ function mountJoinSql(onChange) {
       rows3 = ctx.keywords.filter((k) => k.startsWith(ctx.partial.toUpperCase())).map((k) => ({ label: k, insert: `${k} ` }));
     }
     if (token !== suggest2.token() || document.activeElement !== field || rows3.length === 0) return;
-    const only = rows3.length === 1 && !rows3[0].blocked && rows3[0].insert.trim().toLowerCase() === ctx.partial.toLowerCase();
+    const only = rows3.length === 1 && rows3[0].insert.trim().toLowerCase() === ctx.partial.toLowerCase();
     if (only) return;
     suggest2.show(rows3, ctx.head);
   }
@@ -7409,7 +7404,8 @@ function setMode(next) {
   $("join-sql-tip").hidden = true;
 }
 var editingSaved;
-var unsaved;
+var pending;
+var isPendingJoin = (text) => pending?.text === text;
 function openJoinDialog(opts = {}) {
   if (!scopeSettled()) return;
   if (opts.error !== void 0 && dialog.open) {
@@ -7418,10 +7414,10 @@ function openJoinDialog(opts = {}) {
   }
   const def = opts.fresh ? void 0 : opts.def ?? joinInView()?.def;
   const text = def && printJoin(def);
-  const refused = text !== void 0 && unsaved?.text === text ? unsaved : void 0;
+  const failed = text !== void 0 && pending?.text === text ? pending : void 0;
   const saved = text === void 0 ? void 0 : savedJoinFor(text)?.name;
-  editingSaved = refused ? refused.replacing : saved;
-  $("join-name").value = refused?.name ?? saved ?? "";
+  editingSaved = failed ? failed.replacing : saved;
+  $("join-name").value = failed?.name ?? saved ?? "";
   $("join-delete").hidden = editingSaved === void 0;
   form.setDraft(def ? defToDraft(def) : startDraft());
   handoff = null;
@@ -7458,23 +7454,23 @@ $("join-foot").onsubmit = (e) => {
   const req = joinRequest(result2.def);
   const { text } = req.view;
   const name = $("join-name").value.trim();
+  const prepared = name === "" ? void 0 : prepareSaveJoin(name, text, editingSaved);
+  if (prepared && "error" in prepared) return showError(prepared.error);
   let onAccepted;
-  unsaved = void 0;
-  if (name !== "") {
-    const prepared = prepareSaveJoin(name, text, editingSaved);
-    if ("error" in prepared) return showError(prepared.error);
-    if (viewIsShown() && joinInView()?.text === text) {
+  pending = void 0;
+  if (viewIsShown() && joinInView()?.text === text) {
+    const failure = prepared?.save() ?? null;
+    if (failure !== null) return showError(failure);
+  } else {
+    const mine = { text, name, replacing: editingSaved };
+    pending = mine;
+    onAccepted = () => {
+      if (pending === mine) pending = void 0;
+      if (!prepared) return;
       const failure = prepared.save();
-      if (failure !== null) return showError(failure);
-    } else {
-      unsaved = { text, name, replacing: editingSaved };
-      onAccepted = () => {
-        unsaved = void 0;
-        const failure = prepared.save();
-        refreshSavedChips();
-        if (failure !== null) reportError(failure);
-      };
-    }
+      refreshSavedChips();
+      if (failure !== null) reportError(failure);
+    };
   }
   committed = true;
   dialog.close();
@@ -7486,7 +7482,7 @@ dialog.addEventListener("close", () => {
     committed = false;
     return;
   }
-  unsaved = void 0;
+  pending = void 0;
   if (joinInView() && !viewIsShown()) {
     const start = startOf(state.view);
     if (start?.schema !== void 0 && state.schemas.includes(start.schema)) {
@@ -7500,7 +7496,7 @@ dialog.addEventListener("close", () => {
 });
 window.addEventListener("popstate", () => {
   if (!dialog.open) return;
-  unsaved = void 0;
+  pending = void 0;
   committed = true;
   dialog.close();
 });
@@ -9031,9 +9027,9 @@ function valuesAt(docs, path) {
     if (!node || node.kind === "object" || node.kind === "array") continue;
     const text = compareText(doc, node);
     if (text === null) continue;
-    const entry = seen.get(text) ?? { text, count: 0, number: false };
+    const entry = seen.get(text) ?? { text, count: 0, number: true };
     entry.count++;
-    entry.number ||= node.kind === "number";
+    entry.number &&= node.kind === "number";
     seen.set(text, entry);
   }
   return [...seen.values()].sort((a, b) => b.count - a.count);
@@ -9085,9 +9081,6 @@ window.addEventListener("blur", () => setMode2(null));
 document.addEventListener("visibilitychange", () => setMode2(null));
 
 // src/features/json-path.ts
-function numberFilterable(text) {
-  return String(Number(text)) === text;
-}
 var docCache = /* @__PURE__ */ new WeakMap();
 function docsOf(data, col) {
   let byColumn = docCache.get(data);
@@ -9112,23 +9105,15 @@ function filterName(c) {
   const column = col ? filterColumn(col) : columnText(c.column);
   return (c.path && pathText(column, c.path)) ?? column;
 }
-function pathColumnProblem(ast) {
-  for (const { condition: c } of filterLeaves(ast)) {
-    const col = c.path && conditionColumn(c);
-    if (col && col.class !== "json")
-      return `${columnKey(col)} is ${truncateType(col.type)}. Only json and jsonb columns take a path (->).`;
-  }
-  return null;
-}
-function literalsOf(c) {
+function valuesOf(c) {
   if (c.value === void 0) return [];
-  return (Array.isArray(c.value) ? c.value : [c.value]).map(literalText);
+  return Array.isArray(c.value) ? c.value : [c.value];
 }
 var NUMBER_LIKE = /^\s*-?[0-9]+(?:\.[0-9]+)?\s*$/;
 function textOrderNotice(ast) {
   for (const { condition: c } of filterLeaves(ast)) {
     if (!c.path || !["<", ">", "<=", ">=", "BETWEEN"].includes(c.op)) continue;
-    if (literalsOf(c).some((v) => NUMBER_LIKE.test(v)))
+    if (valuesOf(c).some((v) => typeof v === "string" && NUMBER_LIKE.test(v)))
       return `${filterName(c)} is compared as text, so 10 comes before 9.`;
   }
   return null;
@@ -9163,6 +9148,12 @@ function markableConditions(col) {
 function hasOr(items) {
   return items.some((item) => item.logic === "OR" || isFilterGroup(item) && hasOr(item.group));
 }
+function equalsNode(v, doc, node) {
+  const text = compareText(doc, node);
+  if (typeof v === "string") return text === v;
+  if (typeof v === "boolean") return node.kind === "boolean" && text === String(v);
+  return node.kind === "number" && Number(text) === Number(v.number);
+}
 function matchedIn(doc, conditions) {
   const paths = [];
   const anyOr = hasOr(getAppliedFilterAst());
@@ -9170,9 +9161,8 @@ function matchedIn(doc, conditions) {
     if (anyOr && !CHECKABLE_OPS.has(c.op)) continue;
     const path = c.path ?? [];
     const node = nodeAt(doc.root, path);
-    const text = node ? compareText(doc, node) : null;
-    if (text === null) continue;
-    const listed2 = literalsOf(c).includes(text);
+    if (!node || node.kind === "null") continue;
+    const listed2 = valuesOf(c).some((v) => equalsNode(v, doc, node));
     if ((c.op === "=" || c.op === "IN") && !listed2) continue;
     if (c.op === "!=" && listed2) continue;
     paths.push(path);
@@ -9324,11 +9314,6 @@ function submitFilter(text) {
       if (text !== $("filter").value.trim()) writeFilterBox(text);
     } catch (e) {
       reportError(e);
-      return;
-    }
-    const problem2 = pathColumnProblem(ast);
-    if (problem2) {
-      reportError(new Error(problem2));
       return;
     }
   }
@@ -9575,7 +9560,7 @@ function updateFilterSuggestions() {
     if (ctx.path.length > 0) {
       const loaded = loadedDocs(ctx.column);
       if (!loaded) return;
-      const rows3 = valuesAt(loaded.docs, ctx.path).filter((v) => !v.number || numberFilterable(v.text)).map((v) => ({
+      const rows3 = valuesAt(loaded.docs, ctx.path).map((v) => ({
         label: v.text,
         insert: quoteFilterValue(v.text, v.number ? "number" : "text"),
         note: String(v.count)
@@ -10373,8 +10358,7 @@ function leafActions(col, filterName2, act) {
   return (path, value, scalar) => {
     if (path.length === 0) return [];
     const acts = [];
-    const reads = scalar !== "number" || value === null || numberFilterable(value);
-    const clauses = reads ? pathClickClauses(filterName2, path, value, scalar === "number") : null;
+    const clauses = pathClickClauses(filterName2, path, value, scalar === "number");
     if (clauses !== null) {
       const eq = eqButton(value === null);
       bindCompose(eq, clauses, act);
@@ -11174,9 +11158,7 @@ function reportJoinFailure(e, def, next, replaceHistory) {
     ]);
     return true;
   }
-  const shown6 = shownRequest();
-  const neverShown = shown6 === null || viewKey(shown6.view) !== viewKey(next?.view ?? state.view);
-  const refused = e.code === "query_failed" && neverShown;
+  const refused = e.code === "query_failed" && !viewIsShown(next?.view);
   if (refused || e.code === "invalid_join" || e.code === "not_readable") {
     openJoinDialog({ error: e.message, def });
     return true;
@@ -11316,7 +11298,14 @@ async function runLoad({
     if (!next && dropOneStaleInput(code)) return runLoad({ resetScroll, highlightNew, replaceHistory, reason });
     const retry = next && dropStaleSort(next, code);
     if (retry) return runLoad({ next: retry, resetScroll, highlightNew, replaceHistory, reason, onAccepted });
-    if (view.kind === "join" && e instanceof ApiError && reportJoinFailure(e, view.def, next, replaceHistory)) return;
+    if (view.kind === "join") {
+      if (e instanceof ApiError && reportJoinFailure(e, view.def, next, replaceHistory)) return;
+      if (isPendingJoin(view.text)) {
+        const failure = failedLoadError(e, view, next);
+        openJoinDialog({ error: failure instanceof Error ? failure.message : String(failure), def: view.def });
+        return;
+      }
+    }
     if (!next && code === "unsortable_column") {
       setSort(null);
       return runLoad({ resetScroll, highlightNew, replaceHistory, reason, notice: failedLoadError(e, view, next) });

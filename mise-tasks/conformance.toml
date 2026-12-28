@@ -17,7 +17,11 @@ run = "tools/load-mysql-seed.sh"
 
 ["conformance:record-answers"]
 description = "record how each database itself compares its column types into spec/fixtures/comparison-answers.json, from the seeded DATABASE_URL, MYSQL_TEST_URL and MARIADB_TEST_URL databases and SQLite in memory"
-run = "python3 -I tools/record-comparison-answers.py"
+run = "python3 -I tools/comparison-answers.py record"
+
+["conformance:explore-answers"]
+description = "ask a running viewer random conditions on every column type and print each answer that is not the database's own, e.g. `mise run conformance:explore-answers postgres http://localhost:4000/__ashurbanipal --seed 7`; not in CI"
+run = "python3 -I tools/comparison-answers.py explore"
 
 ["conformance:test"]
 description = "run the conformance kit (spawns the Rust implementation by default; set ASHURBANIPAL_CONFORMANCE_URL to target an external implementation instead)"

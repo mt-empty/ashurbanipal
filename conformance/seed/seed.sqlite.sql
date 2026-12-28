@@ -53117,7 +53117,7 @@ insert into typed_samples values
     (7, null, null, null, null, null, null);
 
 insert into json_docs (id, doc, doc_json) values
-    (1, '{"status": "failed", "n": 10, "flag": true, "price": 1.50, "nested": {"k": "V"}, "arr": [{"user id": 42}], "a.b": "dot", "a b": "space", "*": "star", "ü": "umlaut"}', '{"status": "failed", "n": 10, "flag": true, "price": 1.50, "nested": {"k": "V"}, "arr": [{"user id": 42}], "a.b": "dot", "a b": "space", "*": "star", "ü": "umlaut"}'),
+    (1, '{"status": "failed", "n": 10, "flag": true, "price": 1.50, "nested": {"k": "V"}, "arr": [{"user id": 42}], "a.b": "dot", "a b": "space", "*": "star", "ü": "umlaut", "kinds": {"five": 5, "ten": 10, "text": "5", "word": "abc", "yes": true, "no": false, "none": null, "list": [1], "object": {"a": 1}, "price": 1.50, "exponent": 1e2, "big": 12345678901234567890, "tenth": 0.1}}', '{"status": "failed", "n": 10, "flag": true, "price": 1.50, "nested": {"k": "V"}, "arr": [{"user id": 42}], "a.b": "dot", "a b": "space", "*": "star", "ü": "umlaut", "kinds": {"five": 5, "ten": 10, "text": "5", "word": "abc", "yes": true, "no": false, "none": null, "list": [1], "object": {"a": 1}, "price": 1.50, "exponent": 1e2, "big": 12345678901234567890, "tenth": 0.1}}'),
     (2, '{"status": "FAILED", "n": 9, "flag": false, "nested": null}', '{"status": "FAILED", "n": 9, "flag": false, "nested": null}'),
     (3, '{"status": null}', '{"status": null}'),
     (4, '{}', '{}'),
@@ -53147,7 +53147,8 @@ insert into binary_refs values
 insert into comparable_types values
     (1, 1, 1.00, 1, 0, '1', '01', '1', '1', '2016-01-01', '2016-01-01 00:00:00', '00:00:01', X'31', '1', 1),
     (2, 9007199254740993, 2.5, 0.1, 1, 'b', 'B', 'B', 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', '2016-01-02', '2016-01-02', '10:30:00', X'62', '{"a": 1}', 'b'),
-    (3, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+    (3, 10, 'b', 1.5, 1, '10', ' 1', 'b', '10', 1451606400, '1999-12-31 23:59:59', '23:59', 'b', '10', '1'),
+    (4, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
 
 insert into generated_columns (name, note, position) values
     ('pear', null, 1),
@@ -53193,4 +53194,4 @@ analyze comparable_types;
 -- /api/tables lists views with their kind (spec §5.2); a view keeps no row estimate.
 create view active_users as select id, email, full_name from users where is_active;
 
-insert into _conformance_meta (seed_version, dialect, checksum, generated_at) values ('23', 'sqlite', '38e43afb0d683a84', datetime('2026-07-19 00:00:00', '-0 minutes'));
+insert into _conformance_meta (seed_version, dialect, checksum, generated_at) values ('23', 'sqlite', '8d51427ebbf907b4', datetime('2026-07-19 00:00:00', '-0 minutes'));

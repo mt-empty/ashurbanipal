@@ -12,10 +12,11 @@ use super::{
     SchemaListing, Structure, TableData, TableInfo, TableKind, ValueCounts, ValueCountsOpts,
     Warnings, CATALOG_TIMEOUT_SECS,
 };
-use crate::filter::{hex_bytes, FilterLiteral};
+use crate::filter::{hex_bytes, FilterLiteral, PathStep};
 use crate::join::{
     self, group_unique_keys, tie_break_keys, BoundValue, ColMeta, ColumnClass, Comparison, Dialect,
     IlikeStyle, JoinData, JoinOpts, JoinSpec, KeyPart, PageShape, Render, TableMeta, UniqueKey,
+    ValueCast,
 };
 
 /// Selects fork-specific query timeout syntax (`spec/protocol.md` §6).
@@ -111,13 +112,19 @@ fn value(
     bind: &mut dyn FnMut(BoundValue) -> String,
 ) -> String {
     let text = |v: &str| BoundValue::Text(v.to_string());
-    match (value, col.cast.as_deref()) {
-        // A document or a FLOAT compares only with one of its own type: MySQL reads the string
-        // `{}` as a JSON string, and 0.1 is no FLOAT.
-        (v, Some(JSON)) => format!("CAST({} AS JSON)", bind(text(v.as_text()))),
-        (FilterLiteral::Number(n), Some(FLOAT)) => format!("CAST({} AS FLOAT)", bind(text(n))),
+    match (value, &col.cast) {
+        (FilterLiteral::Number(n), ValueCast::MysqlFloat) => {
+            format!("CAST({} AS FLOAT)", bind(text(n)))
+        }
+        (FilterLiteral::Number(n), _)
+            if col.class == ColumnClass::Temporal && has_date_digits(n) =>
+        {
+            bind(text(n))
+        }
         (FilterLiteral::Number(n), _) => number(n, bind),
-        (FilterLiteral::Bool(b), _) => bind(BoundValue::Int(i64::from(*b))),
+        // MySQL reads the string `{}` as a JSON string, and a document is no string.
+        (v, ValueCast::MysqlJson) => format!("CAST({} AS JSON)", bind(text(v.as_text()))),
+        (FilterLiteral::Bool(b), _) => whole(i64::from(*b), bind),
         (FilterLiteral::Text(v), _) => match col.render {
             Render::Hex => bind(hex_bytes(v).map_or_else(|| text(v), BoundValue::Bytes)),
             Render::MysqlBits(_) if is_bit_digits(v) => {
@@ -128,17 +135,20 @@ fn value(
     }
 }
 
-/// The [`ColMeta::cast`] of a MySQL `JSON` column and of a `FLOAT` one.
-const JSON: &str = "JSON";
-const FLOAT: &str = "FLOAT";
+/// The cast keeps a number's SQL text apart from quoted text's. sqlx reuses a
+/// prepared statement by its text, and MySQL goes on comparing `sku = ?` as a
+/// number once it has run with one.
+fn whole(n: i64, bind: &mut dyn FnMut(BoundValue) -> String) -> String {
+    format!("CAST({} AS SIGNED)", bind(BoundValue::Int(n)))
+}
 
 /// A number as MySQL reads it unquoted: an integer, an exact decimal with the
 /// digits typed, or a double where it has an exponent or no decimal holds it.
 fn number(n: &str, bind: &mut dyn FnMut(BoundValue) -> String) -> String {
     const MAX_DIGITS: usize = 65;
     const MAX_FRACTION: usize = 30;
-    if let Ok(whole) = n.parse() {
-        return bind(BoundValue::Int(whole));
+    if let Ok(n) = n.parse() {
+        return whole(n, bind);
     }
     let p = bind(BoundValue::Text(n.to_string()));
     let digits = n.trim_start_matches(['+', '-']);
@@ -153,6 +163,13 @@ fn number(n: &str, bind: &mut dyn FnMut(BoundValue) -> String) -> String {
     }
 }
 
+/// The digits MySQL reads as a day beside a date column, with or without a
+/// time (`20160101`), when they are text or part of the SQL. A bound integer
+/// compares as that number, so every date would be before it.
+fn has_date_digits(n: &str) -> bool {
+    matches!(n.len(), 6 | 8 | 12 | 14) && n.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// Quoted text for a `BIT` column that is the digits the grid shows.
 fn is_bit_digits(v: &str) -> bool {
     (1..=64).contains(&v.len()) && v.bytes().all(|b| matches!(b, b'0' | b'1'))
@@ -161,17 +178,58 @@ fn is_bit_digits(v: &str) -> bool {
 /// Only `JSON_EXTRACT` takes a bound path; the `CASE` maps a JSON `null` to
 /// SQL NULL, with `CONVERT` for MariaDB's collation check. Left uncast so the
 /// `utf8mb4_bin` text compares case-sensitively.
-fn json_path(
+fn json_text(column: &str, path: &[PathStep], bind: &mut dyn FnMut(String) -> String) -> String {
+    let (guard, value) = json_guarded(column, path, bind);
+    format!("{guard} JSON_UNQUOTE({value}) END")
+}
+
+/// The `CASE` that maps a JSON `null` to NULL, up to its `ELSE`, and the value
+/// that follows it.
+fn json_guarded(
     column: &str,
-    path: &[crate::filter::PathStep],
+    path: &[PathStep],
     bind: &mut dyn FnMut(String) -> String,
-) -> String {
+) -> (String, String) {
     let p = crate::join::json_path_string(path);
     let (first, second) = (bind(p.clone()), bind(p));
-    format!(
+    let guard = format!(
         "CASE WHEN JSON_TYPE(JSON_EXTRACT({column}, {first})) = CONVERT('NULL' USING utf8mb4) \
-         THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT({column}, {second})) END"
-    )
+         THEN NULL ELSE"
+    );
+    (guard, format!("JSON_EXTRACT({column}, {second})"))
+}
+
+/// The whole comparison sits inside the `CASE`: MariaDB reads a JSON `true` as
+/// 1 only straight from `JSON_EXTRACT`.
+fn json_value(
+    column: &str,
+    path: &[PathStep],
+    bind: &mut dyn FnMut(String) -> String,
+) -> (String, &'static str) {
+    let (guard, value) = json_guarded(column, path, bind);
+    (format!("{guard} {value}"), " END")
+}
+
+/// MySQL has a JSON boolean, which equals no number.
+fn json_literal(value: &FilterLiteral, bind: &mut dyn FnMut(BoundValue) -> String) -> String {
+    match value {
+        FilterLiteral::Bool(_) => {
+            let word = value.as_text().to_string();
+            format!("CAST({} AS JSON)", bind(BoundValue::Text(word)))
+        }
+        _ => mariadb_json_literal(value, bind),
+    }
+}
+
+/// MariaDB has none, so `true` is 1 there, as in SQL.
+fn mariadb_json_literal(
+    value: &FilterLiteral,
+    bind: &mut dyn FnMut(BoundValue) -> String,
+) -> String {
+    match value {
+        FilterLiteral::Bool(b) => whole(i64::from(*b), bind),
+        _ => number(value.as_text(), bind),
+    }
 }
 
 /// The relations `/api/tables` lists, and so the allow-list every route checks
@@ -186,18 +244,11 @@ macro_rules! listed_table_type_sql {
 // expression, as for a vector (error 1055), so the groups are
 // ordered and cut one level out, by `g0.k`, or by `g0.o` where ties sort
 // on a prefix of the group.
-fn value_counts(
-    group: &str,
-    _text_tie: Option<&str>,
-    sort_tie: Option<&str>,
-    value: &str,
-    from_where: &str,
-) -> String {
-    let (tie_select, tie) = match sort_tie {
-        Some(t) => (format!(", {t} as o"), "o"),
-        None => (String::new(), "k"),
+fn value_counts(group: &str, tie: Option<&str>, value: &str, from_where: &str) -> String {
+    let (tie_select, tie_carry, tie) = match tie {
+        Some(t) => (format!(", {t} as o"), ", g0.o", "o"),
+        None => (String::new(), "", "k"),
     };
-    let tie_carry = if sort_tie.is_some() { ", g0.o" } else { "" };
     format!(
         "{value} as v, n, group_count, total from (select g0.k{tie_carry}, g0.n, \
          g0.group_count, g0.total from (select {group} as k{tie_select}, count(*) as n, \
@@ -235,19 +286,29 @@ fn comparison(render: Render) -> Comparison {
 
 /// Whether MySQL stores the column as characters, so its own `LIKE` reads what
 /// the grid shows, under the column's collation.
-fn native_like(class: &ColumnClass, data_type: &str) -> bool {
+fn native_like(class: ColumnClass, data_type: &str) -> bool {
     matches!(
         class,
         ColumnClass::Text | ColumnClass::Enum | ColumnClass::Json
     ) || data_type.eq_ignore_ascii_case("set")
 }
 
-/// The type a compared value is cast to ([`value`]); `None` binds it as typed.
-fn value_cast(data_type: &str) -> Option<String> {
-    [JSON, FLOAT]
-        .into_iter()
-        .find(|t| t.eq_ignore_ascii_case(data_type))
-        .map(str::to_string)
+/// A column with everything its type decides.
+fn typed_column(name: Ident, data_type: &str, column_type: &str, variant: Variant) -> ColMeta {
+    let class = column_class(data_type);
+    let render = column_render(data_type, column_type, variant);
+    ColMeta {
+        render,
+        comparison: comparison(render),
+        native_like: native_like(class, data_type),
+        cast: match data_type.to_ascii_lowercase().as_str() {
+            "float" => ValueCast::MysqlFloat,
+            "json" => ValueCast::MysqlJson,
+            _ => ValueCast::AsTyped,
+        },
+        sorts_by_prefix: sorts_by_prefix(data_type),
+        ..ColMeta::new(name, column_type, class)
+    }
 }
 
 const DIALECT: Dialect = Dialect {
@@ -257,10 +318,24 @@ const DIALECT: Dialect = Dialect {
     numbered: false,
     ilike: IlikeStyle::LoweredLike,
     like_escape: "",
-    json_path,
+    json_text,
+    json_value,
+    json_literal,
     value_counts,
     page: PageShape::KeyFirst,
 };
+
+const MARIADB_DIALECT: Dialect = Dialect {
+    json_literal: mariadb_json_literal,
+    ..DIALECT
+};
+
+fn dialect(variant: Variant) -> &'static Dialect {
+    match variant {
+        Variant::MySql => &DIALECT,
+        Variant::MariaDb => &MARIADB_DIALECT,
+    }
+}
 
 /// A column-level check MariaDB adds to every JSON column, matched exactly so a
 /// user's own `json_valid` check on another column doesn't count.
@@ -584,27 +659,23 @@ impl MySqlSource {
             .map(|(name, data_type, comment, collation, column_type)| {
                 // column_type keeps what data_type drops: `tinyint(1)`,
                 // `int unsigned`, an enum's members.
-                let (type_name, class) = if json_columns.contains(&name) {
-                    ("json".to_string(), ColumnClass::Json)
-                } else {
-                    (column_type.clone(), column_class(&data_type))
-                };
-                let render = column_render(&data_type, &column_type, variant);
+                let is_json = json_columns.contains(&name);
                 let (key, references) = column_key(&name, pk_columns.contains(&name), &fk_columns);
-                ColMeta {
-                    render,
-                    sorts_by_prefix: sorts_by_prefix(&data_type),
-                    comparison: comparison(render),
-                    native_like: native_like(&class, &data_type),
-                    cast: value_cast(&data_type),
-                    text_ties: false,
-                    class,
+                let column = ColMeta {
                     collation,
                     comment: (!comment.is_empty()).then_some(comment),
                     key,
                     references,
-                    type_name,
-                    name: Ident::from_catalog(name),
+                    ..typed_column(Ident::from_catalog(name), &data_type, &column_type, variant)
+                };
+                if is_json {
+                    ColMeta {
+                        type_name: "json".to_string(),
+                        class: ColumnClass::Json,
+                        ..column
+                    }
+                } else {
+                    column
                 }
             })
             .collect();
@@ -813,7 +884,32 @@ fn data_query_error(e: sqlx::Error, table: &str, compares: bool) -> DbError {
             return DbError::not_allowed(NotAllowedKind::NotReadable, format!("table {table:?}"));
         }
     }
-    query_error(e, compares)
+    query_error(e, compares, |db| {
+        db.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
+            .is_some_and(|m| server_trouble(m.number()))
+    })
+}
+
+/// A file, memory or storage error (every code under 1000 is one), a shutdown,
+/// a full temporary table, a lock timeout, a deadlock, or a killed query.
+fn server_trouble(number: u16) -> bool {
+    matches!(
+        number,
+        ..1000
+            | 1021
+            | 1024
+            | 1026
+            | 1030
+            | 1034
+            | 1037
+            | 1038
+            | 1041
+            | 1053
+            | 1114
+            | 1205
+            | 1213
+            | 1317
+    )
 }
 
 impl MySqlSource {
@@ -1036,7 +1132,7 @@ impl DbSource for MySqlSource {
             .table_meta_in_tx(&mut tx, variant, &schema, table, timeout)
             .await?;
         let plan = join::plan_table(meta, &opts)?;
-        let (body, filter_values) = join::build_select(&plan, &DIALECT);
+        let (body, filter_values) = join::build_select(&plan, dialect(variant));
         let columns = plan.table_columns();
 
         // AssertSqlSafe: the statement is built from catalog names and
@@ -1089,7 +1185,7 @@ impl DbSource for MySqlSource {
         let (plan, schema) = self
             .join_plan_in_tx(&mut tx, variant, schema, spec, &opts)
             .await?;
-        let (body, values) = join::build_select(&plan, &DIALECT);
+        let (body, values) = join::build_select(&plan, dialect(variant));
 
         // AssertSqlSafe: the statement is built from catalog names and
         // generated aliases only; all values are bound.
@@ -1139,7 +1235,7 @@ impl DbSource for MySqlSource {
             .await?;
         let filter = opts.filter.as_deref().unwrap_or_default();
         let (where_clause, values) =
-            join::table_where_clause(filter, &meta, &DIALECT, join::COUNT_FIRST_PARAM)?;
+            join::table_where_clause(filter, &meta, dialect(variant), join::COUNT_FIRST_PARAM)?;
         let sql = timed_select(
             variant,
             timeout,
@@ -1166,7 +1262,7 @@ impl DbSource for MySqlSource {
         let (plan, _) = self
             .join_plan_in_tx(&mut tx, variant, schema, spec, &opts.join_opts())
             .await?;
-        let (body, values) = join::build_count(&plan, &DIALECT);
+        let (body, values) = join::build_count(&plan, dialect(variant));
         let sql = timed_select(variant, timeout, &body);
         let count = fetch_count(&mut tx, sql, values, &spec.table, plan.compares()).await?;
         tx.commit().await?;
@@ -1199,7 +1295,7 @@ impl DbSource for MySqlSource {
         );
         let filter = opts.filter.as_deref().unwrap_or_default();
         let (body, values) =
-            join::build_table_value_counts(&meta, &from, &opts.column, filter, &DIALECT)?;
+            join::build_table_value_counts(&meta, &from, &opts.column, filter, dialect(variant))?;
         let sql = timed_select(variant, timeout, &body);
         let counts =
             fetch_value_counts(&mut tx, sql, values, table.as_str(), !filter.is_empty()).await?;
@@ -1220,7 +1316,8 @@ impl DbSource for MySqlSource {
         let (plan, _) = self
             .join_plan_in_tx(&mut tx, variant, schema, spec, &opts.join_opts())
             .await?;
-        let (body, values) = join::build_value_counts(&plan, &DIALECT, column_join, &opts.column)?;
+        let (body, values) =
+            join::build_value_counts(&plan, dialect(variant), column_join, &opts.column)?;
         let sql = timed_select(variant, timeout, &body);
         let counts = fetch_value_counts(&mut tx, sql, values, &spec.table, plan.compares()).await?;
         tx.commit().await?;
@@ -2360,19 +2457,8 @@ mod tests {
     #[test]
     fn a_vector_sorts_and_groups_by_its_text() {
         let col = |name: &str, render: Render| ColMeta {
-            name: Ident::for_test(name),
-            type_name: String::new(),
-            class: ColumnClass::Other,
             render,
-            comparison: Comparison::Native,
-            native_like: false,
-            cast: None,
-            text_ties: false,
-            collation: None,
-            key: None,
-            references: None,
-            comment: None,
-            sorts_by_prefix: false,
+            ..ColMeta::new(Ident::for_test(name), "", ColumnClass::Other)
         };
         let meta = TableMeta {
             schema: None,
@@ -2419,21 +2505,12 @@ mod tests {
         let meta = TableMeta {
             schema: None,
             name: Ident::for_test("t"),
-            columns: vec![ColMeta {
-                name: Ident::for_test("body"),
-                type_name: "longtext".into(),
-                class: ColumnClass::Text,
-                render: Render::Cast,
-                comparison: Comparison::Native,
-                native_like: false,
-                cast: None,
-                text_ties: false,
-                collation: None,
-                key: None,
-                references: None,
-                comment: None,
-                sorts_by_prefix: true,
-            }],
+            columns: vec![typed_column(
+                Ident::for_test("body"),
+                "longtext",
+                "longtext",
+                Variant::MySql,
+            )],
             order_keys: Vec::new(),
         };
         let opts = QueryOpts {
@@ -2470,7 +2547,10 @@ mod tests {
             (sql, bound.unwrap())
         };
         let text = |n: &str| BoundValue::Text(n.into());
-        assert_eq!(sql("+60"), ("?".into(), BoundValue::Int(60)));
+        assert_eq!(
+            sql("+60"),
+            ("CAST(? AS SIGNED)".into(), BoundValue::Int(60))
+        );
         assert_eq!(
             sql("-0.50"),
             ("CAST(? AS DECIMAL(65,2))".into(), text("-0.50"))
@@ -2484,25 +2564,29 @@ mod tests {
 
     fn fixture_column(c: &serde_json::Value) -> ColMeta {
         let s = |k: &str| c[k].as_str().unwrap();
-        let class = column_class(s("data_type"));
-        let render = column_render(s("data_type"), s("column_type"), Variant::MySql);
         ColMeta {
-            name: Ident::for_test(s("name")),
-            type_name: s("column_type").to_string(),
-            comparison: comparison(render),
-            native_like: native_like(&class, s("data_type")),
-            cast: value_cast(s("data_type")),
-            text_ties: false,
-            class,
-            render,
-            sorts_by_prefix: sorts_by_prefix(s("data_type")),
             collation: c
                 .get("collation")
                 .and_then(|v| v.as_str())
                 .map(String::from),
-            key: None,
-            references: None,
-            comment: None,
+            ..typed_column(
+                Ident::for_test(s("name")),
+                s("data_type"),
+                s("column_type"),
+                Variant::MySql,
+            )
+        }
+    }
+
+    #[test]
+    fn a_shutdown_is_not_the_requests_fault() {
+        // 3 is a full temporary disk.
+        for number in [3, 1026, 1053] {
+            assert!(server_trouble(number), "{number}");
+        }
+        // Mixed collations, a value too long, text that is not JSON.
+        for number in [1267, 1301, 3141] {
+            assert!(!server_trouble(number), "{number}");
         }
     }
 

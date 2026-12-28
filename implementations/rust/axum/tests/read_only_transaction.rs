@@ -99,8 +99,8 @@ async fn a_select_that_would_write_fails_and_writes_nothing() {
 
 const SETTINGS_SCHEMA: &str = "ashb_test_rust_tx_settings";
 
-/// The operation's timeout and ISO datestyle hold inside its transaction and
-/// are gone once the connection is back in the pool.
+/// The operation's timeout, ISO datestyle and lack of JIT hold inside its
+/// transaction and are gone once the connection is back in the pool.
 #[tokio::test]
 async fn the_transaction_settings_stay_inside_the_transaction() {
     let database_url = std::env::var("DATABASE_URL")
@@ -116,7 +116,8 @@ async fn the_transaction_settings_stay_inside_the_transaction() {
          create schema {SETTINGS_SCHEMA}; \
          create view {SETTINGS_SCHEMA}.settings as select \
            current_setting('statement_timeout') as statement_timeout, \
-           current_setting('datestyle') as datestyle;"
+           current_setting('datestyle') as datestyle, \
+           current_setting('jit') as jit;"
     )))
     .await
     .expect("setup schema");
@@ -138,6 +139,7 @@ async fn the_transaction_settings_stay_inside_the_transaction() {
         .await
         .expect("read the settings view");
     assert_eq!(page.rows[0]["statement_timeout"], "7s");
+    assert_eq!(page.rows[0]["jit"], "off");
     assert!(
         page.rows[0]["datestyle"]
             .as_str()

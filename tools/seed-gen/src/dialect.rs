@@ -107,7 +107,19 @@ pub const POSTGRES: Dialect = Dialect {
     label: "Postgres",
     apply: "psql \"$DSN\" -f this file",
     preamble: "create extension if not exists pgcrypto;\n",
-    after_drops: "",
+    // The types of `comparable_types`; a domain over a domain keeps the inner one's check.
+    after_drops: "\
+drop domain if exists comparable_nested_list, comparable_list, comparable_nested_label, comparable_label_domain, comparable_price, comparable_amount cascade;
+drop type if exists comparable_pair, comparable_label cascade;
+create type comparable_label as enum ('b', '1', '10');
+create type comparable_pair as (n integer, note text);
+create domain comparable_amount as numeric check (value > 0);
+create domain comparable_price as comparable_amount;
+create domain comparable_label_domain as comparable_label;
+create domain comparable_nested_label as comparable_label_domain;
+create domain comparable_list as integer[];
+create domain comparable_nested_list as comparable_list;
+",
 };
 
 pub const MYSQL: Dialect = Dialect {

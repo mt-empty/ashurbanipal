@@ -89,7 +89,7 @@ pub struct Warnings {
 }
 
 /// The rows matching a filter or a join (`spec/protocol.md` §5.12).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RowCount {
     pub count: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -513,53 +513,6 @@ fn is_timeout(e: &sqlx::Error) -> bool {
     false
 }
 
-/// Whether the server is shutting down, out of a resource or locked, which no
-/// request causes. An error missing here still shows the database's message,
-/// only as the request's fault.
-#[allow(unused_variables)]
-fn is_server_trouble(db: &dyn sqlx::error::DatabaseError) -> bool {
-    #[cfg(feature = "postgres")]
-    if let Some(pg) = db.try_downcast_ref::<sqlx::postgres::PgDatabaseError>() {
-        return postgres_trouble(pg.code());
-    }
-    #[cfg(feature = "mysql")]
-    if let Some(my) = db.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>() {
-        return mysql_trouble(my.number());
-    }
-    #[cfg(feature = "sqlite")]
-    if db.try_downcast_ref::<sqlx::sqlite::SqliteError>().is_some() {
-        return db
-            .code()
-            .and_then(|c| c.parse().ok())
-            .is_some_and(sqlite_trouble);
-    }
-    false
-}
-
-/// By SQLSTATE class: connection, transaction rollback, resources, operator
-/// intervention (a shutdown) and system errors; and a lock not available.
-#[cfg(feature = "postgres")]
-fn postgres_trouble(code: &str) -> bool {
-    matches!(code.get(..2), Some("08" | "40" | "53" | "57" | "58")) || code == "55P03"
-}
-
-/// Disk or memory full, too many threads, a shutdown, a full temporary table,
-/// a lock timeout, a deadlock, or a killed query.
-#[cfg(feature = "mysql")]
-fn mysql_trouble(number: u16) -> bool {
-    matches!(
-        number,
-        1021 | 1037 | 1041 | 1053 | 1114 | 1205 | 1213 | 1317
-    )
-}
-
-/// `SQLITE_BUSY`, `LOCKED`, `NOMEM`, `IOERR`, `CORRUPT`, `FULL` and `NOTADB`;
-/// the low byte of an extended code is its primary one.
-#[cfg(feature = "sqlite")]
-fn sqlite_trouble(code: i32) -> bool {
-    matches!(code & 0xff, 5 | 6 | 7 | 10 | 11 | 13 | 26)
-}
-
 /// RFC 9457 Problem Details body (`spec/protocol.md` §2). Shared by both
 /// Rust adapters so the JSON shape can't drift between them.
 #[derive(Debug, Serialize)]
@@ -729,10 +682,16 @@ pub(crate) const CATALOG_TIMEOUT_SECS: u32 = 5;
 
 /// What a failed data query means. With a comparison from the request in it (a
 /// filter or a join), whatever the database reports is its answer to that
-/// request, unless the server itself is in trouble (`spec/protocol.md` §2).
-pub(crate) fn query_error(e: sqlx::Error, compares: bool) -> DbError {
+/// request, unless `server_trouble` says the server is shutting down, out of a
+/// resource or locked, which no request causes (`spec/protocol.md` §2). A code
+/// that misses still shows the database's message, only as the request's fault.
+pub(crate) fn query_error(
+    e: sqlx::Error,
+    compares: bool,
+    server_trouble: fn(&dyn sqlx::error::DatabaseError) -> bool,
+) -> DbError {
     match DbError::from(e) {
-        DbError::Sqlx(sqlx::Error::Database(db)) if compares && !is_server_trouble(&*db) => {
+        DbError::Sqlx(sqlx::Error::Database(db)) if compares && !server_trouble(&*db) => {
             DbError::QueryFailed(db.message().to_string())
         }
         other => other,
@@ -904,26 +863,6 @@ mod tests {
             );
             assert!(err.to_string().contains("no route to db.internal"));
         }
-    }
-
-    #[test]
-    #[cfg(feature = "postgres")]
-    fn a_shutdown_is_not_the_requests_fault() {
-        for code in ["57P01", "53200", "40001", "08006", "55P03"] {
-            assert!(super::postgres_trouble(code), "{code}");
-        }
-        // No operator, a bad value, a program limit, an extension's own error.
-        for code in ["42883", "22P02", "54000", "XX000"] {
-            assert!(!super::postgres_trouble(code), "{code}");
-        }
-    }
-
-    #[test]
-    #[cfg(all(feature = "mysql", feature = "sqlite"))]
-    fn mysql_and_sqlite_trouble_is_not_the_requests_fault() {
-        assert!(super::mysql_trouble(1053) && !super::mysql_trouble(1267));
-        // 261 is SQLITE_BUSY_RECOVERY; 1 is a plain error.
-        assert!(super::sqlite_trouble(261) && !super::sqlite_trouble(1));
     }
 
     #[test]

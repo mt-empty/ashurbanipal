@@ -344,8 +344,8 @@ export function shownRequest(): ShownRequest | null {
 }
 
 // A view set straight from a link or history that the server refused has never been shown.
-export function viewIsShown(): boolean {
-  return shown !== null && viewKey(shown.view) === viewKey(state.view);
+export function viewIsShown(view = state.view): boolean {
+  return shown !== null && viewKey(shown.view) === viewKey(view);
 }
 
 export function markFilterVerified(): void {

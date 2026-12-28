@@ -104,7 +104,7 @@ interpreted as described in RFC 2119.
     join. Every error the database reports for such a request MUST be this
     400, whatever its error code, except a timeout (`query_timeout`), the
     errors above that have a code of their own, and a failure no request
-    causes, such as a server that is shutting down, out of memory or locked,
+    causes, such as a server that is shutting down, out of memory or disk, or locked,
     which stays a `database_error`. The `title` MUST hold the
     database's own message, without its position in the SQL text, which the
     user did not write.
@@ -536,16 +536,19 @@ Evaluation rules:
   - A number, and `true` or `false`, MUST be sent as the engine's own number
     or boolean, not as text, wherever the engine tells them apart: on
     MySQL/MariaDB `flag = 'true'` finds the false rows.
+  - A filter's answer MUST NOT depend on the requests before it. A port that
+    reuses prepared statements MUST NOT run one with a number and then with
+    text: MySQL goes on comparing numbers.
   - A `binary`-class value of the form `\x` and an even number of hex digits
     in either case is those bytes, and a quoted value of binary digits for a
     MySQL/MariaDB `BIT` column is that number, padded with zeros or not, so a
     cell's own text finds its row.
 - **What compares as text**, because the database lacks the comparison:
   - `=`, `!=` and `IN` on a type with no `=` that takes the text of a cell:
-    on Postgres a type with no visible `=` operator (`json`, `xml`, `point`)
-    and an array or composite with such a part,
-    and on MySQL/MariaDB a spatial or vector column. Every other op on such a
-    column goes to the database, which refuses it or not.
+    on Postgres a type with no visible `=` operator (`json`, `xml`, `point`),
+    an array or composite with such a part, and a domain over an enum; on
+    MySQL/MariaDB a spatial or vector column. Every other op on such a column
+    goes to the database, which refuses it or not.
   - `=`, `!=` and `IN` on a SQLite column with no declared type, when any
     value of the condition is quoted, since `'1'` never equals the integer 1
     there.
@@ -556,28 +559,36 @@ Evaluation rules:
     does not show.
 - `IS NULL`/`IS NOT NULL` test the column itself.
 - A condition with a `path` compares the value found at that path inside
-  its column, which MUST be of class `json` (§5.4.1); any other class →
-  400 `invalid_filter`. Steps are applied in order: a key reads an object
-  member, an index reads an array item.
+  its column. Steps are applied in order: a key reads an object member, an
+  index reads an array item. Any column MAY take a path; the database refuses
+  one it cannot read.
   - The SQL text MUST depend only on the column, the number and kind
-    (key or index) of the steps, and the op. Every key and index reaches
-    the query as a bound parameter, or inside one bound path string built
-    from the validated steps; keys a path string could not hold literally
-    are the ones the structural rule rejects, so no escaping is needed.
+    (key or index) of the steps, the op and the kinds of its values. Every key
+    and index reaches the query as a bound parameter, or inside one bound path
+    string built from the validated steps; keys a path string could not hold
+    literally are the ones the structural rule rejects, so no escaping is
+    needed.
+  - On an engine with a path language (MySQL/MariaDB, SQLite), a key that is
+    `$`, or starts with `$.` or `$[`, is a path in that language and continues
+    from the steps before it: `["$.a[0]", "b"]` reads `$.a[0]."b"`. Any other
+    key is that member's name, `$price` included. On Postgres every key is a
+    name.
   - A missing key, a JSON `null`, an SQL NULL, a step into the wrong kind
     of value (a key on an array, an index on an object), and, where the
     engine does not enforce JSON (SQLite), a cell that is not valid JSON,
-    all give NULL. `IS NULL` matches each of them.
-  - The value is always compared as text, however the condition's own value
-    was typed: a string as its
-    unescaped text, a number as the engine renders it, a boolean as
-    `true` or `false`, an object or array as its JSON text. For a path
-    value, comparison ops and `IN` are case-sensitive on every engine;
-    `LIKE` and `ILIKE` behave as they do on a class `text` column. Where
-    engines render the same number or object differently, the
-    differences are recorded in `docs/adapter-decisions.md`.
-  - An engine that cannot evaluate a path (SQLite built without JSON
-    functions) → 400 `invalid_filter`, never a 5xx.
+    all give NULL. `IS NULL` matches each of them, and no comparison does.
+  - A number, `true` or `false` compares with the JSON value itself, so
+    `10 > 9` and `1.50` equals `1.5`. What it finds among text, lists, objects
+    and booleans is the database's answer, and the engines differ:
+    `spec/fixtures/comparison-answers.json` has each one's.
+  - A quoted value compares with the JSON value's text, and so do `LIKE` and
+    `ILIKE`: a string as its unescaped text, a number as the engine renders it,
+    a boolean as `true` or `false`, an object or array as its JSON text. So
+    `'5'` finds both `5` and `"5"`. Comparison ops and `IN` are case-sensitive
+    here on every engine; `LIKE` and `ILIKE` behave as they do on a class
+    `text` column.
+  - An `IN` list or `BETWEEN` whose values differ in kind compares each kind as
+    above: `IN (5, 'a')` is `IN (5) OR IN ('a')`.
 - A Postgres port MUST render and read dates in ISO form for the operation
   (`DateStyle` ISO), whatever the server's default, so a cell's text reads
   back.
@@ -586,7 +597,9 @@ Evaluation rules:
   `query_failed` (§2). A warning is reported with the response (§5.4.5).
 - `IN` matches when the column equals any listed value, compared as
   above. `BETWEEN` matches `lo <= column AND column <= hi`; a lower bound
-  above the upper one is legal and matches nothing.
+  above the upper one is legal and matches nothing. On a class `json` column,
+  and with a number or a boolean at a `path`, it MUST run as those two
+  comparisons, since MySQL has no `BETWEEN` for JSON.
 - `not: true` wraps the condition's mapped fragment in `NOT (...)`; it
   MUST NOT have its own operator table.
 - A group's items are joined as a filter's are and wrapped in parentheses,

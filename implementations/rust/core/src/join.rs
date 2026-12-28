@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::db::{ColumnInfo, ColumnRef, DbError, Ident, KeyKind, NotAllowedKind};
 use crate::filter::{
-    check_items, check_path, FilterItem, FilterLiteral, FilterOp, FilterValue, Logic, PathStep,
+    check_items, FilterItem, FilterLiteral, FilterOp, FilterValue, Logic, PathStep,
 };
 
 pub const MAX_TABLES: usize = 4;
@@ -126,7 +126,7 @@ fn err(message: impl Into<String>) -> JoinError {
 }
 
 impl JoinSpec {
-    /// Structural validation only; names and types are checked by [`plan`]
+    /// Structural validation only; names are checked by [`plan`]
     /// against the catalog.
     pub fn parse(raw: &str) -> Result<JoinSpec, JoinError> {
         let spec: JoinSpec = serde_json::from_str(raw).map_err(|e| {
@@ -189,9 +189,10 @@ impl JoinSpec {
     }
 }
 
-/// Engine-neutral class of a column type (`spec/protocol.md` §5.4.1), for
-/// display. Each backend maps its native types onto these.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Engine-neutral class of a column type (`spec/protocol.md` §5.4.1). Each
+/// backend maps its native types onto these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ColumnClass {
     Number,
     Text,
@@ -210,33 +211,6 @@ pub enum ColumnClass {
     Other,
 }
 
-impl ColumnClass {
-    /// The class name on the wire (`spec/protocol.md` §5.4.1).
-    fn wire_name(&self) -> &'static str {
-        match self {
-            ColumnClass::Number => "number",
-            ColumnClass::Text => "text",
-            ColumnClass::Uuid => "uuid",
-            ColumnClass::Boolean => "boolean",
-            ColumnClass::Temporal => "temporal",
-            ColumnClass::Time => "time",
-            ColumnClass::Binary => "binary",
-            ColumnClass::Enum => "enum",
-            ColumnClass::Untyped => "untyped",
-            ColumnClass::Float => "float",
-            ColumnClass::Json => "json",
-            ColumnClass::Array => "array",
-            ColumnClass::Other => "other",
-        }
-    }
-}
-
-impl Serialize for ColumnClass {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.wire_name())
-    }
-}
-
 /// A filter value as a statement binds it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BoundValue {
@@ -248,9 +222,8 @@ pub enum BoundValue {
 
 /// What a filter compares with a value (`spec/protocol.md` §5.4.2): the column
 /// itself, so its index serves and the database decides, or its text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Comparison {
-    #[default]
     Native,
     /// `=`, `!=` and `IN` compare the text: the type has no `=`, or none that
     /// takes the text the grid shows. Every other op is native.
@@ -260,6 +233,22 @@ pub enum Comparison {
     QuotedTextEquality,
     /// Every op compares the text: the role may not name the type in a cast.
     Text,
+}
+
+/// What a value compared with the column itself is converted to, as
+/// [`Dialect::value`] reads it. Never request text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ValueCast {
+    /// Bound as it was typed.
+    AsTyped,
+    /// The Postgres type of this quoted name.
+    PgType(String),
+    /// The same, but a number is `int8` or `numeric`, whichever holds it.
+    PgNumber(String),
+    /// MySQL/MariaDB `FLOAT`: a number is a `FLOAT` too, since 0.1 is not one.
+    MysqlFloat,
+    /// MySQL `JSON`: anything but a number is a document.
+    MysqlJson,
 }
 
 /// How a column is read as text (`spec/protocol.md` §5.4.3); each dialect
@@ -328,9 +317,7 @@ pub struct ColMeta {
     pub comparison: Comparison,
     /// `LIKE` and `ILIKE` match the column itself rather than its text.
     pub native_like: bool,
-    /// The SQL type a compared value is converted to, as [`Dialect::value`]
-    /// reads it: a quoted catalog name or a fixed string, never request text.
-    pub cast: Option<String>,
+    pub cast: ValueCast,
     /// Value counts break ties by the text, since the type has no order.
     pub text_ties: bool,
     /// The column's collation, where the catalog reports one of its own.
@@ -344,6 +331,26 @@ pub struct ColMeta {
 }
 
 impl ColMeta {
+    /// A column the database compares, reads and sorts with no help; a backend
+    /// overrides what its type needs.
+    pub fn new(name: Ident, type_name: impl Into<String>, class: ColumnClass) -> Self {
+        ColMeta {
+            name,
+            type_name: type_name.into(),
+            class,
+            render: Render::Cast,
+            comparison: Comparison::Native,
+            native_like: false,
+            cast: ValueCast::AsTyped,
+            text_ties: false,
+            collation: None,
+            key: None,
+            references: None,
+            comment: None,
+            sorts_by_prefix: false,
+        }
+    }
+
     /// Whether `op` tests the column itself against `items`, not its text.
     fn compares_natively(&self, op: FilterOp, items: &[FilterLiteral]) -> bool {
         let equality = matches!(op, FilterOp::Eq | FilterOp::Ne | FilterOp::In);
@@ -609,7 +616,7 @@ impl Plan {
                         .filter(|s| Some(*s) != request_schema)
                         .map(str::to_string),
                     column: c.name.as_str().to_string(),
-                    class: c.class.clone(),
+                    class: c.class,
                     key: c.key,
                     references: c.references.clone(),
                     comment: c.comment.clone(),
@@ -763,7 +770,6 @@ pub fn plan(spec: &JoinSpec, tables: Vec<TableMeta>, opts: &JoinOpts) -> Result<
             ))
         })?;
         let col = column_index(table, &c.column)?;
-        check_path_column(at, &table.columns[col], c.path.as_deref())?;
         let rhs = c
             .value_column
             .as_ref()
@@ -867,14 +873,16 @@ pub struct Dialect {
     /// Appended to every `LIKE`, so `\` escapes `%`, `_` and itself
     /// (`spec/protocol.md` §5.4.2): SQLite has no default escape character.
     pub like_escape: &'static str,
-    pub json_path: JsonPathFn,
+    pub json_text: JsonTextFn,
+    pub json_value: JsonValueFn,
+    /// Binds a number or a boolean to compare with what [`Self::json_value`] reads.
+    pub json_literal: fn(&FilterLiteral, &mut dyn FnMut(BoundValue) -> String) -> String,
     /// The value-counts statement without its leading `select`
-    /// (`spec/protocol.md` §5.13), given the group expression, the text of
-    /// a [`ColMeta::text_ties`] column, the expression ties sort by where it is not the
-    /// group ([`ColMeta::sorts_by_prefix`]), the rendering of the subquery's
-    /// group column `g.k`, and the `from … [where …]` it groups. Columns:
-    /// the rendering, its count, the group count and the row total.
-    pub value_counts: fn(&str, Option<&str>, Option<&str>, &str, &str) -> String,
+    /// (`spec/protocol.md` §5.13), given the group expression, what ties sort
+    /// by where that is not the group, the rendering of the subquery's group
+    /// column `g.k`, and the `from … [where …]` it groups. Columns: the
+    /// rendering, its count, the group count and the row total.
+    pub value_counts: fn(&str, Option<&str>, &str, &str) -> String,
     pub page: PageShape,
 }
 
@@ -899,39 +907,30 @@ pub type ValueFn = fn(&ColMeta, &FilterLiteral, &mut dyn FnMut(BoundValue) -> St
 
 /// Renders the text at a validated `path` inside a JSON column expression;
 /// the callback binds each value it is given and returns its placeholder.
-pub type JsonPathFn = fn(&str, &[PathStep], &mut dyn FnMut(String) -> String) -> String;
+pub type JsonTextFn = fn(&str, &[PathStep], &mut dyn FnMut(String) -> String) -> String;
+
+/// Like [`JsonTextFn`] but for the JSON value itself, as the SQL before and
+/// after a comparison with it: `{before} = 5{after}` is NULL for a JSON `null`.
+pub type JsonValueFn =
+    fn(&str, &[PathStep], &mut dyn FnMut(String) -> String) -> (String, &'static str);
 
 /// `$."key"[0]…` for MySQL and SQLite, bound as one parameter. Safe without
-/// escaping only because [`check_path`] refuses keys with `"`, `\` or a
-/// control character.
+/// escaping only because [`crate::filter::check_path`] refuses keys with `"`, `\` or a
+/// control character. A step that is itself a path (`$`, `$.a[0]`, `$[0]`)
+/// continues this one, and any other key is quoted, `$price` included.
 #[cfg(any(feature = "mysql", feature = "sqlite"))]
 pub(crate) fn json_path_string(path: &[PathStep]) -> String {
     let mut out = String::from("$");
     for step in path {
         match step {
-            PathStep::Key(k) => {
-                out.push_str(".\"");
-                out.push_str(k);
-                out.push('"');
-            }
+            PathStep::Key(k) => match k.strip_prefix('$') {
+                Some(rest) if rest.is_empty() || rest.starts_with(['.', '[']) => out.push_str(rest),
+                _ => out.push_str(&format!(".\"{k}\"")),
+            },
             PathStep::Index(i) => out.push_str(&format!("[{i}]")),
         }
     }
     out
-}
-
-/// A `path` is checked again here for callers that bypass `filter::parse`,
-/// and is valid only on a class `json` column.
-fn check_path_column(at: &str, col: &ColMeta, path: Option<&[PathStep]>) -> Result<(), DbError> {
-    let Some(path) = path else { return Ok(()) };
-    check_path(path).map_err(|e| DbError::FilterParse(format!("condition {at}: {e}")))?;
-    if col.class != ColumnClass::Json {
-        return Err(DbError::FilterParse(format!(
-            "condition {at}: column {:?} is not JSON; only json columns take a path",
-            col.name.as_str()
-        )));
-    }
-    Ok(())
 }
 
 /// One condition with its column resolved; `expr` is the column as SQL.
@@ -1006,43 +1005,101 @@ fn term_sql(t: &FilterTerm, d: &Dialect, bind: &mut dyn FnMut(BoundValue) -> Str
         return format!("{} {} {rhs}", t.expr, crate::db::op_sql(t.op));
     }
     let items = t.value.map(FilterValue::items).unwrap_or_default();
-    let native = t.path.is_none() && t.col.compares_natively(t.op, items);
-    let lhs = match t.path {
-        Some(path) => (d.json_path)(&t.expr, path, &mut |v| bind(BoundValue::Text(v))),
-        None if native => t.expr.clone(),
-        None => (d.render)(&t.expr, t.col.render),
+    if let Some(path) = t.path {
+        return json_term_sql(t, path, items, d, bind);
+    }
+    let native = t.col.compares_natively(t.op, items);
+    let lhs = if native {
+        t.expr.clone()
+    } else {
+        (d.render)(&t.expr, t.col.render)
     };
-    let mut placeholder = |value: &FilterLiteral| {
-        if native && !t.op.is_pattern() {
-            (d.value)(t.col, value, bind)
+    let values: Vec<String> = items
+        .iter()
+        .map(|value| {
+            if native && !t.op.is_pattern() {
+                (d.value)(t.col, value, bind)
+            } else {
+                bind(BoundValue::Text(value.as_text().to_string()))
+            }
+        })
+        .collect();
+    match (t.op, &values[..]) {
+        (FilterOp::Between, [lo, hi]) if native && t.col.class == ColumnClass::Json => {
+            json_between(&format!("{lhs} >= {lo}"), &format!("{lhs} <= {hi}"))
+        }
+        _ => compare_sql(&lhs, t.op, &values, d),
+    }
+}
+
+/// MySQL has no `BETWEEN` for JSON (warning 1235): it misses rows in the range
+/// or rounds 0.5 up to 1. The two comparisons mean the same on every engine.
+fn json_between(from: &str, to: &str) -> String {
+    format!("{from} AND {to}")
+}
+
+/// A condition on the value at `path`: quoted text compares with its text, a
+/// number or a boolean with the JSON value itself. One comparison takes one
+/// kind, so a list of several kinds becomes one comparison for each.
+fn json_term_sql(
+    t: &FilterTerm,
+    path: &[PathStep],
+    items: &[FilterLiteral],
+    d: &Dialect,
+    bind: &mut dyn FnMut(BoundValue) -> String,
+) -> String {
+    let mut compare = |op: FilterOp, items: &[&FilterLiteral]| {
+        let mut bind_text = |v| bind(BoundValue::Text(v));
+        if matches!(items.first(), None | Some(FilterLiteral::Text(_))) {
+            let lhs = (d.json_text)(&t.expr, path, &mut bind_text);
+            let values: Vec<_> = items
+                .iter()
+                .map(|v| bind_text(v.as_text().into()))
+                .collect();
+            compare_sql(&lhs, op, &values, d)
         } else {
-            bind(BoundValue::Text(value.as_text().to_string()))
+            let (before, after) = (d.json_value)(&t.expr, path, &mut bind_text);
+            let values: Vec<_> = items.iter().map(|v| (d.json_literal)(v, bind)).collect();
+            compare_sql(&before, op, &values, d) + after
         }
     };
-    match t.op {
-        FilterOp::IsNull | FilterOp::IsNotNull => {
-            format!("{lhs} {}", crate::db::op_sql(t.op))
+    match (t.op, items) {
+        (FilterOp::Between, [FilterLiteral::Text(_), FilterLiteral::Text(_)]) => {
+            compare(t.op, &[&items[0], &items[1]])
         }
-        FilterOp::In => {
-            let list = items.iter().map(&mut placeholder).collect::<Vec<_>>();
-            format!("{lhs} IN ({})", list.join(", "))
+        (FilterOp::Between, [lo, hi]) => {
+            let (from, to) = (compare(FilterOp::Ge, &[lo]), compare(FilterOp::Le, &[hi]));
+            json_between(&from, &to)
         }
-        FilterOp::Between => {
-            let (lo, hi) = (placeholder(&items[0]), placeholder(&items[1]));
-            format!("{lhs} BETWEEN {lo} AND {hi}")
-        }
-        FilterOp::Ilike => match d.ilike {
-            IlikeStyle::Native => format!("{lhs} ILIKE {}", placeholder(&items[0])),
-            IlikeStyle::Like => {
-                format!("{lhs} LIKE {}{}", placeholder(&items[0]), d.like_escape)
+        (FilterOp::In, _) => {
+            let kind = |v: &FilterLiteral| std::mem::discriminant(v);
+            let mut kinds: Vec<Vec<&FilterLiteral>> = Vec::new();
+            for item in items {
+                match kinds.iter_mut().find(|k| kind(k[0]) == kind(item)) {
+                    Some(k) => k.push(item),
+                    None => kinds.push(vec![item]),
+                }
             }
-            IlikeStyle::LoweredLike => {
-                let p = placeholder(&items[0]);
-                format!("LOWER({lhs}) LIKE LOWER({p}){}", d.like_escape)
-            }
+            let parts: Vec<_> = kinds.iter().map(|k| compare(t.op, k)).collect();
+            parts.join(" OR ")
+        }
+        (op, _) => compare(op, &items.iter().collect::<Vec<_>>()),
+    }
+}
+
+/// `lhs op values`, with the values already bound.
+fn compare_sql(lhs: &str, op: FilterOp, values: &[String], d: &Dialect) -> String {
+    match (op, values) {
+        (FilterOp::In, _) => format!("{lhs} IN ({})", values.join(", ")),
+        (FilterOp::Between, [lo, hi]) => format!("{lhs} BETWEEN {lo} AND {hi}"),
+        (FilterOp::Ilike, [p]) => match d.ilike {
+            IlikeStyle::Native => format!("{lhs} ILIKE {p}"),
+            IlikeStyle::Like => format!("{lhs} LIKE {p}{}", d.like_escape),
+            IlikeStyle::LoweredLike => format!("LOWER({lhs}) LIKE LOWER({p}){}", d.like_escape),
         },
-        FilterOp::Like => format!("{lhs} LIKE {}{}", placeholder(&items[0]), d.like_escape),
-        op => format!("{lhs} {} {}", crate::db::op_sql(op), placeholder(&items[0])),
+        (FilterOp::Like, [p]) => format!("{lhs} LIKE {p}{}", d.like_escape),
+        (op, []) => format!("{lhs} {}", crate::db::op_sql(op)),
+        (op, [v, ..]) => format!("{lhs} {} {v}", crate::db::op_sql(op)),
     }
 }
 
@@ -1061,7 +1118,6 @@ pub(crate) fn table_where_clause(
     let terms = FilterItem::try_map_all(conditions, &mut |at, c| {
         let index = column_index(table, &c.column)?;
         let col = &table.columns[index];
-        check_path_column(at, col, c.path.as_deref())?;
         let rhs = c
             .value_column
             .as_ref()
@@ -1259,23 +1315,20 @@ pub(crate) fn build_table_value_counts(
 /// column itself, and only the returned groups rendered (`spec/protocol.md`
 /// §5.13.1).
 fn value_counts_sql(d: &Dialect, col: &ColMeta, column: String, from_where: &str) -> String {
-    let text_tie = col.text_ties.then(|| (d.render)(&column, col.render));
     let value = if col.render.orders_by_text() {
         "g.k".to_string()
     } else {
         (d.render)("g.k", col.render)
     };
-    let sort_tie = col
-        .sorts_by_prefix
-        .then(|| sort_expr(d, column.clone(), col));
+    let tie = if col.text_ties {
+        Some((d.render)(&column, col.render))
+    } else if col.sorts_by_prefix {
+        Some(sort_expr(d, column.clone(), col))
+    } else {
+        None
+    };
     let group = order_expr(d, column, col.render);
-    (d.value_counts)(
-        &group,
-        text_tie.as_deref(),
-        sort_tie.as_deref(),
-        &value,
-        from_where,
-    )
+    (d.value_counts)(&group, tie.as_deref(), &value, from_where)
 }
 
 /// Builds the value-counts statement over a join's rows, grouped by
@@ -1360,21 +1413,7 @@ mod tests {
     // spec/fixtures/join-builder-tests.json (db::join_fixture).
 
     fn col(name: &str, ty: &str, class: ColumnClass) -> ColMeta {
-        ColMeta {
-            name: Ident::for_test(name),
-            type_name: ty.into(),
-            class,
-            render: Render::Cast,
-            comparison: Comparison::Native,
-            native_like: false,
-            cast: None,
-            text_ties: false,
-            collation: None,
-            key: None,
-            references: None,
-            comment: None,
-            sorts_by_prefix: false,
-        }
+        ColMeta::new(Ident::for_test(name), ty, class)
     }
 
     fn orders() -> TableMeta {

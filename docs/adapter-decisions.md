@@ -175,20 +175,36 @@ Detail: [Postgres](adapter-decisions/postgres.md#column-comparison-value_column)
 
 ### JSON path conditions
 
-Protocol property: a condition's `path` reads the value at that path in a
-class `json` column and compares it as text; a missing key, JSON `null`,
-SQL NULL or wrong-kind step is NULL (`spec/protocol.md` §5.4.2). No key
-reaches SQL text: the SQL depends only on the column, the kind of each
-step and the op, and every key and index is bound.
+Protocol property: a condition's `path` reads the value at that path; a
+number or a boolean compares with the JSON value itself, and quoted text with
+its text. A missing key, JSON `null`, SQL NULL or wrong-kind step is NULL
+(`spec/protocol.md` §5.4.2). No key reaches SQL text: the SQL depends only on
+the column, the kind of each step and value, and the op, and every key and index
+is bound.
 
-Accepted gaps, measured on Postgres 18, MySQL 8.4, MariaDB 11.8 and SQLite
-3.40: a stored `1.50` reads as `1.50` (Postgres, MariaDB) or `1.5` (MySQL,
-SQLite); index 0 on a scalar reads the scalar on Postgres `jsonb`, MySQL and
-MariaDB, and NULL on Postgres `json` and SQLite; an object or array leaf
-reads as the engine renders it (`{"k": "V"}` on Postgres `jsonb` and MySQL,
-as stored on Postgres `json` and MariaDB, `{"k":"V"}` on SQLite). Text
-comparison means `'10' < '9'`. MySQL raises error 3143 on a malformed path
-where MariaDB returns NULL; validation means no malformed path is built.
+What a number finds besides numbers is each database's own answer, measured on
+Postgres 18, MySQL 8.4, MariaDB 11.8 and SQLite 3.40:
+
+| `doc->n > 5` also finds | Postgres | MySQL | MariaDB | SQLite |
+|---|---|---|---|---|
+| the text `"abc"` | no | yes | no | yes |
+| the text `"7"` | no | yes | yes | yes |
+| `true` | yes | yes | no | no |
+| a list or an object | yes | yes | no | yes |
+
+MariaDB and SQLite have no JSON boolean, so `= true` also finds 1 there and
+`= false` finds 0; on MariaDB `= false` finds text, lists and objects too, which
+it reads as 0. MySQL's `BETWEEN 5 AND 10` finds the text `"5"`, though its `>=`
+with `<=` does not.
+
+Accepted gaps: a stored `1.50` reads as the text `1.50` (Postgres, MariaDB) or
+`1.5` (MySQL, SQLite); index 0 on a scalar reads the scalar on Postgres `jsonb`,
+MySQL and MariaDB, and NULL on Postgres `json` and SQLite; an object or array
+leaf reads as the engine renders it (`{"k": "V"}` on Postgres `jsonb` and MySQL,
+as stored on Postgres `json` and MariaDB, `{"k":"V"}` on SQLite). As text,
+`'10' < '9'`. A click on a value under a key named `$`, `$.…` or `$[…` misses its
+row on the engines that read such a step as a path. MySQL refuses a malformed
+path (error 3143) where MariaDB returns NULL.
 
 Detail: [Postgres](adapter-decisions/postgres.md#json-path-conditions) · [MySQL/MariaDB](adapter-decisions/mysql-mariadb.md#json-path-conditions) · [SQLite](adapter-decisions/sqlite.md#json-path-conditions).
 
@@ -339,16 +355,16 @@ route report each column's class (§5.4.1 `class`) from the same lookup, so the
 browser never re-derives it. The classes are engine-neutral; how a native type
 reaches a class is on each engine's page.
 
-**Statement shape.** `ON` compares the columns' native types. Filters on
-joined columns compare by each column's class, as §5.4.2.
+**Statement shape.** `ON` compares the columns' native types, and a filter on a
+joined column compares as it does on its own table (§5.4.2).
 
 **Key pruning (§5.11.3).** Each port's `join_order_keys`
 (`joinOrderKeys` in Go, Node and Kotlin) applies the rule, comparing
 `type` strings and the catalog's collations. The Postgres catalog query leaves
 out the database default, so an explicit one on either side keeps the key.
 SQLite's catalog has none at all; there the rule is safe only because every port
-writes the pair's right column first, turning `<` and `>` with it, and SQLite compares with the left operand's
-collation, the key column's own. A join that includes a table with no
+writes the pair's right column first, turning `<` and `>` with it, and SQLite
+compares with the left operand's collation, the key column's own. A join that includes a table with no
 tie-break key still MAY repeat or skip rows (tie-break keys, above).
 
 **A table's own `schema` (§5.11.1).** Checked against the §5.7 list in the

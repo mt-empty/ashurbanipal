@@ -5,7 +5,7 @@ import { scanJson } from "../lib/json-doc.js";
 import { type CompactTree, foldDoc, type LeafActions, renderJsonTree } from "../lib/json-tree.js";
 import { copyButton, eqButton } from "./column-parts.js";
 import { bindCompose, type Wrap } from "./filter-ui.js";
-import { matchedPaths, numberFilterable } from "./json-path.js";
+import { matchedPaths } from "./json-path.js";
 
 // ---- a JSON cell drawn as a tree ----
 
@@ -42,15 +42,14 @@ export function jsonCellTree(
   }
 }
 
-// The `=` and ⧉ on each leaf of a class json column's tree; only that class takes a path.
+// The `=` and ⧉ on each leaf of a class json column's tree; only that class is read as JSON here.
 function leafActions(col: Column, filterName: string, act: Wrap): LeafActions | undefined {
   if (col.class !== "json") return undefined;
   return (path, value, scalar) => {
     // A lone top-level value filters from the field's own =, on the column's text.
     if (path.length === 0) return [];
     const acts: Node[] = [];
-    const reads = scalar !== "number" || value === null || numberFilterable(value);
-    const clauses = reads ? pathClickClauses(filterName, path, value, scalar === "number") : null;
+    const clauses = pathClickClauses(filterName, path, value, scalar === "number");
     if (clauses !== null) {
       const eq = eqButton(value === null);
       bindCompose(eq, clauses, act);

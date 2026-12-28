@@ -87,8 +87,6 @@ export interface JoinCompletion {
   // The name before the dot: an alias when completing a column, a schema when completing a table.
   qualifier: string | null;
   declared: DeclaredTable[];
-  // The colref on the other side of the operator, when completing the second one.
-  otherSide: { qualifier: string; column: string } | null;
   keywords: readonly string[];
 }
 
@@ -134,8 +132,6 @@ export function joinCompletionAt(text: string): JoinCompletion {
   let from = false; // the current table clause is FROM, not JOIN
   let table = "";
   let pending: DeclaredTable | null = null;
-  let afterOp = false;
-  let refs: { qualifier: string; column: string }[] = [];
   const flush = (): void => {
     if (pending) declared.push(pending);
     pending = null;
@@ -153,8 +149,6 @@ export function joinCompletionAt(text: string): JoinCompletion {
       } else if (upper === "ON" || upper === "AND") {
         flush();
         state = "colref";
-        afterOp = false;
-        refs = [];
       } else if (upper === "AS") state = "alias";
       else if (upper === "SELECT") state = "select";
       else if (state !== "start") flush();
@@ -177,13 +171,11 @@ export function joinCompletionAt(text: string): JoinCompletion {
       const dot = before[k + 1];
       const col = before[k + 2];
       if (dot && text[dot.start] === "." && col?.kind === "name") {
-        refs.push({ qualifier: unquote(w), column: unquote(text.slice(col.start, col.end)) });
         k += 2;
         state = "after-colref";
       }
     } else if (t.kind === "punct" && /^[<>!=]/.test(w) && state === "after-colref") {
       state = "colref";
-      afterOp = true;
     }
   }
   flush();
@@ -206,7 +198,6 @@ export function joinCompletionAt(text: string): JoinCompletion {
     head,
     qualifier,
     declared,
-    otherSide: afterOp && refs.length > 0 ? (refs.at(-1) ?? null) : null,
     keywords,
   };
 }

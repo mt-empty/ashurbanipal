@@ -1249,7 +1249,6 @@ thead tr.bands + tr th { top: var(--band-h); }
                            color: inherit; text-align: left; padding: .25rem .5rem; border-radius: 4px; cursor: pointer;
                            white-space: nowrap; }
 #join-sql-suggest button:hover, #join-sql-suggest button.active { background: var(--hover); }
-#join-sql-suggest button[aria-disabled="true"] { color: var(--text-muted); opacity: .75; cursor: not-allowed; }
 .sg-note { font-family: system-ui, sans-serif; font-size: .6875rem; color: var(--text-muted); align-self: center;
            overflow: hidden; text-overflow: ellipsis; }
 .sg-tag { margin-left: .4rem; padding: 0 .3rem; border-radius: 3px; background: var(--hover); font-size: .625rem; }

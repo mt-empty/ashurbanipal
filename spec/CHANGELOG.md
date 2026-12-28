@@ -343,3 +343,15 @@ carries what the database warned about to the rows and the counts. A string
 still filters, but on MySQL and MariaDB `'true'` and a quoted `FLOAT` find
 other rows than before, so this lands under §7's alpha exception, with every
 port, the conformance runner and the bundled UI changing together.
+
+A filter's answer does not depend on the requests before it (§5.4.2), and
+`BETWEEN` on JSON runs as `>=` and `<=`.
+
+A `path` (§5.4.2) compares a number, `true` or `false` with the JSON value
+itself, where every value was compared as text, so `doc->n > 9` finds 10. Quoted
+text still compares as text. Any column may take a path, where one on a column
+that is not class `json` was a 400 `invalid_filter`. On MySQL/MariaDB and SQLite
+a step that is `$`, or starts with `$.` or `$[`, is a path in the engine's own
+language, where it was a key's name. Changing what a filter finds is not
+additive, so this lands under §7's alpha exception, with every port, the
+conformance runner and the bundled UI changing together.

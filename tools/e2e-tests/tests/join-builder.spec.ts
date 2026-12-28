@@ -229,7 +229,6 @@ test("suggestions after ON x.col = alias. list every column with its type and ta
   await expect(options.filter({ hasText: /^id/ })).toContainText("indexed");
   await expect(options.filter({ hasText: /^email/ })).toContainText("text");
   await expect(options.filter({ hasText: /^metadata/ })).toContainText("jsonb");
-  await expect(options.and(page.locator('[aria-disabled="true"]'))).toHaveCount(0);
 });
 
 test("a self-join with aliases shows one band per use", async ({ page }) => {

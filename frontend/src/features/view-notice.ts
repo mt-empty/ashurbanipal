@@ -12,6 +12,7 @@ import {
 import type { QueryWarnings, Swap } from "../core/types.js";
 import { takeUrlIntent } from "../core/url-intent.js";
 import { buildFallbackNote, type NoteSegment, swapsFrom } from "../lib/fallback-note.js";
+import { plural } from "../lib/format.js";
 
 // Unlike #join-notice this survives a reload of the same view, so a refresh
 // keeps it; any change of source, schema, view or filter drops it.
@@ -71,8 +72,9 @@ export function offerViewNotice(text: string | null): void {
 export function databaseWarning(warnings: QueryWarnings | undefined): string | null {
   if (!warnings) return null;
   const { first, count } = warnings;
-  if (first === "") return `The database gave ${count} warnings.`;
-  return count === 1 ? `The database warned: ${first}` : `The database gave ${count} warnings. The first: ${first}`;
+  const gave = `The database gave ${plural(count, "warning", "warnings")}.`;
+  if (first === "") return gave;
+  return count === 1 ? `The database warned: ${first}` : `${gave} The first: ${first}`;
 }
 
 // Called once the boot load settles: whatever the URL asked for that the page

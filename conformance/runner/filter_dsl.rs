@@ -16,7 +16,9 @@
 //! negation, IS NULL, typed comparison, IN/BETWEEN, and injection values
 //! staying inert bind params.
 
-use crate::assert::{assert_exact, assert_problem_code, assert_row_estimate, assert_status};
+use crate::assert::{
+    assert_exact, assert_problem_code, assert_row_estimate, assert_status, ok_or_query_failed,
+};
 use crate::backend::{Backend, TrailingLikeEscape};
 use crate::common::TestServer;
 
@@ -77,10 +79,10 @@ async fn column_classes(
 const TYPED_CLASSES: [&str; 4] = ["number", "float", "temporal", "time"];
 
 /// Every builder-fixture case over HTTP, on this engine: a case it builds is
-/// a 200, or a 400 `query_failed` where the database refuses it, a case it rejects (structurally, for an unknown column, or for a
-/// value that does not fit a typed column) is a 400, and a case with no
-/// expectation for it, or on a table the seed lacks, is skipped. One server
-/// for the whole sweep.
+/// a 200, or a 400 `query_failed` where the case names an engine that may refuse
+/// it; a case it rejects, structurally or for an unknown column, is a 400; and a
+/// case with no expectation for it, or on a table the seed lacks, is skipped. One
+/// server for the whole sweep.
 #[tokio::test]
 async fn builder_fixture_cases_over_http() {
     let srv = TestServer::spawn().await;
@@ -102,10 +104,8 @@ async fn builder_fixture_cases_over_http() {
         }
         let rejected = match (case.get("expect_error"), case.get("expect")) {
             (Some(kind), None) => kind.as_str(),
-            (None, Some(expect)) => match expect.get(engine) {
-                Some(want) => want.get("error").and_then(|k| k.as_str()),
-                None => continue,
-            },
+            (None, Some(expect)) if expect.get(engine).is_some() => None,
+            (None, Some(_)) => continue,
             _ => panic!("case {name}: needs exactly one of expect and expect_error"),
         };
         let filter = match (case.get("raw"), case.get("conditions")) {
@@ -114,12 +114,15 @@ async fn builder_fixture_cases_over_http() {
             _ => panic!("case {name}: needs exactly one of raw and conditions"),
         };
         let resp = fetch(&srv, case["table"].as_str().unwrap(), &filter).await;
+        let may_be_refused = case["may_be_refused_by"]
+            .as_array()
+            .is_some_and(|engines| engines.iter().any(|e| e == engine));
         match rejected {
-            None if resp.status() == 400 => {
-                assert_problem_code(resp, 400, "query_failed", &format!("case {name}")).await
+            Some(kind) => assert_status(&resp, 400, &format!("case {name}: {kind} on {engine}")),
+            None if may_be_refused => {
+                ok_or_query_failed(resp, &format!("case {name}: may be refused on {engine}")).await;
             }
             None => assert_status(&resp, 200, &format!("case {name}: valid on {engine}")),
-            Some(kind) => assert_status(&resp, 400, &format!("case {name}: {kind} on {engine}")),
         }
     }
 }
@@ -653,8 +656,7 @@ fn clicked(class: &str, text: &str) -> serde_json::Value {
 #[tokio::test]
 async fn a_value_the_type_cannot_read_is_refused_or_warned_about() {
     let srv = TestServer::spawn().await;
-    let join = serde_json::json!({"table": "orders", "joins": [{"type": "inner", "table": "users",
-        "on": [{"left": {"join": 0, "column": "user_id"}, "op": "=", "right": "id"}]}]});
+    let join = crate::join::orders_users("inner");
     for (path, name, target) in [
         ("/api/tables/data", "table", "users".to_string()),
         ("/api/tables/count", "table", "users".to_string()),
@@ -667,9 +669,7 @@ async fn a_value_the_type_cannot_read_is_refused_or_warned_about() {
                 c["join"] = serde_json::json!(1);
             }
             let filter = serde_json::json!([c]).to_string();
-            let request = srv.client().get(srv.url(path));
-            let query = [(name, target.clone()), ("filter", filter)];
-            request.query(&query).send().await.unwrap()
+            crate::count::get(&srv, path, &[(name, target.clone()), ("filter", filter)]).await
         };
         let resp = ask("junk").await;
         match Backend::current() {

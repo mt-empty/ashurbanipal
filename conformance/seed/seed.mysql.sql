@@ -321,7 +321,7 @@ create table `comparable_types` (
     `fixed_bytes_v` binary(2),
     `varbinary_v` varbinary(20),
     `blob_v` blob,
-    `enum_v` enum('b','1') character set utf8mb4 collate utf8mb4_unicode_ci,
+    `enum_v` enum('b','1','10') character set utf8mb4 collate utf8mb4_unicode_ci,
     `set_v` set('1','b') character set utf8mb4 collate utf8mb4_unicode_ci,
     `date_v` date,
     `datetime_v` datetime,
@@ -53212,7 +53212,7 @@ insert into `typed_samples` values
 set session sql_mode = @seed_sql_mode;
 
 insert into `json_docs` (`id`, `doc`, `doc_json`) values
-    (1, '{"status": "failed", "n": 10, "flag": true, "price": 1.50, "nested": {"k": "V"}, "arr": [{"user id": 42}], "a.b": "dot", "a b": "space", "*": "star", "ü": "umlaut"}', '{"status": "failed", "n": 10, "flag": true, "price": 1.50, "nested": {"k": "V"}, "arr": [{"user id": 42}], "a.b": "dot", "a b": "space", "*": "star", "ü": "umlaut"}'),
+    (1, '{"status": "failed", "n": 10, "flag": true, "price": 1.50, "nested": {"k": "V"}, "arr": [{"user id": 42}], "a.b": "dot", "a b": "space", "*": "star", "ü": "umlaut", "kinds": {"five": 5, "ten": 10, "text": "5", "word": "abc", "yes": true, "no": false, "none": null, "list": [1], "object": {"a": 1}, "price": 1.50, "exponent": 1e2, "big": 12345678901234567890, "tenth": 0.1}}', '{"status": "failed", "n": 10, "flag": true, "price": 1.50, "nested": {"k": "V"}, "arr": [{"user id": 42}], "a.b": "dot", "a b": "space", "*": "star", "ü": "umlaut", "kinds": {"five": 5, "ten": 10, "text": "5", "word": "abc", "yes": true, "no": false, "none": null, "list": [1], "object": {"a": 1}, "price": 1.50, "exponent": 1e2, "big": 12345678901234567890, "tenth": 0.1}}'),
     (2, '{"status": "FAILED", "n": 9, "flag": false, "nested": null}', '{"status": "FAILED", "n": 9, "flag": false, "nested": null}'),
     (3, '{"status": null}', '{"status": null}'),
     (4, '{}', '{}'),
@@ -53259,7 +53259,8 @@ insert into `binary_refs` values
 insert into `comparable_types` values
     (1, 1, false, 1, 1, 1, 1.00, 1, 1, b'1', '1', '1', '01', '1abc', '1', '2016-01-01', X'3100', X'31', X'31', 'b', '1', '2016-01-01', '2016-01-01 00:00:00', '2016-01-01 00:00:00', '00:00:01', 2016, '1', '1.0', ST_GeomFromText('POINT(1 1)')),
     (2, 2, true, 2, 9007199254740993, 18446744073709551615, 2.50, 0.1, 0.1, b'10', 'b', 'B', 'b', 'b', 'b', 'b', X'62ff', X'62', X'ff', '1', '1,b', '2016-01-02', '2016-01-01 10:30:00', '2016-01-02 00:00:00', '10:30:00', 2017, '{"a": 1, "b": 2}', '{"b": 2, "a": 1}', ST_GeomFromText('POINT(2 2)')),
-    (3, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+    (3, 10, true, 10, -7, 10, 10.00, 1.5, 1.5, b'1010', '10', ' 1', 'B', '10', '10', '10', X'3130', X'3130', X'3130', '10', '', '1999-12-31', '1999-12-31 23:59:59', '1999-12-31 23:59:59', '-01:00:00', 1999, '10', '0.5', ST_GeomFromText('POINT(1 2)')),
+    (4, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
 
 insert into `warehouse`.`carriers` (`id`, `name`, `contact_email`, `is_active`) values
     (1, 'Northwind Freight', 'keira@example.com', true),
@@ -53738,4 +53739,4 @@ analyze table `users`, `orders`, `order_extra`, `products`, `events`, `sessions`
 -- /api/tables lists views with their kind (spec §5.2); a view keeps no row estimate.
 create view active_users as select id, email, full_name from users where is_active;
 
-insert into `_conformance_meta` (seed_version, dialect, checksum, generated_at) values ('23', 'mysql', '6c5bd22f822389c1', TIMESTAMP('2026-07-19 00:00:00') - INTERVAL 0 MINUTE);
+insert into `_conformance_meta` (seed_version, dialect, checksum, generated_at) values ('23', 'mysql', '1d89835901b73193', TIMESTAMP('2026-07-19 00:00:00') - INTERVAL 0 MINUTE);

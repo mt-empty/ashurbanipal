@@ -188,7 +188,7 @@ export interface ValueSeen {
   text: string;
   // Rows that hold it.
   count: number;
-  // Held as a JSON number in at least one of them.
+  // Held as a JSON number in every one of them, so a bare number finds them all.
   number: boolean;
 }
 
@@ -200,9 +200,9 @@ export function valuesAt(docs: readonly Doc[], path: readonly PathStep[]): Value
     if (!node || node.kind === "object" || node.kind === "array") continue;
     const text = compareText(doc, node);
     if (text === null) continue;
-    const entry = seen.get(text) ?? { text, count: 0, number: false };
+    const entry = seen.get(text) ?? { text, count: 0, number: true };
     entry.count++;
-    entry.number ||= node.kind === "number";
+    entry.number &&= node.kind === "number";
     seen.set(text, entry);
   }
   return [...seen.values()].sort((a, b) => b.count - a.count);

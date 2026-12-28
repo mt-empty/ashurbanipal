@@ -241,7 +241,8 @@ can't:
      `common-values` frequencies (a float in `[0,1]`, not an exact value
      — `pg_stats` sampling isn't reproducible run to run).
    - **status code only** — error responses: assert 400 vs 500, never
-     assert the body text.
+     assert the body text. The exception is `query_failed`, whose `title`
+     holds the database's message (`spec/protocol.md` §2).
    - **not checked** — HTTP-layer framing beyond headers the spec
      actually requires (e.g. `Date`, `Server`).
 

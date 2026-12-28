@@ -130,8 +130,9 @@ operators, not types.
 - Quoted text compares with the value's text, so `doc->>'n' = '5'` finds both
   `5` and `"5"`. SQLite keeps today's cast to text and its `json_type` branch,
   since it reads a JSON `true` as `1`.
-- A step that starts with `$` is a path on MySQL, MariaDB and SQLite, and a
-  key's name on Postgres. The server decides, since the page may not use
+- A step that is `$`, or starts with `$.` or `$[`, is a path on MySQL, MariaDB
+  and SQLite, and a key's name on Postgres. Any other key that starts with `$`
+  stays a key, so a click on a value under `$price` still finds its row. The server decides, since the page may not use
   `engine` for it (§5.8).
 - Any column may take a path, and the database refuses the ones it can't read.
 - In `json-path.ts`, `pathColumnProblem` goes. `textOrderNotice` ("compared as

@@ -250,7 +250,7 @@ impl Backend {
                 "search_docs",
                 "comparable_types",
             ],
-            Backend::Postgres => &["builtin_types"],
+            Backend::Postgres => &["builtin_types", "comparable_types"],
         }
     }
 
