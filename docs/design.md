@@ -246,7 +246,7 @@ can't:
    - **not checked** — HTTP-layer framing beyond headers the spec
      actually requires (e.g. `Date`, `Server`).
 
-   `spec/fixtures/parser-tests.json`, `filter-builder-tests.json` and
+   `spec/fixtures/parser-tests.json`, `filter-builder/` and
    `join-builder-tests.json` (the last two over a shared `catalogs.json`)
    are this pattern scoped to the filter DSL and the join route; the
    conformance kit generalizes it to every route.

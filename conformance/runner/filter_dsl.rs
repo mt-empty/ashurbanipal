@@ -4,7 +4,7 @@
 //! here is the case proving the server rejects it.
 //!
 //! The bulk is fixture-driven: every case in
-//! `spec/fixtures/filter-builder-tests.json` (schema:
+//! `spec/fixtures/filter-builder/` (schema:
 //! `spec/fixtures/README.md`) is JSON-encoded into a real `filter` param
 //! exactly as the frontend would send it, and asserted 200 or 400 as the
 //! case expects for the engine under test. The same file drives every
@@ -22,7 +22,18 @@ use crate::assert::{
 use crate::backend::{Backend, TrailingLikeEscape};
 use crate::common::TestServer;
 
-const BUILDER_FIXTURES: &str = include_str!("../../spec/fixtures/filter-builder-tests.json");
+/// Compiled in, since the runner is also built as one binary;
+/// `tools/check-filter-fixtures.py` checks that no file is missing here.
+const BUILDER_FIXTURES: [&str; 8] = [
+    include_str!("../../spec/fixtures/filter-builder/between.json"),
+    include_str!("../../spec/fixtures/filter-builder/combined.json"),
+    include_str!("../../spec/fixtures/filter-builder/equals.json"),
+    include_str!("../../spec/fixtures/filter-builder/in.json"),
+    include_str!("../../spec/fixtures/filter-builder/like.json"),
+    include_str!("../../spec/fixtures/filter-builder/null.json"),
+    include_str!("../../spec/fixtures/filter-builder/order.json"),
+    include_str!("../../spec/fixtures/filter-builder/rejected.json"),
+];
 const CATALOGS: &str = include_str!("../../spec/fixtures/catalogs.json");
 
 /// GETs `/tables/data?table=...&filter=...` and returns the raw response.
@@ -55,7 +66,7 @@ async fn assert_ast_accepted(
         .unwrap_or_else(|e| panic!("case {case} response wasn't valid JSON: {e}\nbody: {body}"))
 }
 
-// ==================== fixture sweep (filter-builder-tests.json) ====================
+// ==================== fixture sweep (filter-builder/) ====================
 
 /// Column name → §5.4.1 `class`, from an unfiltered request.
 async fn column_classes(
@@ -80,15 +91,17 @@ const TYPED_CLASSES: [&str; 4] = ["number", "float", "temporal", "time"];
 
 /// Every builder-fixture case over HTTP, on this engine: a case it builds is
 /// a 200, or a 400 `query_failed` where the case names an engine that may refuse
-/// it; a case it rejects, structurally or for an unknown column, is a 400; and a
-/// case with no expectation for it, or on a table the seed lacks, is skipped. One
-/// server for the whole sweep.
+/// it; a case it rejects is a 400 `unknown_column` or `invalid_filter`, never the
+/// database's own `query_failed`; and a case with no expectation for it, or on a
+/// table the seed lacks, is skipped. One server for the whole sweep.
 #[tokio::test]
 async fn builder_fixture_cases_over_http() {
     let srv = TestServer::spawn().await;
-    let file: serde_json::Value = serde_json::from_str(BUILDER_FIXTURES).unwrap();
-    let cases = file["cases"].as_array().unwrap();
-    assert!(!cases.is_empty());
+    let files: Vec<serde_json::Value> = BUILDER_FIXTURES
+        .iter()
+        .map(|text| serde_json::from_str(text).unwrap())
+        .collect();
+    let cases = files.iter().flat_map(|f| f["cases"].as_array().unwrap());
     let engine = Backend::current().fixture_name();
     let catalog: serde_json::Value = serde_json::from_str(CATALOGS).unwrap();
     let catalog = &catalog["catalogs"][engine];
@@ -118,7 +131,14 @@ async fn builder_fixture_cases_over_http() {
             .as_array()
             .is_some_and(|engines| engines.iter().any(|e| e == engine));
         match rejected {
-            Some(kind) => assert_status(&resp, 400, &format!("case {name}: {kind} on {engine}")),
+            Some(kind) => {
+                let code = match kind {
+                    "unknown_column" => kind,
+                    _ => "invalid_filter",
+                };
+                assert_problem_code(resp, 400, code, &format!("case {name}: {kind} on {engine}"))
+                    .await;
+            }
             None if may_be_refused => {
                 ok_or_query_failed(resp, &format!("case {name}: may be refused on {engine}")).await;
             }

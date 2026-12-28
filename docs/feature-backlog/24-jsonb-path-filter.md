@@ -68,7 +68,7 @@ A condition gains an optional `path` next to `column`:
 - §5.11.3 join filters accept `path` too, alongside `join`. So do the
   planned count routes (stories 61 and 62), since they take the same AST.
 - Rollout is fail-closed: every port already rejects an unknown condition
-  field (`spec/fixtures/filter-builder-tests.json:1517`, `unknown-field`),
+  field (`spec/fixtures/filter-builder/rejected.json`, `unknown-field`),
   so a port without `path` support returns 400 rather than ignoring it.
 
 ### 3.1 Semantics
@@ -207,7 +207,7 @@ text-comparison notice).
   `features/filter-highlight.ts`, `features/filter-ui.ts`,
   `features/record-view.ts`.
 - Every port's WHERE builder and condition validator.
-- `spec/fixtures/filter-builder-tests.json`: the WHERE fragment and binds
+- `spec/fixtures/filter-builder/`: the WHERE fragment and binds
   per engine. Add one fixture that sends hostile keys and asserts the SQL
   text equals the plain-key case, with only the binds different.
 - `spec/fixtures/catalogs.json` and the seeds: a new `json_docs` table
@@ -225,7 +225,7 @@ text-comparison notice).
 ## 7. Proof (2026-11-22, backend PR)
 
 - Safety: `path-hostile-keys-change-only-the-binds` in
-  `filter-builder-tests.json` builds byte-for-byte the same SQL as
+  `filter-builder/` builds byte-for-byte the same SQL as
   `path-plain-keys` in every port's unit runner, on every engine.
 - Correctness: `conformance/runner/json_path.rs` and the whole suite (138
   tests) pass for Rust on Postgres 18, MySQL 8.4, MariaDB 11.8 and SQLite;

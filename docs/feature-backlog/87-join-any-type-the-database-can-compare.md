@@ -254,6 +254,14 @@ share the page and the fixtures, so their checks fail until their own commit.
 All of it stays on one branch and merges when every port passes
 (`spec/protocol.md` §7).
 
+Each port's commit also:
+
+- reads every file of `spec/fixtures/filter-builder/`, and drops the loader's
+  unused `invalid_value` branch;
+- writes `IN` on a MySQL `TIME` column as an `=` for each value;
+- turns `jit` off on Postgres and tests that it is off;
+- in Node, gives the fast-check generators the typed values.
+
 ## 7. Performance
 
 `tools/db-perf` counts round trips and times calls for every port, on Postgres

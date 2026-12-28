@@ -1,0 +1,101 @@
+{
+  "$schema_note": "Table-route filter cases: `LIKE` and `ILIKE`. Schema: spec/fixtures/README.md. Source of truth: spec/protocol.md §5.4.2.",
+  "cases": [
+    {
+      "name": "like",
+      "table": "users",
+      "conditions": [{"column": "full_name", "op": "LIKE", "value": "%Dach%"}],
+      "expect": {
+        "postgres": {"where": "(\"full_name\" LIKE $3)", "values": ["%Dach%"]},
+        "mysql": {"where": "(`full_name` LIKE ?)", "values": ["%Dach%"]},
+        "sqlite": {"where": "(CAST(\"full_name\" AS TEXT) LIKE ? ESCAPE '\\')", "values": ["%Dach%"]}
+      }
+    },
+    {
+      "name": "ilike",
+      "table": "users",
+      "conditions": [{"column": "full_name", "op": "ILIKE", "value": "%dach%"}],
+      "expect": {
+        "postgres": {"where": "(\"full_name\" ILIKE $3)", "values": ["%dach%"]},
+        "mysql": {"where": "(LOWER(`full_name`) LIKE LOWER(?))", "values": ["%dach%"]},
+        "sqlite": {"where": "(CAST(\"full_name\" AS TEXT) LIKE ? ESCAPE '\\')", "values": ["%dach%"]}
+      }
+    },
+    {
+      "name": "like-on-typed-column-stays-text",
+      "table": "orders",
+      "conditions": [{"column": "total_cents", "op": "LIKE", "value": "1%"}],
+      "expect": {
+        "postgres": {"where": "(\"total_cents\"::text LIKE $3)", "values": ["1%"]},
+        "mysql": {"where": "(CAST(`total_cents` AS CHAR) LIKE ?)", "values": ["1%"]},
+        "sqlite": {"where": "(CAST(\"total_cents\" AS TEXT) LIKE ? ESCAPE '\\')", "values": ["1%"]}
+      }
+    },
+    {
+      "name": "path-like",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": ["status"], "op": "LIKE", "value": "fail%"}],
+      "expect": {
+        "postgres": {"where": "((\"doc\" ->> $3::text) LIKE $4)", "values": ["status", "fail%"]},
+        "mysql": {"where": "(CASE WHEN JSON_TYPE(JSON_EXTRACT(`doc`, ?)) = CONVERT('NULL' USING utf8mb4) THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(`doc`, ?)) END LIKE ?)", "values": ["$.\"status\"", "$.\"status\"", "fail%"]},
+        "sqlite": {"where": "(CAST(CASE WHEN json_valid(\"doc\") THEN CASE json_type(\"doc\", ?) WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE json_extract(\"doc\", ?) END END AS TEXT) LIKE ? ESCAPE '\\')", "values": ["$.\"status\"", "$.\"status\"", "fail%"]}
+      }
+    },
+    {
+      "name": "path-ilike",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": ["status"], "op": "ILIKE", "value": "failed"}],
+      "expect": {
+        "postgres": {"where": "((\"doc\" ->> $3::text) ILIKE $4)", "values": ["status", "failed"]},
+        "mysql": {"where": "(LOWER(CASE WHEN JSON_TYPE(JSON_EXTRACT(`doc`, ?)) = CONVERT('NULL' USING utf8mb4) THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(`doc`, ?)) END) LIKE LOWER(?))", "values": ["$.\"status\"", "$.\"status\"", "failed"]},
+        "sqlite": {"where": "(CAST(CASE WHEN json_valid(\"doc\") THEN CASE json_type(\"doc\", ?) WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE json_extract(\"doc\", ?) END END AS TEXT) LIKE ? ESCAPE '\\')", "values": ["$.\"status\"", "$.\"status\"", "failed"]}
+      }
+    },
+    {
+      "name": "like-on-a-float-column-renders-its-whole-text",
+      "table": "products",
+      "conditions": [{"column": "weight_kg", "op": "LIKE", "value": "1.5%"}],
+      "expect": {
+        "postgres": {"where": "(\"weight_kg\"::text LIKE $3)", "values": ["1.5%"]},
+        "mysql": {"where": "(CAST(`weight_kg` AS CHAR(257)) LIKE ?)", "values": ["1.5%"]},
+        "sqlite": {"where": "(CAST(\"weight_kg\" AS TEXT) LIKE ? ESCAPE '\\')", "values": ["1.5%"]}
+      }
+    },
+    {
+      "name": "mysql-fixed-decimal-double-renders-every-digit",
+      "table": "compare_kinds",
+      "conditions": [{"column": "precise", "op": "LIKE", "value": "%.0123456789"}],
+      "expect": {
+        "mysql": {"where": "(CAST(`precise` AS CHAR(257)) LIKE ?)", "values": ["%.0123456789"]}
+      }
+    },
+    {
+      "name": "binary-like-compares-the-hex-text",
+      "table": "inventory_counts",
+      "conditions": [{"column": "photo", "op": "LIKE", "value": "%ff%"}],
+      "expect": {
+        "postgres": {"where": "(\"photo\"::text LIKE $3)", "values": ["%ff%"]},
+        "mysql": {"where": "(CAST(CASE WHEN `photo` IS NOT NULL THEN COALESCE(CONCAT(CHAR(92 USING utf8mb4), 'x', LOWER(HEX(`photo`))), '<undecodable>') END AS CHAR) LIKE ?)", "values": ["%ff%"]},
+        "sqlite": {"where": "(CASE WHEN \"photo\" IS NOT NULL THEN '\\x' || lower(hex(\"photo\")) END LIKE ? ESCAPE '\\')", "values": ["%ff%"]}
+      }
+    },
+    {
+      "name": "bit-like-compares-the-padded-digits",
+      "table": "mysql_types",
+      "conditions": [{"column": "bit8_v", "op": "LIKE", "value": "0000%"}],
+      "expect": {
+        "mysql": {"where": "(CAST(LPAD(BIN(`bit8_v` + 0), 8, '0') AS CHAR) LIKE ?)", "values": ["0000%"]}
+      }
+    },
+    {
+      "name": "json-column-like",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "op": "LIKE", "value": "%FAILED%"}],
+      "expect": {
+        "postgres": {"where": "(\"doc\"::text LIKE $3)", "values": ["%FAILED%"]},
+        "mysql": {"where": "(`doc` LIKE ?)", "values": ["%FAILED%"]},
+        "sqlite": {"where": "(CAST(\"doc\" AS TEXT) LIKE ? ESCAPE '\\')", "values": ["%FAILED%"]}
+      }
+    }
+  ]
+}

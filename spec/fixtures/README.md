@@ -65,7 +65,7 @@ Exactly one of `expect`/`expect_error` is present.
 
 ## `catalogs.json` — engine-native catalogs for the builder fixtures
 
-Shared by `filter-builder-tests.json` and `join-builder-tests.json`. Each
+Shared by `filter-builder/` and `join-builder-tests.json`. Each
 runner turns a catalog row into a column the way that backend's catalog
 lookup does, calling the engine's own type-to-class and typed-comparison
 functions and the port's tie-break-key choice. The row assembly itself is
@@ -126,15 +126,30 @@ A new engine version may answer differently. Record it again and read the diff.
 `mise run conformance:explore-answers <engine> <url>` asks a running viewer
 thousands of random conditions on `comparable_types` and prints every answer that
 is not the database's own. Run it after changing how a condition is built, and
-add what it finds to `conditions`.
+add what it finds to `conditions`. The suite's own random filters
+(`conformance/runner/filter_laws.rs`) need no database: they check one answer of
+the viewer against others.
 
-## `filter-builder-tests.json` — backend AST validation + table-route WHERE building, per engine
+## `filter-builder/` — backend AST validation + table-route WHERE building, per engine
+
+One file for each group of operators, whose cases hold one condition each:
+`equals` (`=`, `!=`), `order` (`<`, `<=`, `>`, `>=`), `in`, `between`, `like`
+(`LIKE`, `ILIKE`) and `null`. `combined` has the filters of several conditions or
+groups, and `rejected` the ones no builder accepts. A runner reads every file in
+the folder.
+
+`mise run conformance:fixtures-check` fails when an operator's file has no case
+for a kind of value it takes (text, a number, a boolean, several kinds, another
+column), on a column or at a path, or none on a whole JSON column. What only a
+database can answer, such as how it reads a text, goes in
+`comparison-answers.json` instead.
 
 Consumed by every backend's unit runner, once per engine (Postgres, SQLite,
 MySQL/MariaDB), with no database, and over HTTP by the black-box suite
 (`conformance/runner/filter_dsl.rs`), which JSON-encodes each case into a
 real `filter` query param. Where the engine under test builds it, the answer
-must be a 200 (but see `may_be_refused_by`); where the builder rejects it, a 400. A unit runner builds the case's table from
+must be a 200 (but see `may_be_refused_by`); where the builder rejects it, a 400
+`unknown_column` or `invalid_filter`. A unit runner builds the case's table from
 the engine's catalog in `catalogs.json`, parses the conditions with the
 port's filter parser and builds the WHERE clause with the engine's dialect.
 
@@ -220,7 +235,7 @@ Each entry in `cases`:
     Postgres) substitutes it before comparing; everything else is
     normative.
   - `values` — the filter's bind values in placeholder order (limit and
-    offset are not listed), written as in `filter-builder-tests.json`.
+    offset are not listed), written as in `filter-builder/`.
   - `labels` — the response column labels, in order (§5.11.4).
 
   An engine missing from `expect` doesn't run the case (no such table

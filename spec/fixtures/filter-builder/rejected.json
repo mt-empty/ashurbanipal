@@ -1,0 +1,321 @@
+{
+  "$schema_note": "Table-route filter cases: filters every engine rejects before the database sees them. Schema: spec/fixtures/README.md. Source of truth: spec/protocol.md §5.4.2.",
+  "cases": [
+    {"name": "unknown-column", "table": "users", "conditions": [{"column": "pg_sleep", "op": "=", "value": "1"}], "expect_error": "unknown_column"},
+    {
+      "name": "not-does-not-bypass-allow-list",
+      "table": "users",
+      "conditions": [{"not": true, "column": "pg_sleep", "op": "=", "value": "1"}],
+      "expect_error": "unknown_column"
+    },
+    {"name": "known-column-wrong-table", "table": "users", "conditions": [{"column": "total_cents", "op": "=", "value": "1"}], "expect_error": "unknown_column"},
+    {"name": "group-unknown-column", "table": "users", "conditions": [{"group": [{"column": "pg_sleep", "op": "IS NULL"}]}], "expect_error": "unknown_column"},
+    {"name": "group-four-deep", "table": "users", "conditions": [{"group": [{"group": [{"group": [{"group": [{"column": "email", "op": "IS NULL"}]}]}]}]}], "expect_error": "bad_group"},
+    {"name": "group-empty", "table": "users", "conditions": [{"group": []}], "expect_error": "bad_group"},
+    {"name": "group-with-a-column", "table": "users", "conditions": [{"column": "email", "op": "IS NULL", "group": [{"column": "email", "op": "IS NULL"}]}], "expect_error": "bad_group"},
+    {"name": "group-not-an-array", "table": "users", "conditions": [{"group": {"column": "email", "op": "IS NULL"}}], "expect_error": "bad_group"},
+    {"name": "group-first-item-with-logic", "table": "users", "conditions": [{"group": [{"logic": "AND", "column": "email", "op": "IS NULL"}]}], "expect_error": "unexpected_logic"},
+    {
+      "name": "group-later-item-without-logic",
+      "table": "users",
+      "conditions": [{"group": [{"column": "email", "op": "IS NULL"}, {"column": "email", "op": "IS NOT NULL"}]}],
+      "expect_error": "missing_logic"
+    },
+    {"name": "group-without-logic-after-a-condition", "table": "users", "conditions": [{"column": "email", "op": "IS NULL"}, {"group": [{"column": "email", "op": "IS NULL"}]}], "expect_error": "missing_logic"},
+    {"name": "group-bad-value-shape-inside", "table": "users", "conditions": [{"group": [{"column": "email", "op": "IN", "value": []}]}], "expect_error": "bad_value"},
+    {"name": "group-join-on-table-route", "table": "users", "conditions": [{"group": [{"column": "email", "join": 0, "op": "IS NULL"}]}], "expect_error": "unexpected_join"},
+    {
+      "name": "group-eleven-conditions-across-groups",
+      "table": "users",
+      "conditions": [
+        {"group": [{"column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"}]},
+        {"logic": "AND", "group": [
+          {"column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"},
+          {"logic": "OR", "column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"},
+          {"logic": "OR", "column": "email", "op": "IS NULL"}, {"logic": "OR", "column": "email", "op": "IS NULL"}
+        ]}
+      ],
+      "expect_error": "too_many_conditions"
+    },
+    {"name": "bad-op", "table": "users", "conditions": [{"column": "email", "op": ";DROP", "value": "x"}], "expect_error": "bad_op"},
+    {"name": "bad-op-case-sensitive", "table": "users", "conditions": [{"column": "email", "op": "like", "value": "x"}], "expect_error": "bad_op"},
+    {
+      "name": "bad-logic",
+      "table": "users",
+      "conditions": [{"column": "email", "op": "=", "value": "a"}, {"logic": "XOR", "column": "email", "op": "=", "value": "b"}],
+      "expect_error": "bad_logic"
+    },
+    {"name": "missing-value", "table": "users", "conditions": [{"column": "email", "op": "="}], "expect_error": "missing_value"},
+    {
+      "name": "unexpected-value",
+      "table": "users",
+      "conditions": [{"column": "last_login_at", "op": "IS NULL", "value": "x"}],
+      "expect_error": "unexpected_value"
+    },
+    {"name": "in-empty-list", "table": "users", "conditions": [{"column": "age", "op": "IN", "value": []}], "expect_error": "bad_value"},
+    {"name": "in-string-value", "table": "users", "conditions": [{"column": "age", "op": "IN", "value": "1"}], "expect_error": "bad_value"},
+    {"name": "in-non-string-item", "table": "users", "conditions": [{"column": "age", "op": "IN", "value": ["1", 2]}], "expect_error": "bad_value"},
+    {"name": "in-null-item", "table": "users", "conditions": [{"column": "age", "op": "IN", "value": ["1", null]}], "expect_error": "bad_value"},
+    {
+      "name": "in-over-1000-items",
+      "table": "users",
+      "conditions": [{"column": "age", "op": "IN", "value": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]}],
+      "expect_error": "bad_value"
+    },
+    {"name": "between-one-bound", "table": "products", "conditions": [{"column": "price", "op": "BETWEEN", "value": ["1"]}], "expect_error": "bad_value"},
+    {
+      "name": "between-three-bounds",
+      "table": "products",
+      "conditions": [{"column": "price", "op": "BETWEEN", "value": ["1", "2", "3"]}],
+      "expect_error": "bad_value"
+    },
+    {"name": "array-value-for-eq", "table": "users", "conditions": [{"column": "email", "op": "=", "value": ["a"]}], "expect_error": "bad_value"},
+    {"name": "number-value-for-eq", "table": "users", "conditions": [{"column": "age", "op": "=", "value": 5}], "expect_error": "bad_value"},
+    {"name": "not-in-is-not-an-op", "table": "users", "conditions": [{"column": "age", "op": "NOT IN", "value": ["1"]}], "expect_error": "bad_op"},
+    {
+      "name": "missing-logic",
+      "table": "users",
+      "conditions": [{"column": "email", "op": "=", "value": "a"}, {"column": "email", "op": "=", "value": "b"}],
+      "expect_error": "missing_logic"
+    },
+    {
+      "name": "unexpected-logic-on-first",
+      "table": "users",
+      "conditions": [{"logic": "AND", "column": "email", "op": "=", "value": "a"}],
+      "expect_error": "unexpected_logic"
+    },
+    {
+      "name": "eleven-conditions",
+      "table": "orders",
+      "conditions": [
+        {"column": "total_cents", "op": "=", "value": "1"},
+        {"logic": "AND", "column": "total_cents", "op": "=", "value": "1"},
+        {"logic": "AND", "column": "total_cents", "op": "=", "value": "1"},
+        {"logic": "AND", "column": "total_cents", "op": "=", "value": "1"},
+        {"logic": "AND", "column": "total_cents", "op": "=", "value": "1"},
+        {"logic": "AND", "column": "total_cents", "op": "=", "value": "1"},
+        {"logic": "AND", "column": "total_cents", "op": "=", "value": "1"},
+        {"logic": "AND", "column": "total_cents", "op": "=", "value": "1"},
+        {"logic": "AND", "column": "total_cents", "op": "=", "value": "1"},
+        {"logic": "AND", "column": "total_cents", "op": "=", "value": "1"},
+        {"logic": "AND", "column": "total_cents", "op": "=", "value": "1"}
+      ],
+      "expect_error": "too_many_conditions"
+    },
+    {"name": "unknown-field", "table": "users", "conditions": [{"column": "email", "op": "=", "value": "a", "extra": "x"}], "expect_error": "malformed"},
+    {"name": "dsl-text-not-json", "table": "users", "raw": "status = completed", "expect_error": "malformed"},
+    {"name": "json-object-not-array", "table": "users", "raw": "{\"column\":\"email\",\"op\":\"=\",\"value\":\"a\"}", "expect_error": "malformed"},
+    {"name": "truncated-json", "table": "users", "raw": "[{\"column\":\"email\",", "expect_error": "malformed"},
+    {"name": "null-array-elements", "table": "users", "raw": "[null,null,null]", "expect_error": "malformed"},
+    {
+      "name": "path-empty",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": [], "op": "=", "value": "x"}],
+      "expect_error": "bad_path"
+    },
+    {
+      "name": "path-nine-steps",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": ["a", "b", "c", "d", "e", "f", "g", "h", "i"], "op": "=", "value": "x"}],
+      "expect_error": "bad_path"
+    },
+    {
+      "name": "path-negative-index",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": [-1], "op": "=", "value": "x"}],
+      "expect_error": "bad_path"
+    },
+    {
+      "name": "path-fractional-index",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": [1.5], "op": "=", "value": "x"}],
+      "expect_error": "bad_path"
+    },
+    {
+      "name": "path-index-above-2-31",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": [2147483648], "op": "=", "value": "x"}],
+      "expect_error": "bad_path"
+    },
+    {
+      "name": "path-empty-key",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": [""], "op": "=", "value": "x"}],
+      "expect_error": "bad_path"
+    },
+    {
+      "name": "path-key-of-256-bytes",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": ["éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"], "op": "=", "value": "x"}],
+      "expect_error": "bad_path"
+    },
+    {
+      "name": "path-key-with-quote",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": ["say \"hi\""], "op": "=", "value": "x"}],
+      "expect_error": "bad_path"
+    },
+    {
+      "name": "path-key-with-backslash",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": ["a\\b"], "op": "=", "value": "x"}],
+      "expect_error": "bad_path"
+    },
+    {
+      "name": "path-key-with-control-character",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": ["a\u0001"], "op": "=", "value": "x"}],
+      "expect_error": "bad_path"
+    },
+    {
+      "name": "path-not-an-array",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": "status", "op": "=", "value": "x"}],
+      "expect_error": "bad_path"
+    },
+    {
+      "name": "path-null-step",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": [null], "op": "=", "value": "x"}],
+      "expect_error": "bad_path"
+    },
+    {
+      "name": "path-boolean-step",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": [true], "op": "=", "value": "x"}],
+      "expect_error": "bad_path"
+    },
+    {
+      "name": "path-nested-array-step",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": [["a"]], "op": "=", "value": "x"}],
+      "expect_error": "bad_path"
+    },
+    {
+      "name": "path-index-of-400-digits",
+      "table": "json_docs",
+      "raw": "[{\"column\": \"doc\", \"path\": [10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000], \"op\": \"=\", \"value\": \"x\"}]",
+      "expect_error": "bad_path"
+    },
+    {
+      "name": "column-compare-unknown-right-column",
+      "table": "users",
+      "conditions": [{"column": "email", "op": "=", "value_column": {"column": "pg_sleep"}}],
+      "expect_error": "unknown_column"
+    },
+    {
+      "name": "column-compare-with-a-value-too",
+      "table": "users",
+      "conditions": [{"column": "age", "op": ">", "value": "1", "value_column": {"column": "login_count"}}],
+      "expect_error": "bad_value_column"
+    },
+    {
+      "name": "column-compare-on-is-null",
+      "table": "users",
+      "conditions": [{"column": "age", "op": "IS NULL", "value_column": {"column": "login_count"}}],
+      "expect_error": "bad_value_column"
+    },
+    {
+      "name": "column-compare-on-in",
+      "table": "users",
+      "conditions": [{"column": "age", "op": "IN", "value_column": {"column": "login_count"}}],
+      "expect_error": "bad_value_column"
+    },
+    {
+      "name": "column-compare-on-between",
+      "table": "users",
+      "conditions": [{"column": "age", "op": "BETWEEN", "value_column": {"column": "login_count"}}],
+      "expect_error": "bad_value_column"
+    },
+    {
+      "name": "column-compare-on-like",
+      "table": "users",
+      "conditions": [{"column": "email", "op": "LIKE", "value_column": {"column": "full_name"}}],
+      "expect_error": "bad_value_column"
+    },
+    {
+      "name": "column-compare-with-a-path",
+      "table": "users",
+      "conditions": [{"column": "metadata", "path": ["plan"], "op": "=", "value_column": {"column": "email"}}],
+      "expect_error": "bad_value_column"
+    },
+    {
+      "name": "column-compare-not-an-object",
+      "table": "users",
+      "conditions": [{"column": "age", "op": ">", "value_column": "login_count"}],
+      "expect_error": "bad_value_column"
+    },
+    {
+      "name": "column-compare-column-not-a-string",
+      "table": "users",
+      "conditions": [{"column": "age", "op": ">", "value_column": {"column": 5}}],
+      "expect_error": "bad_value_column"
+    },
+    {
+      "name": "column-compare-without-a-column",
+      "table": "users",
+      "conditions": [{"column": "age", "op": ">", "value_column": {}}],
+      "expect_error": "bad_value_column"
+    },
+    {
+      "name": "column-compare-with-another-member",
+      "table": "users",
+      "conditions": [{"column": "age", "op": ">", "value_column": {"column": "login_count", "path": ["x"]}}],
+      "expect_error": "bad_value_column"
+    },
+    {
+      "name": "column-compare-join-on-table-route",
+      "table": "users",
+      "conditions": [{"column": "age", "op": ">", "value_column": {"column": "login_count", "join": 0}}],
+      "expect_error": "unexpected_join"
+    },
+    {
+      "name": "column-compare-on-a-group",
+      "table": "users",
+      "conditions": [{"group": [{"column": "age", "op": "IS NULL"}], "value_column": {"column": "login_count"}}],
+      "expect_error": "bad_group"
+    },
+    {
+      "name": "number-as-a-json-number",
+      "table": "users",
+      "conditions": [{"column": "age", "op": "=", "value": {"number": 60}}],
+      "expect_error": "bad_value"
+    },
+    {
+      "name": "number-that-is-not-one",
+      "table": "users",
+      "conditions": [{"column": "age", "op": "=", "value": {"number": "abc"}}],
+      "expect_error": "bad_value"
+    },
+    {
+      "name": "number-with-another-member",
+      "table": "users",
+      "conditions": [{"column": "age", "op": "=", "value": {"number": "1", "x": 1}}],
+      "expect_error": "bad_value"
+    },
+    {
+      "name": "number-with-spaces",
+      "table": "users",
+      "conditions": [{"column": "age", "op": "=", "value": {"number": " 1"}}],
+      "expect_error": "bad_value"
+    },
+    {
+      "name": "number-infinity",
+      "table": "users",
+      "conditions": [{"column": "age", "op": "=", "value": {"number": "Infinity"}}],
+      "expect_error": "bad_value"
+    },
+    {
+      "name": "like-takes-no-number",
+      "table": "users",
+      "conditions": [{"column": "email", "op": "LIKE", "value": {"number": "5"}}],
+      "expect_error": "bad_value"
+    },
+    {
+      "name": "ilike-takes-no-boolean",
+      "table": "users",
+      "conditions": [{"column": "email", "op": "ILIKE", "value": true}],
+      "expect_error": "bad_value"
+    }
+  ]
+}

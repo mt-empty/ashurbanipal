@@ -1,5 +1,5 @@
 {
-  "$schema_note": "Engine-native catalog rows standing in for each backend's live catalog lookup, shared by join-builder-tests.json and filter-builder-tests.json. Schema: spec/fixtures/README.md.",
+  "$schema_note": "Engine-native catalog rows standing in for each backend's live catalog lookup, shared by join-builder-tests.json and filter-builder/. Schema: spec/fixtures/README.md.",
   "catalogs": {
     "postgres": {
       "schemas": ["other_schema", "public", "warehouse"],

@@ -58,6 +58,8 @@ jobs:
 
       - run: mise run conformance:seed-check
 
+      - run: mise run conformance:fixtures-check
+
       - run: mise run rust
 
   min-versions:

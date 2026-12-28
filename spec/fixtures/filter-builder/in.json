@@ -1,0 +1,177 @@
+{
+  "$schema_note": "Table-route filter cases: `IN`. Schema: spec/fixtures/README.md. Source of truth: spec/protocol.md §5.4.2.",
+  "cases": [
+    {
+      "name": "in-typed",
+      "table": "products",
+      "conditions": [{"column": "id", "op": "IN", "value": [{"number": "1"}, {"number": "2"}, {"number": "3"}]}],
+      "expect": {
+        "postgres": {"where": "(\"id\" IN ($3::int8, $4::int8, $5::int8))", "values": ["1", "2", "3"]},
+        "mysql": {"where": "(`id` IN (CAST(? AS SIGNED), CAST(? AS SIGNED), CAST(? AS SIGNED)))", "values": [{"int": "1"}, {"int": "2"}, {"int": "3"}]},
+        "sqlite": {"where": "(\"id\" IN (?, ?, ?))", "values": [{"int": "1"}, {"int": "2"}, {"int": "3"}]}
+      }
+    },
+    {
+      "name": "in-text-binds-each-item",
+      "table": "products",
+      "conditions": [{"column": "sku", "op": "IN", "value": ["a", "b"]}],
+      "expect": {
+        "postgres": {"where": "(\"sku\" IN ($3::\"pg_catalog\".\"varchar\", $4::\"pg_catalog\".\"varchar\"))", "values": ["a", "b"]},
+        "mysql": {"where": "(`sku` IN (?, ?))", "values": ["a", "b"]},
+        "sqlite": {"where": "(\"sku\" IN (?, ?))", "values": ["a", "b"]}
+      }
+    },
+    {
+      "name": "not-in-enum",
+      "table": "orders",
+      "conditions": [{"not": true, "column": "status", "op": "IN", "value": ["pending"]}],
+      "expect": {
+        "postgres": {"where": "(NOT (\"status\" IN ($3::\"public\".\"order_status\")))", "values": ["pending"]},
+        "mysql": {"where": "(NOT (`status` IN (?)))", "values": ["pending"]},
+        "sqlite": {"where": "(NOT (\"status\" IN (?)))", "values": ["pending"]}
+      }
+    },
+    {
+      "name": "in-single-item",
+      "table": "users",
+      "conditions": [{"column": "age", "op": "IN", "value": [{"number": "30"}]}],
+      "expect": {
+        "postgres": {"where": "(\"age\" IN ($3::int8))", "values": ["30"]},
+        "mysql": {"where": "(`age` IN (CAST(? AS SIGNED)))", "values": [{"int": "30"}]},
+        "sqlite": {"where": "(\"age\" IN (?))", "values": [{"int": "30"}]}
+      }
+    },
+    {
+      "name": "boolean-in-list",
+      "table": "users",
+      "conditions": [{"column": "is_active", "op": "IN", "value": [true, {"number": "0"}]}],
+      "expect": {
+        "postgres": {"where": "(\"is_active\" IN ($3::\"pg_catalog\".\"bool\", $4::\"pg_catalog\".\"bool\"))", "values": ["true", "0"]},
+        "mysql": {"where": "(`is_active` IN (CAST(? AS SIGNED), CAST(? AS SIGNED)))", "values": [{"int": "1"}, {"int": "0"}]},
+        "sqlite": {"where": "(\"is_active\" IN (?, ?))", "values": [{"int": "1"}, {"int": "0"}]}
+      }
+    },
+    {
+      "name": "path-in",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": ["n"], "op": "IN", "value": ["9", "10"]}],
+      "expect": {
+        "postgres": {"where": "((\"doc\" ->> $3::text) IN ($4, $5))", "values": ["n", "9", "10"]},
+        "mysql": {"where": "(CASE WHEN JSON_TYPE(JSON_EXTRACT(`doc`, ?)) = CONVERT('NULL' USING utf8mb4) THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(`doc`, ?)) END IN (?, ?))", "values": ["$.\"n\"", "$.\"n\"", "9", "10"]},
+        "sqlite": {"where": "(CAST(CASE WHEN json_valid(\"doc\") THEN CASE json_type(\"doc\", ?) WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE json_extract(\"doc\", ?) END END AS TEXT) IN (?, ?))", "values": ["$.\"n\"", "$.\"n\"", "9", "10"]}
+      }
+    },
+    {
+      "name": "pg-enum-array-compares-in-its-own-type",
+      "table": "compare_kinds",
+      "conditions": [{"column": "statuses", "op": "IN", "value": ["{pending}", "{pending,completed}"]}],
+      "expect": {
+        "postgres": {"where": "(\"statuses\" IN ($3::\"public\".\"_order_status\", $4::\"public\".\"_order_status\"))", "values": ["{pending}", "{pending,completed}"]}
+      }
+    },
+    {
+      "name": "binary-in-list",
+      "table": "inventory_counts",
+      "conditions": [{"column": "photo", "op": "IN", "value": ["\\x00", "\\xff"]}],
+      "expect": {
+        "postgres": {"where": "(\"photo\" IN ($3::\"pg_catalog\".\"bytea\", $4::\"pg_catalog\".\"bytea\"))", "values": ["\\x00", "\\xff"]},
+        "mysql": {"where": "(`photo` IN (?, ?))", "values": [{"hex": "00"}, {"hex": "ff"}]},
+        "sqlite": {"where": "(\"photo\" IN (?, ?))", "values": [{"hex": "00"}, {"hex": "ff"}]}
+      }
+    },
+    {
+      "name": "bit-in-list",
+      "table": "mysql_types",
+      "conditions": [{"column": "bit8_v", "op": "IN", "value": ["0", "10000001"]}],
+      "expect": {
+        "mysql": {"where": "(`bit8_v` IN (CAST(CONV(?, 2, 10) AS UNSIGNED), CAST(CONV(?, 2, 10) AS UNSIGNED)))", "values": ["0", "10000001"]}
+      }
+    },
+    {
+      "name": "one-bit-takes-true-and-false",
+      "table": "mysql_types",
+      "conditions": [{"column": "bit1_v", "op": "IN", "value": [true, false]}],
+      "expect": {
+        "mysql": {"where": "(`bit1_v` IN (CAST(? AS SIGNED), CAST(? AS SIGNED)))", "values": [{"int": "1"}, {"int": "0"}]}
+      }
+    },
+    {
+      "name": "list-of-mixed-kinds",
+      "table": "products",
+      "conditions": [{"column": "sku", "op": "IN", "value": ["a", {"number": "1"}, {"number": "2.5"}, false]}],
+      "expect": {
+        "postgres": {"where": "(\"sku\" IN ($3::\"pg_catalog\".\"varchar\", $4::\"pg_catalog\".\"varchar\", $5::\"pg_catalog\".\"varchar\", $6::\"pg_catalog\".\"varchar\"))", "values": ["a", "1", "2.5", "false"]},
+        "mysql": {"where": "(`sku` IN (?, CAST(? AS SIGNED), CAST(? AS DECIMAL(65,1)), CAST(? AS SIGNED)))", "values": ["a", {"int": "1"}, "2.5", {"int": "0"}]},
+        "sqlite": {"where": "(\"sku\" IN (?, ?, ?, ?))", "values": ["a", {"int": "1"}, {"float": 2.5}, {"int": "0"}]}
+      }
+    },
+    {
+      "name": "mysql-geometry-equality-compares-its-text",
+      "table": "compare_kinds",
+      "conditions": [{"column": "shape", "op": "IN", "value": ["POINT(0 0)"]}],
+      "expect": {
+        "mysql": {"where": "(CAST(CASE WHEN ST_SRID(`shape`) = 0 THEN ST_AsWKT(`shape`) ELSE CONCAT('SRID=', ST_SRID(`shape`), ';', ST_AsWKT(`shape`)) END AS CHAR) IN (?))", "values": ["POINT(0 0)"]}
+      }
+    },
+    {
+      "name": "path-numbers-in-a-list",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": ["n"], "op": "IN", "value": [{"number": "9"}, {"number": "1e2"}]}],
+      "expect": {
+        "postgres": {"where": "(nullif((\"doc\" -> $3::text)::jsonb, 'null'::jsonb) IN ((select to_jsonb($4::numeric)), (select to_jsonb($5::numeric))))", "values": ["n", "9", "1e2"]},
+        "mysql": {"where": "(CASE WHEN JSON_TYPE(JSON_EXTRACT(`doc`, ?)) = CONVERT('NULL' USING utf8mb4) THEN NULL ELSE JSON_EXTRACT(`doc`, ?) IN (CAST(? AS SIGNED), CAST(? AS DOUBLE)) END)", "values": ["$.\"n\"", "$.\"n\"", {"int": "9"}, "1e2"]},
+        "sqlite": {"where": "(CASE WHEN json_valid(\"doc\") THEN json_extract(\"doc\", ?) END IN (?, ?))", "values": ["$.\"n\"", {"int": "9"}, {"float": 100.0}]}
+      }
+    },
+    {
+      "name": "path-list-of-mixed-kinds-compares-each-kind",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": ["n"], "op": "IN", "value": ["a", {"number": "1"}, "b", true, {"number": "2"}]}],
+      "expect": {
+        "postgres": {"where": "((\"doc\" ->> $3::text) IN ($4, $5) OR nullif((\"doc\" -> $6::text)::jsonb, 'null'::jsonb) IN ((select to_jsonb($7::numeric)), (select to_jsonb($8::numeric))) OR nullif((\"doc\" -> $9::text)::jsonb, 'null'::jsonb) IN ((select to_jsonb($10::boolean))))", "values": ["n", "a", "b", "n", "1", "2", "n", "true"]},
+        "mysql": {"where": "(CASE WHEN JSON_TYPE(JSON_EXTRACT(`doc`, ?)) = CONVERT('NULL' USING utf8mb4) THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(`doc`, ?)) END IN (?, ?) OR CASE WHEN JSON_TYPE(JSON_EXTRACT(`doc`, ?)) = CONVERT('NULL' USING utf8mb4) THEN NULL ELSE JSON_EXTRACT(`doc`, ?) IN (CAST(? AS SIGNED), CAST(? AS SIGNED)) END OR CASE WHEN JSON_TYPE(JSON_EXTRACT(`doc`, ?)) = CONVERT('NULL' USING utf8mb4) THEN NULL ELSE JSON_EXTRACT(`doc`, ?) IN (CAST(? AS JSON)) END)", "values": ["$.\"n\"", "$.\"n\"", "a", "b", "$.\"n\"", "$.\"n\"", {"int": "1"}, {"int": "2"}, "$.\"n\"", "$.\"n\"", "true"]},
+        "sqlite": {"where": "(CAST(CASE WHEN json_valid(\"doc\") THEN CASE json_type(\"doc\", ?) WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE json_extract(\"doc\", ?) END END AS TEXT) IN (?, ?) OR CASE WHEN json_valid(\"doc\") THEN json_extract(\"doc\", ?) END IN (?, ?) OR CASE WHEN json_valid(\"doc\") THEN json_extract(\"doc\", ?) END IN (?))", "values": ["$.\"n\"", "$.\"n\"", "a", "b", "$.\"n\"", {"int": "1"}, {"int": "2"}, "$.\"n\"", {"int": "1"}]}
+      }
+    },
+    {
+      "name": "in-booleans",
+      "table": "users",
+      "conditions": [{"column": "is_active", "op": "IN", "value": [true, false]}],
+      "expect": {
+        "postgres": {"where": "(\"is_active\" IN ($3::\"pg_catalog\".\"bool\", $4::\"pg_catalog\".\"bool\"))", "values": ["true", "false"]},
+        "mysql": {"where": "(`is_active` IN (CAST(? AS SIGNED), CAST(? AS SIGNED)))", "values": [{"int": "1"}, {"int": "0"}]},
+        "sqlite": {"where": "(\"is_active\" IN (?, ?))", "values": [{"int": "1"}, {"int": "0"}]}
+      }
+    },
+    {
+      "name": "json-column-in-a-list",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "op": "IN", "value": ["{}", "{\"status\": null}"]}],
+      "expect": {
+        "postgres": {"where": "(\"doc\" IN ($3::\"pg_catalog\".\"jsonb\", $4::\"pg_catalog\".\"jsonb\"))", "values": ["{}", "{\"status\": null}"]},
+        "mysql": {"where": "(`doc` IN (CAST(? AS JSON), CAST(? AS JSON)))", "values": ["{}", "{\"status\": null}"]},
+        "sqlite": {"where": "(\"doc\" IN (?, ?))", "values": ["{}", "{\"status\": null}"]}
+      }
+    },
+    {
+      "name": "path-booleans-in-a-list",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": ["flag"], "op": "IN", "value": [true, false]}],
+      "expect": {
+        "postgres": {"where": "(nullif((\"doc\" -> $3::text)::jsonb, 'null'::jsonb) IN ((select to_jsonb($4::boolean)), (select to_jsonb($5::boolean))))", "values": ["flag", "true", "false"]},
+        "mysql": {"where": "(CASE WHEN JSON_TYPE(JSON_EXTRACT(`doc`, ?)) = CONVERT('NULL' USING utf8mb4) THEN NULL ELSE JSON_EXTRACT(`doc`, ?) IN (CAST(? AS JSON), CAST(? AS JSON)) END)", "values": ["$.\"flag\"", "$.\"flag\"", "true", "false"]},
+        "sqlite": {"where": "(CASE WHEN json_valid(\"doc\") THEN json_extract(\"doc\", ?) END IN (?, ?))", "values": ["$.\"flag\"", {"int": "1"}, {"int": "0"}]}
+      }
+    },
+    {
+      "name": "in-times",
+      "table": "typed_samples",
+      "conditions": [{"column": "time_v", "op": "IN", "value": ["12:30:00", "00:00:01"]}],
+      "expect": {
+        "postgres": {"where": "(\"time_v\" IN ($3::\"pg_catalog\".\"time\", $4::\"pg_catalog\".\"time\"))", "values": ["12:30:00", "00:00:01"]},
+        "mysql": {"where": "(`time_v` = ? OR `time_v` = ?)", "values": ["12:30:00", "00:00:01"]},
+        "sqlite": {"where": "(\"time_v\" IN (?, ?))", "values": ["12:30:00", "00:00:01"]}
+      }
+    }
+  ]
+}

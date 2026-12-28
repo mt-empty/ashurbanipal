@@ -1,0 +1,192 @@
+{
+  "$schema_note": "Table-route filter cases: `<`, `<=`, `>` and `>=`. Schema: spec/fixtures/README.md. Source of truth: spec/protocol.md §5.4.2.",
+  "cases": [
+    {
+      "name": "date-infinity-is-the-databases-to-read",
+      "table": "products",
+      "conditions": [{"column": "created_on", "op": "<", "value": "infinity"}],
+      "expect": {
+        "postgres": {"where": "(\"created_on\" < $3::\"pg_catalog\".\"date\")", "values": ["infinity"]},
+        "mysql": {"where": "(`created_on` < ?)", "values": ["infinity"]},
+        "sqlite": {"where": "(\"created_on\" < ?)", "values": ["infinity"]}
+      }
+    },
+    {
+      "name": "typed-float",
+      "table": "products",
+      "conditions": [{"column": "weight_kg", "op": "<=", "value": {"number": "1.5e1"}}],
+      "expect": {
+        "postgres": {"where": "(\"weight_kg\" <= $3::\"pg_catalog\".\"float4\")", "values": ["1.5e1"]},
+        "mysql": {"where": "(`weight_kg` <= CAST(? AS FLOAT))", "values": ["1.5e1"]},
+        "sqlite": {"where": "(\"weight_kg\" <= ?)", "values": [{"float": 15.0}]}
+      }
+    },
+    {
+      "name": "typed-timestamptz",
+      "table": "users",
+      "conditions": [{"column": "created_at", "op": "<", "value": "2016-01-01T10:30:00.5"}],
+      "expect": {
+        "postgres": {"where": "(\"created_at\" < $3::\"pg_catalog\".\"timestamptz\")", "values": ["2016-01-01T10:30:00.5"]},
+        "mysql": {"where": "(`created_at` < ?)", "values": ["2016-01-01T10:30:00.5"]},
+        "sqlite": {"where": "(\"created_at\" < ?)", "values": ["2016-01-01T10:30:00.5"]}
+      }
+    },
+    {
+      "name": "text-in-a-number-column-is-the-databases-to-read",
+      "table": "orders",
+      "conditions": [{"column": "total_cents", "op": ">", "value": "abc"}],
+      "may_be_refused_by": ["postgres"],
+      "expect": {"postgres": {"where": "(\"total_cents\" > $3::\"pg_catalog\".\"int4\")", "values": ["abc"]}, "mysql": {"where": "(`total_cents` > ?)", "values": ["abc"]}, "sqlite": {"where": "(\"total_cents\" > ?)", "values": ["abc"]}}
+    },
+    {
+      "name": "time-compares-in-its-own-type",
+      "table": "typed_samples",
+      "conditions": [{"column": "time_v", "op": "<", "value": "12:30:00"}],
+      "expect": {
+        "postgres": {"where": "(\"time_v\" < $3::\"pg_catalog\".\"time\")", "values": ["12:30:00"]},
+        "mysql": {"where": "(`time_v` < ?)", "values": ["12:30:00"]},
+        "sqlite": {"where": "(\"time_v\" < ?)", "values": ["12:30:00"]}
+      }
+    },
+    {
+      "name": "timestamp-without-zone",
+      "table": "typed_samples",
+      "conditions": [{"column": "timestamp_v", "op": ">=", "value": "2020-01-01 00:00:00"}],
+      "expect": {
+        "postgres": {"where": "(\"timestamp_v\" >= $3::\"pg_catalog\".\"timestamp\")", "values": ["2020-01-01 00:00:00"]},
+        "mysql": {"where": "(`timestamp_v` >= ?)", "values": ["2020-01-01 00:00:00"]}
+      }
+    },
+    {
+      "name": "double-compares-in-its-own-type",
+      "table": "typed_samples",
+      "conditions": [{"column": "double_v", "op": ">", "value": {"number": "0.5"}}],
+      "expect": {"postgres": {"where": "(\"double_v\" > $3::\"pg_catalog\".\"float8\")", "values": ["0.5"]}, "mysql": {"where": "(`double_v` > CAST(? AS DECIMAL(65,1)))", "values": ["0.5"]}}
+    },
+    {
+      "name": "pg-type-the-role-cannot-use-compares-as-text",
+      "table": "compare_kinds",
+      "conditions": [{"column": "hidden_kind", "op": ">", "value": "x"}],
+      "expect": {
+        "postgres": {"where": "(\"hidden_kind\"::text > $3)", "values": ["x"]}
+      }
+    },
+    {
+      "name": "column-compare-temporal",
+      "table": "users",
+      "conditions": [{"column": "last_login_at", "op": ">", "value_column": {"column": "created_at"}}],
+      "expect": {
+        "postgres": {"where": "(\"last_login_at\" > \"created_at\")", "values": []},
+        "mysql": {"where": "(`last_login_at` > `created_at`)", "values": []},
+        "sqlite": {"where": "(\"last_login_at\" > \"created_at\")", "values": []}
+      }
+    },
+    {
+      "name": "column-compare-types-differ",
+      "table": "users",
+      "conditions": [{"column": "age", "op": ">", "value_column": {"column": "email"}}],
+      "may_be_refused_by": ["postgres"],
+      "expect": {
+        "postgres": {"where": "(\"age\" > \"email\")", "values": []},
+        "mysql": {"where": "(`age` > `email`)", "values": []},
+        "sqlite": {"where": "(\"age\" > \"email\")", "values": []}
+      }
+    },
+    {
+      "name": "number-with-a-fraction-on-an-integer",
+      "table": "orders",
+      "conditions": [{"column": "total_cents", "op": ">", "value": {"number": "1.50"}}],
+      "expect": {
+        "postgres": {"where": "(\"total_cents\" > $3::numeric)", "values": ["1.50"]},
+        "mysql": {"where": "(`total_cents` > CAST(? AS DECIMAL(65,2)))", "values": ["1.50"]},
+        "sqlite": {"where": "(\"total_cents\" > ?)", "values": [{"float": 1.5}]}
+      }
+    },
+    {
+      "name": "mysql-geometry-sends-other-ops-as-they-are",
+      "table": "compare_kinds",
+      "conditions": [{"column": "shape", "op": "<", "value": "POINT(0 0)"}],
+      "expect": {
+        "mysql": {"where": "(`shape` < ?)", "values": ["POINT(0 0)"]}
+      }
+    },
+    {
+      "name": "sqlite-untyped-order-compares-itself",
+      "table": "compare_kinds",
+      "conditions": [{"column": "any_v", "op": "<", "value": "1"}],
+      "expect": {
+        "sqlite": {"where": "(\"any_v\" < ?)", "values": ["1"]}
+      }
+    },
+    {
+      "name": "path-number-compares-the-value",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": ["n"], "op": ">", "value": {"number": "5"}}],
+      "expect": {
+        "postgres": {"where": "(nullif((\"doc\" -> $3::text)::jsonb, 'null'::jsonb) > (select to_jsonb($4::numeric)))", "values": ["n", "5"]},
+        "mysql": {"where": "(CASE WHEN JSON_TYPE(JSON_EXTRACT(`doc`, ?)) = CONVERT('NULL' USING utf8mb4) THEN NULL ELSE JSON_EXTRACT(`doc`, ?) > CAST(? AS SIGNED) END)", "values": ["$.\"n\"", "$.\"n\"", {"int": "5"}]},
+        "sqlite": {"where": "(CASE WHEN json_valid(\"doc\") THEN json_extract(\"doc\", ?) END > ?)", "values": ["$.\"n\"", {"int": "5"}]}
+      }
+    },
+    {
+      "name": "path-number-with-a-fraction",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": ["arr", 0, "n"], "op": "<=", "value": {"number": "1.5"}}],
+      "expect": {
+        "postgres": {"where": "(nullif((\"doc\" -> $3::text -> $4::int -> $5::text)::jsonb, 'null'::jsonb) <= (select to_jsonb($6::numeric)))", "values": ["arr", "0", "n", "1.5"]},
+        "mysql": {"where": "(CASE WHEN JSON_TYPE(JSON_EXTRACT(`doc`, ?)) = CONVERT('NULL' USING utf8mb4) THEN NULL ELSE JSON_EXTRACT(`doc`, ?) <= CAST(? AS DECIMAL(65,1)) END)", "values": ["$.\"arr\"[0].\"n\"", "$.\"arr\"[0].\"n\"", "1.5"]},
+        "sqlite": {"where": "(CASE WHEN json_valid(\"doc\") THEN json_extract(\"doc\", ?) END <= ?)", "values": ["$.\"arr\"[0].\"n\"", {"float": 1.5}]}
+      }
+    },
+    {
+      "name": "order-with-a-boolean",
+      "table": "users",
+      "conditions": [{"column": "is_active", "op": ">", "value": false}],
+      "expect": {
+        "postgres": {"where": "(\"is_active\" > $3::\"pg_catalog\".\"bool\")", "values": ["false"]},
+        "mysql": {"where": "(`is_active` > CAST(? AS SIGNED))", "values": [{"int": "0"}]},
+        "sqlite": {"where": "(\"is_active\" > ?)", "values": [{"int": "0"}]}
+      }
+    },
+    {
+      "name": "number-that-reads-as-a-date",
+      "table": "orders",
+      "conditions": [{"column": "created_at", "op": ">=", "value": {"number": "20160101"}}],
+      "expect": {
+        "postgres": {"where": "(\"created_at\" >= $3::\"pg_catalog\".\"timestamptz\")", "values": ["20160101"]},
+        "mysql": {"where": "(`created_at` >= ?)", "values": ["20160101"]},
+        "sqlite": {"where": "(\"created_at\" >= ?)", "values": [{"int": "20160101"}]}
+      }
+    },
+    {
+      "name": "json-column-in-order",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "op": ">", "value": "{\"a\": 1}"}],
+      "expect": {
+        "postgres": {"where": "(\"doc\" > $3::\"pg_catalog\".\"jsonb\")", "values": ["{\"a\": 1}"]},
+        "mysql": {"where": "(`doc` > CAST(? AS JSON))", "values": ["{\"a\": 1}"]},
+        "sqlite": {"where": "(\"doc\" > ?)", "values": ["{\"a\": 1}"]}
+      }
+    },
+    {
+      "name": "path-text-in-order",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": ["status"], "op": "<", "value": "g"}],
+      "expect": {
+        "postgres": {"where": "((\"doc\" ->> $3::text) < $4)", "values": ["status", "g"]},
+        "mysql": {"where": "(CASE WHEN JSON_TYPE(JSON_EXTRACT(`doc`, ?)) = CONVERT('NULL' USING utf8mb4) THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(`doc`, ?)) END < ?)", "values": ["$.\"status\"", "$.\"status\"", "g"]},
+        "sqlite": {"where": "(CAST(CASE WHEN json_valid(\"doc\") THEN CASE json_type(\"doc\", ?) WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE json_extract(\"doc\", ?) END END AS TEXT) < ?)", "values": ["$.\"status\"", "$.\"status\"", "g"]}
+      }
+    },
+    {
+      "name": "path-boolean-in-order",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": ["flag"], "op": ">=", "value": true}],
+      "expect": {
+        "postgres": {"where": "(nullif((\"doc\" -> $3::text)::jsonb, 'null'::jsonb) >= (select to_jsonb($4::boolean)))", "values": ["flag", "true"]},
+        "mysql": {"where": "(CASE WHEN JSON_TYPE(JSON_EXTRACT(`doc`, ?)) = CONVERT('NULL' USING utf8mb4) THEN NULL ELSE JSON_EXTRACT(`doc`, ?) >= CAST(? AS JSON) END)", "values": ["$.\"flag\"", "$.\"flag\"", "true"]},
+        "sqlite": {"where": "(CASE WHEN json_valid(\"doc\") THEN json_extract(\"doc\", ?) END >= ?)", "values": ["$.\"flag\"", {"int": "1"}]}
+      }
+    }
+  ]
+}

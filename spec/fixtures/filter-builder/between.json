@@ -1,0 +1,131 @@
+{
+  "$schema_note": "Table-route filter cases: `BETWEEN`. Schema: spec/fixtures/README.md. Source of truth: spec/protocol.md §5.4.2.",
+  "cases": [
+    {
+      "name": "between-reversed-is-legal",
+      "table": "products",
+      "conditions": [{"column": "price", "op": "BETWEEN", "value": [{"number": "20"}, {"number": "10"}]}],
+      "expect": {
+        "postgres": {"where": "(\"price\" BETWEEN $3::int8 AND $4::int8)", "values": ["20", "10"]},
+        "mysql": {"where": "(`price` BETWEEN CAST(? AS SIGNED) AND CAST(? AS SIGNED))", "values": [{"int": "20"}, {"int": "10"}]},
+        "sqlite": {"where": "(\"price\" BETWEEN ? AND ?)", "values": [{"int": "20"}, {"int": "10"}]}
+      }
+    },
+    {
+      "name": "not-between-timestamp",
+      "table": "orders",
+      "conditions": [{"not": true, "column": "created_at", "op": "BETWEEN", "value": ["2016-01-01", "2016-12-31 23:59:59"]}],
+      "expect": {
+        "postgres": {"where": "(NOT (\"created_at\" BETWEEN $3::\"pg_catalog\".\"timestamptz\" AND $4::\"pg_catalog\".\"timestamptz\"))", "values": ["2016-01-01", "2016-12-31 23:59:59"]},
+        "mysql": {"where": "(NOT (`created_at` BETWEEN ? AND ?))", "values": ["2016-01-01", "2016-12-31 23:59:59"]},
+        "sqlite": {"where": "(NOT (\"created_at\" BETWEEN ? AND ?))", "values": ["2016-01-01", "2016-12-31 23:59:59"]}
+      }
+    },
+    {
+      "name": "date-between",
+      "table": "typed_samples",
+      "conditions": [{"column": "date_v", "op": "BETWEEN", "value": ["2020-01-01", "2020-12-31"]}],
+      "expect": {
+        "postgres": {"where": "(\"date_v\" BETWEEN $3::\"pg_catalog\".\"date\" AND $4::\"pg_catalog\".\"date\")", "values": ["2020-01-01", "2020-12-31"]},
+        "mysql": {"where": "(`date_v` BETWEEN ? AND ?)", "values": ["2020-01-01", "2020-12-31"]},
+        "sqlite": {"where": "(\"date_v\" BETWEEN ? AND ?)", "values": ["2020-01-01", "2020-12-31"]}
+      }
+    },
+    {
+      "name": "path-between-compares-text",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": ["n"], "op": "BETWEEN", "value": ["10", "9"]}],
+      "expect": {
+        "postgres": {"where": "((\"doc\" ->> $3::text) BETWEEN $4 AND $5)", "values": ["n", "10", "9"]},
+        "mysql": {"where": "(CASE WHEN JSON_TYPE(JSON_EXTRACT(`doc`, ?)) = CONVERT('NULL' USING utf8mb4) THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(`doc`, ?)) END BETWEEN ? AND ?)", "values": ["$.\"n\"", "$.\"n\"", "10", "9"]},
+        "sqlite": {"where": "(CAST(CASE WHEN json_valid(\"doc\") THEN CASE json_type(\"doc\", ?) WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE json_extract(\"doc\", ?) END END AS TEXT) BETWEEN ? AND ?)", "values": ["$.\"n\"", "$.\"n\"", "10", "9"]}
+      }
+    },
+    {
+      "name": "pg-type-without-equality-sends-other-ops-as-they-are",
+      "table": "compare_kinds",
+      "conditions": [{"column": "spot", "op": "BETWEEN", "value": ["(0,0)", "(1,1)"]}],
+      "expect": {
+        "postgres": {"where": "(\"spot\" BETWEEN $3::\"pg_catalog\".\"point\" AND $4::\"pg_catalog\".\"point\")", "values": ["(0,0)", "(1,1)"]}
+      }
+    },
+    {
+      "name": "binary-between",
+      "table": "inventory_counts",
+      "conditions": [{"column": "photo", "op": "BETWEEN", "value": ["\\x00", "\\xff"]}],
+      "expect": {
+        "postgres": {"where": "(\"photo\" BETWEEN $3::\"pg_catalog\".\"bytea\" AND $4::\"pg_catalog\".\"bytea\")", "values": ["\\x00", "\\xff"]},
+        "mysql": {"where": "(`photo` BETWEEN ? AND ?)", "values": [{"hex": "00"}, {"hex": "ff"}]},
+        "sqlite": {"where": "(\"photo\" BETWEEN ? AND ?)", "values": [{"hex": "00"}, {"hex": "ff"}]}
+      }
+    },
+    {
+      "name": "bit-between",
+      "table": "mysql_types",
+      "conditions": [{"column": "bit64_v", "op": "BETWEEN", "value": ["0", "1111111111111111111111111111111111111111111111111111111111111111"]}],
+      "expect": {
+        "mysql": {"where": "(`bit64_v` BETWEEN CAST(CONV(?, 2, 10) AS UNSIGNED) AND CAST(CONV(?, 2, 10) AS UNSIGNED))", "values": ["0", "1111111111111111111111111111111111111111111111111111111111111111"]}
+      }
+    },
+    {
+      "name": "between-of-mixed-kinds",
+      "table": "orders",
+      "conditions": [{"column": "total_cents", "op": "BETWEEN", "value": [{"number": "1"}, "9"]}],
+      "expect": {
+        "postgres": {"where": "(\"total_cents\" BETWEEN $3::int8 AND $4::\"pg_catalog\".\"int4\")", "values": ["1", "9"]},
+        "mysql": {"where": "(`total_cents` BETWEEN CAST(? AS SIGNED) AND ?)", "values": [{"int": "1"}, "9"]},
+        "sqlite": {"where": "(\"total_cents\" BETWEEN ? AND ?)", "values": [{"int": "1"}, "9"]}
+      }
+    },
+    {
+      "name": "path-numbers-between",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": ["n"], "op": "BETWEEN", "value": [{"number": "5"}, {"number": "10"}]}],
+      "expect": {
+        "postgres": {"where": "(nullif((\"doc\" -> $3::text)::jsonb, 'null'::jsonb) >= (select to_jsonb($4::numeric)) AND nullif((\"doc\" -> $5::text)::jsonb, 'null'::jsonb) <= (select to_jsonb($6::numeric)))", "values": ["n", "5", "n", "10"]},
+        "mysql": {"where": "(CASE WHEN JSON_TYPE(JSON_EXTRACT(`doc`, ?)) = CONVERT('NULL' USING utf8mb4) THEN NULL ELSE JSON_EXTRACT(`doc`, ?) >= CAST(? AS SIGNED) END AND CASE WHEN JSON_TYPE(JSON_EXTRACT(`doc`, ?)) = CONVERT('NULL' USING utf8mb4) THEN NULL ELSE JSON_EXTRACT(`doc`, ?) <= CAST(? AS SIGNED) END)", "values": ["$.\"n\"", "$.\"n\"", {"int": "5"}, "$.\"n\"", "$.\"n\"", {"int": "10"}]},
+        "sqlite": {"where": "(CASE WHEN json_valid(\"doc\") THEN json_extract(\"doc\", ?) END >= ? AND CASE WHEN json_valid(\"doc\") THEN json_extract(\"doc\", ?) END <= ?)", "values": ["$.\"n\"", {"int": "5"}, "$.\"n\"", {"int": "10"}]}
+      }
+    },
+    {
+      "name": "path-between-mixed-kinds-compares-each-bound",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": ["n"], "op": "BETWEEN", "value": [{"number": "5"}, "9"]}],
+      "expect": {
+        "postgres": {"where": "(nullif((\"doc\" -> $3::text)::jsonb, 'null'::jsonb) >= (select to_jsonb($4::numeric)) AND (\"doc\" ->> $5::text) <= $6)", "values": ["n", "5", "n", "9"]},
+        "mysql": {"where": "(CASE WHEN JSON_TYPE(JSON_EXTRACT(`doc`, ?)) = CONVERT('NULL' USING utf8mb4) THEN NULL ELSE JSON_EXTRACT(`doc`, ?) >= CAST(? AS SIGNED) END AND CASE WHEN JSON_TYPE(JSON_EXTRACT(`doc`, ?)) = CONVERT('NULL' USING utf8mb4) THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(`doc`, ?)) END <= ?)", "values": ["$.\"n\"", "$.\"n\"", {"int": "5"}, "$.\"n\"", "$.\"n\"", "9"]},
+        "sqlite": {"where": "(CASE WHEN json_valid(\"doc\") THEN json_extract(\"doc\", ?) END >= ? AND CAST(CASE WHEN json_valid(\"doc\") THEN CASE json_type(\"doc\", ?) WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE json_extract(\"doc\", ?) END END AS TEXT) <= ?)", "values": ["$.\"n\"", {"int": "5"}, "$.\"n\"", "$.\"n\"", "9"]}
+      }
+    },
+    {
+      "name": "between-booleans",
+      "table": "users",
+      "conditions": [{"column": "is_active", "op": "BETWEEN", "value": [false, true]}],
+      "expect": {
+        "postgres": {"where": "(\"is_active\" BETWEEN $3::\"pg_catalog\".\"bool\" AND $4::\"pg_catalog\".\"bool\")", "values": ["false", "true"]},
+        "mysql": {"where": "(`is_active` BETWEEN CAST(? AS SIGNED) AND CAST(? AS SIGNED))", "values": [{"int": "0"}, {"int": "1"}]},
+        "sqlite": {"where": "(\"is_active\" BETWEEN ? AND ?)", "values": [{"int": "0"}, {"int": "1"}]}
+      }
+    },
+    {
+      "name": "json-column-between",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "op": "BETWEEN", "value": ["{}", "{\"status\": null}"]}],
+      "expect": {
+        "postgres": {"where": "(\"doc\" >= $3::\"pg_catalog\".\"jsonb\" AND \"doc\" <= $4::\"pg_catalog\".\"jsonb\")", "values": ["{}", "{\"status\": null}"]},
+        "mysql": {"where": "(`doc` >= CAST(? AS JSON) AND `doc` <= CAST(? AS JSON))", "values": ["{}", "{\"status\": null}"]},
+        "sqlite": {"where": "(\"doc\" >= ? AND \"doc\" <= ?)", "values": ["{}", "{\"status\": null}"]}
+      }
+    },
+    {
+      "name": "path-booleans-between",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": ["flag"], "op": "BETWEEN", "value": [false, true]}],
+      "expect": {
+        "postgres": {"where": "(nullif((\"doc\" -> $3::text)::jsonb, 'null'::jsonb) >= (select to_jsonb($4::boolean)) AND nullif((\"doc\" -> $5::text)::jsonb, 'null'::jsonb) <= (select to_jsonb($6::boolean)))", "values": ["flag", "false", "flag", "true"]},
+        "mysql": {"where": "(CASE WHEN JSON_TYPE(JSON_EXTRACT(`doc`, ?)) = CONVERT('NULL' USING utf8mb4) THEN NULL ELSE JSON_EXTRACT(`doc`, ?) >= CAST(? AS JSON) END AND CASE WHEN JSON_TYPE(JSON_EXTRACT(`doc`, ?)) = CONVERT('NULL' USING utf8mb4) THEN NULL ELSE JSON_EXTRACT(`doc`, ?) <= CAST(? AS JSON) END)", "values": ["$.\"flag\"", "$.\"flag\"", "false", "$.\"flag\"", "$.\"flag\"", "true"]},
+        "sqlite": {"where": "(CASE WHEN json_valid(\"doc\") THEN json_extract(\"doc\", ?) END >= ? AND CASE WHEN json_valid(\"doc\") THEN json_extract(\"doc\", ?) END <= ?)", "values": ["$.\"flag\"", {"int": "0"}, "$.\"flag\"", {"int": "1"}]}
+      }
+    }
+  ]
+}

@@ -9,7 +9,7 @@ use crate::join::joined_to_itself;
 use serde_json::{json, Value};
 use std::sync::LazyLock;
 
-static ANSWERS: LazyLock<Value> = LazyLock::new(|| {
+pub(crate) static ANSWERS: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../spec/fixtures/comparison-answers.json")).unwrap()
 });
 
@@ -76,7 +76,7 @@ fn count(table: &str, filter: Value, place: String, index: usize) -> Question {
 }
 
 /// `condition` with the column it is asked of.
-fn with(condition: &Value, column: Value) -> Value {
+pub(crate) fn with(condition: &Value, column: Value) -> Value {
     let mut out = condition.clone();
     let column = column.as_object().unwrap().clone();
     out.as_object_mut().unwrap().extend(column);

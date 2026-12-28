@@ -25,7 +25,7 @@ a port is a peer, not a lesser copy.
   + sha256 + `NOTICE` (see "Vendoring the frontend" below). This also
   means reusing the one and only filter-grammar parser implementation;
   no port writes its own.
-- **The filter fixtures** — `spec/fixtures/filter-builder-tests.json`
+- **The filter fixtures** — every file in `spec/fixtures/filter-builder/`
   (filter AST + catalog → the table route's WHERE fragment and bind
   values, per engine). `spec/fixtures/parser-tests.json` is frontend-only —
   no port consumes it, since no port parses DSL text.
@@ -137,7 +137,7 @@ by reusing the frontend and fixtures above:
    live schema allow-list exactly like `sort`; operators mapped through a
    hardcoded allow-listed table; values always bound parameters, never
    concatenated (hardening checklist item 6). Build against
-   `spec/fixtures/filter-builder-tests.json` first — it's the spec — and
+   `spec/fixtures/filter-builder/` first — it's the spec — and
    the join route (§5.11) against `spec/fixtures/join-builder-tests.json`.
 5. **A timeout on every query** (§6) — catalog queries included, not just
    `tables/data`.

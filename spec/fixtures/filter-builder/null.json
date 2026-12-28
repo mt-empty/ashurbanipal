@@ -1,0 +1,85 @@
+{
+  "$schema_note": "Table-route filter cases: `IS NULL` and `IS NOT NULL`. Schema: spec/fixtures/README.md. Source of truth: spec/protocol.md §5.4.2.",
+  "cases": [
+    {
+      "name": "is-null",
+      "table": "users",
+      "conditions": [{"column": "last_login_at", "op": "IS NULL"}],
+      "expect": {
+        "postgres": {"where": "(\"last_login_at\" IS NULL)", "values": []},
+        "mysql": {"where": "(`last_login_at` IS NULL)", "values": []},
+        "sqlite": {"where": "(\"last_login_at\" IS NULL)", "values": []}
+      }
+    },
+    {
+      "name": "is-not-null",
+      "table": "users",
+      "conditions": [{"column": "last_login_at", "op": "IS NOT NULL"}],
+      "expect": {
+        "postgres": {"where": "(\"last_login_at\" IS NOT NULL)", "values": []},
+        "mysql": {"where": "(`last_login_at` IS NOT NULL)", "values": []},
+        "sqlite": {"where": "(\"last_login_at\" IS NOT NULL)", "values": []}
+      }
+    },
+    {
+      "name": "not-is-null",
+      "table": "users",
+      "conditions": [{"not": true, "column": "last_login_at", "op": "IS NULL"}],
+      "expect": {
+        "postgres": {"where": "(NOT (\"last_login_at\" IS NULL))", "values": []},
+        "mysql": {"where": "(NOT (`last_login_at` IS NULL))", "values": []},
+        "sqlite": {"where": "(NOT (\"last_login_at\" IS NULL))", "values": []}
+      }
+    },
+    {
+      "name": "path-is-null",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": ["nested"], "op": "IS NULL"}],
+      "expect": {
+        "postgres": {"where": "((\"doc\" ->> $3::text) IS NULL)", "values": ["nested"]},
+        "mysql": {"where": "(CASE WHEN JSON_TYPE(JSON_EXTRACT(`doc`, ?)) = CONVERT('NULL' USING utf8mb4) THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(`doc`, ?)) END IS NULL)", "values": ["$.\"nested\"", "$.\"nested\""]},
+        "sqlite": {"where": "(CAST(CASE WHEN json_valid(\"doc\") THEN CASE json_type(\"doc\", ?) WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE json_extract(\"doc\", ?) END END AS TEXT) IS NULL)", "values": ["$.\"nested\"", "$.\"nested\""]}
+      }
+    },
+    {
+      "name": "path-null-is-no-path",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": null, "op": "IS NULL"}],
+      "expect": {
+        "postgres": {"where": "(\"doc\" IS NULL)", "values": []},
+        "mysql": {"where": "(`doc` IS NULL)", "values": []},
+        "sqlite": {"where": "(\"doc\" IS NULL)", "values": []}
+      }
+    },
+    {
+      "name": "binary-is-null-tests-the-column",
+      "table": "inventory_counts",
+      "conditions": [{"column": "photo", "op": "IS NULL"}],
+      "expect": {
+        "postgres": {"where": "(\"photo\" IS NULL)", "values": []},
+        "mysql": {"where": "(`photo` IS NULL)", "values": []},
+        "sqlite": {"where": "(\"photo\" IS NULL)", "values": []}
+      }
+    },
+    {
+      "name": "path-dollar-alone",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "path": ["$"], "op": "IS NOT NULL"}],
+      "expect": {
+        "postgres": {"where": "((\"doc\" ->> $3::text) IS NOT NULL)", "values": ["$"]},
+        "mysql": {"where": "(CASE WHEN JSON_TYPE(JSON_EXTRACT(`doc`, ?)) = CONVERT('NULL' USING utf8mb4) THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(`doc`, ?)) END IS NOT NULL)", "values": ["$", "$"]},
+        "sqlite": {"where": "(CAST(CASE WHEN json_valid(\"doc\") THEN CASE json_type(\"doc\", ?) WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE json_extract(\"doc\", ?) END END AS TEXT) IS NOT NULL)", "values": ["$", "$"]}
+      }
+    },
+    {
+      "name": "json-column-is-null",
+      "table": "json_docs",
+      "conditions": [{"column": "doc", "op": "IS NULL"}],
+      "expect": {
+        "postgres": {"where": "(\"doc\" IS NULL)", "values": []},
+        "mysql": {"where": "(`doc` IS NULL)", "values": []},
+        "sqlite": {"where": "(\"doc\" IS NULL)", "values": []}
+      }
+    }
+  ]
+}
