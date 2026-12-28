@@ -205,7 +205,10 @@ on Postgres 18).
 **Mechanism:** for text, `(col -> $3::text -> $4::int ->> $5::text)`: one bind
 per step, `->>` on the last. For a number or a boolean the last is `->` too, and
 the value compares as `jsonb`:
-`nullif((col -> $3::text)::jsonb, 'null'::jsonb) > to_jsonb($4::numeric)`.
+`nullif((col -> $3::text)::jsonb, 'null'::jsonb) > (select to_jsonb($4::numeric))`.
+The subselect converts the value once: `to_jsonb` is only `stable`, so without it
+Postgres converts the value again for every row. It still does for an `IN` list
+of one such value, which it reads as a subquery, with the same answer.
 `json` has no comparison, so the value found is cast, not the whole document.
 
 **Accepted gaps:**

@@ -89,13 +89,15 @@ fn json_arrows(
     out
 }
 
+/// In a subselect, so Postgres converts the value once: `to_jsonb` is only `stable`, and it would
+/// run for every row.
 fn json_literal(value: &FilterLiteral, bind: &mut dyn FnMut(BoundValue) -> String) -> String {
     let target = match value {
         FilterLiteral::Bool(_) => "boolean",
         _ => "numeric",
     };
     let p = bind(BoundValue::Text(value.as_text().to_string()));
-    format!("to_jsonb({p}::{target})")
+    format!("(select to_jsonb({p}::{target}))")
 }
 
 // `collate "C"` makes a text tie byte order, whatever the column's collation.
