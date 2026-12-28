@@ -307,6 +307,8 @@ fn typed_column(name: Ident, data_type: &str, column_type: &str, variant: Varian
             _ => ValueCast::AsTyped,
         },
         sorts_by_prefix: sorts_by_prefix(data_type),
+        // MySQL finds no row for a `TIME` in a list of bound values, cast or not.
+        splits_lists: class == ColumnClass::Time && variant == Variant::MySql,
         ..ColMeta::new(name, column_type, class)
     }
 }

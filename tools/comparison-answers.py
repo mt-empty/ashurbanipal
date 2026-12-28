@@ -28,6 +28,7 @@ import sqlite3
 import subprocess
 import sys
 import urllib.parse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -59,10 +60,14 @@ def conditions(values: list[Value], lists: list, ranges: list, extra: list[tuple
 # Quoted text comes first: `builtin_types` is asked only `BUILTIN_CONDITIONS` of these.
 CONDITIONS = conditions(
     ["1", "b", "2016-01-01", n("1"), n("1.5"), True],
-    [["1", "b"], [n("1"), n("2.5")], ["b", n("1")], [True]],
+    [
+        *(["1", "b"], [n("1"), n("2.5")], ["b", n("1")], [True]),
+        *(["2016-01-01", "2016-01-02"], ["00:00:01", "10:30:00"]),
+    ],
     [
         *(["1", "b"], ["b", "1"], ["2016-01-01", "2016-01-02"], [n("1"), "b"]),
         *([n("0"), n("1")], [n("1"), n("10")], [n("0.1"), n("1.5")]),
+        ["00:00:01", "10:30:00"],
     ],
     [
         *(("=", n(form)) for form in ("+1", "01", "1.", "1e0", "10.0", "18446744073709551615")),
@@ -357,6 +362,9 @@ class Mysql:
         elif column.startswith("json") and condition["op"] == "BETWEEN":
             # MySQL has no BETWEEN for JSON (warning 1235). MariaDB's JSON is `longtext`.
             sql = parts(condition, lambda _: lhs, value)
+        elif bound and kind == "time" and condition["op"] == "IN":
+            # MySQL finds no row for a TIME in a list of bound values.
+            sql = parts(condition, lambda _: lhs, value)
         else:
             sql = written(lhs, condition, [value(v) for v in items(condition)])
         return f"{table} where {sql}", sent
@@ -520,6 +528,11 @@ def explore(name: str, url: str, seed: int, count: int) -> int:
         rows = ["refused" if r is None else r for r in (want, got)]
         print(f"{json.dumps(condition)}: the database finds {rows[0]}, the viewer {rows[1]}")
     print(f"{name}, seed {seed}: {len(wrong)} of {count} answers differ")
+    # Not compared, so listed: a wrong answer can hide among them.
+    skipped = Counter(f"{c} {x['op']}" for (c, x), w in zip(columns, wanted) if w == VARIES)
+    if skipped:
+        print(f"skipped {skipped.total()}, where the database reads a sent value another way than a typed one:")
+        print("  " + ", ".join(f"{what} ({times})" for what, times in skipped.most_common()))
     return len(wrong)
 
 

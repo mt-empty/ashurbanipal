@@ -318,6 +318,8 @@ pub struct ColMeta {
     /// `LIKE` and `ILIKE` match the column itself rather than its text.
     pub native_like: bool,
     pub cast: ValueCast,
+    /// `IN` is written as an `=` for each value.
+    pub splits_lists: bool,
     /// Value counts break ties by the text, since the type has no order.
     pub text_ties: bool,
     /// The column's collation, where the catalog reports one of its own.
@@ -342,6 +344,7 @@ impl ColMeta {
             comparison: Comparison::Native,
             native_like: false,
             cast: ValueCast::AsTyped,
+            splits_lists: false,
             text_ties: false,
             collation: None,
             key: None,
@@ -1027,6 +1030,10 @@ fn term_sql(t: &FilterTerm, d: &Dialect, bind: &mut dyn FnMut(BoundValue) -> Str
     match (t.op, &values[..]) {
         (FilterOp::Between, [lo, hi]) if native && t.col.class == ColumnClass::Json => {
             json_between(&format!("{lhs} >= {lo}"), &format!("{lhs} <= {hi}"))
+        }
+        (FilterOp::In, values) if t.col.splits_lists => {
+            let equals = |v| format!("{lhs} = {v}");
+            values.iter().map(equals).collect::<Vec<_>>().join(" OR ")
         }
         _ => compare_sql(&lhs, t.op, &values, d),
     }

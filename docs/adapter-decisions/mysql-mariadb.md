@@ -158,7 +158,7 @@ engines.
 A bare `DECIMAL` cast is `DECIMAL(10,0)` and rounds `1.75` to `2`, and a fixed
 `DECIMAL(65,30)` cuts a value of over 35 whole digits down without an error.
 
-Four columns need a conversion of their own:
+Five columns need something of their own:
 
 - **`FLOAT`:** a number is `CAST(? AS FLOAT)`, since `0.1` is not the `FLOAT`
   the grid shows as `0.1`. So MySQL refuses a number a `FLOAT` cannot hold
@@ -174,6 +174,9 @@ Four columns need a conversion of their own:
   created_at)`) never equals its own text, whose member is a string, so it does
   not filter back to its row (accepted gap: comparing the text as well would
   read every document twice).
+- **`TIME` (MySQL):** `IN` runs as an `=` for each value, joined by `OR`. MySQL
+  finds no row for a list of bound values (`time_col IN (?, ?)`), even cast to
+  `TIME`; written in the SQL the same list works, and so it does on MariaDB.
 - **`BINARY` types:** `\x00ff` is decoded by the port and bound as bytes, so the
   index serves `=` and `IN`: 2 of 20,000 rows examined, on both engines. Any
   other text is bound as it is.
@@ -193,7 +196,9 @@ Four columns need a conversion of their own:
   `ORDER BY` follows label position, and with a number by position.
 - MySQL reads a short number written beside a `YEAR` or a date its own way
   (`year = 1` is 2001, `date < 101` is before 2000-01-01), and 14 digits beside a
-  `DATE` as that day, but not one that is bound (accepted gap).
+  `DATE` as that day, but not one that is bound (accepted gap). In a list that
+  mixes quoted dates with numbers it reads `20160101` as no date, and the viewer
+  reads it as that day.
 - `created_at > 'junk'` finds nothing on MySQL and every row on MariaDB, each
   with a warning (`spec/protocol.md` §5.4.5). A driver that writes the value
   into the SQL text gets an error from MySQL instead (1525).
