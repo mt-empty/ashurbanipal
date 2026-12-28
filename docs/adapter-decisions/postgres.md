@@ -197,6 +197,11 @@ order and grouping alike. The error's position in the statement tells them
 apart: right after our `order by ` it is `unsortable_column`, right after
 `group by ` it is `ungroupable_column`, and anywhere else it is `query_failed`.
 
+**Accepted gaps:** a driver that writes the values into the SQL text (pgx in
+`simple_protocol` mode) moves that position. With a filter, a refused sort or
+grouping is then `query_failed`, still with Postgres's message. A NUL byte in a
+value is a protocol error there (`08P01`), so a 500 `database_error`.
+
 A `timestamp` against a `timestamptz` is read in the session time zone (probed
 on Postgres 18).
 

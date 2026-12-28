@@ -7,14 +7,7 @@ import "testing"
 var sqliteFixtureEngine = fixtureEngine{
 	name: "sqlite", dialect: sqliteJoinDialect, splicesSchema: false,
 	column: func(c map[string]any) colMeta {
-		declared := fixtureString(c, "declared")
-		typeName := declared
-		if typeName == "" {
-			typeName = "unknown"
-		}
-		class := sqliteColumnClass(declared, false)
-		return colMeta{name: fixtureString(c, "name"), typeName: typeName, class: class,
-			render: sqliteColumnRender(class), compare: sqliteTypedCompare(class)}
+		return sqliteColMeta(fixtureString(c, "name"), fixtureString(c, "declared"), false)
 	},
 }
 

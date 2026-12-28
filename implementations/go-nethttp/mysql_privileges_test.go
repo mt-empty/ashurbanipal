@@ -49,8 +49,10 @@ func runMySQLPrivilegeTest(t *testing.T, baseURL string) {
 		fmt.Sprintf("insert into `%s`.readable values (1, 'a'), (2, 'b')", dbName),
 		fmt.Sprintf("create table `%s`.write_only (id int primary key)", dbName),
 		fmt.Sprintf("create table `%s`.no_grant (id int primary key)", dbName),
+		fmt.Sprintf("create table `%s`.hidden_column (id int primary key, secret int)", dbName),
 		fmt.Sprintf("grant select on `%s`.readable to '%s'@'%%'", dbName, user),
 		fmt.Sprintf("grant insert on `%s`.write_only to '%s'@'%%'", dbName, user),
+		fmt.Sprintf("grant select (id), insert (secret) on `%s`.hidden_column to '%s'@'%%'", dbName, user),
 		fmt.Sprintf("create view `%s`.readable_view as select id from `%s`.readable", dbName, dbName),
 		fmt.Sprintf("create view `%s`.no_grant_view as select id from `%s`.readable", dbName, dbName),
 		fmt.Sprintf("grant select on `%s`.readable_view to '%s'@'%%'", dbName, user),
@@ -110,8 +112,9 @@ func runMySQLPrivilegeTest(t *testing.T, baseURL string) {
 	if _, err := source.QueryTable(ctx, &dbName, "no_grant", QueryOpts{Limit: 10}); !errors.As(err, new(*NotAllowedError)) {
 		t.Fatalf("QueryTable(no_grant) = %v, want NotAllowedError", err)
 	}
-	// A view that no longer resolves stays listed; reading it is not_readable, not a 500.
-	for _, table := range []string{"stale_view", "orphan_view"} {
+	// Reading each of these is not_readable: a view that no longer resolves, and a table with a
+	// column the catalog lists but the role can't read, whose own message (1143) names the user.
+	for _, table := range []string{"stale_view", "orphan_view", "hidden_column"} {
 		if !slices.Contains(names, table) {
 			t.Fatalf("listing = %v, want %s", names, table)
 		}

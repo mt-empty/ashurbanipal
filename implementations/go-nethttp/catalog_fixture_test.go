@@ -1,11 +1,13 @@
 package ashurbanipal
 
 import (
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -77,15 +79,17 @@ func fixtureString(c map[string]any, key string) string {
 	return s
 }
 
-func fixtureCollation(c map[string]any) *string {
-	if s, ok := c["collation"].(string); ok {
-		return &s
+// fixtureFact is a boolean of a catalog row, or absent where it has none.
+func fixtureFact(c map[string]any, key string, absent bool) bool {
+	if b, ok := c[key].(bool); ok {
+		return b
 	}
-	return nil
+	return absent
 }
 
-// fixtureValues are the values a statement binds: a string as text, and
-// {"hex": "00ff"} as those bytes.
+// fixtureValues are the values a statement binds: a string as text,
+// {"hex": "00ff"} as those bytes, {"int": "60"} as an integer and
+// {"float": 0.5} as a double.
 type fixtureValues []any
 
 func (v *fixtureValues) UnmarshalJSON(b []byte) error {
@@ -96,11 +100,17 @@ func (v *fixtureValues) UnmarshalJSON(b []byte) error {
 	*v = make(fixtureValues, len(raw))
 	for i, item := range raw {
 		if m, ok := item.(map[string]any); ok {
-			decoded, err := hex.DecodeString(fixtureString(m, "hex"))
+			var err error
+			if m["float"] != nil {
+				item = m["float"]
+			} else if m["int"] != nil {
+				item, err = strconv.ParseInt(fixtureString(m, "int"), 10, 64)
+			} else {
+				item, err = hex.DecodeString(fixtureString(m, "hex"))
+			}
 			if err != nil {
 				return err
 			}
-			item = decoded
 		}
 		(*v)[i] = item
 	}
@@ -131,12 +141,19 @@ func fixtureTables(e fixtureEngine, cat fixtureCatalog) map[string]tableMeta {
 var pgFixtureEngine = fixtureEngine{
 	name: "postgres", dialect: pgJoinDialect, splicesSchema: true,
 	column: func(c map[string]any) colMeta {
-		isEnum, _ := c["is_enum"].(bool)
-		return colMeta{
-			name: fixtureString(c, "name"), typeName: fixtureString(c, "type"),
-			class:     pgColumnClass(fixtureString(c, "data_type"), fixtureString(c, "udt_schema"), fixtureString(c, "udt_name"), isEnum),
-			compare:   pgColumnCompare(fixtureString(c, "data_type"), fixtureString(c, "udt_schema"), fixtureString(c, "udt_name"), c["typed"].(bool)),
-			collation: fixtureCollation(c),
+		kind := "b"
+		if fixtureFact(c, "is_enum", false) {
+			kind = "e"
 		}
+		collation := fixtureString(c, "collation")
+		return pgColumn{
+			name: fixtureString(c, "name"), typeName: fixtureString(c, "type"),
+			baseKind: kind, baseName: fixtureString(c, "udt_name"), baseSchema: fixtureString(c, "udt_schema"),
+			isArray: fixtureString(c, "data_type") == "ARRAY", sqlName: fixtureString(c, "data_type"),
+			elementKind: kind, elementOrdered: fixtureFact(c, "ordered", true),
+			hasEquality: fixtureFact(c, "has_equality", true), hasLike: fixtureFact(c, "has_like", false),
+			usable:    fixtureFact(c, "usable", true),
+			collation: sql.NullString{String: collation, Valid: collation != ""},
+		}.colMeta()
 	},
 }

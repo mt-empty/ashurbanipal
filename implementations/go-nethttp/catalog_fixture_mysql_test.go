@@ -10,15 +10,11 @@ import (
 var mysqlFixtureEngine = fixtureEngine{
 	name: "mysql", dialect: mysqlJoinDialect, splicesSchema: true,
 	column: func(c map[string]any) colMeta {
-		return colMeta{
-			name: fixtureString(c, "name"), typeName: fixtureString(c, "column_type"),
-			class:         mysqlColumnClass(fixtureString(c, "data_type"), fixtureString(c, "column_type")),
-			render:        mysqlColumnRender(fixtureString(c, "data_type"), fixtureString(c, "column_type"), variantMySQL),
-			compare:       mysqlTypedCompare(fixtureString(c, "data_type"), fixtureString(c, "column_type")),
-			collation:     fixtureCollation(c),
-			labels:        mysqlEnumLabels(fixtureString(c, "data_type"), fixtureString(c, "column_type"), fixtureCollation(c)),
-			sortsByPrefix: mysqlSortsByPrefix(fixtureString(c, "data_type")),
+		col := mysqlColMeta(fixtureString(c, "name"), fixtureString(c, "data_type"), fixtureString(c, "column_type"), variantMySQL)
+		if collation := fixtureString(c, "collation"); collation != "" {
+			col.collation = &collation
 		}
+		return col
 	},
 }
 

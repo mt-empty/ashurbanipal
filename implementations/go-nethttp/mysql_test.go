@@ -516,7 +516,7 @@ func runMySQLJoinChecks(t *testing.T, source *MySQLSource) {
 	t.Helper()
 	ctx := context.Background()
 	left, err := ParseJoin(`{"table":"users","joins":[{"type":"left","table":"orders",
-		"on":[{"left":{"join":0,"column":"id"},"right":"user_id"}]}]}`)
+		"on":[{"left":{"join":0,"column":"id"},"op":"=","right":"user_id"}]}]}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -538,41 +538,16 @@ func runMySQLJoinChecks(t *testing.T, source *MySQLSource) {
 	}
 }
 
-func TestMySQLJoinDifferingTextCollationsAreABadJoin(t *testing.T) {
-	db := seededMySQLDB(t, testURL(t))
-	for _, ddl := range []string{
-		"create table ca (v varchar(20) collate utf8mb4_bin)",
-		"create table cb (v varchar(20) collate utf8mb4_general_ci)",
-	} {
-		if _, err := db.Exec(ddl); err != nil {
-			t.Fatal(err)
-		}
-	}
-	spec, err := ParseJoin(`{"table":"ca","joins":[{"type":"inner","table":"cb",
-		"on":[{"left":{"join":0,"column":"v"},"right":"v"}]}]}`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = NewMySQLSource(db, 5).QueryJoin(context.Background(), nil, spec, JoinOpts{Limit: 10})
-	if _, ok := err.(*BadJoinError); !ok {
-		t.Errorf("want *BadJoinError, got %v", err)
-	}
-}
-
 func TestMySQLColumnClass(t *testing.T) {
-	for _, c := range []struct {
-		dataType, columnType string
-		want                 columnClass
-	}{
-		{"bigint", "bigint", classNumber}, {"VARCHAR", "varchar(20)", classText}, {"datetime", "datetime", classTemporal},
-		{"enum", "enum('a','b')", classEnum("enum('a','b')")}, {"json", "json", classJSON}, {"double", "double", classFloat},
-		{"uuid", "uuid", classUUID}, {"set", "set('a','b')", classOther},
-		{"TINYINT", "tinyint(1)", classNumber}, {"decimal", "decimal(10,2)", classNumber}, {"date", "date", classTemporal},
-		{"timestamp", "timestamp(6)", classTemporal}, {"time", "time", classTime}, {"float", "float", classFloat},
-		{"year", "year", classOther},
+	for dataType, want := range map[string]columnClass{
+		"bigint": classNumber, "TINYINT": classNumber, "decimal": classNumber,
+		"float": classFloat, "double": classFloat, "VARCHAR": classText,
+		"date": classTemporal, "datetime": classTemporal, "timestamp": classTemporal, "time": classTime,
+		"enum": classEnum, "json": classJSON, "uuid": classUUID, "varbinary": classBinary, "LONGBLOB": classBinary,
+		"set": classOther, "year": classOther, "bit": classOther,
 	} {
-		if got := mysqlColumnClass(c.dataType, c.columnType); got != c.want {
-			t.Errorf("%s: got %v want %v", c.dataType, got, c.want)
+		if got := mysqlColumnClass(dataType); got != want {
+			t.Errorf("%s: got %v want %v", dataType, got, want)
 		}
 	}
 }
@@ -640,26 +615,5 @@ func TestMySQLTextSortsOnAPrefixButGroupsWhole(t *testing.T) {
 		!strings.Contains(sql, "group by `body`) g0 order by g0.n desc, g0.k is null, g0.o") ||
 		!strings.HasSuffix(sql, "order by n desc, g.k is null, g.o") {
 		t.Errorf("text value counts: %v %s", err, sql)
-	}
-}
-
-func TestMysqlEnumLabelsReadTheColumnType(t *testing.T) {
-	got := mysqlEnumLabels("enum", "enum('a','it''s','x,y')", nil)
-	if got == nil || strings.Join(got.labels, "|") != "|a|it's|x,y" {
-		t.Fatalf("labels = %+v", got)
-	}
-	for _, bad := range []string{"enum('a'", "set('a')"} {
-		if l := mysqlEnumLabels("enum", bad, nil); l != nil {
-			t.Errorf("%s: got %+v, want nil", bad, l)
-		}
-	}
-	ci, bin := "utf8mb4_0900_ai_ci", "utf8mb4_bin"
-	l := mysqlEnumLabels("enum", "enum('Paid')", &ci)
-	if !l.admits("PAID") || !l.admits("") || l.admits("paid ") {
-		t.Error("a _ci collation matches ignoring case only")
-	}
-	l = mysqlEnumLabels("enum", "enum('Paid')", &bin)
-	if !l.admits("Paid") || l.admits("paid") || l.describe() != "one of 'Paid'" {
-		t.Errorf("a _bin collation matches exactly; describe = %q", l.describe())
 	}
 }

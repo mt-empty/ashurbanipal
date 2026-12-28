@@ -8,70 +8,71 @@ import (
 	"testing"
 )
 
-func pgColType(kind, name, schema, sqlName string) pgColumnType {
-	t := pgType{kind: kind, name: name, schema: schema}
-	return pgColumnType{base: t, sqlName: sqlName, element: t, elementOrdered: true, usable: true}
-}
-
-func pgArrayOf(element pgType, baseName string) pgColumnType {
-	return pgColumnType{
-		base: pgType{kind: "b", name: baseName, schema: element.schema}, isArray: true,
-		sqlName: element.name + "[]", element: element, elementOrdered: true, usable: true,
+// pgColumnOf is a column whose type is name, ordered, comparable and usable
+// unless changed.
+func pgColumnOf(kind, name, schema, sqlName string) pgColumn {
+	return pgColumn{
+		name: "c", baseKind: kind, baseName: name, baseSchema: schema, sqlName: sqlName, typeName: sqlName,
+		elementKind: kind, elementOrdered: true, hasEquality: true, usable: true,
 	}
 }
 
 func TestDataTypeSpellsInformationSchemaColumns(t *testing.T) {
+	tags := pgColumnOf("b", "_text", "pg_catalog", "text[]")
+	tags.isArray = true
 	cases := []struct {
-		ty   pgColumnType
-		want string
-		enum bool
+		column pgColumn
+		want   string
 	}{
-		{pgColType("b", "int4", "pg_catalog", "integer"), "integer", false},
-		{pgColType("b", "timestamptz", "pg_catalog", "timestamp with time zone"), "timestamp with time zone", false},
-		{pgArrayOf(pgType{"b", "text", "pg_catalog"}, "_text"), "ARRAY", false},
-		{pgColType("e", "mood", "public", "mood"), "USER-DEFINED", true},
-		{pgColType("b", "citext", "public", "citext"), "USER-DEFINED", false},
+		{pgColumnOf("b", "int4", "pg_catalog", "integer"), "integer"},
+		{pgColumnOf("b", "timestamptz", "pg_catalog", "timestamp with time zone"), "timestamp with time zone"},
+		{tags, "ARRAY"},
+		{pgColumnOf("e", "mood", "public", "mood"), "USER-DEFINED"},
+		{pgColumnOf("b", "citext", "public", "citext"), "USER-DEFINED"},
 	}
 	for _, c := range cases {
-		if got := c.ty.dataType(); got != c.want {
-			t.Errorf("%s: data type %q, want %q", c.ty.base.name, got, c.want)
-		}
-		if got := c.ty.isEnum(); got != c.enum {
-			t.Errorf("%s: isEnum %v, want %v", c.ty.base.name, got, c.enum)
+		if got := c.column.dataType(); got != c.want {
+			t.Errorf("%s: data type %q, want %q", c.column.baseName, got, c.want)
 		}
 	}
 }
 
-func TestWhichColumnsCompareInTheirOwnType(t *testing.T) {
+func TestWhatAColumnComparesWithAValue(t *testing.T) {
+	mood := pgColumnOf("e", "mood", "public", "mood")
+	mood.hasLike = true
+	if col := mood.colMeta(); col.comparison != compareNative || !col.nativeLike || col.cast != `"public"."mood"` {
+		t.Errorf("an enum: %+v", col)
+	}
+	mood.hasEquality = false
+	if got := mood.colMeta().comparison; got != compareTextEquality {
+		t.Errorf("a type with no =: %v", got)
+	}
+	mood.usable = false
+	if col := mood.colMeta(); col.comparison != compareText || col.nativeLike {
+		t.Errorf("a type the role can't name: %+v", col)
+	}
+}
+
+func TestWhichTypesOrderValueCountsByThemselves(t *testing.T) {
 	pg := "pg_catalog"
-	json := pgColType("b", "json", pg, "json")
+	pairs := pgColumnOf("b", "_pair", "public", "pair[]")
+	pairs.elementKind = "c"
+	json := pgColumnOf("b", "json", pg, "json")
 	json.elementOrdered = false
-	hidden := pgColType("e", "mood", "private", "mood")
-	hidden.usable = false
 	cases := []struct {
-		label string
-		ty    pgColumnType
-		want  bool
+		label  string
+		column pgColumn
+		want   bool
 	}{
-		{"enum", pgColType("e", "mood", "public", "mood"), true},
-		{"citext", pgColType("b", "citext", "public", "citext"), true},
-		{"uuid", pgColType("b", "uuid", pg, "uuid"), true},
-		{"range", pgColType("r", "int4range", pg, "int4range"), true},
-		{"multirange", pgColType("m", "int4multirange", pg, "int4multirange"), true},
-		{"regclass", pgColType("b", "regclass", pg, "regclass"), false},
-		{"tsvector", pgColType("b", "tsvector", pg, "tsvector"), false},
-		{"pg_node_tree", pgColType("b", "pg_node_tree", pg, "pg_node_tree"), false},
-		{"extension base type", pgColType("b", "geometry", "public", "geometry"), false},
-		{"extension range", pgColType("r", "floatrange", "public", "floatrange"), false},
-		{"composite", pgColType("c", "pair", "public", "pair"), false},
-		{"domain over a domain", pgColType("d", "email", "public", "email"), false},
-		{"array of enum", pgArrayOf(pgType{"e", "mood", "public"}, "_mood"), true},
-		{"array of int", pgArrayOf(pgType{"b", "int4", pg}, "_int4"), true},
+		{"enum", pgColumnOf("e", "mood", "public", "mood"), true},
+		{"multirange", pgColumnOf("m", "int4multirange", pg, "int4multirange"), true},
+		{"uuid", pgColumnOf("b", "uuid", pg, "uuid"), true},
+		{"composite", pgColumnOf("c", "pair", "public", "pair"), false},
+		{"array of a composite", pairs, false},
 		{"json has no B-tree class", json, false},
-		{"the role can't name the type", hidden, false},
 	}
 	for _, c := range cases {
-		if got := c.ty.comparesInOwnType(); got != c.want {
+		if got := c.column.isOrdered(); got != c.want {
 			t.Errorf("%s: got %v, want %v", c.label, got, c.want)
 		}
 	}

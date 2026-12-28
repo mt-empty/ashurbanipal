@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -17,8 +16,8 @@ const (
 )
 
 // BadJoinError is anything wrong with a join value (spec/protocol.md §5.11.1):
-// its shape, an unknown table or column, an incompatible pair. The handler
-// maps it to 400 invalid_join.
+// its shape, or an unknown table or column. The handler maps it to 400
+// invalid_join.
 type BadJoinError struct {
 	Reason string
 }
@@ -72,10 +71,16 @@ type ColumnPos struct {
 	Column string
 }
 
+// OnPair is one comparison of a join's on: Left Op Right.
 type OnPair struct {
 	Left  ColumnPos
+	Op    string
 	Right string
 }
+
+// swappedOps are the operators an on pair may use, each with the SQL operator
+// that means the same once the two columns trade sides.
+var swappedOps = map[string]string{"=": "=", "!=": "!=", "<": ">", "<=": ">=", ">": "<", ">=": "<="}
 
 type JoinEntry struct {
 	Left   bool // false is an inner join
@@ -133,6 +138,7 @@ type wireColumnPos struct {
 
 type wireOnPair struct {
 	Left  *wireColumnPos `json:"left"`
+	Op    *string        `json:"op"`
 	Right *string        `json:"right"`
 }
 
@@ -180,13 +186,13 @@ var joinKeys = keyShape{
 		"type":   nil,
 		"table":  nil,
 		"schema": nil,
-		"on":     keyShape{"left": keyShape{"join": nil, "column": nil}, "right": nil},
+		"on":     keyShape{"left": keyShape{"join": nil, "column": nil}, "op": nil, "right": nil},
 	},
 	"columns": keyShape{"join": nil, "column": nil},
 }
 
-// ParseJoin validates the join object's structure only; names and types are
-// checked against the catalog by planJoin.
+// ParseJoin validates the join object's structure only; planJoin checks names
+// against the catalog.
 func ParseJoin(raw string) (JoinSpec, error) {
 	dec := json.NewDecoder(strings.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -235,8 +241,11 @@ func ParseJoin(raw string) (JoinSpec, error) {
 			return JoinSpec{}, badJoin("join %d: on needs 1 to %d pairs, got %d", position, MaxJoinPairs, len(e.On))
 		}
 		for _, p := range e.On {
-			if p.Right == nil {
-				return JoinSpec{}, badJoin("join %d: on pair needs left and right", position)
+			if p.Op == nil || p.Right == nil {
+				return JoinSpec{}, badJoin("join %d: on pair needs left, op and right", position)
+			}
+			if swappedOps[*p.Op] == "" {
+				return JoinSpec{}, badJoin("join %d: op must be =, !=, <, <=, > or >=, got %q", position, *p.Op)
 			}
 			left, err := p.Left.toPos(fmt.Sprintf("join %d: on.left", position))
 			if err != nil {
@@ -245,7 +254,7 @@ func ParseJoin(raw string) (JoinSpec, error) {
 			if left.Join >= position {
 				return JoinSpec{}, badJoin("join %d: on.left refers to position %d, which is not an earlier table", position, left.Join)
 			}
-			entry.On = append(entry.On, OnPair{Left: left, Right: *p.Right})
+			entry.On = append(entry.On, OnPair{Left: left, Op: *p.Op, Right: *p.Right})
 		}
 		spec.Joins = append(spec.Joins, entry)
 	}
@@ -269,179 +278,42 @@ func ParseJoin(raw string) (JoinSpec, error) {
 	return spec, nil
 }
 
-// columnClass is the class of a column type (spec/protocol.md §5.4.1,
-// §5.11.2). enumType carries an enumerated type's identity.
-//
-// The float, json, array and other classes cannot be joined.
-type columnClass struct {
-	kind     string
-	enumType string
-}
+// columnClass is the kind of value a column holds (spec/protocol.md §5.4.1).
+type columnClass string
 
-var (
-	classNumber   = columnClass{kind: "number"}
-	classText     = columnClass{kind: "text"}
-	classUUID     = columnClass{kind: "uuid"}
-	classBoolean  = columnClass{kind: "boolean"}
-	classTemporal = columnClass{kind: "temporal"}
-	classTime     = columnClass{kind: "time"}
-	classBinary   = columnClass{kind: "binary"}
-	// classUntyped is a SQLite column with no declared type; it pairs only
-	// with itself.
-	classUntyped = columnClass{kind: "untyped"}
-	classFloat   = columnClass{kind: "float"}
-	classJSON    = columnClass{kind: "json"}
-	classArray   = columnClass{kind: "array"}
-	classOther   = columnClass{kind: "other"}
+const (
+	classNumber   columnClass = "number"
+	classFloat    columnClass = "float"
+	classText     columnClass = "text"
+	classUUID     columnClass = "uuid"
+	classBoolean  columnClass = "boolean"
+	classTemporal columnClass = "temporal"
+	classTime     columnClass = "time"
+	classBinary   columnClass = "binary"
+	classEnum     columnClass = "enum"
+	classJSON     columnClass = "json"
+	classArray    columnClass = "array"
+	// classUntyped is a SQLite column with no declared type.
+	classUntyped columnClass = "untyped"
+	classOther   columnClass = "other"
 )
 
-func (c columnClass) joinable() bool {
-	switch c {
-	case classFloat, classJSON, classArray, classOther:
-		return false
-	}
-	return true
-}
+// comparison is what a filter compares with a value (spec/protocol.md
+// §5.4.2): the column itself, so its index serves and the database decides,
+// or its text.
+type comparison int
 
-// comparesWith reports whether a filter may compare a column of class c with
-// one of class o (spec/protocol.md §5.4.2): ordering two floats of one row is
-// exact, unlike joining on float equality.
-func (c columnClass) comparesWith(o columnClass) bool {
-	usable := func(x columnClass) bool { return x != classJSON && x != classArray && x != classOther }
-	if !usable(c) || !usable(o) {
-		return false
-	}
-	return c == o || (c == classNumber && o == classFloat) || (c == classFloat && o == classNumber)
-}
-
-func classEnum(enumType string) columnClass { return columnClass{kind: "enum", enumType: enumType} }
-
-// classOfForm is the class of a typed column, read from its value form so a
-// backend's class and typed comparison can't disagree.
-func classOfForm(f valueForm) (columnClass, bool) {
-	switch f {
-	case formMysqlDecimal, formPgNumeric:
-		return classNumber, true
-	case formMysqlFloat, formPgFloat:
-		return classFloat, true
-	case formMysqlDate, formMysqlDatetime, formPgDate, formPgTimestamp, formPgTimestampTz:
-		return classTemporal, true
-	case formMysqlTime, formPgTime, formPgTimeTz:
-		return classTime, true
-	case formBoolean:
-		return classBoolean, true
-	case formHex:
-		return classBinary, true
-	case formMysqlBits:
-		return classOther, true
-	}
-	return columnClass{}, false
-}
-
-// typedClass is the class typed comparison implies, if any.
-func typedClass(t *typedCompare) (columnClass, bool) {
-	if t == nil {
-		return columnClass{}, false
-	}
-	return classOfForm(t.form)
-}
-
-// typedCompare is how a filter compares a column in its own type
-// (spec/protocol.md §5.4.2): the form a value must have, and the engine's cast
-// target for the bound value, from a hardcoded per-engine table or, on
-// Postgres, the column's catalog type quoted as identifiers ("" binds it
-// bare).
-type typedCompare struct {
-	// form is formNone where the value is not checked: SQLite does not enforce column
-	// types, and Postgres reads its other types, boolean and bytea aside, itself.
-	form valueForm
-	cast string
-	// intCast is the target for a whole number that fits 64 bits, so an
-	// integer column keeps its index (Postgres compares int = numeric by
-	// converting the column).
-	intCast string
-	// boolWords: the column also takes true and false, bound as 1 and 0.
-	boolWords bool
-	// infWords: the column renders an infinity as Inf or -Inf, which SQLite
-	// does not read as a number, so those are bound as 1e999 and -1e999.
-	infWords bool
-	// bindsBytes: a formHex value is decoded and bound as its bytes, so the
-	// column's index serves it; Postgres decodes its own.
-	bindsBytes bool
-}
-
-// bound is the value as bound: true and false become 1 and 0 where
-// boolWords, and Inf and -Inf become 1e999 and -1e999 where infWords.
-func (t *typedCompare) bound(v string) string {
-	if n, ok := boolWord(v); ok && t.boolWords {
-		return n
-	}
-	if t.infWords {
-		switch v {
-		case "Inf":
-			return "1e999"
-		case "-Inf":
-			return "-1e999"
-		}
-	}
-	return v
-}
-
-// enumLabels are the values a column can hold, as its catalog lists them (MySQL ENUM).
-type enumLabels struct {
-	labels []string
-	// foldCase: the column's collation ignores case.
-	foldCase bool
-}
-
-func (l *enumLabels) admits(v string) bool {
-	for _, label := range l.labels {
-		if label == v || (l.foldCase && strings.ToLower(label) == strings.ToLower(v)) {
-			return true
-		}
-	}
-	return false
-}
-
-// describe leaves out ”, MySQL's value for an invalid one, which no one means to type.
-func (l *enumLabels) describe() string {
-	const shown = 10
-	var named []string
-	for _, label := range l.labels {
-		if label != "" {
-			named = append(named, "'"+strings.ReplaceAll(label, "'", "''")+"'")
-		}
-	}
-	more := ""
-	if len(named) > shown {
-		named, more = named[:shown], ", …"
-	}
-	return "one of " + strings.Join(named, ", ") + more
-}
-
-// castFor is the cast target for one bound value.
-func (t *typedCompare) castFor(v string) string {
-	if t.intCast != "" {
-		if _, err := strconv.ParseInt(v, 10, 64); err == nil {
-			return t.intCast
-		}
-	}
-	return t.cast
-}
-
-// namesZeroDate: MySQL's NO_ZERO_DATE mode rejects a zero-date literal
-// (error 1525), so a condition naming one compares the column's text instead.
-func (t *typedCompare) namesZeroDate(values []string) bool {
-	if t == nil || (t.form != formMysqlDate && t.form != formMysqlDatetime) {
-		return false
-	}
-	for _, v := range values {
-		if strings.HasPrefix(v, "0000-00-00") {
-			return true
-		}
-	}
-	return false
-}
+const (
+	compareNative comparison = iota
+	// compareTextEquality: =, != and IN compare the text, since the type has no
+	// =, or none that takes the text the grid shows.
+	compareTextEquality
+	// compareQuotedTextEquality is compareTextEquality where a value is quoted.
+	compareQuotedTextEquality
+	// compareText: every op compares the text, since the role may not name the
+	// type in a cast.
+	compareText
+)
 
 // cellRender is how a column is read as text (spec/protocol.md §5.4.3); each
 // dialect spells every value.
@@ -495,14 +367,22 @@ func sortExpr(d joinDialect, expr string, c colMeta) string {
 
 // colMeta is one column as the live catalog reports it.
 type colMeta struct {
-	name     string
-	typeName string
-	class    columnClass
-	render   cellRender
-	// compare is nil when filters compare the column's text cast.
-	compare    *typedCompare
-	collation  *string     // set where two text collations can clash (spec/protocol.md §5.4.1)
-	labels     *enumLabels // the only values a comparison may name, where the catalog lists them
+	name       string
+	typeName   string
+	class      columnClass
+	render     cellRender
+	comparison comparison
+	// nativeLike: LIKE and ILIKE match the column itself rather than its text.
+	nativeLike bool
+	// cast is the type a compared value is converted to: on Postgres the
+	// column's own, quoted from the catalog, and on MySQL FLOAT or JSON. ""
+	// binds the value as it was typed.
+	cast string
+	// splitsLists: IN is written as an = for each value.
+	splitsLists bool
+	// textTies: value counts break ties by the text, since the type has no order.
+	textTies   bool
+	collation  *string // the column's own, where the catalog reports one
 	key        KeyKind
 	references *ColumnRef
 	comment    string
@@ -513,18 +393,31 @@ type colMeta struct {
 
 func (c colMeta) columnInfo() ColumnInfo {
 	return ColumnInfo{
-		Name: c.name, Type: c.typeName, Class: c.class.kind, EnumType: c.class.enumType, Collation: c.collationName(),
+		Name: c.name, Type: c.typeName, Class: string(c.class),
 		Key: c.key, References: c.references, Comment: c.comment,
 	}
 }
 
-// collationName is the collation to send: only a text column's can clash in a
-// comparison.
-func (c colMeta) collationName() string {
-	if c.collation == nil || c.class != classText {
-		return ""
+// comparesNatively reports whether op tests the column itself against items,
+// not its text.
+func (c colMeta) comparesNatively(op string, items []FilterLiteral) bool {
+	equality := op == "=" || op == "!=" || op == "IN"
+	switch {
+	case !opTakesValue(op):
+		return true
+	case opIsPattern(op):
+		return c.nativeLike
 	}
-	return *c.collation
+	switch c.comparison {
+	case compareTextEquality:
+		return !equality
+	case compareQuotedTextEquality:
+		quoted := func(v FilterLiteral) bool { return v.Kind == LiteralText }
+		return !equality || !slices.ContainsFunc(items, quoted)
+	case compareText:
+		return false
+	}
+	return true
 }
 
 type tableMeta struct {
@@ -710,8 +603,6 @@ type JoinColumnInfo struct {
 	Schema     string     `json:"schema,omitempty"`
 	Column     string     `json:"column"`
 	Class      string     `json:"class"`
-	EnumType   string     `json:"enum_type,omitempty"`
-	Collation  string     `json:"collation,omitempty"`
 	Key        KeyKind    `json:"key,omitempty"`
 	References *ColumnRef `json:"references,omitempty"`
 	Comment    string     `json:"comment,omitempty"`
@@ -719,9 +610,10 @@ type JoinColumnInfo struct {
 
 // JoinData is the response body of GET /api/tables/join (§5.11.4).
 type JoinData struct {
-	Columns []JoinColumnInfo     `json:"columns"`
-	Rows    []map[string]*string `json:"rows"`
-	HasMore bool                 `json:"has_more"`
+	Columns  []JoinColumnInfo     `json:"columns"`
+	Rows     []map[string]*string `json:"rows"`
+	HasMore  bool                 `json:"has_more"`
+	Warnings *Warnings            `json:"warnings,omitempty"`
 }
 
 // JoinOpts parameterizes GET /api/tables/join besides the join object.
@@ -745,7 +637,11 @@ type resolvedCondition struct {
 	group []resolvedCondition
 }
 
-type joinOn struct{ leftPos, leftCol, rightCol int }
+type joinOn struct {
+	leftPos, leftCol int
+	op               string
+	rightCol         int
+}
 
 // joinPlan is a request resolved against the catalog. Everything that
 // reaches SQL text in buildJoinSelect comes from tables, never the request.
@@ -760,69 +656,23 @@ type joinPlan struct {
 	descending bool
 }
 
-func describeCol(t tableMeta, c colMeta) string {
-	return fmt.Sprintf("%s.%s (%s)", t.name, c.name, c.typeName)
-}
+// compares reports whether the statement holds a comparison from the request.
+func (p *joinPlan) compares() bool { return len(p.ons) > 0 || len(p.filter) > 0 }
 
-func unjoinable(position int, t tableMeta, c colMeta) error {
-	why := ""
-	if c.class == classFloat {
-		why = ": floating-point values are not compared exactly"
-	}
-	return badJoin("join %d on: %s cannot be used in a join%s", position, describeCol(t, c), why)
-}
-
-func checkJoinPair(position int, lt tableMeta, lc colMeta, rt tableMeta, rc colMeta) error {
-	if !lc.class.joinable() {
-		return unjoinable(position, lt, lc)
-	}
-	if !rc.class.joinable() {
-		return unjoinable(position, rt, rc)
-	}
-	if lc.class != rc.class {
-		return badJoin("join %d on: %s cannot be joined to %s", position, describeCol(lt, lc), describeCol(rt, rc))
-	}
-	if x, y, clash := collationClash(lc, rc); clash {
-		return badJoin("join %d on: %s and %s use different text collations (%s and %s)",
-			position, describeCol(lt, lc), describeCol(rt, rc), x, y)
-	}
-	return nil
-}
-
-// collationClash reports two columns that both report a collation and differ:
-// the engine refuses to compare them (spec/protocol.md §5.11.2); on MySQL that
-// includes two ENUMs of one label list (error 1267).
-func collationClash(lc, rc colMeta) (string, string, bool) {
-	if lc.collation != nil && rc.collation != nil && *lc.collation != *rc.collation {
-		return *lc.collation, *rc.collation, true
-	}
-	return "", "", false
-}
-
-// resolveOperand finds a condition's value_column at its position and checks
-// that it compares with the condition's own column (spec/protocol.md §5.4.2).
-func resolveOperand(at string, tables []tableMeta, pos, col int, v *ColumnOperand) (*[2]int, error) {
-	rpos := 0
+// resolveOperand finds a condition's value_column at its position.
+func resolveOperand(at string, tables []tableMeta, v *ColumnOperand) (*[2]int, error) {
+	pos := 0
 	if v.Join != nil {
-		rpos = *v.Join
+		pos = *v.Join
 	}
-	if rpos < 0 || rpos >= len(tables) {
-		return nil, filterErr("condition %s: value_column join position %d is not in the join", at, rpos)
+	if pos < 0 || pos >= len(tables) {
+		return nil, filterErr("condition %s: value_column join position %d is not in the join", at, pos)
 	}
-	rcol, err := tables[rpos].index(*v.Column)
+	col, err := tables[pos].index(*v.Column)
 	if err != nil {
 		return nil, err
 	}
-	lt, rt := tables[pos], tables[rpos]
-	lc, rc := lt.columns[col], rt.columns[rcol]
-	left, right := describeCol(lt, lc), describeCol(rt, rc)
-	if !lc.class.comparesWith(rc.class) {
-		return nil, filterErr("condition %s: %s cannot be compared with %s", at, left, right)
-	}
-	if x, y, clash := collationClash(lc, rc); clash {
-		return nil, filterErr("condition %s: %s and %s use different text collations (%s and %s)", at, left, right, x, y)
-	}
-	return &[2]int{rpos, rcol}, nil
+	return &[2]int{pos, col}, nil
 }
 
 // assignJoinLabels: a column keeps its own name when that is unique among
@@ -865,8 +715,7 @@ func planJoin(spec JoinSpec, tables []tableMeta, opts JoinOpts) (*joinPlan, erro
 		p.left = append(p.left, entry.Left)
 		var ons []joinOn
 		for _, pair := range entry.On {
-			lt := tables[pair.Left.Join]
-			lc, err := lt.joinIndex(pair.Left.Column)
+			lc, err := tables[pair.Left.Join].joinIndex(pair.Left.Column)
 			if err != nil {
 				return nil, err
 			}
@@ -874,10 +723,7 @@ func planJoin(spec JoinSpec, tables []tableMeta, opts JoinOpts) (*joinPlan, erro
 			if err != nil {
 				return nil, err
 			}
-			if err := checkJoinPair(position, lt, lt.columns[lc], tables[position], tables[position].columns[rc]); err != nil {
-				return nil, err
-			}
-			ons = append(ons, joinOn{leftPos: pair.Left.Join, leftCol: lc, rightCol: rc})
+			ons = append(ons, joinOn{leftPos: pair.Left.Join, leftCol: lc, op: pair.Op, rightCol: rc})
 		}
 		p.ons = append(p.ons, ons)
 	}
@@ -936,15 +782,9 @@ func planJoin(spec JoinSpec, tables []tableMeta, opts JoinOpts) (*joinPlan, erro
 			if err != nil {
 				return nil, err
 			}
-			if err := checkPathColumn(at, tables[pos].columns[col], c); err != nil {
-				return nil, err
-			}
-			if err := checkTypedValues(tables[pos].columns[col], c); err != nil {
-				return nil, err
-			}
 			var rhs *[2]int
 			if c.ValueColumn != nil {
-				if rhs, err = resolveOperand(at, tables, pos, col, c.ValueColumn); err != nil {
+				if rhs, err = resolveOperand(at, tables, c.ValueColumn); err != nil {
 					return nil, err
 				}
 			}
@@ -1000,28 +840,30 @@ type joinDialect struct {
 	quote func(string) string
 	// render is the expression reading a column as text.
 	render func(expr string, r cellRender) string
-	// castParam converts a bound placeholder to a typedCompare cast target.
-	castParam func(placeholder, target string) string
-	numbered  bool // $n placeholders (Postgres) instead of ?
-	ilike     ilikeStyle
+	// value binds a value compared with the column itself, and returns the SQL
+	// that converts it to what the column's type compares with. The value is
+	// converted, never the column, so an index still serves.
+	value    func(col colMeta, v FilterLiteral, bind func(any) string) string
+	numbered bool // $n placeholders (Postgres) instead of ?
+	ilike    ilikeStyle
 	// likeEscape is appended to every LIKE, so \ escapes %, _ and itself
 	// (spec/protocol.md §5.4.2): SQLite has no default escape character.
 	likeEscape string
-	// comparesBare reports whether a condition without a typed comparison
-	// or a JSON path compares the column as stored rather than its text;
-	// nil means never.
-	comparesBare func(col colMeta, op string) bool
-	// jsonPath renders the text at a validated path inside a JSON column;
+	// jsonText renders the text at a validated path inside a JSON column;
 	// bind records each value and returns its placeholder.
-	jsonPath func(expr string, path []PathStep, bind func(string) string) string
+	jsonText func(expr string, path []PathStep, bind func(any) string) string
+	// jsonValue is jsonText for the JSON value itself, as the SQL before and
+	// after a comparison with it: before = 5 after is NULL for a JSON null.
+	jsonValue func(expr string, path []PathStep, bind func(any) string) (before, after string)
+	// jsonLiteral binds a number or a boolean to compare with a jsonValue.
+	jsonLiteral func(v FilterLiteral, bind func(any) string) string
 	// valueCounts renders the value-counts statement without its leading
-	// select (spec/protocol.md §5.13), given the group expression, the text
-	// of a column without a typedCompare, whose type may have equality but no
-	// ordering ("" for a typed column), the expression ties sort by where it
-	// is not the group ("" unless sortsByPrefix), the rendering of the
-	// subquery's group column g.k, and the "from … [where …]" it groups.
-	// Columns: the rendering, its count, the group count and the row total.
-	valueCounts func(group, textTie, sortTie, value, fromWhere string) string
+	// select (spec/protocol.md §5.13), given the group expression, the
+	// expression ties sort by where it is not the group (else ""), the
+	// rendering of the subquery's group column g.k, and the "from … [where …]"
+	// it groups. Columns: the rendering, its count, the group count and the row
+	// total.
+	valueCounts func(group, tie, value, fromWhere string) string
 	page        pageShape
 }
 
@@ -1043,58 +885,23 @@ const (
 
 // jsonPathString is $."key"[0]… for MySQL and SQLite, bound as one
 // parameter; safe unescaped only because checkPath refuses ", \ and control
-// characters in keys.
+// characters in keys. A step that is itself a path ($, $.a[0], $[0]) continues
+// this one, and any other key is quoted, $price included.
 func jsonPathString(path []PathStep) string {
 	var b strings.Builder
 	b.WriteString("$")
 	for _, s := range path {
-		if s.IsIndex {
+		rest, isPath := strings.CutPrefix(s.Key, "$")
+		switch {
+		case s.IsIndex:
 			fmt.Fprintf(&b, "[%d]", s.Index)
-		} else {
+		case isPath && (rest == "" || rest[0] == '.' || rest[0] == '['):
+			b.WriteString(rest)
+		default:
 			b.WriteString(`."` + s.Key + `"`)
 		}
 	}
 	return b.String()
-}
-
-// checkPathColumn re-checks a path for callers that bypass ParseFilter; a
-// path is valid only on a class json column.
-func checkPathColumn(at string, col colMeta, c Condition) error {
-	if c.Path == nil {
-		return nil
-	}
-	if err := checkPath(at, c.Path); err != nil {
-		return err
-	}
-	if col.class != classJSON {
-		return filterErr("condition %s: column %q is not JSON; only json columns take a path", at, col.name)
-	}
-	return nil
-}
-
-// checkTypedValues is the column-typed half of the spec/protocol.md §5.4.2
-// value check.
-func checkTypedValues(col colMeta, c Condition) error {
-	if c.Value == nil || opIsPattern(c.Op) || c.Path != nil {
-		return nil
-	}
-	for _, v := range c.Value.Items {
-		if col.labels != nil && !col.labels.admits(v) {
-			return filterErr("value %q for column %q must be %s", v, col.name, col.labels.describe())
-		}
-		if col.compare == nil || col.compare.form == formNone {
-			continue
-		}
-		_, word := boolWord(v)
-		if !col.compare.form.accepts(v) && !(col.compare.boolWords && word) {
-			want := col.compare.form.describe()
-			if col.compare.boolWords {
-				want += ", or true or false"
-			}
-			return filterErr("value %q for column %q must be %s", v, col.name, want)
-		}
-	}
-	return nil
 }
 
 // filterTerm is one condition with its column resolved; expr is the column
@@ -1109,9 +916,8 @@ type filterTerm struct {
 }
 
 // filterSQL joins the items by their logic, without "where", and returns
-// the values in placeholder order, each a string or, where
-// typedCompare.bindsBytes, a []byte. Numbered placeholders start at
-// firstParam.
+// the values in placeholder order, each a string, []byte, int64 or float64.
+// Numbered placeholders start at firstParam.
 func filterSQL(terms []filterTerm, d joinDialect, firstParam int) (string, []any) {
 	var values []any
 	next := firstParam
@@ -1160,67 +966,108 @@ func termSQL(t filterTerm, d joinDialect, bind func(any) string) string {
 	if t.rhs != "" {
 		return t.expr + " " + opSQL(c.Op) + " " + t.rhs
 	}
-	var items []string
+	var items []FilterLiteral
 	if c.Value != nil {
 		items = c.Value.Items
 	}
-	typed := t.col.compare
-	if c.Path != nil || opIsPattern(c.Op) || typed.namesZeroDate(items) {
-		typed = nil
+	if c.Path != nil {
+		return jsonTermSQL(t, items, d, bind)
 	}
-	var lhs string
-	switch {
-	case c.Path != nil:
-		lhs = d.jsonPath(t.expr, c.Path, func(v string) string { return bind(v) })
-	case typed != nil, d.comparesBare != nil && d.comparesBare(t.col, c.Op):
-		lhs = t.expr
-	default:
+	native := t.col.comparesNatively(c.Op, items)
+	lhs := t.expr
+	if !native {
 		lhs = d.render(t.expr, t.col.render)
 	}
-	placeholder := func(v string) string {
-		if typed == nil {
-			return bind(v)
+	values := make([]string, len(items))
+	for i, v := range items {
+		if native && !opIsPattern(c.Op) {
+			values[i] = d.value(t.col, v, bind)
+		} else {
+			values[i] = bind(v.Text)
 		}
-		v = typed.bound(v)
-		if typed.bindsBytes {
-			if b, ok := hexBytes(v); ok {
-				return bind(b)
-			}
-		}
-		p := bind(v)
-		if target := typed.castFor(v); target != "" {
-			return d.castParam(p, target)
-		}
-		return p
 	}
-	var inner string
-	switch c.Op {
-	case "IS NULL", "IS NOT NULL":
-		inner = fmt.Sprintf("%s %s", lhs, opSQL(c.Op))
-	case "IN":
-		list := make([]string, len(items))
-		for k, v := range items {
-			list[k] = placeholder(v)
+	switch {
+	case c.Op == "BETWEEN" && native && t.col.class == classJSON:
+		// MySQL has no BETWEEN for JSON (warning 1235) and misses rows in the range.
+		return fmt.Sprintf("%s >= %s AND %s <= %s", lhs, values[0], lhs, values[1])
+	case c.Op == "IN" && t.col.splitsLists:
+		for i, v := range values {
+			values[i] = lhs + " = " + v
 		}
-		inner = fmt.Sprintf("%s IN (%s)", lhs, strings.Join(list, ", "))
+		return strings.Join(values, " OR ")
+	}
+	return compareSQL(lhs, c.Op, values, d)
+}
+
+// jsonTermSQL renders a condition on the value at a path: quoted text compares
+// with its text, a number or a boolean with the JSON value itself. One
+// comparison takes one kind, so a list of several becomes one for each.
+func jsonTermSQL(t filterTerm, items []FilterLiteral, d joinDialect, bind func(any) string) string {
+	compare := func(op string, items ...FilterLiteral) string {
+		values := make([]string, len(items))
+		if len(items) == 0 || items[0].Kind == LiteralText {
+			lhs := d.jsonText(t.expr, t.cond.Path, bind)
+			for i, v := range items {
+				values[i] = bind(v.Text)
+			}
+			return compareSQL(lhs, op, values, d)
+		}
+		before, after := d.jsonValue(t.expr, t.cond.Path, bind)
+		for i, v := range items {
+			values[i] = d.jsonLiteral(v, bind)
+		}
+		return compareSQL(before, op, values, d) + after
+	}
+	switch t.cond.Op {
 	case "BETWEEN":
-		lo := placeholder(items[0])
-		inner = fmt.Sprintf("%s BETWEEN %s AND %s", lhs, lo, placeholder(items[1]))
+		if items[0].Kind != LiteralText || items[1].Kind != LiteralText {
+			return compare(">=", items[0]) + " AND " + compare("<=", items[1])
+		}
+	case "IN":
+		var parts []string
+		for _, kind := range literalKinds(items) {
+			parts = append(parts, compare("IN", kind...))
+		}
+		return strings.Join(parts, " OR ")
+	}
+	return compare(t.cond.Op, items...)
+}
+
+// literalKinds splits items by kind, in the order each kind first appears.
+func literalKinds(items []FilterLiteral) [][]FilterLiteral {
+	var kinds [][]FilterLiteral
+	for _, v := range items {
+		i := slices.IndexFunc(kinds, func(k []FilterLiteral) bool { return k[0].Kind == v.Kind })
+		if i < 0 {
+			kinds = append(kinds, []FilterLiteral{v})
+		} else {
+			kinds[i] = append(kinds[i], v)
+		}
+	}
+	return kinds
+}
+
+// compareSQL is lhs op values, with the values already bound.
+func compareSQL(lhs, op string, values []string, d joinDialect) string {
+	switch op {
+	case "IS NULL", "IS NOT NULL":
+		return lhs + " " + opSQL(op)
+	case "IN":
+		return fmt.Sprintf("%s IN (%s)", lhs, strings.Join(values, ", "))
+	case "BETWEEN":
+		return fmt.Sprintf("%s BETWEEN %s AND %s", lhs, values[0], values[1])
 	case "ILIKE":
 		switch d.ilike {
 		case ilikeNative:
-			inner = fmt.Sprintf("%s ILIKE %s", lhs, placeholder(items[0]))
-		case ilikeLike:
-			inner = fmt.Sprintf("%s LIKE %s%s", lhs, placeholder(items[0]), d.likeEscape)
-		default:
-			inner = fmt.Sprintf("LOWER(%s) LIKE LOWER(%s)%s", lhs, placeholder(items[0]), d.likeEscape)
+			return fmt.Sprintf("%s ILIKE %s", lhs, values[0])
+		case ilikeLoweredLike:
+			return fmt.Sprintf("LOWER(%s) LIKE LOWER(%s)%s", lhs, values[0], d.likeEscape)
 		}
+		return fmt.Sprintf("%s LIKE %s%s", lhs, values[0], d.likeEscape)
 	case "LIKE":
-		inner = fmt.Sprintf("%s LIKE %s%s", lhs, placeholder(items[0]), d.likeEscape)
-	default:
-		inner = fmt.Sprintf("%s %s %s", lhs, opSQL(c.Op), placeholder(items[0]))
+		return fmt.Sprintf("%s LIKE %s%s", lhs, values[0], d.likeEscape)
 	}
-	return inner
+	return fmt.Sprintf("%s %s %s", lhs, opSQL(op), values[0])
 }
 
 const (
@@ -1258,15 +1105,9 @@ func tableWhereClause(conditions []Condition, table tableMeta, d joinDialect, fi
 				return nil, err
 			}
 			col := table.columns[idx]
-			if err := checkPathColumn(at, col, c); err != nil {
-				return nil, err
-			}
-			if err := checkTypedValues(col, c); err != nil {
-				return nil, err
-			}
 			rhs := ""
 			if c.ValueColumn != nil {
-				operand, err := resolveOperand(at, []tableMeta{table}, 0, idx, c.ValueColumn)
+				operand, err := resolveOperand(at, []tableMeta{table}, c.ValueColumn)
 				if err != nil {
 					return nil, err
 				}
@@ -1411,19 +1252,18 @@ func buildTableValueCounts(table tableMeta, from, column string, conditions []Co
 // cut on the column itself, and only the returned groups rendered
 // (spec/protocol.md §5.13.1).
 func valueCountsSQL(d joinDialect, col colMeta, expr, fromWhere string) string {
-	textTie := ""
-	if col.compare == nil {
-		textTie = d.render(expr, col.render)
+	tie := ""
+	switch {
+	case col.textTies:
+		tie = d.render(expr, col.render)
+	case col.sortsByPrefix:
+		tie = sortExpr(d, expr, col)
 	}
 	value := "g.k"
 	if !col.render.ordersByText() {
 		value = d.render("g.k", col.render)
 	}
-	sortTie := ""
-	if col.sortsByPrefix {
-		sortTie = sortExpr(d, expr, col)
-	}
-	return d.valueCounts(orderExpr(d, expr, col.render), textTie, sortTie, value, fromWhere)
+	return d.valueCounts(orderExpr(d, expr, col.render), tie, value, fromWhere)
 }
 
 // buildJoinValueCounts renders the value-counts statement over a join's
@@ -1468,7 +1308,7 @@ func joinFromWhere(p *joinPlan, d joinDialect, firstParam int) (string, []any) {
 		conds := make([]string, len(p.ons[i]))
 		for k, on := range p.ons[i] {
 			// Right column first: SQLite compares with the left operand's collation, which key pruning (joinOrderKeys) relies on.
-			conds[k] = fmt.Sprintf("%s = %s", alias(position, on.rightCol), alias(on.leftPos, on.leftCol))
+			conds[k] = fmt.Sprintf("%s %s %s", alias(position, on.rightCol), swappedOps[on.op], alias(on.leftPos, on.leftCol))
 		}
 		sb.WriteString(fmt.Sprintf(" %s %s on %s", kind, fromItem(p, d, position), strings.Join(conds, " and ")))
 	}
@@ -1496,7 +1336,7 @@ func joinFromWhere(p *joinPlan, d joinDialect, firstParam int) (string, []any) {
 }
 
 // joinOrderKeys returns each table's tie-break key as {position, column},
-// in position order. A key whose every column an on pair binds, at the same
+// in position order. A key whose every column an = pair binds, at the same
 // type and collation, to a table already fixed by earlier keys is left out:
 // it cannot change the order (spec/protocol.md §5.11.3).
 func joinOrderKeys(tables []tableMeta, ons [][]joinOn) [][2]int {
@@ -1510,7 +1350,7 @@ func joinOrderKeys(tables []tableMeta, ons [][]joinOn) [][2]int {
 			}
 			bound = slices.ContainsFunc(ons[p-1], func(on joinOn) bool {
 				l, r := tables[on.leftPos].columns[on.leftCol], t.columns[on.rightCol]
-				return on.rightCol == k && fixed[on.leftPos] &&
+				return on.op == "=" && on.rightCol == k && fixed[on.leftPos] &&
 					l.typeName == r.typeName && sameCollation(l.collation, r.collation)
 			})
 		}
@@ -1542,8 +1382,8 @@ func (p *joinPlan) columnInfos(requestSchema string) []JoinColumnInfo {
 		out[i] = JoinColumnInfo{
 			Schema: schema,
 			Name:   p.labels[i], Type: c.typeName, Join: s[0], Table: t.name, Column: c.name,
-			Class: c.class.kind, EnumType: c.class.enumType, Collation: c.collationName(),
-			Key: c.key, References: c.references, Comment: c.comment,
+			Class: string(c.class),
+			Key:   c.key, References: c.references, Comment: c.comment,
 		}
 	}
 	return out

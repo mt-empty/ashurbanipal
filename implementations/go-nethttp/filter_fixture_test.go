@@ -3,11 +3,13 @@ package ashurbanipal
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 )
 
-// Consumes spec/fixtures/filter-builder-tests.json (schema: spec/fixtures/README.md).
+// Consumes every file of spec/fixtures/filter-builder/ (schema: spec/fixtures/README.md).
 
 type filterFixtureCase struct {
 	Name        string                          `json:"name"`
@@ -21,14 +23,14 @@ type filterFixtureCase struct {
 type filterFixtureOutcome struct {
 	Where  string        `json:"where"`
 	Values fixtureValues `json:"values"`
-	Error  string        `json:"error"`
+	Error  string
 }
 
 // Structural kinds all fail the parse before any schema access, so they compare as one.
 const filterFixtureStructural = "structural"
 
 func filterFixtureKind(kind string) string {
-	if kind == "unknown_column" || kind == "invalid_value" {
+	if kind == "unknown_column" {
 		return kind
 	}
 	return filterFixtureStructural
@@ -49,7 +51,6 @@ func runFilterFixtureCase(t *testing.T, e fixtureEngine, table tableMeta, tc fil
 	}
 	where, values, err := tableWhereClause(conditions, table, e.dialect, pageFirstParam)
 	var notAllowed *NotAllowedError
-	var filterError *FilterError
 	switch {
 	case err == nil:
 		if values == nil {
@@ -58,8 +59,6 @@ func runFilterFixtureCase(t *testing.T, e fixtureEngine, table tableMeta, tc fil
 		return filterFixtureOutcome{Where: where, Values: values}
 	case errors.As(err, &notAllowed):
 		return filterFixtureOutcome{Error: notAllowed.Kind.Code()}
-	case errors.As(err, &filterError):
-		return filterFixtureOutcome{Error: "invalid_value"}
 	default:
 		t.Fatalf("unexpected error %T: %v", err, err)
 		return filterFixtureOutcome{}
@@ -76,23 +75,34 @@ func filterFixtureWant(t *testing.T, tc filterFixtureCase, engine string) (filte
 		return filterFixtureOutcome{Error: filterFixtureKind(*tc.ExpectError)}, true
 	}
 	want, ok := tc.Expect[engine]
-	switch {
-	case want.Error != "":
-		want.Error = filterFixtureKind(want.Error)
-	case want.Where != "":
+	if want.Where != "" {
 		want.Where = " where " + want.Where
 	}
 	return want, ok
 }
 
-func runFilterFixture(t *testing.T, e fixtureEngine) {
-	var file struct {
-		Cases []filterFixtureCase `json:"cases"`
+// filterFixtureCases are the cases of every file in the folder, so none is left out.
+func filterFixtureCases(t *testing.T) []filterFixtureCase {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(repoRoot(t), "spec", "fixtures", "filter-builder"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	readFixture(t, "filter-builder-tests.json", &file)
+	var cases []filterFixtureCase
+	for _, entry := range entries {
+		var file struct {
+			Cases []filterFixtureCase `json:"cases"`
+		}
+		readFixture(t, "filter-builder/"+entry.Name(), &file)
+		cases = append(cases, file.Cases...)
+	}
+	return cases
+}
+
+func runFilterFixture(t *testing.T, e fixtureEngine) {
 	cat, tables := loadCatalogFixture(t, e)
 	ran := 0
-	for _, tc := range file.Cases {
+	for _, tc := range filterFixtureCases(t) {
 		want, ok := filterFixtureWant(t, tc, e.name)
 		if !ok {
 			continue

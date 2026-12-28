@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -67,37 +68,30 @@ func init() {
 		var myErr *mysql.MySQLError
 		return errors.As(err, &myErr) && (myErr.Number == 3024 || myErr.Number == 1969)
 	})
-}
-
-// mysqlComparesBare: a utf8mb4 text, ENUM or SET column compares as stored
-// for every op, so its own collation decides case, and a UUID column for all
-// but LIKE/ILIKE. Any other charset keeps the text cast, since a value it
-// cannot store would be a database error (spec/protocol.md §5.4.2).
-func mysqlComparesBare(col colMeta, op string) bool {
-	utf8mb4 := col.collation != nil && strings.HasPrefix(*col.collation, "utf8mb4")
-	switch col.class.kind {
-	case classText.kind, "enum":
-		return utf8mb4
-	case classUUID.kind:
-		return !opIsPattern(op)
-	}
-	return utf8mb4 && strings.HasPrefix(col.typeName, "set(")
+	registerDatabaseMessage(func(err error) (string, bool) {
+		var myErr *mysql.MySQLError
+		if !errors.As(err, &myErr) {
+			return "", false
+		}
+		return myErr.Message, true
+	})
 }
 
 var mysqlJoinDialect = joinDialect{
-	quote:        quoteIdentMySQL,
-	render:       mysqlRender,
-	castParam:    mysqlCastParam,
-	numbered:     false,
-	ilike:        ilikeLoweredLike,
-	comparesBare: mysqlComparesBare,
-	page:         pageKeyFirst,
-	jsonPath:     mysqlJSONPath,
+	quote:       quoteIdentMySQL,
+	render:      mysqlRender,
+	value:       mysqlValue,
+	numbered:    false,
+	ilike:       ilikeLoweredLike,
+	page:        pageKeyFirst,
+	jsonText:    mysqlJSONText,
+	jsonValue:   mysqlJSONValue,
+	jsonLiteral: mysqlJSONLiteral,
 	// MySQL doesn't treat `group is null` as grouped when group is an
 	// expression, as for a vector (error 1055), so the groups are
 	// ordered and cut one level out, by g0.k.
 	// Ties sort by g0.o, a prefix of the group, where the column sortsByPrefix.
-	valueCounts: func(group, _, sortTie, value, fromWhere string) string {
+	valueCounts: func(group, sortTie, value, fromWhere string) string {
 		tieSelect, tieCarry, tie := "", "", "k"
 		if sortTie != "" {
 			tieSelect, tieCarry, tie = ", "+sortTie+" as o", ", g0.o", "o"
@@ -111,15 +105,71 @@ var mysqlJoinDialect = joinDialect{
 	},
 }
 
-// mysqlBitDigits is a BIT column's cast target, which mysqlCastParam spells:
-// not an SQL type, so no other column's cast can be read as binary digits.
-const mysqlBitDigits = "bit digits"
-
-func mysqlCastParam(p, target string) string {
-	if target == mysqlBitDigits {
-		return "CAST(CONV(" + p + ", 2, 10) AS UNSIGNED)"
+func mysqlDialect(variant mysqlVariant) joinDialect {
+	d := mysqlJoinDialect
+	if variant == variantMariaDB {
+		d.jsonLiteral = mariadbJSONLiteral
 	}
-	return "CAST(" + p + " AS " + target + ")"
+	return d
+}
+
+var (
+	// mysqlDateDigits is the digits MySQL reads as a day beside a date column,
+	// with or without a time (20160101), when they are text. As an integer they
+	// are that number, so every DATETIME would be after them.
+	mysqlDateDigits = regexp.MustCompile(`^([0-9]{6}|[0-9]{8}|[0-9]{12}|[0-9]{14})$`)
+	// mysqlBitDigits is the digits the grid shows for a BIT column.
+	mysqlBitDigits = regexp.MustCompile(`^[01]{1,64}$`)
+)
+
+// mysqlValue binds a value for a comparison with col itself.
+func mysqlValue(col colMeta, v FilterLiteral, bind func(any) string) string {
+	number := v.Kind == LiteralNumber
+	switch {
+	case number && col.cast == "FLOAT":
+		return "CAST(" + bind(v.Text) + " AS FLOAT)"
+	case number && col.class == classTemporal && mysqlDateDigits.MatchString(v.Text):
+		return bind(v.Text)
+	case number:
+		return mysqlNumber(v.Text, bind)
+	case col.cast == "JSON":
+		// MySQL reads the string {} as a JSON string, and a document is no string.
+		return "CAST(" + bind(v.Text) + " AS JSON)"
+	case v.Kind == LiteralBool:
+		return mysqlBool(v, bind)
+	case col.render == renderHex:
+		if b, ok := hexBytes(v.Text); ok {
+			return bind(b)
+		}
+	case col.render < 0 && mysqlBitDigits.MatchString(v.Text): // renderMySQLBits
+		return "CAST(CONV(" + bind(v.Text) + ", 2, 10) AS UNSIGNED)"
+	}
+	return bind(v.Text)
+}
+
+// mysqlNumber binds a number as MySQL reads it unquoted: an integer, an exact
+// decimal with the digits typed, or a double where it has an exponent or no
+// decimal holds it.
+func mysqlNumber(n string, bind func(any) string) string {
+	const maxDigits, maxFraction = 65, 30
+	if whole, err := strconv.ParseInt(n, 10, 64); err == nil {
+		return "CAST(" + bind(whole) + " AS SIGNED)"
+	}
+	p := bind(n)
+	whole, fraction, _ := strings.Cut(strings.TrimLeft(n, "+-"), ".")
+	if strings.ContainsAny(n, "eE") || len(fraction) > maxFraction || len(whole)+len(fraction) > maxDigits {
+		return "CAST(" + p + " AS DOUBLE)"
+	}
+	return fmt.Sprintf("CAST(%s AS DECIMAL(%d,%d))", p, maxDigits, len(fraction))
+}
+
+// mysqlBool is 1 or 0, as in SQL.
+func mysqlBool(v FilterLiteral, bind func(any) string) string {
+	n := int64(0)
+	if v.Text == "true" {
+		n = 1
+	}
+	return "CAST(" + bind(n) + " AS SIGNED)"
 }
 
 // mysqlSortsByPrefix reports a text or blob, which MySQL sorts by its whole
@@ -192,107 +242,87 @@ func mysqlColumnRender(dataType, columnType string, variant mysqlVariant) cellRe
 	return renderCast
 }
 
-// mysqlJSONPath: only JSON_EXTRACT takes a bound path; the CASE maps a JSON
-// null to SQL NULL, with CONVERT for MariaDB's collation check. Left uncast so
-// the utf8mb4_bin text compares case-sensitively.
-func mysqlJSONPath(expr string, path []PathStep, bind func(string) string) string {
+// mysqlJSONText is left uncast, so the utf8mb4_bin text compares
+// case-sensitively.
+func mysqlJSONText(expr string, path []PathStep, bind func(any) string) string {
+	guard, value := mysqlJSONGuarded(expr, path, bind)
+	return guard + " JSON_UNQUOTE(" + value + ") END"
+}
+
+// mysqlJSONValue keeps the whole comparison inside the CASE: MariaDB reads a
+// JSON true as 1 only straight from JSON_EXTRACT.
+func mysqlJSONValue(expr string, path []PathStep, bind func(any) string) (before, after string) {
+	guard, value := mysqlJSONGuarded(expr, path, bind)
+	return guard + " " + value, " END"
+}
+
+// mysqlJSONGuarded is the CASE that maps a JSON null to NULL, up to its ELSE,
+// and the value that follows it. Only JSON_EXTRACT takes a bound path; CONVERT
+// is for MariaDB's collation check.
+func mysqlJSONGuarded(expr string, path []PathStep, bind func(any) string) (guard, value string) {
 	p := jsonPathString(path)
-	first, second := bind(p), bind(p)
-	return "CASE WHEN JSON_TYPE(JSON_EXTRACT(" + expr + ", " + first + ")) = CONVERT('NULL' USING utf8mb4) " +
-		"THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(" + expr + ", " + second + ")) END"
+	guard = "CASE WHEN JSON_TYPE(JSON_EXTRACT(" + expr + ", " + bind(p) + ")) = CONVERT('NULL' USING utf8mb4) THEN NULL ELSE"
+	return guard, "JSON_EXTRACT(" + expr + ", " + bind(p) + ")"
 }
 
-// mysqlTypedCompare is the typed filter comparison for an
-// information_schema.COLUMNS.DATA_TYPE (spec/protocol.md §5.4.2); the casts
-// are in docs/adapter-decisions.md §5.4.2.
-func mysqlTypedCompare(dataType, columnType string) *typedCompare {
-	switch strings.ToLower(dataType) {
-	case "tinyint", "smallint", "mediumint", "int", "integer", "bigint", "decimal", "numeric":
-		// A tinyint(1) is MySQL's BOOLEAN.
-		boolWords := strings.HasPrefix(strings.ToLower(columnType), "tinyint(1)")
-		return &typedCompare{form: formMysqlDecimal, cast: "DECIMAL(65,30)", boolWords: boolWords}
-	case "float":
-		return &typedCompare{form: formMysqlFloat, cast: "FLOAT"}
-	case "double":
-		return &typedCompare{form: formMysqlFloat, cast: "DOUBLE"}
-	case "date":
-		return &typedCompare{form: formMysqlDate, cast: ""}
-	case "datetime", "timestamp":
-		return &typedCompare{form: formMysqlDatetime, cast: ""}
-	case "time":
-		return &typedCompare{form: formMysqlTime, cast: ""}
-	case "bit":
-		// Some frameworks store a boolean as bit(1).
-		return &typedCompare{form: formMysqlBits, cast: mysqlBitDigits, boolWords: strings.EqualFold(columnType, "bit(1)")}
-	case "binary", "varbinary", "tinyblob", "blob", "mediumblob", "longblob":
-		return &typedCompare{form: formHex, bindsBytes: true}
+// mysqlJSONLiteral: MySQL has a JSON boolean, which equals no number.
+func mysqlJSONLiteral(v FilterLiteral, bind func(any) string) string {
+	if v.Kind == LiteralBool {
+		return "CAST(" + bind(v.Text) + " AS JSON)"
 	}
-	return nil
+	return mysqlNumber(v.Text, bind)
 }
 
-// mysqlEnumLabels reads an ENUM's labels from its COLUMN_TYPE, enum('a','b');
-// nil if it can't be read, so the value is not checked.
-func mysqlEnumLabels(dataType, columnType string, collation *string) *enumLabels {
-	if !strings.EqualFold(dataType, "enum") {
-		return nil
+// mariadbJSONLiteral: MariaDB has none, so true is 1.
+func mariadbJSONLiteral(v FilterLiteral, bind func(any) string) string {
+	if v.Kind == LiteralBool {
+		return mysqlBool(v, bind)
 	}
-	body, ok := strings.CutPrefix(columnType, "enum(")
-	if !ok {
-		return nil
+	return mysqlNumber(v.Text, bind)
+}
+
+// mysqlColMeta is a column with everything its type decides.
+func mysqlColMeta(name, dataType, columnType string, variant mysqlVariant) colMeta {
+	class := mysqlColumnClass(dataType)
+	col := colMeta{
+		name: name, typeName: columnType, class: class,
+		render:        mysqlColumnRender(dataType, columnType, variant),
+		sortsByPrefix: mysqlSortsByPrefix(dataType),
+		// Stored as characters, so MySQL's own LIKE reads what the grid shows.
+		nativeLike: class == classText || class == classEnum || class == classJSON || strings.EqualFold(dataType, "set"),
+		// MySQL finds no row for a TIME in a list of bound values, cast or not.
+		splitsLists: class == classTime && variant == variantMySQL,
 	}
-	body, ok = strings.CutSuffix(body, ")")
-	if !ok {
-		return nil
+	switch col.render {
+	case renderWKT, renderMariaDBVector, renderMySQLVector:
+		col.comparison = compareTextEquality
 	}
-	// MySQL stores '' for a value no label matched, and renders it so.
-	labels := []string{""}
-	r := []rune(body)
-	for i := 0; ; {
-		if i >= len(r) || r[i] != '\'' {
-			return nil
-		}
-		i++
-		var label strings.Builder
-		for {
-			if i >= len(r) {
-				return nil
-			}
-			if r[i] == '\'' {
-				if i+1 < len(r) && r[i+1] == '\'' {
-					label.WriteRune('\'')
-					i += 2
-					continue
-				}
-				i++
-				break
-			}
-			label.WriteRune(r[i])
-			i++
-		}
-		labels = append(labels, label.String())
-		if i == len(r) {
-			return &enumLabels{labels: labels, foldCase: collation != nil && strings.HasSuffix(*collation, "_ci")}
-		}
-		if r[i] != ',' {
-			return nil
-		}
-		i++
+	if cast := strings.ToUpper(dataType); cast == "FLOAT" || cast == "JSON" {
+		col.cast = cast
 	}
+	return col
 }
 
 // mysqlColumnClass maps information_schema types to spec/protocol.md
-// §5.11.2 classes (docs/adapter-decisions.md §5.11).
-func mysqlColumnClass(dataType, columnType string) columnClass {
-	if c, ok := typedClass(mysqlTypedCompare(dataType, columnType)); ok {
-		return c
-	}
+// §5.4.1 classes (docs/adapter-decisions.md §5.11).
+func mysqlColumnClass(dataType string) columnClass {
 	switch strings.ToLower(dataType) {
+	case "tinyint", "smallint", "mediumint", "int", "integer", "bigint", "decimal", "numeric":
+		return classNumber
+	case "float", "double":
+		return classFloat
+	case "date", "datetime", "timestamp":
+		return classTemporal
+	case "time":
+		return classTime
 	case "char", "varchar", "tinytext", "text", "mediumtext", "longtext":
 		return classText
+	case "binary", "varbinary", "tinyblob", "blob", "mediumblob", "longblob":
+		return classBinary
 	case "uuid":
 		return classUUID
 	case "enum":
-		return classEnum(columnType)
+		return classEnum
 	case "json":
 		return classJSON
 	}
@@ -314,7 +344,7 @@ func (c *MySQLSource) variantOf(ctx context.Context) (mysqlVariant, error) {
 	defer cancel()
 	var version string
 	if err := c.db.QueryRowContext(qctx, "select version()").Scan(&version); err != nil {
-		return 0, err
+		return 0, &connectionError{err}
 	}
 	v := variantMySQL
 	if strings.Contains(strings.ToLower(version), "mariadb") {
@@ -326,7 +356,11 @@ func (c *MySQLSource) variantOf(ctx context.Context) (mysqlVariant, error) {
 
 // pinnedTx keeps schema resolution on one connection (`spec/protocol.md` §5).
 func (c *MySQLSource) pinnedTx(ctx context.Context) (*sql.Tx, error) {
-	return c.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, &connectionError{err}
+	}
+	return tx, nil
 }
 
 // selectStrings runs a one-text-column catalog select under both the client
@@ -506,19 +540,14 @@ func (c *MySQLSource) tableMeta(ctx context.Context, tx queryer, variant mysqlVa
 			return tableMeta{}, err
 		}
 		// column_type keeps what data_type drops: tinyint(1), int unsigned, an enum's members.
-		col := colMeta{
-			name: name, typeName: columnType, class: mysqlColumnClass(dataType, columnType),
-			render: mysqlColumnRender(dataType, columnType, variant), compare: mysqlTypedCompare(dataType, columnType), comment: comment,
-			sortsByPrefix: mysqlSortsByPrefix(dataType),
-		}
+		col := mysqlColMeta(name, dataType, columnType, variant)
+		col.comment = comment
 		if jsonColumns[name] {
-			col.typeName, col.class, col.compare = "json", classJSON, nil
+			col.typeName, col.class = "json", classJSON
 		}
 		if collation.Valid {
-			cl := collation.String
-			col.collation = &cl
+			col.collation = &collation.String
 		}
-		col.labels = mysqlEnumLabels(dataType, columnType, col.collation)
 		meta.columns = append(meta.columns, col)
 	}
 	if err := rows.Err(); err != nil {
@@ -625,60 +654,60 @@ func (c *MySQLSource) planJoinInTx(ctx context.Context, tx *sql.Tx, variant mysq
 }
 
 // CountTable serves GET /api/tables/count (spec/protocol.md §5.12.1).
-func (c *MySQLSource) CountTable(ctx context.Context, schema *string, table string, filter []Condition) (int64, error) {
+func (c *MySQLSource) CountTable(ctx context.Context, schema *string, table string, filter []Condition) (RowCount, error) {
 	variant, err := c.variantOf(ctx)
 	if err != nil {
-		return 0, err
+		return RowCount{}, err
 	}
 	tx, err := c.pinnedTx(ctx)
 	if err != nil {
-		return 0, err
+		return RowCount{}, err
 	}
 	defer tx.Rollback()
 	realSchema, err := c.resolveSchemaInTx(ctx, tx, variant, schema)
 	if err != nil {
-		return 0, err
+		return RowCount{}, err
 	}
 	tables, err := c.allowedTablesInTx(ctx, tx, variant, realSchema)
 	if err != nil {
-		return 0, err
+		return RowCount{}, err
 	}
 	realTable, err := requireExact(tables, table, NotAllowedTable)
 	if err != nil {
-		return 0, err
+		return RowCount{}, err
 	}
 	meta, err := c.tableMeta(ctx, tx, variant, realSchema, realTable)
 	if err != nil {
-		return 0, err
+		return RowCount{}, err
 	}
-	whereClause, values, err := tableWhereClause(filter, meta, mysqlJoinDialect, countFirstParam)
+	whereClause, values, err := tableWhereClause(filter, meta, mysqlDialect(variant), countFirstParam)
 	if err != nil {
-		return 0, err
+		return RowCount{}, err
 	}
 	// Identifiers are catalog-validated as in QueryTable; every value is a
 	// bound ? parameter.
 	body := fmt.Sprintf("count(*) from %s.%s%s", quoteIdentMySQL(realSchema), quoteIdentMySQL(realTable), whereClause)
-	return c.scanCount(ctx, tx, timedSelect(variant, c.timeoutSec, body), values, realTable)
+	return c.scanCount(ctx, tx, timedSelect(variant, c.timeoutSec, body), values, realTable, len(filter) > 0)
 }
 
 // CountJoin serves GET /api/tables/join/count (spec/protocol.md §5.12.2).
-func (c *MySQLSource) CountJoin(ctx context.Context, schema *string, spec JoinSpec, filter []Condition) (int64, error) {
+func (c *MySQLSource) CountJoin(ctx context.Context, schema *string, spec JoinSpec, filter []Condition) (RowCount, error) {
 	variant, err := c.variantOf(ctx)
 	if err != nil {
-		return 0, err
+		return RowCount{}, err
 	}
 	tx, err := c.pinnedTx(ctx)
 	if err != nil {
-		return 0, err
+		return RowCount{}, err
 	}
 	defer tx.Rollback()
 	plan, _, err := c.planJoinInTx(ctx, tx, variant, schema, spec, JoinOpts{Filter: filter})
 	if err != nil {
-		return 0, err
+		return RowCount{}, err
 	}
 	// Built from catalog names and generated aliases only.
-	body, values := buildJoinCount(plan, mysqlJoinDialect)
-	return c.scanCount(ctx, tx, timedSelect(variant, c.timeoutSec, body), values, spec.Table)
+	body, values := buildJoinCount(plan, mysqlDialect(variant))
+	return c.scanCount(ctx, tx, timedSelect(variant, c.timeoutSec, body), values, spec.Table, plan.compares())
 }
 
 // ValueCounts serves GET /api/tables/value-counts (spec/protocol.md §5.13.1).
@@ -711,11 +740,11 @@ func (c *MySQLSource) ValueCounts(ctx context.Context, schema *string, table, co
 	// Identifiers are catalog-validated as in QueryTable; every value is a
 	// bound ? parameter.
 	from := quoteIdentMySQL(realSchema) + "." + quoteIdentMySQL(realTable)
-	body, values, err := buildTableValueCounts(meta, from, column, filter, mysqlJoinDialect)
+	body, values, err := buildTableValueCounts(meta, from, column, filter, mysqlDialect(variant))
 	if err != nil {
 		return ValueCounts{}, err
 	}
-	return c.scanValueCounts(ctx, tx, timedSelect(variant, c.timeoutSec, body), values, realTable)
+	return c.scanValueCounts(ctx, tx, timedSelect(variant, c.timeoutSec, body), values, realTable, len(filter) > 0)
 }
 
 // ValueCountsJoin serves GET /api/tables/join/value-counts (spec/protocol.md §5.13.2).
@@ -734,24 +763,26 @@ func (c *MySQLSource) ValueCountsJoin(ctx context.Context, schema *string, spec 
 		return ValueCounts{}, err
 	}
 	// Built from catalog names and generated aliases only.
-	body, values, err := buildJoinValueCounts(plan, mysqlJoinDialect, columnJoin, column)
+	body, values, err := buildJoinValueCounts(plan, mysqlDialect(variant), columnJoin, column)
 	if err != nil {
 		return ValueCounts{}, err
 	}
-	return c.scanValueCounts(ctx, tx, timedSelect(variant, c.timeoutSec, body), values, spec.Table)
+	return c.scanValueCounts(ctx, tx, timedSelect(variant, c.timeoutSec, body), values, spec.Table, plan.compares())
 }
 
-func (c *MySQLSource) scanValueCounts(ctx context.Context, tx *sql.Tx, query string, values []any, table string) (ValueCounts, error) {
+// scanValueCounts runs a value-counts statement. Its warnings are not reported:
+// ordering the groups raises some that the request did not cause.
+func (c *MySQLSource) scanValueCounts(ctx context.Context, tx *sql.Tx, query string, values []any, table string, compares bool) (ValueCounts, error) {
 	queryCtx, cancel := c.bounded(ctx)
 	defer cancel()
 	rows, err := tx.QueryContext(queryCtx, query, values...)
 	if err != nil {
-		return ValueCounts{}, mapSelectDeniedMySQL(err, table, len(values) > 0)
+		return ValueCounts{}, mysqlQueryError(err, table, compares)
 	}
 	defer rows.Close()
 	out, err := scanValueCounts(rows)
 	if err != nil {
-		return ValueCounts{}, mapSelectDeniedMySQL(err, table, len(values) > 0)
+		return ValueCounts{}, mysqlQueryError(err, table, compares)
 	}
 	rows.Close()
 	if err := tx.Commit(); err != nil {
@@ -760,17 +791,42 @@ func (c *MySQLSource) scanValueCounts(ctx context.Context, tx *sql.Tx, query str
 	return out, nil
 }
 
-func (c *MySQLSource) scanCount(ctx context.Context, tx *sql.Tx, query string, values []any, table string) (int64, error) {
+func (c *MySQLSource) scanCount(ctx context.Context, tx *sql.Tx, query string, values []any, table string, compares bool) (RowCount, error) {
 	queryCtx, cancel := c.bounded(ctx)
 	defer cancel()
-	var n int64
-	if err := tx.QueryRowContext(queryCtx, query, values...).Scan(&n); err != nil {
-		return 0, mapSelectDeniedMySQL(err, table, len(values) > 0)
+	var n RowCount
+	if err := tx.QueryRowContext(queryCtx, query, values...).Scan(&n.Count); err != nil {
+		return RowCount{}, mysqlQueryError(err, table, compares)
+	}
+	var err error
+	if n.Warnings, err = mysqlWarnings(queryCtx, tx, compares); err != nil {
+		return RowCount{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, err
+		return RowCount{}, err
 	}
 	return n, nil
+}
+
+// mysqlWarnings is what the last statement on tx warned about, asked only when
+// it held a comparison from the request. Any other statement run first would
+// clear the list, and so would select @@warning_count. show warnings stops at
+// max_error_count; its count doesn't.
+func mysqlWarnings(ctx context.Context, tx *sql.Tx, compares bool) (*Warnings, error) {
+	if !compares {
+		return nil, nil
+	}
+	var w Warnings
+	if err := tx.QueryRowContext(ctx, "show count(*) warnings").Scan(&w.Count); err != nil || w.Count == 0 {
+		return nil, err
+	}
+	var level, code string
+	err := tx.QueryRowContext(ctx, "show warnings limit 1").Scan(&level, &code, &w.First)
+	// No row where max_error_count is 0, which keeps no messages.
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	return &w, nil
 }
 
 // QueryJoin serves GET /api/tables/join (spec/protocol.md §5.11): every
@@ -792,7 +848,7 @@ func (c *MySQLSource) QueryJoin(ctx context.Context, schema *string, spec JoinSp
 
 	// The statement is built from catalog names and generated aliases
 	// only; every value is a bound ? parameter.
-	body, values := buildJoinSelect(plan, mysqlJoinDialect)
+	body, values := buildJoinSelect(plan, mysqlDialect(variant))
 	args := make([]interface{}, 0, len(values)+2)
 	for _, v := range values {
 		args = append(args, v)
@@ -802,18 +858,22 @@ func (c *MySQLSource) QueryJoin(ctx context.Context, schema *string, spec JoinSp
 	defer queryCancel()
 	rows, err := tx.QueryContext(queryCtx, timedSelect(variant, c.timeoutSec, body), args...)
 	if err != nil {
-		return JoinData{}, mapSelectDeniedMySQL(err, spec.Table, len(values) > 0)
+		return JoinData{}, mysqlQueryError(err, spec.Table, plan.compares())
 	}
 	defer rows.Close()
 	out, hasMore, err := scanJoinPage(rows, plan.labels, opts.Limit)
 	if err != nil {
-		return JoinData{}, mapSelectDeniedMySQL(err, spec.Table, len(values) > 0)
+		return JoinData{}, mysqlQueryError(err, spec.Table, plan.compares())
 	}
 	rows.Close()
+	warnings, err := mysqlWarnings(queryCtx, tx, plan.compares())
+	if err != nil {
+		return JoinData{}, err
+	}
 	if err := tx.Commit(); err != nil {
 		return JoinData{}, err
 	}
-	return JoinData{Columns: plan.columnInfos(realSchema), Rows: out, HasMore: hasMore}, nil
+	return JoinData{Columns: plan.columnInfos(realSchema), Rows: out, HasMore: hasMore, Warnings: warnings}, nil
 }
 
 // Engine reports mysql for MariaDB too (docs/adapter-decisions.md §5.8).
@@ -946,23 +1006,32 @@ func (c *MySQLSource) TableCounts(ctx context.Context, schema *string) ([]CountE
 	return out, tx.Commit()
 }
 
-// mapSelectDeniedMySQL maps residual error 1142 to NotAllowed: MySQL has no
-// SELECT privilege gate (`spec/protocol.md` §2). So is a view that no longer
-// resolves (1356) or whose definer is gone (1449, reported as 1045 to a role
-// without SET_USER_ID). A bad value in a filtered query (a cast out of range)
-// is a FilterError.
-func mapSelectDeniedMySQL(err error, table string, filtered bool) error {
+// mysqlQueryError is queryError, with what MySQL's missing SELECT gate lets
+// through as not_readable (spec/protocol.md §2): a table (1142) or a column
+// (1143) the role can't read, and a view that no longer resolves (1356) or whose
+// definer is gone (1449, reported as 1045 to a role without SET_USER_ID).
+func mysqlQueryError(err error, table string, compares bool) error {
+	var number uint16
 	var myErr *mysql.MySQLError
 	if errors.As(err, &myErr) {
-		switch myErr.Number {
-		case 1045, 1142, 1356, 1449:
-			return &NotAllowedError{Kind: NotAllowedNotReadable, What: fmt.Sprintf("table %q", table)}
-		}
-		if filtered && isBadValueSQLState(string(myErr.SQLState[:])) {
-			return filterErr("value invalid for this backend: %s", myErr.Message)
-		}
+		number = myErr.Number
 	}
-	return err
+	switch number {
+	case 1045, 1142, 1143, 1356, 1449:
+		return &NotAllowedError{Kind: NotAllowedNotReadable, What: fmt.Sprintf("table %q", table)}
+	}
+	return queryError(err, compares, mysqlServerTrouble(number))
+}
+
+// mysqlServerTrouble: a file, memory or storage error (every code under 1000 is
+// one), a shutdown, a full temporary table, a lock timeout, a deadlock, or a
+// killed query.
+func mysqlServerTrouble(number uint16) bool {
+	switch number {
+	case 1021, 1024, 1026, 1030, 1034, 1037, 1038, 1041, 1053, 1114, 1205, 1213, 1317:
+		return true
+	}
+	return number < 1000
 }
 
 func (c *MySQLSource) QueryTable(ctx context.Context, schema *string, table string, opts QueryOpts) (TableData, error) {
@@ -1003,7 +1072,7 @@ func (c *MySQLSource) QueryTable(ctx context.Context, schema *string, table stri
 	}
 	// The statement is built from catalog names and generated aliases only;
 	// every value is a bound ? parameter.
-	body, filterValues := buildJoinSelect(plan, mysqlJoinDialect)
+	body, filterValues := buildJoinSelect(plan, mysqlDialect(variant))
 	query := timedSelect(variant, c.timeoutSec, body)
 	args := make([]interface{}, 0, len(filterValues)+2)
 	for _, v := range filterValues {
@@ -1015,13 +1084,17 @@ func (c *MySQLSource) QueryTable(ctx context.Context, schema *string, table stri
 	defer queryCancel()
 	rows, err := tx.QueryContext(queryCtx, query, args...)
 	if err != nil {
-		return TableData{}, mapSelectDeniedMySQL(err, realTable, len(filterValues) > 0)
+		return TableData{}, mysqlQueryError(err, realTable, plan.compares())
 	}
 	defer rows.Close()
 
 	out, err := scanLabeledRows(rows, columnNames)
 	if err != nil {
-		return TableData{}, mapSelectDeniedMySQL(err, realTable, len(filterValues) > 0)
+		return TableData{}, mysqlQueryError(err, realTable, plan.compares())
+	}
+	warnings, err := mysqlWarnings(queryCtx, tx, plan.compares())
+	if err != nil {
+		return TableData{}, err
 	}
 
 	var totalApprox sql.NullInt64
@@ -1039,7 +1112,7 @@ func (c *MySQLSource) QueryTable(ctx context.Context, schema *string, table stri
 	if err := tx.Commit(); err != nil {
 		return TableData{}, err
 	}
-	return TableData{Columns: columns, Rows: out, TotalApprox: total}, nil
+	return TableData{Columns: columns, Rows: out, TotalApprox: total, Warnings: warnings}, nil
 }
 
 func (c *MySQLSource) CommonValues(ctx context.Context, schema *string, table, column string) ([]CommonValueEntry, error) {

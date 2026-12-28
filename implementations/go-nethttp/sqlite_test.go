@@ -696,7 +696,7 @@ func sqliteJoin(t *testing.T, raw string) JoinSpec {
 }
 
 const sqliteUsersOrders = `{"table":"users","joins":[{"type":"TYPE","table":"orders",
-	"on":[{"left":{"join":0,"column":"id"},"right":"user_id"}]}]}`
+	"on":[{"left":{"join":0,"column":"id"},"op":"=","right":"user_id"}]}]}`
 
 func TestSQLiteJoinLeftKeepsUnmatchedRowsAndInnerDropsThem(t *testing.T) {
 	source := NewSQLiteSource(seededDB(t), 5)
@@ -726,7 +726,7 @@ func TestSQLiteJoinLeftKeepsUnmatchedRowsAndInnerDropsThem(t *testing.T) {
 func TestSQLiteJoinSelfJoinHasMoreAndDistinctLabels(t *testing.T) {
 	source := NewSQLiteSource(seededDB(t), 5)
 	self := sqliteJoin(t, `{"table":"users","joins":[{"type":"inner","table":"users",
-		"on":[{"left":{"join":0,"column":"age"},"right":"age"}]}],
+		"on":[{"left":{"join":0,"column":"age"},"op":"=","right":"age"}]}],
 		"columns":[{"join":0,"column":"id"},{"join":1,"column":"id"}]}`)
 	page, err := source.QueryJoin(context.Background(), nil, self, JoinOpts{Limit: 2})
 	if err != nil {
@@ -744,8 +744,8 @@ func TestSQLiteJoinFilterSortAndRejections(t *testing.T) {
 	source := NewSQLiteSource(seededDB(t), 5)
 	ctx := context.Background()
 	three := sqliteJoin(t, `{"table":"orders","joins":[
-		{"type":"left","table":"users","on":[{"left":{"join":0,"column":"user_id"},"right":"id"}]},
-		{"type":"left","table":"order_extra","on":[{"left":{"join":0,"column":"id"},"right":"order_id"}]}],
+		{"type":"left","table":"users","on":[{"left":{"join":0,"column":"user_id"},"op":"=","right":"id"}]},
+		{"type":"left","table":"order_extra","on":[{"left":{"join":0,"column":"id"},"op":"=","right":"order_id"}]}],
 		"columns":[{"join":0,"column":"id"},{"join":1,"column":"email"},{"join":2,"column":"gift_message"}]}`)
 	like, one, sort := "a@%", 1, "email"
 	data, err := source.QueryJoin(ctx, nil, three, JoinOpts{
@@ -757,18 +757,16 @@ func TestSQLiteJoinFilterSortAndRejections(t *testing.T) {
 	}
 
 	hostile := sqliteJoin(t, `{"table":"users\"; drop table users; --","joins":[{"type":"left","table":"orders",
-		"on":[{"left":{"join":0,"column":"id"},"right":"user_id"}]}]}`)
+		"on":[{"left":{"join":0,"column":"id"},"op":"=","right":"user_id"}]}]}`)
 	if _, err := source.QueryJoin(ctx, nil, hostile, JoinOpts{Limit: 10}); err == nil {
 		t.Error("hostile table name must be rejected")
 	} else if _, ok := err.(*BadJoinError); !ok {
 		t.Errorf("want *BadJoinError, got %v", err)
 	}
-	mismatch := sqliteJoin(t, `{"table":"users","joins":[{"type":"left","table":"orders",
-		"on":[{"left":{"join":0,"column":"email"},"right":"user_id"}]}]}`)
-	if _, err := source.QueryJoin(ctx, nil, mismatch, JoinOpts{Limit: 10}); err == nil {
-		t.Error("text to integer must be rejected")
-	} else if _, ok := err.(*BadJoinError); !ok {
-		t.Errorf("want *BadJoinError, got %v", err)
+	mixed := sqliteJoin(t, `{"table":"users","joins":[{"type":"left","table":"orders",
+		"on":[{"left":{"join":0,"column":"email"},"op":"=","right":"user_id"}]}]}`)
+	if data, err := source.QueryJoin(ctx, nil, mixed, JoinOpts{Limit: 10}); err != nil || len(data.Rows) != 3 {
+		t.Errorf("text to integer: %v %+v", err, data)
 	}
 	other := "other"
 	if _, err := source.QueryJoin(ctx, &other, sqliteJoin(t, strings.ReplaceAll(sqliteUsersOrders, "TYPE", "left")), JoinOpts{Limit: 10}); err == nil {
@@ -867,40 +865,52 @@ func TestSQLiteAnyColumnOfAStrictTableIsUntypedAndFiltersByItsText(t *testing.T)
 	}
 }
 
-func TestSQLiteInfinityFiltersBackToItsRow(t *testing.T) {
-	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "inf.db"))
+func TestSQLiteReadsAValueAsItIsTyped(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "typed.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
 	if _, err := db.Exec(`
-		create table t (id integer primary key, n numeric, r real);
-		insert into t values (1, 1e999, -1e999), (2, 5, 2.5);`); err != nil {
+		create table t (id integer primary key, label text, r real, at time);
+		insert into t values (1, '123', 1e999, '10:30:00'), (2, 'x', 2.5, '00:00:01');`); err != nil {
 		t.Fatal(err)
 	}
 	source := NewSQLiteSource(db, 5)
 	ctx := context.Background()
-	sortID := "id"
+	// A chain of 1,000 ORs would pass SQLite's limit on expression depth.
+	times := strings.Repeat(`"00:00:09",`, 999) + `"10:30:00"`
 	for filter, want := range map[string]string{
-		`[{"column":"n","op":"=","value":"Inf"}]`:                "1",
-		`[{"column":"r","op":"=","value":"-Inf"}]`:               "1",
-		`[{"column":"n","op":"<","value":"Inf"}]`:                "2",
-		`[{"column":"r","op":"BETWEEN","value":["-Inf","Inf"]}]`: "1,2",
+		`[{"column":"label","op":"=","value":{"number":"123"}}]`: "1",
+		`[{"column":"r","op":"=","value":{"number":"1e999"}}]`:   "1",
+		`[{"column":"r","op":"<","value":{"number":"1e999"}}]`:   "2",
+		`[{"column":"at","op":"IN","value":[` + times + `]}]`:    "1",
 	} {
 		conds, err := ParseFilter(filter)
 		if err != nil {
 			t.Fatal(err)
 		}
-		data, err := source.QueryTable(ctx, nil, "t", QueryOpts{Limit: 10, Sort: &sortID, Filter: conds})
-		if err != nil {
-			t.Fatal(err)
+		data, err := source.QueryTable(ctx, nil, "t", QueryOpts{Limit: 10, Filter: conds})
+		if err != nil || len(data.Rows) != 1 || *data.Rows[0]["id"] != want {
+			t.Errorf("%.80s: %v %v, want id %s", filter, err, data.Rows, want)
 		}
-		var ids []string
-		for _, r := range data.Rows {
-			ids = append(ids, *r["id"])
-		}
-		if got := strings.Join(ids, ","); got != want {
-			t.Errorf("%s: ids %q, want %q", filter, got, want)
-		}
+	}
+	conds, err := ParseFilter(`[{"column":"label","path":["$."],"op":"=","value":"x"}]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`update t set label = '{}'`); err != nil {
+		t.Fatal(err)
+	}
+	var failed *QueryFailedError
+	if _, err := source.CountTable(ctx, nil, "t", conds); !errors.As(err, &failed) || !strings.Contains(failed.Message, "path") {
+		t.Errorf("a malformed path: %v, want SQLite's own message", err)
+	}
+}
+
+func TestALockedSQLiteDatabaseIsNotTheRequestsFault(t *testing.T) {
+	// 261 is SQLITE_BUSY_RECOVERY; 1 is a plain error.
+	if !sqliteServerTrouble(261) || sqliteServerTrouble(1) {
+		t.Error("only a lock is the server's trouble")
 	}
 }

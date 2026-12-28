@@ -248,8 +248,9 @@ func httpProblemError(w http.ResponseWriter, status int, code, title string) {
 	_ = json.NewEncoder(w).Encode(problemDetails{Type: "about:blank", Title: title, Status: status, Code: code})
 }
 
-// writeError answers a DbSource error with its spec/protocol.md §2 code; an
-// unrecognised one is logged and sent as database_error without its text.
+// writeError answers a DbSource error with its spec/protocol.md §2 code. A
+// database_error is logged, and carries the database's message unless there was
+// no connection or the driver raised it.
 func writeError(w http.ResponseWriter, err error) {
 	var notAllowed *NotAllowedError
 	if errors.As(err, &notAllowed) {
@@ -281,12 +282,21 @@ func writeError(w http.ResponseWriter, err error) {
 		httpProblemError(w, http.StatusBadRequest, "ungroupable_column", err.Error())
 		return
 	}
+	var queryFailed *QueryFailedError
+	if errors.As(err, &queryFailed) {
+		httpProblemError(w, http.StatusBadRequest, "query_failed", err.Error())
+		return
+	}
 	if isQueryTimeout(err) {
 		httpProblemError(w, http.StatusInternalServerError, "query_timeout", "query timed out")
 		return
 	}
 	slog.Error("ashurbanipal: database error", "err", err)
-	httpProblemError(w, http.StatusInternalServerError, "database_error", "database error")
+	title, ok := databaseMessage(err)
+	if !ok || errors.As(err, new(*connectionError)) {
+		title = "database error"
+	}
+	httpProblemError(w, http.StatusInternalServerError, "database_error", title)
 }
 
 // querySchema returns the "schema" query param, nil when absent so the backend resolves
@@ -432,12 +442,6 @@ func tableDataHandler(sources []NamedSource, limits Limits) http.HandlerFunc {
 	}
 }
 
-// countResponse is GET /api/tables/count and /api/tables/join/count
-// (spec/protocol.md §5.12).
-type countResponse struct {
-	Count int64 `json:"count"`
-}
-
 // filterParam reads the filter param with parse; an empty param or an empty
 // array means no filter (spec/protocol.md §5.4.2).
 func filterParam(q url.Values, parse func(string) ([]Condition, error)) ([]Condition, error) {
@@ -474,7 +478,7 @@ func tableCountHandler(sources []NamedSource) http.HandlerFunc {
 			writeError(w, err)
 			return
 		}
-		writeJSON(w, countResponse{Count: n})
+		writeJSON(w, n)
 	}
 }
 
@@ -571,7 +575,7 @@ func tableJoinCountHandler(sources []NamedSource) http.HandlerFunc {
 			writeError(w, err)
 			return
 		}
-		writeJSON(w, countResponse{Count: n})
+		writeJSON(w, n)
 	}
 }
 

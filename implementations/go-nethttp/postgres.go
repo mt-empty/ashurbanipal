@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"slices"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -52,31 +52,44 @@ func pgErrorMessage(pgErr pgError) string {
 	return msg
 }
 
+// pgErrorPosition is where in the statement the error is, 1-based and in
+// characters, or 0. Drivers give it only as a field: a number in pgx, a string
+// in lib/pq.
+func pgErrorPosition(pgErr pgError) int {
+	v := reflect.Indirect(reflect.ValueOf(pgErr))
+	if v.Kind() != reflect.Struct {
+		return 0
+	}
+	at, _ := strconv.Atoi(fmt.Sprint(v.FieldByName("Position")))
+	return at
+}
+
 func init() {
 	registerTimeoutDetector(func(err error) bool {
 		pgErr, ok := asPgError(err)
 		return ok && pgErr.SQLState() == "57014"
 	})
-}
-
-// pgComparesBare: IS [NOT] NULL tests the column itself, so a row type whose
-// fields are all NULL (text "(,)") is NULL; every other untyped op compares
-// the text.
-func pgComparesBare(_ colMeta, op string) bool {
-	return op == "IS NULL" || op == "IS NOT NULL"
+	registerDatabaseMessage(func(err error) (string, bool) {
+		pgErr, ok := asPgError(err)
+		if !ok {
+			return "", false
+		}
+		return pgErrorMessage(pgErr), true
+	})
 }
 
 var pgJoinDialect = joinDialect{
-	quote:        quoteIdent,
-	render:       func(c string, _ cellRender) string { return c + "::text" },
-	castParam:    func(p, target string) string { return p + "::" + target },
-	numbered:     true,
-	ilike:        ilikeNative,
-	jsonPath:     pgJSONPath,
-	page:         pageRenderAfterLimit,
-	comparesBare: pgComparesBare,
+	quote:       quoteIdent,
+	render:      func(c string, _ cellRender) string { return c + "::text" },
+	value:       pgValue,
+	numbered:    true,
+	ilike:       ilikeNative,
+	jsonText:    pgJSONText,
+	jsonValue:   pgJSONValue,
+	jsonLiteral: pgJSONLiteral,
+	page:        pageRenderAfterLimit,
 	// collate "C" makes a text tie byte order, whatever the column's collation.
-	valueCounts: func(group, textTie, _, value, fromWhere string) string {
+	valueCounts: func(group, textTie, value, fromWhere string) string {
 		tie := group
 		if textTie != "" {
 			tie = textTie + ` collate "C"`
@@ -89,16 +102,40 @@ var pgJoinDialect = joinDialect{
 	},
 }
 
-// pgJSONPath is (col -> $3::text -> $4::int ->> $5::text): one bind per
+// pgValue casts a value to the column's own type, and a number in an integer or
+// numeric column to whatever holds it exactly, so int_col > 1.5 runs and int8
+// still serves the column's index.
+func pgValue(col colMeta, v FilterLiteral, bind func(any) string) string {
+	p := bind(v.Text)
+	if v.Kind != LiteralNumber || col.class != classNumber {
+		return p + "::" + col.cast
+	}
+	if _, err := strconv.ParseInt(v.Text, 10, 64); err != nil {
+		return p + "::numeric"
+	}
+	return p + "::int8"
+}
+
+// pgJSONText is (col -> $3::text -> $4::int ->> $5::text): one bind per
 // step; the cast picks the key or index form of the operator, on json and
 // jsonb alike.
-func pgJSONPath(expr string, path []PathStep, bind func(string) string) string {
+func pgJSONText(expr string, path []PathStep, bind func(any) string) string {
+	return pgJSONArrows(expr, path, "->>", bind)
+}
+
+// pgJSONValue ends the same path in ->, read as jsonb whatever the column's
+// type, since json has no comparison. Only the value found is converted.
+func pgJSONValue(expr string, path []PathStep, bind func(any) string) (before, after string) {
+	return "nullif(" + pgJSONArrows(expr, path, "->", bind) + "::jsonb, 'null'::jsonb)", ""
+}
+
+func pgJSONArrows(expr string, path []PathStep, last string, bind func(any) string) string {
 	var b strings.Builder
 	b.WriteString("(" + expr)
 	for i, s := range path {
 		arrow := "->"
 		if i == len(path)-1 {
-			arrow = "->>"
+			arrow = last
 		}
 		if s.IsIndex {
 			b.WriteString(" " + arrow + " " + bind(strconv.Itoa(s.Index)) + "::int")
@@ -110,61 +147,28 @@ func pgJSONPath(expr string, path []PathStep, bind func(string) string) string {
 	return b.String()
 }
 
-// pgTypedCompare is the typed filter comparison for an
-// information_schema.columns.data_type (spec/protocol.md §5.4.2); the cast
-// target matches the column's own type so real compares as real.
-func pgTypedCompare(dataType string) *typedCompare {
-	switch dataType {
-	case "smallint", "integer", "bigint":
-		return &typedCompare{form: formPgNumeric, cast: "numeric", intCast: "int8"}
-	case "numeric":
-		return &typedCompare{form: formPgNumeric, cast: "numeric"}
-	case "real":
-		return &typedCompare{form: formPgFloat, cast: "real"}
-	case "double precision":
-		return &typedCompare{form: formPgFloat, cast: "float8"}
-	case "date":
-		return &typedCompare{form: formPgDate, cast: "date"}
-	case "timestamp without time zone":
-		return &typedCompare{form: formPgTimestamp, cast: "timestamp"}
-	case "timestamp with time zone":
-		return &typedCompare{form: formPgTimestampTz, cast: "timestamptz"}
-	case "time without time zone":
-		return &typedCompare{form: formPgTime, cast: "time"}
-	case "time with time zone":
-		return &typedCompare{form: formPgTimeTz, cast: "timetz"}
+// pgJSONLiteral is a subselect, so Postgres converts the value once: to_jsonb
+// is only stable, and it would run for every row.
+func pgJSONLiteral(v FilterLiteral, bind func(any) string) string {
+	target := "numeric"
+	if v.Kind == LiteralBool {
+		target = "boolean"
 	}
-	return nil
+	return "(select to_jsonb(" + bind(v.Text) + "::" + target + "))"
 }
 
-// pgColumnCompare is the filter comparison for a column (spec/protocol.md
-// §5.4.2): the hardcoded conversion for a number, float, temporal or time
-// type, else a cast to the column's catalog type where
-// pgColumnType.comparesInOwnType holds.
-func pgColumnCompare(dataType, udtSchema, udtName string, typed bool) *typedCompare {
-	if c := pgTypedCompare(dataType); c != nil {
-		return c
-	}
-	if !typed {
-		return nil
-	}
-	c := &typedCompare{cast: quoteIdent(udtSchema) + "." + quoteIdent(udtName)}
-	switch dataType {
-	case "boolean":
-		c.form = formBoolean
-	case "bytea":
-		c.form = formHex
-	}
-	return c
-}
-
-// pgColumnClass maps information_schema types to spec/protocol.md §5.11.2
+// pgColumnClass maps information_schema types to spec/protocol.md §5.4.1
 // classes (docs/adapter-decisions.md §5.11).
-func pgColumnClass(dataType, udtSchema, udtName string, isEnum bool) columnClass {
-	if c, ok := typedClass(pgTypedCompare(dataType)); ok {
-		return c
-	}
+func pgColumnClass(dataType, udtName string, isEnum bool) columnClass {
 	switch dataType {
+	case "smallint", "integer", "bigint", "numeric":
+		return classNumber
+	case "real", "double precision":
+		return classFloat
+	case "date", "timestamp without time zone", "timestamp with time zone":
+		return classTemporal
+	case "time without time zone", "time with time zone":
+		return classTime
 	case "character varying", "character", "text":
 		return classText
 	case "uuid":
@@ -180,7 +184,7 @@ func pgColumnClass(dataType, udtSchema, udtName string, isEnum bool) columnClass
 	case "USER-DEFINED":
 		switch {
 		case isEnum:
-			return classEnum(udtSchema + "." + udtName)
+			return classEnum
 		case udtName == "citext":
 			return classText
 		}
@@ -247,119 +251,167 @@ func pgTableKind(relkind string) TableKind {
 }
 
 // pgReadableColumnsSQL lists each column of the relation $1 (an OID) the role
-// can see, in table order, as plain catalog facts (pgColumn decides what they
-// mean). Read from pg_attribute because information_schema.columns leaves out
-// materialized views; the privilege filter is that view's own. The default
-// collation (oid 100) is left out: it yields to an explicit one in a
-// comparison, so it never clashes.
-const pgReadableColumnsSQL = `select a.attname::text as name,
-	        x.typtype::text as base_kind, x.typname::text as base_name, nx.nspname::text as base_schema,
-	        x.typelem <> 0 and x.typlen = -1 as is_array,
-	        format_type(x.oid, null) as sql_name,
-	        e.typtype::text as element_kind, e.typname::text as element_name,
-       ne.nspname::text as element_schema,
-	        exists (select 1 from pg_opclass oc
-	                join pg_am am on am.oid = oc.opcmethod
-	                where am.amname = 'btree' and oc.opcdefault and oc.opcintype = e.oid)
-	          or exists (select 1 from pg_cast k
-	                     join pg_opclass oc on oc.opcintype = k.casttarget and oc.opcdefault
-	                     join pg_am am on am.oid = oc.opcmethod and am.amname = 'btree'
-	                     where k.castsource = e.oid and k.castmethod = 'b'
-	                       and k.castcontext = 'i') as element_ordered,
-	        has_type_privilege(x.oid, 'USAGE')
+// can see, in table order, as a pgColumn. x is the column's type or a domain's
+// base type, e an array's element type or x;
+// docs/adapter-decisions/postgres.md §5.4.2 ("What has no comparison") explains
+// type_fact, §5.4.1 the use of pg_attribute. Collation 100 is the database's
+// default.
+const pgReadableColumnsSQL = `with own(fact, typ) as (
+  select o.oprname::text, o.oprleft
+    from pg_operator o
+   where o.oprname in ('=', '~~') and (o.oprname = '~~' or o.oprleft = o.oprright)
+     and pg_operator_is_visible(o.oid)
+  union all
+  select am.amname::text, oc.opcintype
+    from pg_opclass oc
+    join pg_am am on am.oid = oc.opcmethod
+   where oc.opcdefault and am.amname in ('btree', 'hash')
+), type_fact(fact, typ) as (
+  select fact, typ from own
+  union all
+  select own.fact, k.castsource
+    from own
+    join pg_cast k on k.casttarget = own.typ
+   where k.castmethod = 'b' and k.castcontext = 'i'
+)
+select a.attname::text as name,
+       x.typtype::text as base_kind, x.typname::text as base_name, nx.nspname::text as base_schema,
+       x.typelem <> 0 and x.typlen = -1 as is_array,
+       format_type(x.oid, null) as sql_name,
+       e.typtype::text as element_kind,
+       e.oid in (select typ from type_fact where fact = 'btree') as element_ordered,
+       case when e.typtype = 'c' or e.typarray = x.oid then (
+         with recursive part(typ) as (
+           select x.oid
+           union
+           select inner_type.typ
+             from part
+             join pg_type p on p.oid = part.typ
+             cross join lateral (
+               select p.typbasetype where p.typtype = 'd'
+               union all
+               select i.oid from pg_type i
+                where p.typlen = -1 and i.oid = p.typelem and i.typarray = p.oid
+               union all
+               select m.atttypid from pg_attribute m
+                where p.typtype = 'c' and m.attrelid = p.typrelid
+                  and m.attnum > 0 and not m.attisdropped
+             ) inner_type(typ))
+         select coalesce(bool_and(
+                  p.typtype in ('e', 'r', 'm')
+                  or p.oid in (select typ from type_fact where fact in ('btree', 'hash'))), true)
+           from part
+           join pg_type p on p.oid = part.typ
+          where p.typtype not in ('c', 'd')
+            and not exists (select 1 from pg_type i
+                             where p.typlen = -1 and i.oid = p.typelem and i.typarray = p.oid))
+       when t.typtype = 'd' and x.typtype = 'e' then false
+       else e.typtype in ('e', 'r', 'm')
+            or e.oid in (select typ from type_fact where fact = '=')
+       end as has_equality,
+       x.oid <> 'pg_catalog.bytea'::regtype
+         and x.oid in (select typ from type_fact where fact = '~~') as has_like,
+       has_type_privilege(x.oid, 'USAGE')
          and has_schema_privilege(x.typnamespace, 'USAGE') as usable,
-	        format_type(a.atttypid, a.atttypmod) as type_name,
-	        col_description(a.attrelid, a.attnum::int) as comment,
-	        (select case when n.nspname = 'pg_catalog' then co.collname
-	                     else n.nspname || '.' || co.collname end
-	           from pg_collation co
-	           join pg_namespace n on n.oid = co.collnamespace
-	          where co.oid = a.attcollation and a.attcollation not in (0, 100)) as collation
-	 from pg_attribute a
-	 join pg_class c on c.oid = a.attrelid
-	 join pg_type t on t.oid = a.atttypid
-	 join pg_type x on x.oid = case when t.typtype = 'd' then t.typbasetype else t.oid end
-	 join pg_namespace nx on nx.oid = x.typnamespace
-	 join pg_type e on e.oid = case when x.typelem <> 0 and x.typlen = -1 then x.typelem else x.oid end
-	 join pg_namespace ne on ne.oid = e.typnamespace
-	 where a.attrelid = $1 and a.attnum > 0 and not a.attisdropped
-	   and (pg_has_role(c.relowner, 'USAGE')
-	        or has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))
-	 order by a.attnum`
+       format_type(a.atttypid, a.atttypmod) as type_name,
+       col_description(a.attrelid, a.attnum::int) as comment,
+       (select case when n.nspname = 'pg_catalog' then co.collname
+                    else n.nspname || '.' || co.collname end
+          from pg_collation co
+          join pg_namespace n on n.oid = co.collnamespace
+         where co.oid = a.attcollation and a.attcollation not in (0, 100)) as collation
+from pg_attribute a
+join pg_class c on c.oid = a.attrelid
+join pg_type t on t.oid = a.atttypid
+join pg_type x on x.oid = case when t.typtype <> 'd' then t.oid else (
+  with recursive base(typ) as (
+    select t.typbasetype
+    union all
+    select p.typbasetype from base join pg_type p on p.oid = base.typ where p.typtype = 'd')
+  select base.typ from base join pg_type p on p.oid = base.typ where p.typtype <> 'd') end
+join pg_namespace nx on nx.oid = x.typnamespace
+join pg_type e on e.oid = case when x.typelem <> 0 and x.typlen = -1 then x.typelem else x.oid end
+where a.attrelid = $1 and a.attnum > 0 and not a.attisdropped
+  and (pg_has_role(c.relowner, 'USAGE')
+       or has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))
+order by a.attnum`
 
-// pgType is a pg_type row's kind, name and schema. kind is pg_type.typtype:
-// b base, d domain, e enum, r range, m multirange, c composite, p pseudo.
-type pgType struct {
-	kind, name, schema string
-}
-
-func (t pgType) inPgCatalog() bool { return t.schema == "pg_catalog" }
-
-// pgColumnType is a column's type as the catalog reports it, resolved
-// through one domain.
-type pgColumnType struct {
-	// base is the column's type, or its domain's base type.
-	base    pgType
-	isArray bool
-	// sqlName is format_type(base, null): integer, timestamp with time zone.
-	sqlName string
-	// element is base, or its element type when base is an array.
-	element pgType
-	// elementOrdered: element has a default B-tree class, of its own or of a
-	// type it is implicitly binary-coercible to.
-	elementOrdered bool
-	// usable: the role may name base in a cast (USAGE on the type and its schema).
-	usable bool
-}
-
-// pgNoPlainInput lists pg_catalog types whose input is not a plain parse, so
-// a bad value raises no class 22 error (docs/adapter-decisions.md, typed
-// comparison).
-var pgNoPlainInput = []string{"tsquery", "tsvector", "pg_node_tree", "pg_ndistinct", "pg_dependencies", "pg_mcv_list"}
-
-// dataType is information_schema.columns.data_type: ARRAY, a pg_catalog
-// type's SQL name, or USER-DEFINED.
-func (t pgColumnType) dataType() string {
-	switch {
-	case t.isArray:
-		return "ARRAY"
-	case t.base.inPgCatalog():
-		return t.sqlName
-	}
-	return "USER-DEFINED"
-}
-
-func (t pgColumnType) isEnum() bool { return t.base.kind == "e" }
-
-// comparesInOwnType reports whether comparison ops compare the column in its
-// own type (spec/protocol.md §5.4.2): an enum, citext, or a pg_catalog range
-// or B-tree-ordered base type, an array's element type counting. The reg*
-// aliases look names up (docs/adapter-decisions.md).
-func (t pgColumnType) comparesInOwnType() bool {
-	e := t.element
-	var ownType bool
-	switch {
-	case e.kind == "e":
-		ownType = true
-	case e.kind == "b" && e.name == "citext":
-		ownType = true
-	case e.kind == "r" || e.kind == "m":
-		ownType = e.inPgCatalog()
-	case e.kind == "b":
-		ownType = e.inPgCatalog() && t.elementOrdered && !strings.HasPrefix(e.name, "reg") &&
-			!slices.Contains(pgNoPlainInput, e.name)
-	}
-	return ownType && t.usable
-}
-
-// pgColumn is one readable column of a relation.
+// pgColumn is one row of pgReadableColumnsSQL: a readable column and its type.
 type pgColumn struct {
 	name string
-	ty   pgColumnType
+	// baseKind is pg_type.typtype of the column's type, or of its domain's base
+	// type: b base, e enum, r range, m multirange, c composite, p pseudo.
+	baseKind, baseName, baseSchema string
+	isArray                        bool
+	// sqlName is format_type(base, null): integer, timestamp with time zone.
+	sqlName string
+	// elementKind is baseKind, or the element type's when the type is an array.
+	elementKind string
+	// elementOrdered: the type, or its element type, has a default B-tree class.
+	elementOrdered bool
+	// hasEquality: Postgres can compare two values of the type for equality.
+	hasEquality bool
+	// hasLike: the search path has a LIKE for the type that reads what the grid shows.
+	hasLike bool
+	// usable: the role may name the type in a cast (USAGE on it and its schema).
+	usable bool
 	// typeName is format_type(type, typmod): character varying(255).
 	typeName  string
 	comment   sql.NullString
 	collation sql.NullString
+}
+
+// dataType is information_schema.columns.data_type: ARRAY, a pg_catalog
+// type's SQL name, or USER-DEFINED.
+func (c pgColumn) dataType() string {
+	switch {
+	case c.isArray:
+		return "ARRAY"
+	case c.baseSchema == "pg_catalog":
+		return c.sqlName
+	}
+	return "USER-DEFINED"
+}
+
+// isOrdered reports whether ORDER BY accepts the type, an array's element type
+// counting.
+func (c pgColumn) isOrdered() bool {
+	switch c.elementKind {
+	case "e", "r", "m":
+		return true
+	case "b":
+		return c.elementOrdered
+	}
+	return false
+}
+
+func (c pgColumn) comparison() comparison {
+	switch {
+	case !c.usable:
+		return compareText
+	case !c.hasEquality:
+		return compareTextEquality
+	}
+	return compareNative
+}
+
+// colMeta is the column without its keys, which its type does not decide. The
+// cast names a domain's base type, since a cast to the domain would run its
+// checks.
+func (c pgColumn) colMeta() colMeta {
+	col := colMeta{
+		name: c.name, typeName: c.typeName,
+		class:      pgColumnClass(c.dataType(), c.baseName, c.baseKind == "e"),
+		comparison: c.comparison(),
+		nativeLike: c.usable && c.hasLike,
+		cast:       quoteIdent(c.baseSchema) + "." + quoteIdent(c.baseName),
+		textTies:   !c.isOrdered(),
+		comment:    c.comment.String,
+	}
+	if c.collation.Valid {
+		col.collation = &c.collation.String
+	}
+	return col
 }
 
 // readableColumns runs pgReadableColumnsSQL for the relation oid.
@@ -372,14 +424,13 @@ func readableColumns(ctx context.Context, db queryer, oid int) ([]pgColumn, erro
 	var out []pgColumn
 	for rows.Next() {
 		var c pgColumn
-		t := &c.ty
 		if err := scanFields(rows,
 			field{"name", &c.name},
-			field{"base_kind", &t.base.kind}, field{"base_name", &t.base.name}, field{"base_schema", &t.base.schema},
-			field{"is_array", &t.isArray}, field{"sql_name", &t.sqlName},
-			field{"element_kind", &t.element.kind}, field{"element_name", &t.element.name},
-			field{"element_schema", &t.element.schema}, field{"element_ordered", &t.elementOrdered},
-			field{"usable", &t.usable}, field{"type_name", &c.typeName},
+			field{"base_kind", &c.baseKind}, field{"base_name", &c.baseName}, field{"base_schema", &c.baseSchema},
+			field{"is_array", &c.isArray}, field{"sql_name", &c.sqlName},
+			field{"element_kind", &c.elementKind}, field{"element_ordered", &c.elementOrdered},
+			field{"has_equality", &c.hasEquality}, field{"has_like", &c.hasLike},
+			field{"usable", &c.usable}, field{"type_name", &c.typeName},
 			field{"comment", &c.comment}, field{"collation", &c.collation}); err != nil {
 			return nil, err
 		}
@@ -445,7 +496,7 @@ func (c *PostgresSource) columnType(ctx context.Context, db queryer, oid int, co
 	}
 	for _, col := range columns {
 		if col.name == column {
-			return col.ty.dataType(), nil
+			return col.dataType(), nil
 		}
 	}
 	return "", &NotAllowedError{Kind: NotAllowedColumn, What: fmt.Sprintf("column %q", column)}
@@ -472,18 +523,8 @@ func (c *PostgresSource) tableMeta(ctx context.Context, tx queryer, schema, tabl
 		return tableMeta{}, err
 	}
 	meta := tableMeta{schema: schema, name: table}
-	for _, pc := range columns {
-		t := pc.ty
-		col := colMeta{
-			name: pc.name, typeName: pc.typeName,
-			class:   pgColumnClass(t.dataType(), t.base.schema, t.base.name, t.isEnum()),
-			compare: pgColumnCompare(t.dataType(), t.base.schema, t.base.name, t.comparesInOwnType()),
-			comment: pc.comment.String,
-		}
-		if pc.collation.Valid {
-			col.collation = &pc.collation.String
-		}
-		meta.columns = append(meta.columns, col)
+	for _, c := range columns {
+		meta.columns = append(meta.columns, c.colMeta())
 	}
 
 	keys, err := pgKeyFactsOf(metaCtx, tx, found.oid)
@@ -752,17 +793,19 @@ func pgUniqueKeys(parts []pgIndexPart, unkeyedParent bool) []uniqueKey {
 }
 
 // beginRead opens the read-only transaction every operation runs on. Typed
-// filters read values in ISO form, and a cell's text must be one. The server
+// filters read values in ISO form, and a cell's text must be one. Compiling the
+// column query would cost more than running it
+// (docs/adapter-decisions/postgres.md §6). The server
 // timeout still holds if the driver's cancel request on a context deadline
 // never reaches Postgres. One statement, since a host's driver may prepare
 // every query.
 func (c *PostgresSource) beginRead(ctx context.Context) (*sql.Tx, error) {
 	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, err
+		return nil, &connectionError{err}
 	}
 	timeout := strconv.FormatInt(c.timeout.Milliseconds(), 10)
-	if _, err := tx.ExecContext(ctx, "select set_config('datestyle', 'ISO', true), set_config('statement_timeout', $1, true)", timeout); err != nil {
+	if _, err := tx.ExecContext(ctx, "select set_config('datestyle', 'ISO', true), set_config('jit', 'off', true), set_config('statement_timeout', $1, true)", timeout); err != nil {
 		tx.Rollback()
 		return nil, err
 	}
@@ -791,16 +834,17 @@ func (c *PostgresSource) QueryJoin(ctx context.Context, schema *string, spec Joi
 	for _, v := range values {
 		args = append(args, v)
 	}
+	query := "select " + body
 	queryCtx, cancel := c.bounded(ctx)
 	defer cancel()
-	rows, err := tx.QueryContext(queryCtx, "select "+body, args...)
+	rows, err := tx.QueryContext(queryCtx, query, args...)
 	if err != nil {
-		return JoinData{}, mapSelectDenied(err, spec.Table, opts.Sort, len(values) > 0)
+		return JoinData{}, pgPageError(err, spec.Table, query, opts.Sort, plan.compares())
 	}
 	defer rows.Close()
 	out, hasMore, err := scanJoinPage(rows, plan.labels, opts.Limit)
 	if err != nil {
-		return JoinData{}, mapSelectDenied(err, spec.Table, opts.Sort, len(values) > 0)
+		return JoinData{}, pgPageError(err, spec.Table, query, opts.Sort, plan.compares())
 	}
 	rows.Close()
 	if err := tx.Commit(); err != nil {
@@ -850,48 +894,48 @@ func (c *PostgresSource) planJoinInTx(ctx context.Context, tx *sql.Tx, schema *s
 }
 
 // CountTable serves GET /api/tables/count (spec/protocol.md §5.12.1).
-func (c *PostgresSource) CountTable(ctx context.Context, schema *string, table string, filter []Condition) (int64, error) {
+func (c *PostgresSource) CountTable(ctx context.Context, schema *string, table string, filter []Condition) (RowCount, error) {
 	tx, err := c.beginRead(ctx)
 	if err != nil {
-		return 0, err
+		return RowCount{}, err
 	}
 	defer tx.Rollback()
 	realSchema, err := c.resolveSchema(ctx, tx, schema)
 	if err != nil {
-		return 0, err
+		return RowCount{}, err
 	}
 	found, err := c.readableTable(ctx, tx, realSchema, table)
 	if err != nil {
-		return 0, err
+		return RowCount{}, err
 	}
 	meta, err := c.tableMeta(ctx, tx, realSchema, table, found)
 	if err != nil {
-		return 0, err
+		return RowCount{}, err
 	}
 	whereClause, values, err := tableWhereClause(filter, meta, pgJoinDialect, countFirstParam)
 	if err != nil {
-		return 0, err
+		return RowCount{}, err
 	}
 	// Identifiers are catalog-validated as in QueryTable; every value is a
 	// bound $N parameter.
 	query := fmt.Sprintf("select count(*) from %s.%s%s", quoteIdent(realSchema), quoteIdent(table), whereClause)
-	return c.scanCount(ctx, tx, query, values, table)
+	return c.scanCount(ctx, tx, query, values, table, len(filter) > 0)
 }
 
 // CountJoin serves GET /api/tables/join/count (spec/protocol.md §5.12.2).
-func (c *PostgresSource) CountJoin(ctx context.Context, schema *string, spec JoinSpec, filter []Condition) (int64, error) {
+func (c *PostgresSource) CountJoin(ctx context.Context, schema *string, spec JoinSpec, filter []Condition) (RowCount, error) {
 	tx, err := c.beginRead(ctx)
 	if err != nil {
-		return 0, err
+		return RowCount{}, err
 	}
 	defer tx.Rollback()
 	plan, _, err := c.planJoinInTx(ctx, tx, schema, spec, JoinOpts{Filter: filter})
 	if err != nil {
-		return 0, err
+		return RowCount{}, err
 	}
 	// Built from catalog names and generated aliases only.
 	body, values := buildJoinCount(plan, pgJoinDialect)
-	return c.scanCount(ctx, tx, "select "+body, values, spec.Table)
+	return c.scanCount(ctx, tx, "select "+body, values, spec.Table, plan.compares())
 }
 
 // ValueCounts serves GET /api/tables/value-counts (spec/protocol.md §5.13.1).
@@ -920,7 +964,7 @@ func (c *PostgresSource) ValueCounts(ctx context.Context, schema *string, table,
 	if err != nil {
 		return ValueCounts{}, err
 	}
-	return c.scanValueCounts(ctx, tx, "select "+body, values, table, column)
+	return c.scanValueCounts(ctx, tx, "select "+body, values, table, column, len(filter) > 0)
 }
 
 // ValueCountsJoin serves GET /api/tables/join/value-counts (spec/protocol.md §5.13.2).
@@ -939,20 +983,18 @@ func (c *PostgresSource) ValueCountsJoin(ctx context.Context, schema *string, sp
 	if err != nil {
 		return ValueCounts{}, err
 	}
-	return c.scanValueCounts(ctx, tx, "select "+body, values, spec.Table, column)
+	return c.scanValueCounts(ctx, tx, "select "+body, values, spec.Table, column, plan.compares())
 }
 
-// scanValueCounts runs a value-counts statement. An "undefined function"
-// error (SQLSTATE 42883) is column's type having no equality operator (json,
-// xml, geometric types).
-func (c *PostgresSource) scanValueCounts(ctx context.Context, tx *sql.Tx, query string, values []any, table, column string) (ValueCounts, error) {
+// scanValueCounts runs a value-counts statement.
+func (c *PostgresSource) scanValueCounts(ctx context.Context, tx *sql.Tx, query string, values []any, table, column string, compares bool) (ValueCounts, error) {
 	queryCtx, cancel := c.bounded(ctx)
 	defer cancel()
 	mapErr := func(err error) error {
-		if pgErr, ok := asPgError(err); ok && pgErr.SQLState() == "42883" {
+		if pgRefusesClause(err, query, "group by ") {
 			return &UngroupableError{Column: column}
 		}
-		return mapSelectDenied(err, table, nil, len(values) > 0)
+		return pgQueryError(err, table, compares)
 	}
 	rows, err := tx.QueryContext(queryCtx, query, values...)
 	if err != nil {
@@ -970,15 +1012,15 @@ func (c *PostgresSource) scanValueCounts(ctx context.Context, tx *sql.Tx, query 
 	return out, nil
 }
 
-func (c *PostgresSource) scanCount(ctx context.Context, tx *sql.Tx, query string, values []any, table string) (int64, error) {
+func (c *PostgresSource) scanCount(ctx context.Context, tx *sql.Tx, query string, values []any, table string, compares bool) (RowCount, error) {
 	queryCtx, cancel := c.bounded(ctx)
 	defer cancel()
-	var n int64
-	if err := tx.QueryRowContext(queryCtx, query, values...).Scan(&n); err != nil {
-		return 0, mapSelectDenied(err, table, nil, len(values) > 0)
+	var n RowCount
+	if err := tx.QueryRowContext(queryCtx, query, values...).Scan(&n.Count); err != nil {
+		return RowCount{}, pgQueryError(err, table, compares)
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, err
+		return RowCount{}, err
 	}
 	return n, nil
 }
@@ -1098,31 +1140,50 @@ func (c *PostgresSource) TableCounts(ctx context.Context, schema *string) ([]Cou
 	return out, tx.Commit()
 }
 
-// mapSelectDenied turns a residual "permission denied" (SQLSTATE 42501) at
-// the row fetch into a NotAllowedError (400) — the allow-list already
-// rejects tables the role can't SELECT, so this only catches the edge — as
-// does SQLSTATE 55000 (docs/adapter-decisions.md §5.2/§5.3). It also maps a filter value Postgres rejects (a bad-value SQLSTATE, only when
-// values were bound: a NUL byte, or a value a typed comparison's cast
-// refuses) to a FilterError, also 400, never a raw 500
-// (docs/adapter-decisions.md §5.4.2 has the cross-backend rationale). When the
-// request sorts, an "undefined function" error (SQLSTATE 42883) is the sort
-// column's type having no ordering operator (json, xml, geometric types).
-func mapSelectDenied(err error, table string, sort *string, filtered bool) error {
+// pgRefusesClause reports whether Postgres refused the first term of clause for
+// want of an operator (SQLSTATE 42883). A comparison the type lacks has the same
+// code, so the error's position in query tells them apart.
+func pgRefusesClause(err error, query, clause string) bool {
+	pgErr, ok := asPgError(err)
+	if !ok || pgErr.SQLState() != "42883" {
+		return false
+	}
+	at, runes := pgErrorPosition(pgErr), []rune(query)
+	return at > 0 && at <= len(runes) && strings.HasSuffix(string(runes[:at-1]), clause)
+}
+
+// pgPageError is pgQueryError for a page: a sort the column's type has no order
+// for (json, xml, geometric types) is an UnsortableError.
+func pgPageError(err error, table, query string, sort *string, compares bool) error {
+	if sort != nil && pgRefusesClause(err, query, "order by ") {
+		return &UnsortableError{Column: *sort}
+	}
+	return pgQueryError(err, table, compares)
+}
+
+// pgQueryError is queryError, with SELECT denied (42501) and SQLSTATE 55000 as
+// not_readable (docs/adapter-decisions.md §5.2/§5.3).
+func pgQueryError(err error, table string, compares bool) error {
+	code := ""
 	if pgErr, ok := asPgError(err); ok {
-		code := pgErr.SQLState()
-		switch code {
-		case "42883":
-			if sort != nil {
-				return &UnsortableError{Column: *sort}
-			}
-		case "42501", "55000":
-			return &NotAllowedError{Kind: NotAllowedNotReadable, What: fmt.Sprintf("table %q", table)}
-		}
-		if filtered && isBadValueSQLState(code) {
-			return filterErr("value invalid for this backend: %s", pgErrorMessage(pgErr))
+		code = pgErr.SQLState()
+	}
+	if code == "42501" || code == "55000" {
+		return &NotAllowedError{Kind: NotAllowedNotReadable, What: fmt.Sprintf("table %q", table)}
+	}
+	return queryError(err, compares, pgServerTrouble(code))
+}
+
+// pgServerTrouble goes by SQLSTATE class: connection, transaction rollback,
+// resources, operator intervention (a shutdown) and system errors; and a lock
+// not available, or damaged data or a damaged index.
+func pgServerTrouble(code string) bool {
+	for _, class := range []string{"08", "40", "53", "57", "58", "55P03", "XX001", "XX002"} {
+		if strings.HasPrefix(code, class) {
+			return true
 		}
 	}
-	return err
+	return false
 }
 
 // QueryTable serves GET /api/tables/data, checking schema, table, sort and filter
@@ -1164,20 +1225,20 @@ func (c *PostgresSource) QueryTable(ctx context.Context, schema *string, table s
 	for _, v := range filterValues {
 		args = append(args, v)
 	}
-	sort := opts.Sort
+	query := "select " + body
 
 	queryCtx, queryCancel := c.bounded(ctx)
 	defer queryCancel()
-	rows, err := tx.QueryContext(queryCtx, "select "+body, args...)
+	rows, err := tx.QueryContext(queryCtx, query, args...)
 	if err != nil {
-		return TableData{}, mapSelectDenied(err, table, sort, len(filterValues) > 0)
+		return TableData{}, pgPageError(err, table, query, opts.Sort, plan.compares())
 	}
 	defer rows.Close()
 
 	// A bad filter value can surface while rows stream, not only at the query.
 	out, err := scanLabeledRows(rows, columnNames)
 	if err != nil {
-		return TableData{}, mapSelectDenied(err, table, sort, len(filterValues) > 0)
+		return TableData{}, pgPageError(err, table, query, opts.Sort, plan.compares())
 	}
 
 	var totalApprox int64

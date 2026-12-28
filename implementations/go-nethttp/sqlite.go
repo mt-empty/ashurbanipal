@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -48,17 +49,29 @@ func init() {
 		var coded interface{ Code() int }
 		return errors.As(err, &coded) && coded.Code() == 9
 	})
+	registerDatabaseMessage(func(err error) (string, bool) {
+		var coded interface {
+			error
+			Code() int
+		}
+		if !errors.As(err, &coded) {
+			return "", false
+		}
+		return coded.Error(), true
+	})
 }
 
 var sqliteJoinDialect = joinDialect{
-	quote:      quoteIdent,
-	render:     sqliteRender,
-	castParam:  func(p, target string) string { return "CAST(" + p + " AS " + target + ")" },
-	numbered:   false,
-	ilike:      ilikeLike,
-	likeEscape: ` ESCAPE '\'`,
-	jsonPath:   sqliteJSONPath,
-	valueCounts: func(group, _, _, value, fromWhere string) string {
+	quote:       quoteIdent,
+	render:      sqliteRender,
+	value:       sqliteValue,
+	numbered:    false,
+	ilike:       ilikeLike,
+	likeEscape:  ` ESCAPE '\'`,
+	jsonText:    sqliteJSONText,
+	jsonValue:   sqliteJSONValue,
+	jsonLiteral: sqliteLiteral,
+	valueCounts: func(group, _, value, fromWhere string) string {
 		return fmt.Sprintf(`%[2]s as v, n, group_count, total from (select %[1]s as k, count(*) as n, `+
 			`count(*) over () as group_count, sum(count(*)) over () as total `+
 			`%[3]s group by %[1]s order by count(*) desc, %[1]s is null, %[1]s limit %[4]d) g `+
@@ -75,18 +88,11 @@ func sqliteRender(c string, r cellRender) string {
 	return "CAST(" + c + " AS TEXT)"
 }
 
-func sqliteColumnRender(class columnClass) cellRender {
-	if class == classBinary {
-		return renderHex
-	}
-	return renderCast
-}
-
-// sqliteJSONPath: SQLite does not enforce a declared JSON type and
+// sqliteJSONText: SQLite does not enforce a declared JSON type and
 // json_extract raises on a cell that is not JSON, hence json_valid.
 // json_extract returns 1/0 for booleans and an INTEGER for a number, hence
 // the json_type branch and the CAST.
-func sqliteJSONPath(expr string, path []PathStep, bind func(string) string) string {
+func sqliteJSONText(expr string, path []PathStep, bind func(any) string) string {
 	p := jsonPathString(path)
 	first, second := bind(p), bind(p)
 	return "CAST(CASE WHEN json_valid(" + expr + ") THEN CASE json_type(" + expr + ", " + first + ") " +
@@ -94,28 +100,59 @@ func sqliteJSONPath(expr string, path []PathStep, bind func(string) string) stri
 		"ELSE json_extract(" + expr + ", " + second + ") END END AS TEXT)"
 }
 
-// sqliteTypedCompare is the typed filter comparison for a column class
-// (spec/protocol.md §5.4.2). A stored value need not match its declared type,
-// so only a binary column's values are checked; bound bare, any other column's
-// affinity compares a value that reads as a number numerically and anything
-// else as text.
-func sqliteTypedCompare(class columnClass) *typedCompare {
-	switch class {
-	case classNumber:
-		return &typedCompare{form: formNone, boolWords: true, infWords: true}
-	case classBoolean:
-		return &typedCompare{form: formNone, boolWords: true}
-	case classFloat:
-		return &typedCompare{form: formNone, infWords: true}
-	case classTemporal, classTime:
-		return &typedCompare{form: formNone}
-	case classBinary:
-		return &typedCompare{form: formHex, bindsBytes: true}
-	}
-	return nil
+// sqliteJSONValue: json_extract reads a JSON null as NULL by itself.
+func sqliteJSONValue(expr string, path []PathStep, bind func(any) string) (before, after string) {
+	return "CASE WHEN json_valid(" + expr + ") THEN json_extract(" + expr + ", " + bind(jsonPathString(path)) + ") END", ""
 }
 
-// sqliteColumnClass maps a declared type to a spec/protocol.md §5.11.2 class:
+// sqliteValue binds a value for a comparison with col itself, whose affinity
+// converts it.
+func sqliteValue(col colMeta, v FilterLiteral, bind func(any) string) string {
+	if col.render == renderHex && v.Kind == LiteralText {
+		if b, ok := hexBytes(v.Text); ok {
+			return bind(b)
+		}
+	}
+	return sqliteLiteral(v, bind)
+}
+
+// sqliteLiteral binds a value as SQLite reads it unquoted, or quoted text. A
+// whole number is an integer, since a TEXT column reads the float 123 as 123.0.
+func sqliteLiteral(v FilterLiteral, bind func(any) string) string {
+	switch v.Kind {
+	case LiteralBool:
+		if v.Text == "true" {
+			return bind(int64(1))
+		}
+		return bind(int64(0))
+	case LiteralNumber:
+		if n, err := strconv.ParseInt(v.Text, 10, 64); err == nil {
+			return bind(n)
+		}
+		// Past a double's range it is an infinity, as in SQL.
+		f, _ := strconv.ParseFloat(v.Text, 64)
+		return bind(f)
+	}
+	return bind(v.Text)
+}
+
+// sqliteColMeta is a column with everything its declared type decides.
+func sqliteColMeta(name, declared string, strict bool) colMeta {
+	col := colMeta{name: name, typeName: declared, class: sqliteColumnClass(declared, strict)}
+	if declared == "" {
+		col.typeName = "unknown"
+	}
+	switch col.class {
+	case classBinary:
+		col.render = renderHex
+	case classUntyped:
+		// It converts nothing, so '1' would miss the integer 1 the grid shows alike.
+		col.comparison = compareQuotedTextEquality
+	}
+	return col
+}
+
+// sqliteColumnClass maps a declared type to a spec/protocol.md §5.4.1 class:
 // recognised names first, then SQLite's affinity rules
 // (docs/adapter-decisions.md §5.11).
 func sqliteColumnClass(declared string, strict bool) columnClass {
@@ -181,15 +218,7 @@ func (c *SQLiteSource) tableMeta(ctx context.Context, q queryer, table string) (
 			cancel()
 			return tableMeta{}, err
 		}
-		typeName := declared
-		if typeName == "" {
-			typeName = "unknown"
-		}
-		class := sqliteColumnClass(declared, strict)
-		meta.columns = append(meta.columns, colMeta{
-			name: name, typeName: typeName, class: class,
-			render: sqliteColumnRender(class), compare: sqliteTypedCompare(class),
-		})
+		meta.columns = append(meta.columns, sqliteColMeta(name, declared, strict))
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -294,53 +323,49 @@ func (c *SQLiteSource) planJoinOn(ctx context.Context, conn *sql.Conn, spec Join
 }
 
 // CountTable serves GET /api/tables/count (spec/protocol.md §5.12.1).
-func (c *SQLiteSource) CountTable(ctx context.Context, schema *string, table string, filter []Condition) (int64, error) {
+func (c *SQLiteSource) CountTable(ctx context.Context, schema *string, table string, filter []Condition) (RowCount, error) {
 	if err := checkSchema(schema); err != nil {
-		return 0, err
+		return RowCount{}, err
 	}
-	connCtx, connCancel := c.bounded(ctx)
-	conn, err := c.db.Conn(connCtx)
-	connCancel()
+	conn, err := c.conn(ctx)
 	if err != nil {
-		return 0, err
+		return RowCount{}, err
 	}
 	defer conn.Close()
 	realTable, err := c.requireTableOn(ctx, conn, table)
 	if err != nil {
-		return 0, err
+		return RowCount{}, err
 	}
 	meta, err := c.tableMeta(ctx, conn, realTable)
 	if err != nil {
-		return 0, err
+		return RowCount{}, err
 	}
 	whereClause, values, err := tableWhereClause(filter, meta, sqliteJoinDialect, countFirstParam)
 	if err != nil {
-		return 0, err
+		return RowCount{}, err
 	}
 	// Identifiers are catalog-validated as in QueryTable; every value is a
 	// bound ? parameter.
-	return c.scanCount(ctx, conn, fmt.Sprintf("select count(*) from %s%s", quoteIdent(realTable), whereClause), values)
+	return c.scanCount(ctx, conn, fmt.Sprintf("select count(*) from %s%s", quoteIdent(realTable), whereClause), values, len(filter) > 0)
 }
 
 // CountJoin serves GET /api/tables/join/count (spec/protocol.md §5.12.2).
-func (c *SQLiteSource) CountJoin(ctx context.Context, schema *string, spec JoinSpec, filter []Condition) (int64, error) {
+func (c *SQLiteSource) CountJoin(ctx context.Context, schema *string, spec JoinSpec, filter []Condition) (RowCount, error) {
 	if err := checkSchema(schema); err != nil {
-		return 0, err
+		return RowCount{}, err
 	}
-	connCtx, connCancel := c.bounded(ctx)
-	conn, err := c.db.Conn(connCtx)
-	connCancel()
+	conn, err := c.conn(ctx)
 	if err != nil {
-		return 0, err
+		return RowCount{}, err
 	}
 	defer conn.Close()
 	plan, err := c.planJoinOn(ctx, conn, spec, JoinOpts{Filter: filter})
 	if err != nil {
-		return 0, err
+		return RowCount{}, err
 	}
 	// Built from catalog names and generated aliases only.
 	body, values := buildJoinCount(plan, sqliteJoinDialect)
-	return c.scanCount(ctx, conn, "select "+body, values)
+	return c.scanCount(ctx, conn, "select "+body, values, plan.compares())
 }
 
 // ValueCounts serves GET /api/tables/value-counts (spec/protocol.md §5.13.1).
@@ -348,9 +373,7 @@ func (c *SQLiteSource) ValueCounts(ctx context.Context, schema *string, table, c
 	if err := checkSchema(schema); err != nil {
 		return ValueCounts{}, err
 	}
-	connCtx, connCancel := c.bounded(ctx)
-	conn, err := c.db.Conn(connCtx)
-	connCancel()
+	conn, err := c.conn(ctx)
 	if err != nil {
 		return ValueCounts{}, err
 	}
@@ -369,7 +392,7 @@ func (c *SQLiteSource) ValueCounts(ctx context.Context, schema *string, table, c
 	if err != nil {
 		return ValueCounts{}, err
 	}
-	return c.scanValueCounts(ctx, conn, "select "+body, values)
+	return c.scanValueCounts(ctx, conn, "select "+body, values, len(filter) > 0)
 }
 
 // ValueCountsJoin serves GET /api/tables/join/value-counts (spec/protocol.md §5.13.2).
@@ -377,9 +400,7 @@ func (c *SQLiteSource) ValueCountsJoin(ctx context.Context, schema *string, spec
 	if err := checkSchema(schema); err != nil {
 		return ValueCounts{}, err
 	}
-	connCtx, connCancel := c.bounded(ctx)
-	conn, err := c.db.Conn(connCtx)
-	connCancel()
+	conn, err := c.conn(ctx)
 	if err != nil {
 		return ValueCounts{}, err
 	}
@@ -393,28 +414,43 @@ func (c *SQLiteSource) ValueCountsJoin(ctx context.Context, schema *string, spec
 	if err != nil {
 		return ValueCounts{}, err
 	}
-	return c.scanValueCounts(ctx, conn, "select "+body, values)
+	return c.scanValueCounts(ctx, conn, "select "+body, values, plan.compares())
 }
 
-func (c *SQLiteSource) scanValueCounts(ctx context.Context, conn *sql.Conn, query string, values []any) (ValueCounts, error) {
+func (c *SQLiteSource) scanValueCounts(ctx context.Context, conn *sql.Conn, query string, values []any, compares bool) (ValueCounts, error) {
 	queryCtx, cancel := c.bounded(ctx)
 	defer cancel()
 	rows, err := conn.QueryContext(queryCtx, query, values...)
 	if err != nil {
-		return ValueCounts{}, err
+		return ValueCounts{}, sqliteQueryError(err, compares)
 	}
 	defer rows.Close()
-	return scanValueCounts(rows)
+	out, err := scanValueCounts(rows)
+	return out, sqliteQueryError(err, compares)
 }
 
-func (c *SQLiteSource) scanCount(ctx context.Context, conn *sql.Conn, query string, values []any) (int64, error) {
+func (c *SQLiteSource) scanCount(ctx context.Context, conn *sql.Conn, query string, values []any, compares bool) (RowCount, error) {
 	queryCtx, cancel := c.bounded(ctx)
 	defer cancel()
-	var n int64
-	if err := conn.QueryRowContext(queryCtx, query, values...).Scan(&n); err != nil {
-		return 0, err
+	var n RowCount
+	err := conn.QueryRowContext(queryCtx, query, values...).Scan(&n.Count)
+	return n, sqliteQueryError(err, compares)
+}
+
+// sqliteQueryError is queryError with SQLite's own codes for trouble.
+func sqliteQueryError(err error, compares bool) error {
+	var coded interface{ Code() int }
+	return queryError(err, compares, errors.As(err, &coded) && sqliteServerTrouble(coded.Code()))
+}
+
+// sqliteServerTrouble: SQLITE_BUSY, LOCKED, NOMEM, IOERR, CORRUPT, FULL and
+// NOTADB; the low byte of an extended code is its primary one.
+func sqliteServerTrouble(code int) bool {
+	switch code & 0xff {
+	case 5, 6, 7, 10, 11, 13, 26:
+		return true
 	}
-	return n, nil
+	return false
 }
 
 // QueryJoin serves GET /api/tables/join (spec/protocol.md §5.11): every
@@ -423,9 +459,7 @@ func (c *SQLiteSource) QueryJoin(ctx context.Context, schema *string, spec JoinS
 	if err := checkSchema(schema); err != nil {
 		return JoinData{}, err
 	}
-	connCtx, connCancel := c.bounded(ctx)
-	conn, err := c.db.Conn(connCtx)
-	connCancel()
+	conn, err := c.conn(ctx)
 	if err != nil {
 		return JoinData{}, err
 	}
@@ -448,23 +482,30 @@ func (c *SQLiteSource) QueryJoin(ctx context.Context, schema *string, spec JoinS
 	defer queryCancel()
 	dataRows, err := conn.QueryContext(queryCtx, "select "+body, args...)
 	if err != nil {
-		return JoinData{}, err
+		return JoinData{}, sqliteQueryError(err, plan.compares())
 	}
 	defer dataRows.Close()
 	out, hasMore, err := scanJoinPage(dataRows, plan.labels, opts.Limit)
 	if err != nil {
-		return JoinData{}, err
+		return JoinData{}, sqliteQueryError(err, plan.compares())
 	}
 	return JoinData{Columns: plan.columnInfos(onlySchema), Rows: out, HasMore: hasMore}, nil
+}
+
+// conn is the one connection an operation runs on (spec/protocol.md §1).
+func (c *SQLiteSource) conn(ctx context.Context) (*sql.Conn, error) {
+	ctx, cancel := c.bounded(ctx)
+	defer cancel()
+	conn, err := c.db.Conn(ctx)
+	if err != nil {
+		return nil, &connectionError{err}
+	}
+	return conn, nil
 }
 
 // bounded relies on modernc.org/sqlite honoring database/sql context cancellation.
 func (c *SQLiteSource) bounded(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(ctx, c.timeout)
-}
-
-func (c *SQLiteSource) allowedTables(ctx context.Context) ([]string, error) {
-	return c.allowedTablesOn(ctx, c.db)
 }
 
 // listedTablesOn returns the tables and views GET /api/tables lists, and so
@@ -627,14 +668,24 @@ func (c *SQLiteSource) ListTables(ctx context.Context, schema *string) ([]TableI
 		return nil, err
 	}
 	// No obj_description equivalent in SQLite — comments unsupported.
-	return c.listedTablesOn(ctx, c.db)
+	conn, err := c.conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	return c.listedTablesOn(ctx, conn)
 }
 
 func (c *SQLiteSource) TableCounts(ctx context.Context, schema *string) ([]CountEntry, error) {
 	if err := checkSchema(schema); err != nil {
 		return nil, err
 	}
-	names, err := c.allowedTables(ctx)
+	conn, err := c.conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	names, err := c.allowedTablesOn(ctx, conn)
 	if err != nil {
 		return nil, err
 	}
@@ -652,10 +703,7 @@ func (c *SQLiteSource) QueryTable(ctx context.Context, schema *string, table str
 	if err := checkSchema(schema); err != nil {
 		return TableData{}, err
 	}
-	// One connection for the whole operation (spec/protocol.md §1).
-	connCtx, connCancel := c.bounded(ctx)
-	conn, err := c.db.Conn(connCtx)
-	connCancel()
+	conn, err := c.conn(ctx)
 	if err != nil {
 		return TableData{}, err
 	}
@@ -691,13 +739,13 @@ func (c *SQLiteSource) QueryTable(ctx context.Context, schema *string, table str
 	defer queryCancel()
 	rows, err := conn.QueryContext(queryCtx, query, args...)
 	if err != nil {
-		return TableData{}, err
+		return TableData{}, sqliteQueryError(err, plan.compares())
 	}
 	defer rows.Close()
 
 	out, err := scanLabeledRows(rows, columnNames)
 	if err != nil {
-		return TableData{}, err
+		return TableData{}, sqliteQueryError(err, plan.compares())
 	}
 
 	return TableData{
@@ -714,10 +762,7 @@ func (c *SQLiteSource) CommonValues(ctx context.Context, schema *string, table, 
 	if err := checkSchema(schema); err != nil {
 		return nil, err
 	}
-	// One connection for the whole operation (spec/protocol.md §1).
-	connCtx, connCancel := c.bounded(ctx)
-	conn, err := c.db.Conn(connCtx)
-	connCancel()
+	conn, err := c.conn(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -797,10 +842,7 @@ func (c *SQLiteSource) ReferencedBy(ctx context.Context, schema *string, table s
 	if err := checkSchema(schema); err != nil {
 		return nil, err
 	}
-	// One connection for the whole operation (spec/protocol.md §1).
-	connCtx, connCancel := c.bounded(ctx)
-	conn, err := c.db.Conn(connCtx)
-	connCancel()
+	conn, err := c.conn(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -831,9 +873,14 @@ func (c *SQLiteSource) ForeignKeys(ctx context.Context, schema *string) ([]Forei
 	if err := checkSchema(schema); err != nil {
 		return nil, err
 	}
+	conn, err := c.conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
 	qctx, cancel := c.bounded(ctx)
 	defer cancel()
-	keys, err := foreignKeyRowsOn(qctx, c.db, nil)
+	keys, err := foreignKeyRowsOn(qctx, conn, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -886,10 +933,7 @@ func (c *SQLiteSource) Structure(ctx context.Context, schema *string, table stri
 	if err := checkSchema(schema); err != nil {
 		return Structure{}, err
 	}
-	// One connection for the whole operation (spec/protocol.md §1).
-	connCtx, connCancel := c.bounded(ctx)
-	conn, err := c.db.Conn(connCtx)
-	connCancel()
+	conn, err := c.conn(ctx)
 	if err != nil {
 		return Structure{}, err
 	}

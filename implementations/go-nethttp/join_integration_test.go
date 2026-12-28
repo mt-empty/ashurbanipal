@@ -16,7 +16,7 @@ import (
 )
 
 // Regression tests for spec/protocol.md §5.11 against Postgres catalog types
-// the conformance seed cannot vary: enum identity, arrays, and the timeout
+// the conformance seed cannot vary: two enum types, arrays, and the timeout
 // label (also for the §5.12 counts). One schema per test so they cannot race each other's DDL.
 
 func pgSource(t *testing.T, timeoutSecs int) *PostgresSource {
@@ -32,7 +32,7 @@ func pgSource(t *testing.T, timeoutSecs int) *PostgresSource {
 func pairJoin(t *testing.T, leftTable, leftCol, rightTable, rightCol string) JoinSpec {
 	t.Helper()
 	spec, err := ParseJoin(fmt.Sprintf(
-		`{"table":%q,"joins":[{"type":"inner","table":%q,"on":[{"left":{"join":0,"column":%q},"right":%q}]}]}`,
+		`{"table":%q,"joins":[{"type":"inner","table":%q,"on":[{"left":{"join":0,"column":%q},"op":"=","right":%q}]}]}`,
 		leftTable, rightTable, leftCol, rightCol))
 	if err != nil {
 		t.Fatal(err)
@@ -40,7 +40,16 @@ func pairJoin(t *testing.T, leftTable, leftCol, rightTable, rightCol string) Joi
 	return spec
 }
 
-func TestJoinEnumsPairOnlyWithinOneTypeAndArraysNeverJoin(t *testing.T) {
+// wantQueryFailed checks that the database refused, in its own words.
+func wantQueryFailed(t *testing.T, err error, message string) {
+	t.Helper()
+	var failed *QueryFailedError
+	if !errors.As(err, &failed) || !strings.Contains(failed.Message, message) {
+		t.Errorf("want a QueryFailedError with %q, got %T %v", message, err, err)
+	}
+}
+
+func TestEnumsOfOneTypeAndArraysJoinAndTwoEnumTypesDoNot(t *testing.T) {
 	const schema = "ashb_test_go_join_types"
 	setupSchemaDDL(t, schema, fmt.Sprintf(
 		`create type %[1]s.mood as enum ('ok', 'sad');
@@ -57,24 +66,19 @@ func TestJoinEnumsPairOnlyWithinOneTypeAndArraysNeverJoin(t *testing.T) {
 	if err != nil || len(data.Rows) != 1 {
 		t.Fatalf("same enum: %v %+v", err, data)
 	}
-	if _, err := source.QueryJoin(ctx, &s, pairJoin(t, "a", "m", "b", "z"), JoinOpts{Limit: 10}); err == nil {
-		t.Error("different enum types must be rejected")
-	} else if _, ok := err.(*BadJoinError); !ok {
-		t.Errorf("want *BadJoinError, got %T", err)
-	}
-	if _, err := source.QueryJoin(ctx, &s, pairJoin(t, "a", "tags", "b", "tags"), JoinOpts{Limit: 10}); err == nil {
-		t.Error("arrays must not be joinable")
-	}
-	mixed, err := source.QueryJoin(ctx, &s, pairJoin(t, "a", "n", "b", "n"), JoinOpts{Limit: 10})
-	if err != nil || len(mixed.Rows) != 1 {
-		t.Errorf("numeric and bigint are one class: %v %+v", err, mixed)
+	_, err = source.QueryJoin(ctx, &s, pairJoin(t, "a", "m", "b", "z"), JoinOpts{Limit: 10})
+	wantQueryFailed(t, err, "operator does not exist")
+	for _, column := range []string{"tags", "n"} {
+		data, err := source.QueryJoin(ctx, &s, pairJoin(t, "a", column, "b", column), JoinOpts{Limit: 10})
+		if err != nil || len(data.Rows) != 1 {
+			t.Errorf("%s: %v %+v", column, err, data)
+		}
 	}
 }
 
 // Postgres rejects a comparison of two different explicit collations, while
-// the default collation yields to an explicit one; the metadata reports only
-// the explicit ones.
-func TestTextColumnsWithClashingCollationsDoNotJoin(t *testing.T) {
+// the default collation yields to an explicit one.
+func TestClashingTextCollationsFailWithPostgressOwnMessage(t *testing.T) {
 	const schema = "ashb_test_go_join_collation"
 	setupSchemaDDL(t, schema, fmt.Sprintf(
 		`create table %[1]s.a (id int primary key, c text collate "C", p text collate "POSIX", d text);
@@ -85,28 +89,14 @@ func TestTextColumnsWithClashingCollationsDoNotJoin(t *testing.T) {
 	ctx := context.Background()
 	s := schema
 
-	table, err := source.QueryTable(ctx, &s, "a", QueryOpts{Limit: 10})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for _, c := range table.Columns {
-		got = append(got, c.Collation)
-	}
-	if fmt.Sprint(got) != fmt.Sprint([]string{"", "C", "POSIX", ""}) {
-		t.Errorf("collations = %q", got)
-	}
-
 	for _, pair := range [][2]string{{"c", "c"}, {"c", "d"}, {"d", "c"}, {"d", "d"}} {
 		data, err := source.QueryJoin(ctx, &s, pairJoin(t, "a", pair[0], "b", pair[1]), JoinOpts{Limit: 10})
 		if err != nil || len(data.Rows) != 1 {
 			t.Errorf("%s to %s: %v %+v", pair[0], pair[1], err, data)
 		}
 	}
-	_, err = source.QueryJoin(ctx, &s, pairJoin(t, "a", "p", "b", "p"), JoinOpts{Limit: 10})
-	if bad, ok := err.(*BadJoinError); !ok || !strings.Contains(bad.Reason, "different text collations") {
-		t.Errorf("want a collation clash, got %v", err)
-	}
+	_, err := source.QueryJoin(ctx, &s, pairJoin(t, "a", "p", "b", "p"), JoinOpts{Limit: 10})
+	wantQueryFailed(t, err, "collation")
 }
 
 // A json, xml or geometric column has no ordering operator, so a sort on it is
@@ -116,7 +106,7 @@ func TestSortingAnUnorderableColumnIsAClientError(t *testing.T) {
 	const schema = "ashb_test_go_join_sort"
 	setupSchemaDDL(t, schema, fmt.Sprintf(
 		`create domain %[1]s.settings as jsonb;
-		 create table %[1]s.a (id int primary key, doc json, bag jsonb, dom %[1]s.settings);
+		 create table %[1]s.a (id int primary key, doc json, bag jsonb, dom %[1]s.settings, "prénom" text);
 		 create table %[1]s.b (id int primary key);
 		 insert into %[1]s.a values (1, '{}', '{}', '{}'), (2, '[]', '[]', '[]');
 		 insert into %[1]s.b values (1);`, schema))
@@ -139,6 +129,16 @@ func TestSortingAnUnorderableColumnIsAClientError(t *testing.T) {
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"unsortable_column"`) {
 		t.Errorf("response = %d %s", rec.Code, rec.Body)
 	}
+
+	// The error's position counts characters, not the two bytes of an é before it.
+	filtered := QueryOpts{Limit: 10, Sort: &doc, Filter: []Condition{{Column: "prénom", Op: "=", Value: StringValue("x")}}}
+	if _, err = source.QueryTable(ctx, &s, "a", filtered); !errors.As(err, &unsortable) {
+		t.Errorf("a filter beside the sort: got %v", err)
+	}
+	// A refused comparison has the same SQLSTATE, and is not blamed on the sort.
+	id := "id"
+	_, err = source.QueryJoin(ctx, &s, pairJoin(t, "a", "doc", "b", "id"), JoinOpts{Limit: 10, Sort: &id})
+	wantQueryFailed(t, err, "operator does not exist: integer = json")
 
 	for _, column := range []string{"bag", "dom", "id"} {
 		c := column
@@ -180,11 +180,11 @@ func TestSlowCountsAreAQueryTimeoutAndReleaseTheConnection(t *testing.T) {
 		t.Errorf("wire answer = %d %s", rec.Code, rec.Body.String())
 	}
 
-	if n, err := source.CountTable(ctx, &s, "a", nil); err != nil || n != 20000 {
-		t.Errorf("the pool must still work after a timeout: %v %d", err, n)
+	if n, err := source.CountTable(ctx, &s, "a", nil); err != nil || n.Count != 20000 {
+		t.Errorf("the pool must still work after a timeout: %v %+v", err, n)
 	}
-	if n, err := source.CountJoin(ctx, &s, pairJoin(t, "a", "id", "b", "id"), nil); err != nil || n != 20000 {
-		t.Errorf("join count after a timeout: %v %d", err, n)
+	if n, err := source.CountJoin(ctx, &s, pairJoin(t, "a", "id", "b", "id"), nil); err != nil || n.Count != 20000 {
+		t.Errorf("join count after a timeout: %v %+v", err, n)
 	}
 }
 
@@ -270,23 +270,27 @@ func TestSlowJoinIsAQueryTimeoutAndReleasesTheConnection(t *testing.T) {
 func TestBeginReadBoundsQueriesOnTheServer(t *testing.T) {
 	source := pgSource(t, 7)
 	ctx := context.Background()
+	source.db.SetMaxOpenConns(1)
+	// On whatever the server's default, so the transaction is what turns it off.
+	if _, err := source.db.ExecContext(ctx, "set jit = on"); err != nil {
+		t.Fatal(err)
+	}
 	tx, err := source.beginRead(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var timeout, datestyle string
-	if err := tx.QueryRowContext(ctx, "select current_setting('statement_timeout'), current_setting('datestyle')").Scan(&timeout, &datestyle); err != nil {
+	var timeout, datestyle, jit string
+	if err := tx.QueryRowContext(ctx, "select current_setting('statement_timeout'), current_setting('datestyle'), current_setting('jit')").Scan(&timeout, &datestyle, &jit); err != nil {
 		t.Fatal(err)
 	}
 	tx.Rollback()
-	if timeout != "7s" || !strings.HasPrefix(datestyle, "ISO") {
-		t.Errorf("inside the transaction: statement_timeout = %q, datestyle = %q", timeout, datestyle)
+	if timeout != "7s" || !strings.HasPrefix(datestyle, "ISO") || jit != "off" {
+		t.Errorf("inside the transaction: statement_timeout = %q, datestyle = %q, jit = %q", timeout, datestyle, jit)
 	}
-	source.db.SetMaxOpenConns(1)
-	if err := source.db.QueryRowContext(ctx, "select current_setting('statement_timeout')").Scan(&timeout); err != nil {
+	if err := source.db.QueryRowContext(ctx, "select current_setting('statement_timeout'), current_setting('jit')").Scan(&timeout, &jit); err != nil {
 		t.Fatal(err)
 	}
-	if timeout == "7s" {
-		t.Error("statement_timeout leaked onto the pooled connection")
+	if timeout == "7s" || jit != "on" {
+		t.Errorf("leaked onto the pooled connection: statement_timeout = %q, jit = %q", timeout, jit)
 	}
 }

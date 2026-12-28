@@ -1,6 +1,7 @@
 package ashurbanipal
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -32,5 +33,28 @@ func TestDeepGroupNestingIsAnErrorNotACrash(t *testing.T) {
 	deep := "[" + strings.Repeat(`{"group":[`, 20000) + `{"column":"a","op":"IS NULL"}` + strings.Repeat("]}", 20000) + "]"
 	if _, err := ParseFilter(deep); err == nil {
 		t.Fatal("accepted a filter nested 20000 deep")
+	}
+}
+
+func TestAValueKeepsHowItWasTyped(t *testing.T) {
+	conds, err := ParseFilter(`[{"column":"a","op":"IN","value":["60",{"number":"-0.50"},true,false]},` +
+		`{"logic":"AND","column":"a","op":"=","value":{"number":"+7."}}]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []FilterLiteral{{LiteralText, "60"}, {LiteralNumber, "-0.50"}, {LiteralBool, "true"}, {LiteralBool, "false"}}
+	if got := conds[0].Value.Items; !slices.Equal(got, want) {
+		t.Errorf("list = %+v, want %+v", got, want)
+	}
+	if got := conds[1].Value.Items; !slices.Equal(got, []FilterLiteral{{LiteralNumber, "+7."}}) {
+		t.Errorf("one number = %+v", got)
+	}
+	for _, number := range []string{"", ".", "+", "1e", "1e+", "0x10", "1_000", "NaN", "1\n", "1 "} {
+		if _, err := ParseFilter(`[{"column":"a","op":"=","value":{"number":"` + number + `"}}]`); err == nil {
+			t.Errorf("%q was read as a number", number)
+		}
+	}
+	if _, err := ParseFilter(`[{"column":"a","op":"=","value":{"Number":"1"}}]`); err == nil {
+		t.Error("a key spelled in another case must be rejected")
 	}
 }
