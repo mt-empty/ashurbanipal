@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -29,37 +30,34 @@ class Engine:
 
 
 def _pg_column(c: dict[str, Any]) -> ColMeta:
-    return ColMeta(
+    kind = "e" if c["is_enum"] else "b"
+    column = pg_db.PgColumn(
         name=c["name"],
+        base_kind=kind,
+        base_name=c["udt_name"],
+        base_schema=c["udt_schema"],
+        is_array=c["data_type"] == "ARRAY",
+        sql_name=c["data_type"],
+        element_kind=kind,
+        element_ordered=c.get("ordered", True),
+        has_equality=c.get("has_equality", True),
+        has_like=c.get("has_like", False),
+        usable=c.get("usable", True),
         type_name=c["type"],
-        column_class=pg_db.column_class(c["data_type"], c["udt_schema"], c["udt_name"], c["is_enum"]),
-        compare=pg_db.column_compare(c["data_type"], c["udt_schema"], c["udt_name"], c["typed"]),
+        comment=None,
         collation=c.get("collation"),
     )
+    assert column.data_type == c["data_type"], c["name"]
+    return column.meta()
 
 
 def _mysql_column(c: dict[str, Any]) -> ColMeta:
-    return ColMeta(
-        name=c["name"],
-        type_name=c["column_type"],
-        column_class=mysql_db.column_class(c["data_type"], c["column_type"]),
-        compare=mysql_db.typed_compare(c["data_type"], c["column_type"]),
-        render=mysql_db.column_render(c["data_type"], c["column_type"], mariadb=False),
-        sorts_by_prefix=mysql_db.sorts_by_prefix(c["data_type"]),
-        collation=c.get("collation"),
-        labels=mysql_db.enum_labels(c["data_type"], c["column_type"], c.get("collation")),
-    )
+    column = mysql_db.typed_column(c["name"], c["data_type"], c["column_type"], mariadb=False)
+    return dataclasses.replace(column, collation=c.get("collation"))
 
 
 def _sqlite_column(c: dict[str, Any]) -> ColMeta:
-    cls = sqlite_db.column_class(c["declared"])
-    return ColMeta(
-        name=c["name"],
-        type_name=c["declared"] or "unknown",
-        column_class=cls,
-        compare=sqlite_db.typed_compare(cls),
-        render=sqlite_db.column_render(cls),
-    )
+    return sqlite_db.typed_column(c["name"], c["declared"])
 
 
 ENGINES = [
@@ -94,6 +92,24 @@ def native_placeholders(engine: Engine, sql: str) -> str:
     return _PLACEHOLDER_RE.sub(lambda _m: engine.dialect.placeholder, sql)
 
 
-def bound_values(values: list[str | dict[str, str]]) -> list[BoundValue]:
-    """A fixture's `values`: a string is bound as text, `{"hex": "00ff"}` as those bytes."""
-    return [v if isinstance(v, str) else bytes.fromhex(v["hex"]) for v in values]
+def with_types(values: Sequence[BoundValue]) -> list[tuple[type, BoundValue]]:
+    """Each value beside its type, since Python's 123, 123.0 and True compare equal."""
+    return [(type(v), v) for v in values]
+
+
+def bound_values(values: list[str | dict[str, Any]]) -> list[BoundValue]:
+    """A fixture's `values`: a string is bound as text, `{"hex": "00ff"}` as those
+    bytes, `{"int": "60"}` as an integer and `{"float": 0.5}` as a double."""
+
+    def bound(v: str | dict[str, Any]) -> BoundValue:
+        match v:
+            case str():
+                return v
+            case {"hex": data}:
+                return bytes.fromhex(data)
+            case {"int": digits}:
+                return int(digits)
+            case _:
+                return float(v["float"])
+
+    return [bound(v) for v in values]

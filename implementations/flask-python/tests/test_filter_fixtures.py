@@ -6,20 +6,32 @@ import json
 from typing import Any
 
 import pytest
-from _catalog_fixture import CATALOGS, ENGINES, FIXTURES_DIR, TABLES, Engine, bound_values, native_placeholders
+from _catalog_fixture import (
+    CATALOGS,
+    ENGINES,
+    FIXTURES_DIR,
+    TABLES,
+    Engine,
+    bound_values,
+    native_placeholders,
+    with_types,
+)
 
 from ashurbanipal import filter as filter_module
-from ashurbanipal.db import FilterParseError, NotAllowed
+from ashurbanipal.db import NotAllowed
 from ashurbanipal.join import table_where_clause
 
-FIXTURES = json.loads((FIXTURES_DIR / "filter-builder-tests.json").read_text())
+# Every file in the folder, so none is left out.
+CASES = [
+    c for p in sorted((FIXTURES_DIR / "filter-builder").iterdir()) for c in json.loads(p.read_text())["cases"]
+]
 
 # Structural kinds all fail the parse before any schema access, so they compare as one.
 _STRUCTURAL = "structural"
 
 
 def _kind(kind: str) -> str:
-    return kind if kind in ("unknown_column", "invalid_value") else _STRUCTURAL
+    return kind if kind == "unknown_column" else _STRUCTURAL
 
 
 def _expected(engine: Engine, case: dict[str, Any]) -> dict[str, Any] | None:
@@ -31,10 +43,8 @@ def _expected(engine: Engine, case: dict[str, Any]) -> dict[str, Any] | None:
     want = case["expect"].get(engine.name)
     if want is None:
         return None
-    if "error" in want:
-        return {"error": _kind(want["error"])}
     where = want["where"] and f" where {native_placeholders(engine, want['where'])}"
-    return {"where": where, "values": bound_values(want["values"])}
+    return {"where": where, "values": with_types(bound_values(want["values"]))}
 
 
 def _run(engine: Engine, case: dict[str, Any]) -> dict[str, Any]:
@@ -51,15 +61,13 @@ def _run(engine: Engine, case: dict[str, Any]) -> dict[str, Any]:
         where, values = table_where_clause(conditions, table, engine.dialect)
     except NotAllowed as e:
         return {"error": e.kind.value}
-    except FilterParseError:
-        return {"error": "invalid_value"}
-    return {"where": where, "values": values}
+    return {"where": where, "values": with_types(values)}
 
 
 PARAMS = [
     pytest.param(engine, case, id=f"{engine.name}-{case['name']}")
     for engine in ENGINES
-    for case in FIXTURES["cases"]
+    for case in CASES
     if _expected(engine, case) is not None
 ]
 

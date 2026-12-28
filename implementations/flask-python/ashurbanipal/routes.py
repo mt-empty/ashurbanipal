@@ -24,12 +24,14 @@ from .db import (
     BadParam,
     ColumnInfo,
     CountOpts,
+    DatabaseError,
     DbError,
     DbSource,
     FilterParseError,
     ForeignKey,
     NotAllowed,
     NotAllowedKind,
+    QueryFailed,
     QueryOpts,
     QueryTimeout,
     ReferencedBy,
@@ -38,6 +40,7 @@ from .db import (
     Ungroupable,
     Unsortable,
     ValueCountsOpts,
+    Warnings,
 )
 from .embed import DBVIEWER_HTML, DBVIEWER_HTML_GZIP
 from .filter import FilterItem
@@ -275,6 +278,7 @@ def router(config: Config, sources: Sequence[tuple[str, DbSource]], mount: str =
                 "columns": [_column_to_dict(c) for c in data.columns],
                 "rows": data.rows,
                 "total_approx": data.total_approx,
+                **_warnings_to_dict(data.warnings),
             }
         )
 
@@ -331,6 +335,7 @@ def router(config: Config, sources: Sequence[tuple[str, DbSource]], mount: str =
                 "columns": [_join_column_to_dict(c) for c in data.columns],
                 "rows": data.rows,
                 "has_more": data.has_more,
+                **_warnings_to_dict(data.warnings),
             }
         )
 
@@ -343,7 +348,8 @@ def router(config: Config, sources: Sequence[tuple[str, DbSource]], mount: str =
         opts = CountOpts(
             timeout_secs=config.limits.query_timeout_secs, filter=parsed_filter_param(filter_module.parse)
         )
-        return jsonify({"count": source.count_table(request.args.get("schema"), table, opts)})
+        found = source.count_table(request.args.get("schema"), table, opts)
+        return jsonify({"count": found.count, **_warnings_to_dict(found.warnings)})
 
     @bp.get("/api/tables/join/count")
     def table_join_count() -> Response:
@@ -355,7 +361,8 @@ def router(config: Config, sources: Sequence[tuple[str, DbSource]], mount: str =
         opts = CountOpts(
             timeout_secs=config.limits.query_timeout_secs, filter=parsed_filter_param(filter_module.parse_for_join)
         )
-        return jsonify({"count": source.count_join(request.args.get("schema"), spec, opts)})
+        found = source.count_join(request.args.get("schema"), spec, opts)
+        return jsonify({"count": found.count, **_warnings_to_dict(found.warnings)})
 
     @bp.get("/api/tables/value-counts")
     def table_value_counts() -> Response:
@@ -456,10 +463,13 @@ def problem_for(err: DbError) -> tuple[int, str, str]:
         return 400, "unsortable_column", f"cannot sort by {err}: its type has no ordering"
     if isinstance(err, Ungroupable):
         return 400, "ungroupable_column", f"cannot group by {err}: its type has no equality"
+    if isinstance(err, QueryFailed):
+        return 400, "query_failed", str(err)
     if isinstance(err, QueryTimeout):
         return 500, "query_timeout", "query timed out"
     _log.error("ashurbanipal database error", exc_info=err)
-    return 500, "database_error", "database error"
+    message = err.message if isinstance(err, DatabaseError) else None
+    return 500, "database_error", message or "database error"
 
 
 def _table_to_dict(t: TableInfo) -> dict[str, Any]:
@@ -469,12 +479,12 @@ def _table_to_dict(t: TableInfo) -> dict[str, Any]:
     return d
 
 
+def _warnings_to_dict(w: Warnings | None) -> dict[str, Any]:
+    return {} if w is None else {"warnings": {"first": w.first, "count": w.count}}
+
+
 def _column_to_dict(c: ColumnInfo | JoinColumnInfo) -> dict[str, Any]:
     d: dict[str, Any] = {"name": c.name, "type": c.type_name, "class": c.column_class}
-    if c.enum_type is not None:
-        d["enum_type"] = c.enum_type
-    if c.collation is not None:
-        d["collation"] = c.collation
     if c.key is not None:
         d["key"] = c.key.value
     if c.references is not None:

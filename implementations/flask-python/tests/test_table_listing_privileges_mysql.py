@@ -4,7 +4,8 @@ Neither engine has a `has_table_privilege` function, and no cheap
 role-aware way to narrow `information_schema.tables` to SELECT-able tables
 (see `docs/adapter-decisions.md` §5.2/§5.3), so the listing is *not*
 gated — an INSERT-only table still appears. What must hold: a residual
-`ER_TABLEACCESS_DENIED_ERROR` (1142, both engines) at the row fetch is
+`ER_TABLEACCESS_DENIED_ERROR` (1142, both engines), or
+`ER_COLUMNACCESS_DENIED_ERROR` (1143) for one column, at the row fetch is
 raised as `NotAllowed` (400), never a raw driver 500. Runs against both
 `MYSQL_TEST_URL` and `MARIADB_TEST_URL` when set.
 """
@@ -47,6 +48,8 @@ def limited_source(request):
         cur.execute(f"insert into {SCHEMA}.readable values (1, 'a'), (2, 'b')")
         cur.execute(f"create table {SCHEMA}.write_only (id int primary key)")
         cur.execute(f"create table {SCHEMA}.no_grant (id int primary key)")
+        cur.execute(f"create table {SCHEMA}.hidden_column (id int primary key, secret int)")
+        cur.execute(f"grant select (id), insert (secret) on {SCHEMA}.hidden_column to '{USER}'@'%'")
         cur.execute(f"grant select on {SCHEMA}.readable to '{USER}'@'%'")
         cur.execute(f"grant insert on {SCHEMA}.write_only to '{USER}'@'%'")
         cur.execute(f"create view {SCHEMA}.readable_view as select id from {SCHEMA}.readable")
@@ -104,6 +107,15 @@ def test_selectable_relation_queries(limited_source, table: str) -> None:
 def test_insert_only_table_rejected_as_not_allowed(limited_source) -> None:
     with pytest.raises(NotAllowed):
         limited_source.query_table(SCHEMA, "write_only", _opts())
+
+
+def test_a_column_the_role_cannot_read_is_not_readable(limited_source) -> None:
+    # The catalog lists the column, since the role may insert into it. MySQL's
+    # message (1143) names the user and host.
+    with pytest.raises(NotAllowed) as exc:
+        limited_source.query_table(SCHEMA, "hidden_column", _opts())
+    assert exc.value.kind == NotAllowedKind.NOT_READABLE
+    assert USER not in str(exc.value)
 
 
 def test_no_privilege_table_rejected_as_not_allowed(limited_source) -> None:

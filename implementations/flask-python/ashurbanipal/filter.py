@@ -29,7 +29,7 @@ NULL_OPS: frozenset[str] = frozenset(get_args(NullOp.__value__))
 VALUE_OPS: frozenset[str] = frozenset(get_args(ValueOp.__value__))
 LIST_OPS: frozenset[str] = frozenset(get_args(ListOp.__value__))
 COMPARISON_OPS: frozenset[str] = frozenset(get_args(ComparisonOp.__value__))
-# LIKE/ILIKE always compare the text cast, whatever the column's class.
+# The ops whose value is a pattern, which is always text.
 PATTERN_OPS: frozenset[str] = frozenset({"LIKE", "ILIKE"})
 VALID_LOGIC = {"AND", "OR"}
 _CONDITION_FIELDS = {"logic", "not", "column", "op", "value", "path", "value_column"}
@@ -48,20 +48,61 @@ def _is_list_op(op: str) -> TypeGuard[ListOp]:
     return op in LIST_OPS
 
 
-def _is_comparison_op(op: str) -> TypeGuard[ComparisonOp]:
-    return op in COMPARISON_OPS
+def is_comparison_op(op: object) -> TypeGuard[ComparisonOp]:
+    return isinstance(op, str) and op in COMPARISON_OPS
+
+
+_NUMBER_RE = re.compile(r"[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?")
+_WHOLE_RE = re.compile(r"([+-]?)0*([0-9]{0,19})")
+
+
+@dataclass(frozen=True)
+class Number:
+    """A number the user typed without quotes (spec/protocol.md §5.4.2), its digits kept as text."""
+
+    digits: str
+
+    def __post_init__(self) -> None:
+        if _NUMBER_RE.fullmatch(self.digits) is None:
+            raise ValueError(f"{self.digits!r} is not a number")
+
+    def int64(self) -> int | None:
+        """The number as an integer; None where it is not whole or does not fit 64 bits."""
+        # int() raises on text of more than 4300 digits, leading zeros included.
+        m = _WHOLE_RE.fullmatch(self.digits)
+        value = int(m[1] + (m[2] or "0")) if m else None
+        return value if value is not None and -(2**63) <= value < 2**63 else None
+
+
+# One value of a filter, by how the user typed it: quoted text, true or false, or a number.
+type FilterLiteral = str | bool | Number
+
+
+def literal_text(value: FilterLiteral) -> str:
+    """The value as the user typed it, without quotes."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return value.digits if isinstance(value, Number) else value
+
+
+_VALUE_FORMS = 'a value must be a string, true, false or {"number": "60"}'
+
+
+def value_error(op: str, value: object) -> str | None:
+    """Why `value` is not one value `op` takes (spec/protocol.md §5.4.2), or None."""
+    if op in PATTERN_OPS and not isinstance(value, str):
+        return f"op {op!r} needs a string value"
+    return None if isinstance(value, (str, bool, Number)) else _VALUE_FORMS
 
 
 def list_shape_error(op: str, value: object) -> str | None:
     """Why `value` is not a valid list for `op` (spec/protocol.md §5.4.2), or None."""
-    items = value if isinstance(value, (list, tuple)) else None
-    if items is None or not all(isinstance(v, str) for v in items):
-        return f"op {op!r} needs an array of strings"
+    items = value if isinstance(value, (list, tuple)) else ()
     if op == "IN" and not 1 <= len(items) <= MAX_IN_ITEMS:
-        return f"op 'IN' needs an array of 1 to {MAX_IN_ITEMS} strings"
+        return f"op 'IN' needs an array of 1 to {MAX_IN_ITEMS} values"
     if op == "BETWEEN" and len(items) != 2:
-        return "op 'BETWEEN' needs an array of two strings, [low, high]"
-    return None
+        return "op 'BETWEEN' needs an array of two values, [low, high]"
+    return next((why for v in items if (why := value_error(op, v)) is not None), None)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -98,12 +139,12 @@ class NullCheck(_ConditionBase):
 @dataclass(frozen=True, kw_only=True)
 class Comparison(_ConditionBase):
     op: ValueOp
-    value: str
+    value: FilterLiteral
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        if not _is_value_op(self.op) or not isinstance(self.value, str):
-            raise ValueError(f"Comparison takes a value operator and a string value, not {self.op!r}")
+        if not _is_value_op(self.op) or value_error(self.op, self.value) is not None:
+            raise ValueError(f"Comparison takes a value operator and a value it accepts, not {self.op!r}")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -111,7 +152,7 @@ class ListComparison(_ConditionBase):
     """`IN` (1 to MAX_IN_ITEMS values) or `BETWEEN` (`(low, high)`)."""
 
     op: ListOp
-    value: tuple[str, ...]
+    value: tuple[FilterLiteral, ...]
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -137,7 +178,7 @@ class ColumnComparison(_ConditionBase):
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        if not _is_comparison_op(self.op) or self.path is not None:
+        if not is_comparison_op(self.op) or self.path is not None:
             raise ValueError(f"ColumnComparison takes a comparison operator and no path, not {self.op!r}")
 
 
@@ -232,8 +273,8 @@ def path_steps(path: Sequence[Any]) -> tuple[PathStep, ...]:
     return tuple(s if isinstance(s, str) else int(s) for s in path)
 
 
-def condition_values(cond: Condition) -> tuple[str, ...]:
-    """The values a condition binds, in order."""
+def condition_values(cond: Condition) -> tuple[FilterLiteral, ...]:
+    """The values a condition compares with, in order."""
     if isinstance(cond, (NullCheck, ColumnComparison)):
         return ()
     if isinstance(cond, Comparison):
@@ -330,7 +371,7 @@ def _items(raw_conditions: list[Any], prefix: str, depth: int, *, allow_join: bo
             raise FilterError(f"condition {i} has invalid op {op!r}")
         if raw_cond.get("value_column") is not None:
             operand = _operand(raw_cond["value_column"], i, allow_join=allow_join)
-            if not _is_comparison_op(op):
+            if not is_comparison_op(op):
                 raise FilterError(
                     f"condition {i}: op {op!r} takes no value_column; "
                     "only =, !=, >, <, >= and <= compare two columns"
@@ -347,24 +388,35 @@ def _items(raw_conditions: list[Any], prefix: str, depth: int, *, allow_join: bo
                 raise FilterError(f"op {op!r} takes no value")
             conditions.append(NullCheck(column=column, op=op, logic=logic, not_=not_, join=join, path=path))
         elif _is_value_op(op):
-            if not isinstance(value, str):
-                raise FilterError(f"op {op!r} requires a string value")
+            literal = _literal(value, i)
+            if (why := value_error(op, literal)) is not None:
+                raise FilterError(f"condition {i}: {why}")
             conditions.append(
-                Comparison(column=column, op=op, logic=logic, not_=not_, join=join, path=path, value=value)
+                Comparison(column=column, op=op, logic=logic, not_=not_, join=join, path=path, value=literal)
             )
         elif _is_list_op(op):
-            if (why := list_shape_error(op, value)) is not None:
+            literals = tuple(_literal(v, i) for v in value) if isinstance(value, list) else ()
+            if (why := list_shape_error(op, literals)) is not None:
                 raise FilterError(f"condition {i}: {why}")
-            assert isinstance(value, list)
             conditions.append(
-                ListComparison(
-                    column=column, op=op, logic=logic, not_=not_, join=join, path=path, value=tuple(value)
-                )
+                ListComparison(column=column, op=op, logic=logic, not_=not_, join=join, path=path, value=literals)
             )
         else:
             raise FilterError(f"condition {i} has invalid op {op!r}")
 
     return conditions
+
+
+def _literal(raw: object, i: str) -> FilterLiteral:
+    """A value from its wire form."""
+    if isinstance(raw, (str, bool)):
+        return raw
+    if isinstance(raw, dict) and raw.keys() == {"number"} and isinstance(raw["number"], str):
+        try:
+            return Number(raw["number"])
+        except ValueError as e:
+            raise FilterError(f"condition {i}: {e}") from None
+    raise FilterError(f"condition {i}: {_VALUE_FORMS}")
 
 
 def _operand(raw: object, i: str, *, allow_join: bool) -> ColumnOperand:
@@ -383,149 +435,10 @@ def _operand(raw: object, i: str, *, allow_join: bool) -> ColumnOperand:
     return ColumnOperand(column=column, join=join)
 
 
-# The form a value compared in its column's own type must have (spec/protocol.md §5.4.2).
-type ValueForm = Literal[
-    "mysql-decimal",
-    "mysql-float",
-    "mysql-date",
-    "mysql-datetime",
-    "mysql-time",
-    "mysql-bits",  # 1 to 64 binary digits, for a BIT column
-    "pg-numeric",
-    "pg-float",
-    "pg-date",
-    "pg-timestamp",
-    "pg-timestamptz",
-    "pg-time",
-    "pg-timetz",
-    "boolean",  # true or false in any case, or 1 or 0, on every engine
-    "hex",  # \x and an even number of hex digits, on every engine
-]
-
-_MYSQL_BITS_RE = re.compile(r"[01]{1,64}")
 _HEX_RE = re.compile(r"\\x((?:[0-9a-fA-F]{2})*)")
 
 
 def hex_bytes(v: str) -> bytes | None:
-    """The bytes of a `hex` form value; None for any other."""
+    """The bytes of a `\\x00ff` value; None for any other text."""
     m = _HEX_RE.fullmatch(v)
     return None if m is None else bytes.fromhex(m[1])
-
-
-def bool_word(v: str) -> str | None:
-    """`1` or `0` for a value of `true` or `false` in any case."""
-    return {"true": "1", "false": "0"}.get(v.lower())
-
-
-# Each form is the common one widened to every value its engine stores and
-# renders (spec/protocol.md §5.4.2), so a cell's own text always filters back
-# to its row.
-_CLOCK_TAIL = r":[0-5][0-9](:[0-5][0-9](\.[0-9]{1,6})?)?"
-_PG_CLOCK = rf"(([01][0-9]|2[0-3]){_CLOCK_TAIL}|24:00(:00(\.0{{1,6}})?)?)"
-_TZ_OFFSET = r"(Z|[+-][0-9]{2}([0-9]{2}|:[0-9]{2}(:[0-9]{2})?)?)?"
-_MYSQL_DECIMAL_RE = re.compile(r"[+-]?[0-9]{1,35}(\.[0-9]{1,30})?")
-_MYSQL_FLOAT_RE = re.compile(r"[+-]?[0-9]{1,35}(\.[0-9]{1,30})?([eE][+-]?[0-9]{1,3})?")
-_MYSQL_TIME_RE = re.compile(rf"-?([0-9]{{2,3}}){_CLOCK_TAIL}")
-_PG_NUMERIC_RE = re.compile(r"[+-]?[0-9]+(\.[0-9]+)?")
-_PG_FLOAT_RE = re.compile(r"[+-]?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]{1,3})?")
-_PG_SPECIAL_NUMBER_RE = re.compile(r"nan|[+-]?infinity", re.IGNORECASE)
-_PG_INFINITY_RE = re.compile(r"-?infinity", re.IGNORECASE)
-_TIME_RE = re.compile(rf"([01][0-9]|2[0-3]){_CLOCK_TAIL}")
-_PG_TIME_RE = re.compile(_PG_CLOCK)
-_PG_TIME_TZ_RE = re.compile(_PG_CLOCK + _TZ_OFFSET)
-_DATE_RE = re.compile(r"([0-9]{4,7})-([0-9]{2})-([0-9]{2})")
-
-
-def _calendar_date(s: str, wide_years: bool, bc: bool) -> bool:
-    """A real YYYY-MM-DD date from year 0001; `wide_years` allows up to 7 year
-    digits. A `bc` year counts back from 1 BC, which is a leap year."""
-    m = _DATE_RE.fullmatch(s)
-    if m is None or (not wide_years and len(m[1]) != 4):
-        return False
-    y, month, day = int(m[1]), int(m[2]), int(m[3])
-    if y < 1 or not 1 <= month <= 12:
-        return False
-    ly = y - 1 if bc else y
-    leap = ly % 4 == 0 and (ly % 100 != 0 or ly % 400 == 0)
-    days = [31, 29 if leap else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]
-    return 1 <= day <= days
-
-
-def _mysql_date(s: str) -> bool:
-    return s == "0000-00-00" or _calendar_date(s, False, False)
-
-
-def _timestamp_of(v: str, date_ok: Callable[[str], bool], time_ok: Callable[[str], bool]) -> bool:
-    """A date accepted by `date_ok`, optionally followed by a space or `T` and
-    a time accepted by `time_ok`."""
-    m = re.search(r"[ T]", v)
-    return date_ok(v) if m is None else date_ok(v[: m.start()]) and time_ok(v[m.start() + 1 :])
-
-
-def _pg_timestamp(v: str, time_re: re.Pattern[str]) -> bool:
-    if _PG_INFINITY_RE.fullmatch(v):
-        return True
-    bc = v.endswith(" BC")
-    rest = v[:-3] if bc else v
-    return _timestamp_of(rest, lambda d: _calendar_date(d, True, bc), lambda t: time_re.fullmatch(t) is not None)
-
-
-def form_accepts(form: ValueForm, v: str) -> bool:
-    match form:
-        case "mysql-decimal":
-            return _MYSQL_DECIMAL_RE.fullmatch(v) is not None
-        case "mysql-float":
-            return _MYSQL_FLOAT_RE.fullmatch(v) is not None
-        case "mysql-date":
-            return _mysql_date(v)
-        case "mysql-datetime":
-            return _timestamp_of(v, _mysql_date, lambda t: _TIME_RE.fullmatch(t) is not None)
-        case "mysql-time":
-            m = _MYSQL_TIME_RE.fullmatch(v)
-            return m is not None and int(m[1]) <= 838
-        case "pg-numeric":
-            return _PG_SPECIAL_NUMBER_RE.fullmatch(v) is not None or _PG_NUMERIC_RE.fullmatch(v) is not None
-        case "pg-float":
-            return _PG_SPECIAL_NUMBER_RE.fullmatch(v) is not None or _PG_FLOAT_RE.fullmatch(v) is not None
-        case "pg-date":
-            if _PG_INFINITY_RE.fullmatch(v):
-                return True
-            return _calendar_date(v[:-3], True, True) if v.endswith(" BC") else _calendar_date(v, True, False)
-        case "pg-timestamp":
-            return _pg_timestamp(v, _PG_TIME_RE)
-        case "pg-timestamptz":
-            return _pg_timestamp(v, _PG_TIME_TZ_RE)
-        case "pg-time":
-            return _PG_TIME_RE.fullmatch(v) is not None
-        case "pg-timetz":
-            return _PG_TIME_TZ_RE.fullmatch(v) is not None
-        case "boolean":
-            return bool_word(v) is not None or v in ("1", "0")
-        case "hex":
-            return hex_bytes(v) is not None
-        case "mysql-bits":
-            return _MYSQL_BITS_RE.fullmatch(v) is not None
-
-
-_TIMESTAMP_FORM = "a date such as 2016-01-31, optionally with a time such as 10:30:00"
-
-
-def describe_form(form: ValueForm) -> str:
-    """Names the expected form in an error title."""
-    return {
-        "mysql-decimal": "a decimal number such as -12 or 0.5",
-        "mysql-float": "a number such as 0.5 or 1.5e-3",
-        "mysql-date": "a date such as 2016-01-31",
-        "mysql-datetime": _TIMESTAMP_FORM,
-        "mysql-time": "a time such as 10:30 or -100:00:00",
-        "pg-numeric": "a decimal number such as -12, 0.5 or NaN",
-        "pg-float": "a number such as 0.5, 1.5e-3 or Infinity",
-        "pg-date": "a date such as 2016-01-31, 0044-03-15 BC or infinity",
-        "pg-timestamp": _TIMESTAMP_FORM,
-        "pg-timestamptz": f"{_TIMESTAMP_FORM} and an offset such as +02:00",
-        "pg-time": "a time such as 10:30 or 10:30:00.5",
-        "pg-timetz": "a time such as 10:30, optionally with an offset such as +02:00",
-        "boolean": "true, false, 1 or 0",
-        "hex": r"hex bytes such as \x00ff",
-        "mysql-bits": "1 to 64 binary digits such as 101",
-    }[form]

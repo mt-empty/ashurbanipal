@@ -17,9 +17,12 @@ from pathlib import Path
 import pytest
 
 from ashurbanipal.db import (
+    CountOpts,
+    DatabaseError,
     KeyKind,
     NotAllowed,
     NotAllowedKind,
+    QueryFailed,
     QueryOpts,
     QueryTimeout,
     SchemaListing,
@@ -28,7 +31,7 @@ from ashurbanipal.db import (
     ValueCountsOpts,
     wrap_driver_errors,
 )
-from ashurbanipal.db.sqlite import SqliteSource, _bound, partial_index_predicate
+from ashurbanipal.db.sqlite import SqliteSource, _bound, partial_index_predicate, server_trouble
 from ashurbanipal.filter import parse as parse_filter
 from ashurbanipal.routes import _column_to_dict, _table_to_dict
 
@@ -298,28 +301,50 @@ def test_structure_reports_indexes_partial_predicate_unique_and_fk_actions() -> 
         Path(path).unlink()
 
 
-def test_an_infinity_filters_back_to_its_row() -> None:
+def test_a_number_finds_its_row_whatever_its_size() -> None:
     path = _tmp_sqlite_path(
         """
-        create table t (id integer primary key, n numeric, r real);
-        insert into t values (1, 1e999, -1e999), (2, 5, 2.5);
+        create table t (id integer primary key, v text, n numeric, i integer);
+        insert into t values (1, '123', 1e40, 9223372036854775807);
         """
     )
     try:
         source = SqliteSource(path)
-
-        def ids(condition: dict[str, object]) -> list[str | None]:
-            opts = QueryOpts(
-                limit=10, offset=0, timeout_secs=5, sort="id", filter=parse_filter(json.dumps([condition]))
-            )
-            return [r["id"] for r in source.query_table(None, "t", opts).rows]
-
-        assert ids({"column": "n", "op": "=", "value": "Inf"}) == ["1"]
-        assert ids({"column": "r", "op": "=", "value": "-Inf"}) == ["1"]
-        assert ids({"column": "n", "op": "<", "value": "Inf"}) == ["2"]
-        assert ids({"column": "r", "op": "BETWEEN", "value": ["-Inf", "Inf"]}) == ["1", "2"]
+        for column, digits, found in (
+            # Bound as a float, 123 is `123.0` beside a text.
+            ("v", "123", 1),
+            ("i", str(2**63 - 1), 1),
+            # One more than sqlite3 binds as an integer.
+            ("i", str(2**63), 0),
+            ("n", "1e40", 1),
+            ("n", "1" + "0" * 40, 1),
+            ("i", "9" * 5000, 0),
+            ("v", "0" * 5000 + "123", 1),
+        ):
+            conditions = parse_filter(json.dumps([{"column": column, "op": "=", "value": {"number": digits}}]))
+            assert source.count_table(None, "t", CountOpts(5, conditions)).count == found, (column, len(digits))
     finally:
         Path(path).unlink()
+
+
+def test_a_refused_query_carries_sqlites_own_message(seeded_path) -> None:
+    source = SqliteSource(seeded_path)
+    conditions = parse_filter('[{"column": "status", "path": ["$.["], "op": "=", "value": "x"}]')
+    with sqlite3.connect(seeded_path) as conn:
+        conn.execute("update orders set status = '{}'")
+    with pytest.raises(QueryFailed, match="JSON path"):
+        source.count_table(None, "orders", CountOpts(5, conditions))
+
+
+def test_a_file_that_cannot_be_opened_keeps_its_detail_out_of_the_message() -> None:
+    with pytest.raises(DatabaseError) as failed:
+        SqliteSource("/nonexistent/app.db").list_tables(None)
+    assert failed.value.message is None
+
+
+def test_a_locked_database_is_not_the_requests_fault() -> None:
+    # 261 is SQLITE_BUSY_RECOVERY; 1 is a plain error.
+    assert server_trouble(261) and not server_trouble(1)
 
 
 def test_an_any_column_of_a_strict_table_is_untyped_and_filters_by_its_text() -> None:

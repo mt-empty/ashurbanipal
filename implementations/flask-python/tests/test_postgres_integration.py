@@ -14,11 +14,11 @@ from psycopg_pool import ConnectionPool
 
 from ashurbanipal import Config, router
 from ashurbanipal.db import (
-    BadJoin,
     CountOpts,
-    FilterParseError,
+    DatabaseError,
     KeyKind,
     NotAllowed,
+    QueryFailed,
     QueryOpts,
     QueryTimeout,
     Ungroupable,
@@ -27,8 +27,8 @@ from ashurbanipal.db import (
     ValueCounts,
     ValueCountsOpts,
 )
-from ashurbanipal.db.postgres import PgSource
-from ashurbanipal.filter import Comparison
+from ashurbanipal.db.postgres import PgSource, server_trouble
+from ashurbanipal.filter import Comparison, parse
 from ashurbanipal.join import JoinOpts, parse_join
 
 DATABASE_URL = require_env("DATABASE_URL")
@@ -392,13 +392,39 @@ def test_nul_byte_in_table_rejected(source) -> None:
         source.structure(None, bad)
 
 
-def test_nul_byte_in_filter_value_rejected(source) -> None:
-    # A NUL byte in a filter value is a Postgres-only limit, not a protocol
-    # one (docs/adapter-decisions.md §5.4.2) - still rejected as
-    # FilterParseError, not a raw 500.
-    condition = Comparison(column="full_name", op="=", value="a\0b")
-    with pytest.raises(FilterParseError):
-        source.query_table(None, "users", QueryOpts(limit=5, offset=0, timeout_secs=5, filter=[condition]))
+def test_a_value_psycopg_will_not_send_is_a_refusal_in_its_words(source) -> None:
+    def opts(value: str) -> QueryOpts:
+        condition = Comparison(column="full_name", op="=", value=value)
+        return QueryOpts(limit=5, offset=0, timeout_secs=5, filter=[condition])
+
+    with pytest.raises(QueryFailed, match="cannot contain NUL"):
+        source.query_table(None, "users", opts("a\0b"))
+    kwargs = {"client_encoding": "latin1"}
+    with ConnectionPool(DATABASE_URL, kwargs=kwargs, min_size=1, max_size=1, open=True) as pool:
+        assert PgSource(pool).query_table(None, "users", opts("é")).rows == []
+        with pytest.raises(QueryFailed, match="can't encode character '名'") as refused:
+            PgSource(pool).query_table(None, "users", opts("名"))
+    assert "position" not in str(refused.value)
+
+
+def test_no_connection_keeps_its_detail_out_of_the_message() -> None:
+    dsn = make_conninfo(DATABASE_URL, port=9)
+    pool = ConnectionPool(dsn, min_size=0, max_size=1, timeout=0.5, reconnect_timeout=0.1, open=True)
+    with pool, pytest.raises(DatabaseError) as failed:
+        PgSource(pool).list_schemas()
+    assert failed.value.message is None
+
+
+@pytest.mark.parametrize(
+    ("sqlstate", "trouble"),
+    [
+        *((code, True) for code in ("57P01", "53200", "40001", "08006", "55P03", "XX002")),
+        # No operator, a bad value, a program limit, an extension's own error.
+        *((code, False) for code in ("42883", "22P02", "54000", "XX000")),
+    ],
+)
+def test_a_shutdown_is_not_the_requests_fault(sqlstate: str, trouble: bool) -> None:
+    assert server_trouble(sqlstate) is trouble
 
 
 def test_unknown_column_sort_rejected(source) -> None:
@@ -413,7 +439,6 @@ def test_list_schemas_is_bounded_by_the_catalog_timeout(source, monkeypatch) -> 
     import time
 
     import ashurbanipal.db.postgres as postgres_module
-    from ashurbanipal.db import DatabaseError
 
     monkeypatch.setattr(postgres_module, "CATALOG_TIMEOUT_SECS", 1)
     monkeypatch.setattr(
@@ -476,7 +501,7 @@ def _pair(left: str, left_col: str, right: str, right_col: str):
                     {
                         "type": "inner",
                         "table": right,
-                        "on": [{"left": {"join": 0, "column": left_col}, "right": right_col}],
+                        "on": [{"left": {"join": 0, "column": left_col}, "op": "=", "right": right_col}],
                     }
                 ],
             }
@@ -493,7 +518,8 @@ def join_schemas():
         conn.execute(f"drop schema if exists {sorting} cascade; create schema {sorting}")
         conn.execute(
             f"create domain {sorting}.settings as jsonb; "
-            f"create table {sorting}.a (id int primary key, doc json, bag jsonb, dom {sorting}.settings); "
+            f"create table {sorting}.a "
+            f'(id int primary key, doc json, bag jsonb, dom {sorting}.settings, "50%" int default 7); '
             f"create table {sorting}.b (id int primary key); "
             f"insert into {sorting}.a values (1, '{{}}', '{{}}', '{{}}'), (2, '[]', '[]', '[]'); "
             f"insert into {sorting}.b values (1);"
@@ -532,15 +558,13 @@ def join_schemas():
         )
 
 
-def test_join_enums_pair_only_within_one_type_and_arrays_never_join(source, join_schemas) -> None:
+def test_enums_of_one_type_and_arrays_join_and_two_enum_types_do_not(source, join_schemas) -> None:
     types, _, _, _ = join_schemas
     opts = JoinOpts(limit=10, offset=0, timeout_secs=5)
-    assert len(source.query_join(types, _pair("a", "m", "b", "m"), opts).rows) == 1
-    with pytest.raises(BadJoin):
+    for column in ("m", "tags", "n"):
+        assert len(source.query_join(types, _pair("a", column, "b", column), opts).rows) == 1, column
+    with pytest.raises(QueryFailed, match=r"^operator does not exist: .*$"):
         source.query_join(types, _pair("a", "m", "b", "z"), opts)
-    with pytest.raises(BadJoin):
-        source.query_join(types, _pair("a", "tags", "b", "tags"), opts)
-    assert len(source.query_join(types, _pair("a", "n", "b", "n"), opts).rows) == 1
 
 
 def test_a_slow_join_is_a_query_timeout_and_releases_the_connection(source, join_schemas) -> None:
@@ -570,8 +594,8 @@ def test_slow_counts_are_a_query_timeout_and_release_the_connection(source, join
     with pytest.raises(QueryTimeout):
         source.count_join(slow, _pair("a", "k", "b", "k"), CountOpts(timeout_secs=1))
     assert time.monotonic() - started < 5
-    assert source.count_table(slow, "a", CountOpts(timeout_secs=5)) == 20000
-    assert source.count_join(slow, _pair("a", "id", "b", "id"), CountOpts(timeout_secs=5)) == 20000
+    assert source.count_table(slow, "a", CountOpts(timeout_secs=5)).count == 20000
+    assert source.count_join(slow, _pair("a", "id", "b", "id"), CountOpts(timeout_secs=5)).count == 20000
 
 
 def test_value_counts_group_by_type_and_time_out_like_any_query(source, join_schemas) -> None:
@@ -594,16 +618,14 @@ def test_value_counts_group_by_type_and_time_out_like_any_query(source, join_sch
         source.value_counts(slow, "n", ValueCountsOpts(timeout_secs=5, column="j"))
 
 
-def test_text_columns_with_clashing_collations_do_not_join(source, join_schemas) -> None:
+def test_clashing_text_collations_fail_with_postgress_own_message(source, join_schemas) -> None:
     # Postgres rejects two different explicit collations, while the default
-    # collation yields to an explicit one; the metadata reports only the explicit ones.
+    # collation yields to an explicit one.
     _, _, collation, _ = join_schemas
     opts = JoinOpts(limit=10, offset=0, timeout_secs=5)
-    table = source.query_table(collation, "a", QueryOpts(limit=10, offset=0, timeout_secs=5))
-    assert [c.collation for c in table.columns] == [None, "C", "POSIX", None]
     for left, right in (("c", "c"), ("c", "d"), ("d", "c"), ("d", "d")):
         assert len(source.query_join(collation, _pair("a", left, "b", right), opts).rows) == 1, (left, right)
-    with pytest.raises(BadJoin, match="different text collations"):
+    with pytest.raises(QueryFailed, match="collation"):
         source.query_join(collation, _pair("a", "p", "b", "p"), opts)
 
 
@@ -620,6 +642,76 @@ def test_sorting_an_unorderable_column_is_a_client_error(source, join_schemas) -
     for column in ("bag", "dom", "id"):
         source.query_table(sorting, "a", QueryOpts(sort=column, **page))
     assert source.query_table(sorting, "a", QueryOpts(**page)).columns[3].column_class == "json"
+
+
+def test_a_refused_comparison_is_not_blamed_on_the_sort_or_the_group(source, join_schemas) -> None:
+    # All three have SQLSTATE 42883. The list and the `%` in the name move the
+    # error's position away from where it is in the SQL before psycopg sends it.
+    _, _, _, sorting = join_schemas
+    page = {"limit": 10, "offset": 0, "timeout_secs": 5}
+    fine = [{"column": "50%", "op": "IN", "value": [{"number": str(n)} for n in range(120)]}]
+    refused = [*fine, {"logic": "AND", "column": "doc", "op": "<", "value": "{}"}]
+
+    def filtered(conditions):
+        return parse(json.dumps(conditions))
+
+    assert len(source.query_table(sorting, "a", QueryOpts(filter=filtered(fine), **page)).rows) == 2
+    with pytest.raises(Unsortable):
+        source.query_table(sorting, "a", QueryOpts(sort="doc", filter=filtered(fine), **page))
+    with pytest.raises(QueryFailed, match="operator does not exist: json < json"):
+        source.query_table(sorting, "a", QueryOpts(sort="doc", filter=filtered(refused), **page))
+    with pytest.raises(QueryFailed):
+        source.query_join(sorting, _pair("a", "doc", "b", "id"), JoinOpts(sort="id", **page))
+
+    def grouped(column, conditions):
+        return ValueCountsOpts(timeout_secs=5, column=column, filter=filtered(conditions))
+
+    with pytest.raises(Ungroupable):
+        source.value_counts(sorting, "a", grouped("doc", fine))
+    with pytest.raises(QueryFailed):
+        source.value_counts(sorting, "a", grouped("doc", refused))
+
+
+def test_a_cells_own_text_finds_its_row_whatever_the_type_is_made_of(source) -> None:
+    # Postgres compares an array or a composite part by part, and fails on the
+    # first part with no `=`; such a column compares its text.
+    schema = "ashb_test_flask_part_types"
+    with psycopg.connect(DATABASE_URL, autocommit=True) as conn:
+        conn.execute(f"drop schema if exists {schema} cascade; create schema {schema}")
+        conn.execute(
+            f"""create type {schema}.event as (id int, detail json);
+                create type {schema}.nested as (n int, e {schema}.event);
+                create type {schema}.price as (amount numeric, currency text);
+                create type {schema}.mood as enum ('ok');
+                create domain {schema}.positive as int check (value > 0);
+                create domain {schema}.small as {schema}.positive check (value < 100);
+                create domain {schema}.feeling as {schema}.mood;
+                create table {schema}.t (id int primary key, event {schema}.event, nested {schema}.nested,
+                    events {schema}.event[], boxes box[], price {schema}.price, prices {schema}.price[],
+                    small {schema}.small, feeling {schema}.feeling);
+                insert into {schema}.t values (1, row(7, '{{"x":1}}'), row(1, row(7, '{{"x":1}}')),
+                    array[row(7, '{{"x":1}}')]::{schema}.event[], '{{(1,1),(0,0)}}',
+                    row(5.0, 'EUR'), array[row(5.0, 'EUR')]::{schema}.price[], 5, 'ok')"""
+        )
+
+    def found(column: str, value: object) -> int:
+        conditions = parse(json.dumps([{"column": column, "op": "=", "value": value}]))
+        return source.count_table(schema, "t", CountOpts(timeout_secs=5, filter=conditions)).count
+
+    try:
+        (row,) = source.query_table(schema, "t", QueryOpts(limit=10, offset=0, timeout_secs=5)).rows
+        for column, cell in row.items():
+            assert found(column, cell) == 1, (column, cell)
+        # As text, 5 is not 5.0.
+        assert found("price", "(5,EUR)") == 1
+        # A cast to the domain would refuse a value its check does.
+        assert found("small", "-5") == 0
+        for digits in ("9223372036854775808", "9" * 5000, "0" * 5000):
+            assert found("id", {"number": digits}) == 0, len(digits)
+        assert found("id", {"number": "0" * 5000 + "1"}) == 1
+    finally:
+        with psycopg.connect(DATABASE_URL, autocommit=True) as conn:
+            conn.execute(f"drop schema if exists {schema} cascade")
 
 
 def test_percent_signs_in_names_reach_sql_as_literal_text(source) -> None:
@@ -651,7 +743,11 @@ def test_percent_signs_in_names_reach_sql_as_literal_text(source) -> None:
             join = {
                 "table": "%",
                 "joins": [
-                    {"type": "inner", "table": "%", "on": [{"left": {"join": 0, "column": "%s"}, "right": "%s"}]}
+                    {
+                        "type": "inner",
+                        "table": "%",
+                        "on": [{"left": {"join": 0, "column": "%s"}, "op": "=", "right": "%s"}],
+                    }
                 ],
             }
             resp = client.get(f"{api}/tables/join", query_string={"schema": schema, "join": json.dumps(join)})

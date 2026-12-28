@@ -55,10 +55,6 @@ class ColumnInfo:
     key: KeyKind | None = None
     references: ColumnRef | None = None
     comment: str | None = None
-    # The enumerated type's identity; set only when the class is enum.
-    enum_type: str | None = None
-    # The collation where two text columns can clash (spec/protocol.md §5.4.1).
-    collation: str | None = None
 
 
 @dataclass
@@ -201,10 +197,20 @@ class SchemaListing:
 
 
 @dataclass
+class Warnings:
+    """What MySQL or MariaDB warned about while running a filter or a join
+    (`spec/protocol.md` §5.4.5): the first message, and how many there were."""
+
+    first: str
+    count: int
+
+
+@dataclass
 class TableData:
     columns: list[ColumnInfo]
     rows: list[dict[str, str | None]]
     total_approx: int
+    warnings: Warnings | None = None
 
 
 @dataclass
@@ -223,6 +229,14 @@ class CountOpts:
 
     timeout_secs: int
     filter: list[FilterItem] | None = None
+
+
+@dataclass
+class RowCount:
+    """The rows matching a filter or a join (`spec/protocol.md` §5.12)."""
+
+    count: int
+    warnings: Warnings | None = None
 
 
 @dataclass
@@ -322,8 +336,7 @@ class FilterParseError(DbError):
 
 class BadJoin(DbError):
     """Anything wrong with a join value (spec/protocol.md §5.11.1): its
-    shape, an unknown table or column, an incompatible pair. Maps to 400
-    invalid_join.
+    shape, or an unknown table or column. Maps to 400 invalid_join.
     """
 
 
@@ -340,8 +353,19 @@ class Ungroupable(DbError):
     Maps to 400 ungroupable_column."""
 
 
+class QueryFailed(DbError):
+    """The database's own message for a query it refused, where the request had
+    a filter or a join (spec/protocol.md §2). Maps to 400 query_failed."""
+
+
 class DatabaseError(DbError):
-    """The underlying driver raised (connection failure, syntax error, ...)."""
+    """Any other database or driver failure. `message` is the database's own;
+    None where the driver raised the error itself, or there was no connection,
+    since the detail can name the host and user."""
+
+    def __init__(self, detail: str, message: str | None = None):
+        super().__init__(detail)
+        self.message = message
 
 
 class QueryTimeout(DatabaseError):
@@ -357,12 +381,43 @@ def _is_timeout(exc: BaseException) -> bool:
     return getattr(exc, "sqlite_errorcode", None) == 9
 
 
+def _server_message(exc: BaseException) -> str | None:
+    """The database's own words in a driver's error; None where the driver raised it itself."""
+    if (diag := getattr(exc, "diag", None)) is not None:  # psycopg
+        primary: str | None = diag.message_primary
+        return primary
+    if hasattr(exc, "sqlite_errorcode"):
+        return str(exc)
+    match exc.args:
+        # PyMySQL gives the number and the message; 2000 to 2999 are the client's own numbers.
+        case (int(number), str(message)) if number > 0 and not 2000 <= number < 3000:
+            return message
+    return None
+
+
+def unencodable(exc: UnicodeEncodeError) -> QueryFailed:
+    """A filter value with a character the connection's encoding lacks, in the
+    driver's words but for the position, which PyMySQL counts through the whole statement."""
+    return QueryFailed(f"{exc.encoding!r} codec can't encode character {exc.object[exc.start]!r}: {exc.reason}")
+
+
+def query_refusal(exc: BaseException, server_trouble: bool) -> QueryFailed | None:
+    """What a failed query that held a filter or a join means (`spec/protocol.md`
+    §2): whatever the database reports is its answer to that request, unless it
+    timed out or `server_trouble`, a failure no request causes. None for those,
+    and for a failure the driver reports."""
+    message = _server_message(exc)
+    if message is None or server_trouble or _is_timeout(exc):
+        return None
+    return QueryFailed(message)
+
+
 def wrap_driver_errors[**P, R](
     driver_error_cls: type[BaseException],
 ) -> Callable[[Callable[P, R]], Callable[P, R]]:
     """Decorator: re-raises `driver_error_cls` (a backend driver's own
     exception hierarchy — psycopg.Error, sqlite3.Error, pymysql.err.Error)
-    as DatabaseError so route error handling returns protocol text errors.
+    as DatabaseError, so the route answers with a protocol error.
     """
 
     def decorator(fn: Callable[P, R]) -> Callable[P, R]:
@@ -373,7 +428,7 @@ def wrap_driver_errors[**P, R](
             except driver_error_cls as exc:
                 if _is_timeout(exc):
                     raise QueryTimeout(str(exc)) from exc
-                raise DatabaseError(str(exc)) from exc
+                raise DatabaseError(str(exc), _server_message(exc)) from exc
 
         return wrapper
 
@@ -444,13 +499,13 @@ class DbSource(abc.ABC):
         ...
 
     @abc.abstractmethod
-    def count_table(self, schema: str | None, table: str, opts: CountOpts) -> int:
+    def count_table(self, schema: str | None, table: str, opts: CountOpts) -> RowCount:
         """The exact number of rows `query_table` returns across all pages for the
         same filter (spec/protocol.md §5.12.1)."""
         ...
 
     @abc.abstractmethod
-    def count_join(self, schema: str | None, spec: JoinSpec, opts: CountOpts) -> int:
+    def count_join(self, schema: str | None, spec: JoinSpec, opts: CountOpts) -> RowCount:
         """The exact number of rows `query_join` returns across all pages for the
         same join and filter (spec/protocol.md §5.12.2)."""
         ...
@@ -470,13 +525,6 @@ class DbSource(abc.ABC):
         (spec/protocol.md §5.13.2)."""
         ...
 
-
-# SQLSTATEs that name a bad value, which in a filtered query is the filter's
-# (`spec/protocol.md` §5.4.2).
-# 54000 is a Postgres array value with more than 6 dimensions.
-BAD_VALUE_SQLSTATES = frozenset(
-    {"22000", "22P02", "22003", "22007", "22008", "22015", "22021", "22023", "22025", "22P05", "54000"}
-)
 
 # Maps allow-listed wire operators to SQL keywords (`spec/protocol.md` §5.4.2).
 OP_SQL: dict[str, str] = {

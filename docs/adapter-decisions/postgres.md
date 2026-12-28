@@ -79,7 +79,9 @@ A pattern ending in a lone `\` raises SQLSTATE `22025`, reported as 400
 **Mechanism:** The server rejects a NUL byte (`\0`) in a bound filter `value`
 (SQLSTATE `22021`/`22P05`), a 400 `query_failed` like any other refusal.
 Flask's driver (psycopg) rejects it before sending (a `psycopg.DataError` with
-no SQLSTATE), which is reported the same way.
+no SQLSTATE), which is reported the same way. It and PyMySQL also refuse a
+character that the connection's encoding lacks (a `UnicodeEncodeError`): the same
+400, without the position in the message.
 
 Empirically probed (not assumed): binding a NUL byte as a text parameter
 against a live Postgres always fails — Postgres text can never hold `\0`, at

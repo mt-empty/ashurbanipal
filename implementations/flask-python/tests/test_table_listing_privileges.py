@@ -14,6 +14,7 @@ from psycopg_pool import ConnectionPool
 
 from ashurbanipal.db import NotAllowed, NotAllowedKind, QueryOpts, TableKind
 from ashurbanipal.db.postgres import PgSource
+from ashurbanipal.filter import Comparison
 
 DATABASE_URL = require_env("DATABASE_URL")
 pytestmark = [
@@ -22,6 +23,7 @@ pytestmark = [
 ]
 
 SCHEMA = "ashb_test_table_privileges"
+HIDDEN_SCHEMA = "ashb_test_table_privileges_hidden"
 ROLE = "ashb_test_table_privileges_role"
 
 
@@ -30,7 +32,7 @@ def limited_source():
     """A PgSource whose sessions run as ROLE — USAGE on SCHEMA, SELECT on
     only one of its three tables, one of its two views and its materialized view."""
     with psycopg.connect(DATABASE_URL, autocommit=True) as admin, admin.cursor() as cur:
-        cur.execute(f"drop schema if exists {SCHEMA} cascade")
+        cur.execute(f"drop schema if exists {SCHEMA}, {HIDDEN_SCHEMA} cascade")
         cur.execute(f"drop role if exists {ROLE}")
         cur.execute(f"create role {ROLE} nosuperuser")
         # Lets this session (and PgSource's) `set role` to it via `options`.
@@ -39,6 +41,11 @@ def limited_source():
         cur.execute(f"grant usage on schema {SCHEMA} to {ROLE}")
         cur.execute(f"create table {SCHEMA}.readable (id int primary key, name text)")
         cur.execute(f"insert into {SCHEMA}.readable values (1, 'a'), (2, 'b')")
+        cur.execute(f"create schema {HIDDEN_SCHEMA}")
+        cur.execute(f"create type {HIDDEN_SCHEMA}.mood as enum ('sad', 'ok')")
+        cur.execute(f"create table {SCHEMA}.hidden_type (id int primary key, mood {HIDDEN_SCHEMA}.mood)")
+        cur.execute(f"insert into {SCHEMA}.hidden_type values (1, 'sad'), (2, 'ok')")
+        cur.execute(f"grant select on {SCHEMA}.hidden_type to {ROLE}")
         cur.execute(f"create table {SCHEMA}.write_only (id int primary key)")
         cur.execute(f"create table {SCHEMA}.no_grant (id int primary key)")
         cur.execute(f"grant select on {SCHEMA}.readable to {ROLE}")
@@ -64,7 +71,7 @@ def limited_source():
             ) as pool:
                 yield PgSource(pool)
         finally:
-            cur.execute(f"drop schema if exists {SCHEMA} cascade")
+            cur.execute(f"drop schema if exists {SCHEMA}, {HIDDEN_SCHEMA} cascade")
             cur.execute(f"drop role if exists {ROLE}")
 
 
@@ -74,12 +81,14 @@ def _opts() -> QueryOpts:
 
 def test_list_tables_and_counts_omit_non_selectable(limited_source) -> None:
     assert [(t.name, t.kind) for t in limited_source.list_tables(SCHEMA)] == [
+        ("hidden_type", TableKind.TABLE),
         ("not_ready_view", TableKind.VIEW),
         ("readable", TableKind.TABLE),
         ("readable_mv", TableKind.MATERIALIZED_VIEW),
         ("readable_view", TableKind.VIEW),
     ]
     assert [row[0] for row in limited_source.table_counts(SCHEMA)] == [
+        "hidden_type",
         "not_ready_view",
         "readable",
         "readable_mv",
@@ -92,6 +101,15 @@ def test_selectable_relation_queries(limited_source, table: str) -> None:
     data = limited_source.query_table(SCHEMA, table, _opts())
     assert len(data.rows) == 2
     assert [c.name for c in data.columns] == (["id", "name"] if table == "readable" else ["id"])
+
+
+def test_a_type_the_role_cannot_name_compares_as_text(limited_source) -> None:
+    # A cast to it fails, since the role has no USAGE on its schema.
+    for op, found in (("=", ["1"]), (">", []), ("<", ["2"])):
+        opts = _opts()
+        opts.filter = [Comparison(column="mood", op=op, value="sad")]
+        data = limited_source.query_table(SCHEMA, "hidden_type", opts)
+        assert [r["id"] for r in data.rows] == found, op
 
 
 # Outside the allow-list: write_only (INSERT only), no_grant and no_grant_view

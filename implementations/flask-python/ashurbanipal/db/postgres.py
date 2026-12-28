@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Iterator
+import dataclasses
+import itertools
+import re
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -15,42 +18,34 @@ from psycopg.types.string import TextLoader
 if TYPE_CHECKING:
     from psycopg_pool import ConnectionPool
 
-from ..filter import PathStep, ValueForm
+from ..filter import FilterLiteral, Number, PathStep, literal_text
 from ..join import (
-    ARRAY,
-    BINARY,
-    BOOLEAN,
-    JSON,
-    OTHER,
-    TEXT,
-    UUID,
     VALUE_COUNTS_LIMIT,
+    Bind,
+    BoundValue,
     ColMeta,
     ColumnClass,
+    Compared,
     Dialect,
     JoinData,
     JoinOpts,
     JoinPlan,
     JoinSpec,
     TableMeta,
-    TypedCompare,
     UniqueKey,
     build_count,
     build_select,
     build_table_value_counts,
     build_value_counts,
-    enum_class,
     group_unique_keys,
     plan_join,
     plan_table,
     table_schemas,
     table_where_clause,
     tie_break_keys,
-    typed_class,
     unknown_join_table,
 )
 from . import (
-    BAD_VALUE_SQLSTATES,
     CATALOG_TIMEOUT_SECS,
     ColumnPair,
     ColumnRef,
@@ -62,14 +57,15 @@ from . import (
     CountOpts,
     DbSource,
     Engine,
-    FilterParseError,
     ForeignKey,
     ForeignKeyTarget,
     IndexInfo,
     NotAllowed,
     NotAllowedKind,
+    QueryFailed,
     QueryOpts,
     ReferencedBy,
+    RowCount,
     SchemaListing,
     Structure,
     TableData,
@@ -86,8 +82,10 @@ from . import (
     one_row,
     other_schema,
     pick_schema,
+    query_refusal,
     quote_ident,
     same_name,
+    unencodable,
     wrap_driver_errors,
 )
 
@@ -102,49 +100,97 @@ class _LenientTextLoader(TextLoader):
             return str(data, self._encoding, errors="replace")
 
 
-def _json_path(expr: str, path: tuple[PathStep, ...], ph: str) -> tuple[str, list[str]]:
-    """`(col -> ph::text -> ph::int ->> ph::text)`: one bind per step; the
+def _value(col: ColMeta, value: FilterLiteral, bind: Bind) -> str:
+    """Casts the value to the column's own type, but a number in an integer or
+    numeric column to one that holds it exactly: `int_col > 1.5` runs, and int8
+    still serves the column's index."""
+    target = col.cast
+    if isinstance(value, Number) and col.column_class == ColumnClass.NUMBER:
+        target = "numeric" if value.int64() is None else "int8"
+    return f"{bind(literal_text(value))}::{target}"
+
+
+def _json_arrows(expr: str, path: tuple[PathStep, ...], last: str, bind: Bind) -> str:
+    """`(col -> %s::text -> %s::int ->> %s::text)`: one bind per step; the
     cast picks the key or index form of the operator, on json and jsonb alike."""
     parts = [
-        f" {'->>' if i == len(path) - 1 else '->'} {ph}::{'int' if isinstance(s, int) else 'text'}"
+        f" {last if i == len(path) - 1 else '->'} {bind(str(s))}::{'int' if isinstance(s, int) else 'text'}"
         for i, s in enumerate(path)
     ]
-    return f"({expr}{''.join(parts)})", [str(s) for s in path]
+    return f"({expr}{''.join(parts)})"
 
 
-@contextlib.contextmanager
-def _group_errors(column: str) -> Iterator[None]:
-    """An undefined function in a value-counts statement is the column's type
-    having no equality operator (json, xml, geometric types)."""
+def _json_value(expr: str, path: tuple[PathStep, ...], bind: Bind) -> tuple[str, str]:
+    """The value found is read as jsonb, since json has no comparison."""
+    return f"nullif({_json_arrows(expr, path, '->', bind)}::jsonb, 'null'::jsonb)", ""
+
+
+def _json_literal(value: FilterLiteral, bind: Bind) -> str:
+    """In a subselect, so Postgres converts the value once: to_jsonb is only
+    stable, and would run for every row."""
+    target = "boolean" if isinstance(value, bool) else "numeric"
+    return f"(select to_jsonb({bind(literal_text(value))}::{target}))"
+
+
+def _refuses_clause(exc: psycopg.Error, sql: str, clause: str) -> bool:
+    """Whether Postgres refused the first term of `clause` for want of an
+    operator. A comparison the type lacks has the same SQLSTATE, so the error's
+    position in the statement tells them apart."""
+    position = exc.diag.statement_position
+    if exc.sqlstate != "42883" or position is None:
+        return False
+    # 1-based, in characters of the text psycopg sent: `$1` for `%s`, and `%` for `%%`.
+    numbers = itertools.count(1)
+    sent = re.sub("%[s%]", lambda m: "%" if m[0] == "%%" else f"${next(numbers)}", sql)
+    return sent[: int(position) - 1].endswith(clause)
+
+
+# By SQLSTATE class: connection, transaction rollback, resources, operator
+# intervention (a shutdown) and system errors.
+_TROUBLE_CLASSES = ("08", "40", "53", "57", "58")
+# A lock not available, or damaged data or a damaged index.
+_TROUBLE_SQLSTATES = frozenset({"55P03", "XX001", "XX002"})
+
+
+def server_trouble(sqlstate: str) -> bool:
+    """Whether the server failed for a reason no request causes."""
+    return sqlstate.startswith(_TROUBLE_CLASSES) or sqlstate in _TROUBLE_SQLSTATES
+
+
+def _read(
+    cur: psycopg.Cursor,
+    sql: str,
+    params: Sequence[BoundValue],
+    table: str,
+    compares: bool,
+    *,
+    sort: str | None = None,
+    group: str | None = None,
+) -> list[tuple[Any, ...]]:
+    """Runs the query that reads rows, a count or value counts, and names its
+    failure (`spec/protocol.md` §2); any other error propagates."""
     try:
-        yield
-    except psycopg.errors.UndefinedFunction as exc:
-        raise Ungroupable(column) from exc
-
-
-@contextlib.contextmanager
-def _select_errors(table: str, sort: str | None, filtered: bool) -> Iterator[None]:
-    """Maps the select's privilege, unsortable-sort and bad-filter-value errors to
-    their 400s; any other error propagates."""
-    try:
-        yield
+        cur.execute(sql, params)
+        return cur.fetchall()
     except (psycopg.errors.InsufficientPrivilege, psycopg.errors.ObjectNotInPrerequisiteState) as exc:
         # The allow-list already rejects tables the role can't SELECT; this is the
         # residual edge, as is 55000 (docs/adapter-decisions.md §5.2/§5.3).
         raise NotAllowed(f"table {table!r}", kind=NotAllowedKind.NOT_READABLE) from exc
-    except psycopg.errors.UndefinedFunction as exc:
-        # With a sort, an undefined function is the sort column's type
-        # having no ordering operator (json, xml, geometric types).
-        if sort is None:
-            raise
-        raise Unsortable(sort) from exc
+    except UnicodeEncodeError as exc:
+        raise unencodable(exc) from exc
     except psycopg.Error as exc:
-        # psycopg's str dumper rejects a NUL byte client-side, as a DataError
-        # with no SQLSTATE (docs/adapter-decisions.md §5.4.2).
-        client_side = exc.sqlstate is None and isinstance(exc, psycopg.DataError)
-        if not filtered or not (client_side or exc.sqlstate in BAD_VALUE_SQLSTATES):
+        if sort is not None and _refuses_clause(exc, sql, "order by "):
+            raise Unsortable(sort) from exc
+        if group is not None and _refuses_clause(exc, sql, "group by "):
+            raise Ungroupable(group) from exc
+        if not compares:
             raise
-        raise FilterParseError(f"value invalid for this backend: {exc}") from exc
+        if exc.sqlstate is None and isinstance(exc, psycopg.DataError):
+            # A value psycopg won't send, such as text with a NUL byte.
+            raise QueryFailed(str(exc)) from exc
+        if (refusal := query_refusal(exc, server_trouble(exc.sqlstate or ""))) is not None:
+            raise refusal from exc
+        raise
 
 
 def _quote_ident(ident: str) -> str:
@@ -152,9 +198,9 @@ def _quote_ident(ident: str) -> str:
     return quote_ident(ident).replace("%", "%%")
 
 
-def _value_counts(group: str, text_tie: str | None, _sort_tie: str | None, value: str, from_where: str) -> str:
+def _value_counts(group: str, tie: str | None, value: str, from_where: str) -> str:
     # collate "C" makes a text tie byte order, whatever the column's collation.
-    tie = group if text_tie is None else f'{text_tie} collate "C"'
+    tie = group if tie is None else f'{tie} collate "C"'
     return (
         f"{value} as v, n, group_count, total from (select {group} as k, {tie} as t, "
         f"count(*) as n, count(*) over () as group_count, (sum(count(*)) over ())::int8 as total "
@@ -163,21 +209,16 @@ def _value_counts(group: str, text_tie: str | None, _sort_tie: str | None, value
     )
 
 
-def _compares_bare(_col: ColMeta, op: str) -> bool:
-    """IS [NOT] NULL tests the column itself, so a row type whose fields are
-    all NULL (text `(,)`) is NULL; every other untyped op compares the text."""
-    return op in ("IS NULL", "IS NOT NULL")
-
-
 _JOIN_DIALECT = Dialect(
     quote=_quote_ident,
     render=lambda expr, _render: f"{expr}::text",
-    cast_param=lambda ph, target: f"{ph}::{target}",
+    value=_value,
     placeholder="%s",
     ilike="native",
-    json_path=_json_path,
+    json_text=lambda expr, path, bind: _json_arrows(expr, path, "->>", bind),
+    json_value=_json_value,
+    json_literal=_json_literal,
     page="render-after-limit",
-    compares_bare=_compares_bare,
     value_counts=_value_counts,
 )
 
@@ -196,26 +237,66 @@ def _table_kind(relkind: str) -> TableKind:
     return TableKind.TABLE
 
 
-# Each column of the relation %s (an OID) the role can see, in table order, as
-# plain catalog facts (`PgColumnType` decides what they mean). Read from
-# pg_attribute because information_schema.columns leaves out materialized
-# views; the privilege filter is that view's own. The default collation (oid
-# 100) is left out: it yields to an explicit one in a comparison, so it never
-# clashes.
-_READABLE_COLUMNS_SQL = """select a.attname::text as name,
+# Each column of the relation %s (an OID) the role can see, in table order, as a
+# PgColumn. `x` is the column's type or a domain's base type, `e` an array's
+# element type or `x`; docs/adapter-decisions/postgres.md §5.4.2 ("What has no
+# comparison") explains type_fact, §5.4.1 the use of pg_attribute. Collation 100
+# is the database's default.
+_READABLE_COLUMNS_SQL = """with own(fact, typ) as (
+  select o.oprname::text, o.oprleft
+    from pg_operator o
+   where o.oprname in ('=', '~~') and (o.oprname = '~~' or o.oprleft = o.oprright)
+     and pg_operator_is_visible(o.oid)
+  union all
+  select am.amname::text, oc.opcintype
+    from pg_opclass oc
+    join pg_am am on am.oid = oc.opcmethod
+   where oc.opcdefault and am.amname in ('btree', 'hash')
+), type_fact(fact, typ) as (
+  select fact, typ from own
+  union all
+  select own.fact, k.castsource
+    from own
+    join pg_cast k on k.casttarget = own.typ
+   where k.castmethod = 'b' and k.castcontext = 'i'
+)
+select a.attname::text as name,
        x.typtype::text as base_kind, x.typname::text as base_name, nx.nspname::text as base_schema,
        x.typelem <> 0 and x.typlen = -1 as is_array,
        format_type(x.oid, null) as sql_name,
-       e.typtype::text as element_kind, e.typname::text as element_name,
-       ne.nspname::text as element_schema,
-       exists (select 1 from pg_opclass oc
-               join pg_am am on am.oid = oc.opcmethod
-               where am.amname = 'btree' and oc.opcdefault and oc.opcintype = e.oid)
-         or exists (select 1 from pg_cast k
-                    join pg_opclass oc on oc.opcintype = k.casttarget and oc.opcdefault
-                    join pg_am am on am.oid = oc.opcmethod and am.amname = 'btree'
-                    where k.castsource = e.oid and k.castmethod = 'b'
-                      and k.castcontext = 'i') as element_ordered,
+       e.typtype::text as element_kind,
+       e.oid in (select typ from type_fact where fact = 'btree') as element_ordered,
+       case when e.typtype = 'c' or e.typarray = x.oid then (
+         with recursive part(typ) as (
+           select x.oid
+           union
+           select inner_type.typ
+             from part
+             join pg_type p on p.oid = part.typ
+             cross join lateral (
+               select p.typbasetype where p.typtype = 'd'
+               union all
+               select i.oid from pg_type i
+                where p.typlen = -1 and i.oid = p.typelem and i.typarray = p.oid
+               union all
+               select m.atttypid from pg_attribute m
+                where p.typtype = 'c' and m.attrelid = p.typrelid
+                  and m.attnum > 0 and not m.attisdropped
+             ) inner_type(typ))
+         select coalesce(bool_and(
+                  p.typtype in ('e', 'r', 'm')
+                  or p.oid in (select typ from type_fact where fact in ('btree', 'hash'))), true)
+           from part
+           join pg_type p on p.oid = part.typ
+          where p.typtype not in ('c', 'd')
+            and not exists (select 1 from pg_type i
+                             where p.typlen = -1 and i.oid = p.typelem and i.typarray = p.oid))
+       when t.typtype = 'd' and x.typtype = 'e' then false
+       else e.typtype in ('e', 'r', 'm')
+            or e.oid in (select typ from type_fact where fact = '=')
+       end as has_equality,
+       x.oid <> 'pg_catalog.bytea'::regtype
+         and x.oid in (select typ from type_fact where fact = '~~') as has_like,
        has_type_privilege(x.oid, 'USAGE')
          and has_schema_privilege(x.typnamespace, 'USAGE') as usable,
        format_type(a.atttypid, a.atttypmod) as type_name,
@@ -228,10 +309,14 @@ _READABLE_COLUMNS_SQL = """select a.attname::text as name,
 from pg_attribute a
 join pg_class c on c.oid = a.attrelid
 join pg_type t on t.oid = a.atttypid
-join pg_type x on x.oid = case when t.typtype = 'd' then t.typbasetype else t.oid end
+join pg_type x on x.oid = case when t.typtype <> 'd' then t.oid else (
+  with recursive base(typ) as (
+    select t.typbasetype
+    union all
+    select p.typbasetype from base join pg_type p on p.oid = base.typ where p.typtype = 'd')
+  select base.typ from base join pg_type p on p.oid = base.typ where p.typtype <> 'd') end
 join pg_namespace nx on nx.oid = x.typnamespace
 join pg_type e on e.oid = case when x.typelem <> 0 and x.typlen = -1 then x.typelem else x.oid end
-join pg_namespace ne on ne.oid = e.typnamespace
 where a.attrelid = %s and a.attnum > 0 and not a.attisdropped
   and (pg_has_role(c.relowner, 'USAGE')
        or has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))
@@ -239,39 +324,25 @@ order by a.attnum"""
 
 
 @dataclass(frozen=True)
-class PgType:
-    """A `pg_type` row's kind, name and schema. `kind` is `pg_type.typtype`:
-    `b` base, `d` domain, `e` enum, `r` range, `m` multirange, `c` composite,
-    `p` pseudo."""
+class PgColumn:
+    """One row of `_READABLE_COLUMNS_SQL`: a readable column and its type."""
 
-    kind: str
     name: str
-    schema: str
-
-    @property
-    def in_pg_catalog(self) -> bool:
-        return self.schema == "pg_catalog"
-
-
-# `pg_catalog` types whose input is not a plain parse, so a bad value raises
-# no class 22 error (docs/adapter-decisions.md, typed comparison).
-_NO_PLAIN_INPUT = frozenset(
-    {"tsquery", "tsvector", "pg_node_tree", "pg_ndistinct", "pg_dependencies", "pg_mcv_list"}
-)
-
-
-@dataclass(frozen=True)
-class PgColumnType:
-    """A column's type as the catalog reports it, resolved through one domain."""
-
-    base: PgType  # the column's type, or its domain's base type
+    # pg_type.typtype of the column's type, or of its domain's base type: `b`
+    # base, `e` enum, `r` range, `m` multirange, `c` composite, `p` pseudo.
+    base_kind: str
+    base_name: str
+    base_schema: str
     is_array: bool
     sql_name: str  # format_type(base, null): integer, timestamp with time zone
-    element: PgType  # base, or its element type when base is an array
-    # element has a default B-tree class, of its own or of a type it is
-    # implicitly binary-coercible to.
-    element_ordered: bool
-    usable: bool  # the role may name base in a cast: USAGE on the type and its schema
+    element_kind: str  # base_kind, or the element type's when the type is an array
+    element_ordered: bool  # the type, or its element type, has a default B-tree class
+    has_equality: bool  # Postgres can compare two values of the type for equality
+    has_like: bool  # the search path has a LIKE for the type that reads what the grid shows
+    usable: bool  # the role may name the type in a cast: USAGE on it and its schema
+    type_name: str  # format_type(type, typmod): character varying(255)
+    comment: str | None
+    collation: str | None
 
     @property
     def data_type(self) -> str:
@@ -279,86 +350,32 @@ class PgColumnType:
         type's SQL name, or `USER-DEFINED`."""
         if self.is_array:
             return "ARRAY"
-        return self.sql_name if self.base.in_pg_catalog else "USER-DEFINED"
+        return self.sql_name if self.base_schema == "pg_catalog" else "USER-DEFINED"
 
     @property
-    def is_enum(self) -> bool:
-        return self.base.kind == "e"
+    def is_ordered(self) -> bool:
+        """Whether ORDER BY accepts the type, an array's element type counting."""
+        return self.element_kind in ("e", "r", "m") or (self.element_kind == "b" and self.element_ordered)
 
-    def compares_in_own_type(self) -> bool:
-        """Whether comparison ops compare the column in its own type
-        (`spec/protocol.md` §5.4.2): an enum, citext, or a pg_catalog range or
-        B-tree-ordered base type, an array's element type counting. The reg*
-        aliases look names up (docs/adapter-decisions.md)."""
-        e = self.element
-        match e.kind:
-            case "e":
-                own_type = True
-            case "b" if e.name == "citext":
-                own_type = True
-            case "r" | "m":
-                own_type = e.in_pg_catalog
-            case "b":
-                own_type = (
-                    e.in_pg_catalog
-                    and self.element_ordered
-                    and not e.name.startswith("reg")
-                    and e.name not in _NO_PLAIN_INPUT
-                )
-            case _:
-                own_type = False
-        return own_type and self.usable
-
-
-@dataclass(frozen=True)
-class _PgColumn:
-    """One readable column of a relation."""
-
-    name: str
-    type: PgColumnType
-    type_name: str  # format_type(type, typmod): character varying(255)
-    comment: str | None
-    collation: str | None
-
-
-@dataclass(frozen=True)
-class _ColumnRow:
-    """One row of `_READABLE_COLUMNS_SQL`."""
-
-    name: str
-    base_kind: str
-    base_name: str
-    base_schema: str
-    is_array: bool
-    sql_name: str
-    element_kind: str
-    element_name: str
-    element_schema: str
-    element_ordered: bool
-    usable: bool
-    type_name: str
-    comment: str | None
-    collation: str | None
-
-
-def _readable_columns(cur: psycopg.Cursor, oid: int) -> list[_PgColumn]:
-    return [
-        _PgColumn(
-            name=r.name,
-            type=PgColumnType(
-                base=PgType(r.base_kind, r.base_name, r.base_schema),
-                is_array=r.is_array,
-                sql_name=r.sql_name,
-                element=PgType(r.element_kind, r.element_name, r.element_schema),
-                element_ordered=r.element_ordered,
-                usable=r.usable,
-            ),
-            type_name=r.type_name,
-            comment=r.comment,
-            collation=r.collation,
+    def meta(self) -> ColMeta:
+        """The column without its keys, which its type does not decide."""
+        compared = Compared.ITSELF if self.has_equality else Compared.TEXT_FOR_EQUALITY
+        return ColMeta(
+            name=self.name,
+            type_name=self.type_name,
+            column_class=column_class(self.data_type, self.base_name, self.base_kind == "e"),
+            compared=compared if self.usable else Compared.TEXT,
+            native_like=self.usable and self.has_like,
+            # A domain's base type, since a cast to the domain would run its checks.
+            cast=f"{_quote_ident(self.base_schema)}.{_quote_ident(self.base_name)}",
+            text_ties=not self.is_ordered,
+            collation=self.collation,
+            comment=self.comment,
         )
-        for r in _fetch_as(cur, _ColumnRow, _READABLE_COLUMNS_SQL, (oid,))
-    ]
+
+
+def _readable_columns(cur: psycopg.Cursor, oid: int) -> list[PgColumn]:
+    return _fetch_as(cur, PgColumn, _READABLE_COLUMNS_SQL, (oid,))
 
 
 def key_part_usable(primary: bool, partial: bool, is_column: bool, not_null: bool, own_collation: bool) -> bool:
@@ -594,63 +611,37 @@ _APPROX_ROWS_SQL = (
 )
 
 
-def typed_compare(data_type: str) -> TypedCompare | None:
-    """The typed filter comparison for an `information_schema.columns.data_type`
-    (`spec/protocol.md` §5.4.2); the cast target matches the column's own type
-    so `real` compares as `real`."""
-    return _PG_TYPED.get(data_type)
-
-
-_PG_TYPED: dict[str, TypedCompare] = {
-    "smallint": TypedCompare("pg-numeric", "numeric", "int8"),
-    "integer": TypedCompare("pg-numeric", "numeric", "int8"),
-    "bigint": TypedCompare("pg-numeric", "numeric", "int8"),
-    "numeric": TypedCompare("pg-numeric", "numeric"),
-    "real": TypedCompare("pg-float", "real"),
-    "double precision": TypedCompare("pg-float", "float8"),
-    "date": TypedCompare("pg-date", "date"),
-    "timestamp without time zone": TypedCompare("pg-timestamp", "timestamp"),
-    "timestamp with time zone": TypedCompare("pg-timestamptz", "timestamptz"),
-    "time without time zone": TypedCompare("pg-time", "time"),
-    "time with time zone": TypedCompare("pg-timetz", "timetz"),
+_CLASSES = {
+    "smallint": ColumnClass.NUMBER,
+    "integer": ColumnClass.NUMBER,
+    "bigint": ColumnClass.NUMBER,
+    "numeric": ColumnClass.NUMBER,
+    "real": ColumnClass.FLOAT,
+    "double precision": ColumnClass.FLOAT,
+    "character varying": ColumnClass.TEXT,
+    "character": ColumnClass.TEXT,
+    "text": ColumnClass.TEXT,
+    "uuid": ColumnClass.UUID,
+    "boolean": ColumnClass.BOOLEAN,
+    "date": ColumnClass.TEMPORAL,
+    "timestamp without time zone": ColumnClass.TEMPORAL,
+    "timestamp with time zone": ColumnClass.TEMPORAL,
+    "time without time zone": ColumnClass.TIME,
+    "time with time zone": ColumnClass.TIME,
+    "bytea": ColumnClass.BINARY,
+    "json": ColumnClass.JSON,
+    "jsonb": ColumnClass.JSON,
+    "ARRAY": ColumnClass.ARRAY,
 }
 
 
-def column_compare(data_type: str, udt_schema: str, udt_name: str, typed: bool) -> TypedCompare | None:
-    """The filter comparison for a column (`spec/protocol.md` §5.4.2): the
-    hardcoded conversion for a number, float, temporal or time type, else a
-    cast to the column's catalog type where `PgColumnType.compares_in_own_type`
-    holds."""
-    if (compare := typed_compare(data_type)) is not None:
-        return compare
-    if not typed:
-        return None
-    forms: dict[str, ValueForm] = {"boolean": "boolean", "bytea": "hex"}
-    return TypedCompare(forms.get(data_type), f"{_quote_ident(udt_schema)}.{_quote_ident(udt_name)}")
-
-
-def column_class(data_type: str, udt_schema: str, udt_name: str, is_enum: bool) -> ColumnClass:
-    """`spec/protocol.md` §5.11.2; the mapping is in `docs/adapter-decisions.md` §5.11."""
-    if (typed := typed_class(typed_compare(data_type))) is not None:
-        return typed
-    if data_type in ("character varying", "character", "text"):
-        return TEXT
-    if data_type == "uuid":
-        return UUID
-    if data_type == "boolean":
-        return BOOLEAN
-    if data_type == "bytea":
-        return BINARY
-    if data_type in ("json", "jsonb"):
-        return JSON
-    if data_type == "ARRAY":
-        return ARRAY
+def column_class(data_type: str, udt_name: str, is_enum: bool) -> ColumnClass:
+    """`spec/protocol.md` §5.4.1; the mapping is in `docs/adapter-decisions.md` §5.11."""
     if data_type == "USER-DEFINED":
         if is_enum:
-            return enum_class(f"{udt_schema}.{udt_name}")
-        if udt_name == "citext":
-            return TEXT
-    return OTHER
+            return ColumnClass.ENUM
+        return ColumnClass.TEXT if udt_name == "citext" else ColumnClass.OTHER
+    return _CLASSES.get(data_type, ColumnClass.OTHER)
 
 
 @dataclass(frozen=True)
@@ -680,9 +671,12 @@ class PgSource(DbSource):
             if lenient_text:
                 cur.adapters.register_loader("text", _LenientTextLoader)
             # Typed filters read values in ISO form, and a cell's text must be one.
+            # Compiling the column query would cost more than running it
+            # (docs/adapter-decisions/postgres.md §6).
             cur.execute(
                 "select set_config('transaction_read_only', 'on', true), "
-                "set_config('statement_timeout', %s, true), set_config('datestyle', 'ISO', true)",
+                "set_config('statement_timeout', %s, true), set_config('datestyle', 'ISO', true), "
+                "set_config('jit', 'off', true)",
                 [f"{int(timeout_secs)}s"],
             )
             yield cur
@@ -746,7 +740,7 @@ class PgSource(DbSource):
         """The data_type of `column`, which must exactly match a readable column of the table `oid`."""
         for col in _readable_columns(cur, oid):
             if col.name == column:
-                return col.type.data_type
+                return col.data_type
         raise NotAllowed(f"column {column!r}", kind=NotAllowedKind.COLUMN)
 
     @wrap_driver_errors(psycopg.Error)
@@ -800,10 +794,9 @@ class PgSource(DbSource):
             plan = plan_table(meta, opts)
             # The statement is built from catalog names and generated aliases
             # only; every value is a bound parameter.
-            body, filter_values = build_select(plan, _JOIN_DIALECT)
-            with _select_errors(table, opts.sort, bool(filter_values)):
-                cur.execute(f"select {body}", (*filter_values, opts.limit, opts.offset))
-            pg_rows = cur.fetchall()
+            body, values = build_select(plan, _JOIN_DIALECT)
+            params = (*values, opts.limit, opts.offset)
+            pg_rows = _read(cur, f"select {body}", params, table, plan.compares, sort=opts.sort)
             rows = [
                 {
                     col.name: (None if value is None else str(value))
@@ -828,17 +821,8 @@ class PgSource(DbSource):
         keys = _key_facts(cur, found.oid)
         pk_columns, fk_columns = key_columns(keys.constraints, schema, found.unkeyed_parent)
         columns = [
-            ColMeta(
-                name=c.name,
-                type_name=c.type_name,
-                column_class=column_class(c.type.data_type, c.type.base.schema, c.type.base.name, c.type.is_enum),
-                compare=column_compare(
-                    c.type.data_type, c.type.base.schema, c.type.base.name, c.type.compares_in_own_type()
-                ),
-                key=column_key(c.name, pk_columns, fk_columns),
-                references=fk_columns.get(c.name),
-                collation=c.collation,
-                comment=c.comment,
+            dataclasses.replace(
+                c.meta(), key=column_key(c.name, pk_columns, fk_columns), references=fk_columns.get(c.name)
             )
             for c in readable
         ]
@@ -869,22 +853,18 @@ class PgSource(DbSource):
         return plan_join(spec, tables, opts)
 
     @wrap_driver_errors(psycopg.Error)
-    def count_table(self, schema: str | None, table: str, opts: CountOpts) -> int:
+    def count_table(self, schema: str | None, table: str, opts: CountOpts) -> RowCount:
         with self._cursor(opts.timeout_secs, lenient_text=True) as cur:
             resolved_schema = self._resolve_schema(cur, schema)
             found = self._readable_table(cur, resolved_schema, table)
             meta = self._table_meta(cur, resolved_schema, table, found)
             where_clause, values = table_where_clause(opts.filter or [], meta, _JOIN_DIALECT)
             # Identifiers are catalog-validated as in query_table; every value is a bound parameter.
-            with _select_errors(table, None, bool(values)):
-                cur.execute(
-                    f"select count(*) from {_quote_ident(resolved_schema)}.{_quote_ident(table)}{where_clause}",
-                    values,
-                )
-            return int(one_row(cur)[0])
+            sql = f"select count(*) from {_quote_ident(resolved_schema)}.{_quote_ident(table)}{where_clause}"
+            return RowCount(_read(cur, sql, values, table, bool(opts.filter))[0][0])
 
     @wrap_driver_errors(psycopg.Error)
-    def count_join(self, schema: str | None, spec: JoinSpec, opts: CountOpts) -> int:
+    def count_join(self, schema: str | None, spec: JoinSpec, opts: CountOpts) -> RowCount:
         with self._cursor(opts.timeout_secs, lenient_text=True) as cur:
             listed = self._list_schemas(cur)
             resolved_schema = self._resolve_schema_among(cur, listed, schema)
@@ -892,9 +872,7 @@ class PgSource(DbSource):
             plan = self._plan_join(cur, listed, resolved_schema, spec, join_opts)
             # Built from catalog names and generated aliases only.
             body, values = build_count(plan, _JOIN_DIALECT)
-            with _select_errors(spec.table, None, bool(values)):
-                cur.execute(f"select {body}", values)
-            return int(one_row(cur)[0])
+            return RowCount(_read(cur, f"select {body}", values, spec.table, plan.compares)[0][0])
 
     @wrap_driver_errors(psycopg.Error)
     def value_counts(self, schema: str | None, table: str, opts: ValueCountsOpts) -> ValueCounts:
@@ -905,9 +883,8 @@ class PgSource(DbSource):
             # Identifiers are catalog-validated as in query_table; every value is a bound parameter.
             from_ = f"{_quote_ident(resolved_schema)}.{_quote_ident(table)}"
             body, values = build_table_value_counts(meta, from_, opts.column, opts.filter or [], _JOIN_DIALECT)
-            with _group_errors(opts.column), _select_errors(table, None, bool(values)):
-                cur.execute(f"select {body}", values)
-            return ValueCounts.from_rows(cur.fetchall(), lambda v: v)
+            rows = _read(cur, f"select {body}", values, table, bool(opts.filter), group=opts.column)
+            return ValueCounts.from_rows(rows, lambda v: v)
 
     @wrap_driver_errors(psycopg.Error)
     def value_counts_join(
@@ -920,9 +897,8 @@ class PgSource(DbSource):
             plan = self._plan_join(cur, listed, resolved_schema, spec, join_opts)
             # Built from catalog names and generated aliases only.
             body, values = build_value_counts(plan, _JOIN_DIALECT, column_join, opts.column)
-            with _group_errors(opts.column), _select_errors(spec.table, None, bool(values)):
-                cur.execute(f"select {body}", values)
-            return ValueCounts.from_rows(cur.fetchall(), lambda v: v)
+            rows = _read(cur, f"select {body}", values, spec.table, plan.compares, group=opts.column)
+            return ValueCounts.from_rows(rows, lambda v: v)
 
     @wrap_driver_errors(psycopg.Error)
     def query_join(self, schema: str | None, spec: JoinSpec, opts: JoinOpts) -> JoinData:
@@ -934,9 +910,9 @@ class PgSource(DbSource):
             # The statement is built from catalog names and generated
             # aliases only; every value is a bound parameter.
             body, values = build_select(plan, _JOIN_DIALECT)
-            with _select_errors(spec.table, opts.sort, bool(values)):
-                cur.execute(f"select {body}", (*values, opts.limit + 1, opts.offset))
-            rows, has_more = plan.rows_from(cur.fetchall(), opts.limit, lambda v: None if v is None else str(v))
+            params = (*values, opts.limit + 1, opts.offset)
+            pg_rows = _read(cur, f"select {body}", params, spec.table, plan.compares, sort=opts.sort)
+            rows, has_more = plan.rows_from(pg_rows, opts.limit, lambda v: None if v is None else str(v))
             return JoinData(columns=plan.column_infos(resolved_schema), rows=rows, has_more=has_more)
 
     @wrap_driver_errors(psycopg.Error)
