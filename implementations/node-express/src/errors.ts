@@ -73,72 +73,73 @@ export class UngroupableError extends Error {
   }
 }
 
-/**
- * The allow-list already rejects tables the role can't SELECT, so a
- * `permission denied` (SQLSTATE 42501) reaching the row fetch is a
- * residual edge; report it as NotAllowedError (→ 400) rather than letting
- * the raw driver error surface as a 500, as with SQLSTATE 55000
- * (docs/adapter-decisions.md §5.2/§5.3). Also maps a filter value
- * Postgres rejects (a bad-value SQLSTATE, only when values were bound: a NUL
- * byte, or a value a typed comparison's cast refuses) to FilterError, also
- * 400, never a raw 500 (docs/adapter-decisions.md §5.4.2 has the
- * cross-backend rationale). When the request sorts, an "undefined function"
- * error (SQLSTATE 42883) is the sort column's type having no ordering operator
- * (json, xml, geometric types).
- */
-export function mapSelectDenied(err: unknown, table: string, sort: string | undefined, filtered: boolean): unknown {
-  const code = typeof err === "object" && err !== null && "code" in err ? (err as { code?: unknown }).code : undefined;
-  if (code === "42883" && sort !== undefined) return new UnsortableError(sort);
-  if (code === "42501" || code === "55000") {
-    return new NotAllowedError(`table "${table}"`, "not_readable");
+/** A filter or a join the database refused (spec/protocol.md §2); `message` is the database's own. Maps to 400 query_failed. */
+export class QueryFailedError extends Error {
+  constructor(message: string, cause: unknown) {
+    super(message, { cause });
+    this.name = "QueryFailedError";
   }
-  if (filtered && typeof code === "string" && isBadValueSqlState(code)) {
-    const message = err instanceof Error ? err.message : String(err);
-    return new FilterError(`value invalid for this backend: ${message}`);
-  }
-  return err;
 }
 
-// 54000 is a Postgres array value with more than 6 dimensions.
-const BAD_VALUE_SQLSTATES = new Set([
-  "22000",
-  "22P02",
-  "22003",
-  "22007",
-  "22008",
-  "22015",
-  "22021",
-  "22023",
-  "22025",
-  "22P05",
-  "54000",
+/** No connection to the database. `cause` can name the host and user, so it is only logged. */
+export class ConnectionError extends Error {
+  constructor(cause: unknown) {
+    super("no connection to the database", { cause });
+    this.name = "ConnectionError";
+  }
+}
+
+// By SQLSTATE class: connection, transaction rollback, resources, operator
+// intervention (a shutdown) and system errors; and a lock not available, or
+// damaged data or a damaged index.
+const PG_TROUBLE = /^(08|40|53|57|58|55P03|XX001|XX002)/;
+
+// A file, memory or storage error, a shutdown, a full temporary table, a lock
+// timeout, a deadlock, or a killed query. Every code under 1000 is trouble too.
+const MYSQL_TROUBLE = new Set([1021, 1024, 1026, 1030, 1034, 1037, 1038, 1041, 1053, 1114, 1205, 1213, 1317]);
+
+const SQLITE_TROUBLE = new Set([
+  "SQLITE_BUSY",
+  "SQLITE_LOCKED",
+  "SQLITE_NOMEM",
+  "SQLITE_IOERR",
+  "SQLITE_CORRUPT",
+  "SQLITE_FULL",
+  "SQLITE_NOTADB",
 ]);
 
-/** Whether an engine's SQLSTATE names a bad value, which in a filtered query is the filter's (spec/protocol.md §5.4.2). */
-function isBadValueSqlState(code: string): boolean {
-  return BAD_VALUE_SQLSTATES.has(code);
+/**
+ * An error the database itself reported, as each driver gives it: its message,
+ * and whether it is `trouble` on the server's side, which no request causes.
+ * Undefined for any other error, whose text can name the host.
+ */
+function reportedError(err: unknown): { message: string; trouble: boolean } | undefined {
+  if (!(err instanceof Error)) return undefined;
+  const { message, code, errno, severity, sqlMessage } = err as Error & Record<string, unknown>;
+  if (typeof severity === "string") return { message, trouble: PG_TROUBLE.test(String(code)) };
+  if (typeof sqlMessage === "string") {
+    return { message: sqlMessage, trouble: Number(errno) < 1000 || MYSQL_TROUBLE.has(Number(errno)) };
+  }
+  // sqlite3 puts the code before the message, and SQLITE_MISUSE is its own (a closed handle).
+  if (typeof code === "string" && code.startsWith("SQLITE_") && code !== "SQLITE_MISUSE") {
+    return { message: message.replace(`${code}: `, ""), trouble: SQLITE_TROUBLE.has(code) };
+  }
+  return undefined;
+}
+
+/** The database's own message, for an error it reported itself. */
+export function databaseMessage(err: unknown): string | undefined {
+  return reportedError(err)?.message;
 }
 
 /**
- * MySQL/MariaDB analog of {@link mapSelectDenied}: information_schema.tables
- * lists a table the role holds *any* privilege on, not just SELECT, and
- * there is no has_table_privilege function to gate the listing on (see
- * docs/adapter-decisions.md §5.2/§5.3). A residual
- * ER_TABLEACCESS_DENIED_ERROR (errno 1142, both engines) at the row fetch
- * becomes NotAllowedError (→ 400) instead of a raw 500, and so does a view
- * that no longer resolves (1356) or whose definer is gone (1449, reported as
- * 1045 to a role without SET_USER_ID). A bad value in a filtered query (a cast
- * out of range) becomes a FilterError.
+ * What a failed data query means (spec/protocol.md §2). When it `compares`, for
+ * a filter or a join, whatever the database reports is its answer to that
+ * request, unless it is trouble on the server's side. A code that misses still
+ * shows the database's message, only as the request's fault.
  */
-export function mapSelectDeniedMysql(err: unknown, table: string, filtered: boolean): unknown {
-  if (typeof err !== "object" || err === null) return err;
-  const { errno, sqlState } = err as { errno?: unknown; sqlState?: unknown };
-  if (errno === 1045 || errno === 1142 || errno === 1356 || errno === 1449) {
-    return new NotAllowedError(`table "${table}"`, "not_readable");
-  }
-  if (filtered && typeof sqlState === "string" && isBadValueSqlState(sqlState)) {
-    const message = err instanceof Error ? err.message : String(err);
-    return new FilterError(`value invalid for this backend: ${message}`);
-  }
-  return err;
+export function queryError(err: unknown, compares: boolean): unknown {
+  const reported = reportedError(err);
+  if (!compares || reported === undefined || reported.trouble || isQueryTimeout(err)) return err;
+  return new QueryFailedError(reported.message, err);
 }

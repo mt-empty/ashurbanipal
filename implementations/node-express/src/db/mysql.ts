@@ -1,8 +1,10 @@
 import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise";
-import { assertSafeTimeoutMs, mapSelectDeniedMysql, NotAllowedError } from "../errors.js";
-import { type FilterItem, opIsPattern } from "../filter.js";
+import { assertSafeTimeoutMs, ConnectionError, isQueryTimeout, NotAllowedError, queryError } from "../errors.js";
+import { type FilterItem, hexBytes, int64, literalText, type PathStep } from "../filter.js";
 import {
   BadJoinError,
+  type Bind,
+  type BoundValue,
   buildJoinCount,
   buildJoinSelect,
   buildJoinValueCounts,
@@ -10,10 +12,8 @@ import {
   type CellRender,
   COUNT_FIRST_PARAM,
   type ColMeta,
-  type ColumnClass,
   columnInfo,
   countJoinOpts,
-  type EnumLabels,
   groupUniqueKeys,
   type JoinData,
   type JoinDialect,
@@ -24,19 +24,19 @@ import {
   joinRows,
   joinTableRefs,
   jsonPathString,
+  planCompares,
   planJoin,
   planTable,
   type TableMeta,
-  type TypedCompare,
   tableSchemas,
   tableWhereClause,
   tieBreakKeys,
-  typedClass,
   type UniqueKey,
   VALUE_COUNTS_LIMIT,
 } from "../join.js";
 import {
   applyKeys,
+  type ColumnClassName,
   type ColumnInfo,
   type ColumnRef,
   type CommonValueEntry,
@@ -53,6 +53,7 @@ import {
   pickSchema,
   type QueryOpts,
   type ReferencedByEntry,
+  type RowCount,
   requireExact,
   type SchemaListing,
   type Structure,
@@ -63,6 +64,7 @@ import {
   type ValueCountRow,
   type ValueCounts,
   valueCountsFromRows,
+  type Warnings,
 } from "./types.js";
 
 /** Selects fork-specific query timeout syntax (`spec/protocol.md` §6). */
@@ -140,44 +142,68 @@ export function mysqlColumnRender(dataType: string, columnType: string, mariadb:
 }
 
 /**
- * A `utf8mb4` text, ENUM or SET column compares as stored for every op, so its
- * own collation decides case, and a UUID column for all but LIKE/ILIKE. Any
- * other charset keeps the text cast, since a value it cannot store would be a
- * database error (spec/protocol.md §5.4.2).
+ * A number as MySQL reads it unquoted: an integer, an exact decimal with the
+ * digits typed, or a double where it has an exponent or no decimal holds it.
  */
-function mysqlComparesBare(col: ColMeta, op: string): boolean {
-  const utf8mb4 = col.collation?.startsWith("utf8mb4") ?? false;
-  switch (col.class.kind) {
-    case "text":
-    case "enum":
-      return utf8mb4;
-    case "uuid":
-      return !opIsPattern(op);
-    default:
-      return utf8mb4 && col.type.startsWith("set(");
-  }
+function numberSql(digits: string, bind: Bind): string {
+  const MAX_DIGITS = 65;
+  const MAX_FRACTION = 30;
+  const whole = int64(digits);
+  if (whole !== undefined) return `CAST(${bind(whole)} AS SIGNED)`;
+  const p = bind(digits);
+  const [int, fraction = ""] = digits.replace(/^[+-]/, "").split(".");
+  const exact = !/e/i.test(digits) && fraction.length <= MAX_FRACTION && int.length + fraction.length <= MAX_DIGITS;
+  return `CAST(${p} AS ${exact ? `DECIMAL(${MAX_DIGITS},${fraction.length})` : "DOUBLE"})`;
 }
 
 /**
- * A BIT column's cast target, which `castParam` spells: not an SQL type, so no
- * other column's cast can be read as binary digits.
+ * The digits MySQL reads as a day beside a date column, with or without a time
+ * (`20160101`), when they are text. A number compares as that number, so every
+ * `DATETIME` would be after it.
  */
-const BIT_DIGITS = "bit digits";
+const DATE_DIGITS = /^([0-9]{6}|[0-9]{8}|[0-9]{12}|[0-9]{14})$/;
+
+/** Quoted text for a `BIT` column that is the digits the grid shows. */
+const BIT_DIGITS = /^[01]{1,64}$/;
+
+/**
+ * The CASE that maps a JSON `null` to NULL, up to its ELSE, and the value that
+ * follows it. Only JSON_EXTRACT takes a bound path, and the CONVERT is for
+ * MariaDB's collation check.
+ */
+function jsonGuarded(expr: string, path: PathStep[], bind: Bind): [string, string] {
+  const p = jsonPathString(path);
+  const [first, second] = [bind(p), bind(p)];
+  const guard = `CASE WHEN JSON_TYPE(JSON_EXTRACT(${expr}, ${first})) = CONVERT('NULL' USING utf8mb4) THEN NULL ELSE`;
+  return [guard, `JSON_EXTRACT(${expr}, ${second})`];
+}
 
 export const JOIN_DIALECT: JoinDialect = {
   quote: quoteIdentMysql,
   render: mysqlRender,
-  castParam: (p, target) => (target === BIT_DIGITS ? `CAST(CONV(${p}, 2, 10) AS UNSIGNED)` : `CAST(${p} AS ${target})`),
+  value: (col, v, bind) => {
+    if (typeof v === "object") {
+      // 0.1 is not the FLOAT the grid shows as 0.1.
+      if (col.cast === "FLOAT") return `CAST(${bind(v.number)} AS FLOAT)`;
+      if (col.class === "temporal" && DATE_DIGITS.test(v.number)) return bind(v.number);
+      return numberSql(v.number, bind);
+    }
+    // MySQL reads the string `{}` as a JSON string, and a document is no string.
+    if (col.cast === "JSON") return `CAST(${bind(literalText(v))} AS JSON)`;
+    if (typeof v === "boolean") return `CAST(${bind(v ? 1n : 0n)} AS SIGNED)`;
+    if (col.render === "hex") return bind(hexBytes(v) ?? v);
+    if (typeof col.render === "object" && BIT_DIGITS.test(v)) return `CAST(CONV(${bind(v)}, 2, 10) AS UNSIGNED)`;
+    return bind(v);
+  },
   page: "key-first",
   numbered: false,
   ilike: "lowered-like",
   likeEscape: "",
-  comparesBare: mysqlComparesBare,
   // MySQL doesn't treat `group is null` as grouped when group is an
   // expression, as for a vector (error 1055), so the groups are
   // ordered and cut one level out, by g0.k, or by g0.o where ties sort on a
   // prefix of the group.
-  valueCounts: (group, _textTie, sortTie, value, fromWhere) => {
+  valueCounts: (group, sortTie, value, fromWhere) => {
     const tie = sortTie === undefined ? "k" : "o";
     const tieSelect = sortTie === undefined ? "" : `, ${sortTie} as o`;
     const tieCarry = sortTie === undefined ? "" : ", g0.o";
@@ -189,56 +215,29 @@ export const JOIN_DIALECT: JoinDialect = {
       `order by n desc, g.k is null, g.${tie}`
     );
   },
-  // Only JSON_EXTRACT takes a bound path; the CASE maps a JSON null to SQL
-  // NULL, with CONVERT for MariaDB's collation check. Left uncast so the
-  // utf8mb4_bin text compares case-sensitively.
-  jsonPath: (expr, path, bind) => {
-    const p = jsonPathString(path);
-    const [first, second] = [bind(p), bind(p)];
-    return (
-      `CASE WHEN JSON_TYPE(JSON_EXTRACT(${expr}, ${first})) = CONVERT('NULL' USING utf8mb4) ` +
-      `THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(${expr}, ${second})) END`
-    );
+  // Left uncast so the utf8mb4_bin text compares case-sensitively.
+  jsonText: (expr, path, bind) => {
+    const [guard, value] = jsonGuarded(expr, path, bind);
+    return `${guard} JSON_UNQUOTE(${value}) END`;
   },
+  // The whole comparison sits inside the CASE: MariaDB reads a JSON `true` as 1
+  // only straight from JSON_EXTRACT.
+  jsonValue: (expr, path, bind) => {
+    const [guard, value] = jsonGuarded(expr, path, bind);
+    return [`${guard} ${value}`, " END"];
+  },
+  // MySQL has a JSON boolean, which equals no number.
+  jsonLiteral: (v, bind) =>
+    typeof v === "boolean" ? `CAST(${bind(String(v))} AS JSON)` : numberSql(literalText(v), bind),
 };
 
-/**
- * The typed filter comparison for an information_schema.COLUMNS.DATA_TYPE and
- * COLUMN_TYPE (spec/protocol.md §5.4.2); the casts are in
- * docs/adapter-decisions.md §5.4.2. A tinyint(1) is MySQL's BOOLEAN, and some
- * frameworks store a boolean as bit(1).
- */
-export function mysqlTypedCompare(dataType: string, columnType: string): TypedCompare | undefined {
-  if (BINARY_TYPES.has(dataType.toLowerCase())) return { form: "hex", bindsBytes: true };
-  switch (dataType.toLowerCase()) {
-    case "tinyint":
-    case "smallint":
-    case "mediumint":
-    case "int":
-    case "integer":
-    case "bigint":
-    case "decimal":
-    case "numeric":
-      return columnType.toLowerCase().startsWith("tinyint(1)")
-        ? { form: "mysql-decimal", cast: "DECIMAL(65,30)", boolWords: true }
-        : { form: "mysql-decimal", cast: "DECIMAL(65,30)" };
-    case "bit":
-      return { form: "mysql-bits", cast: BIT_DIGITS, boolWords: columnType.toLowerCase() === "bit(1)" };
-    case "float":
-      return { form: "mysql-float", cast: "FLOAT" };
-    case "double":
-      return { form: "mysql-float", cast: "DOUBLE" };
-    case "date":
-      return { form: "mysql-date" };
-    case "datetime":
-    case "timestamp":
-      return { form: "mysql-datetime" };
-    case "time":
-      return { form: "mysql-time" };
-    default:
-      return undefined;
-  }
-}
+const MARIADB_JOIN_DIALECT: JoinDialect = {
+  ...JOIN_DIALECT,
+  // MariaDB has no JSON boolean, so `true` is 1 there, as in SQL.
+  jsonLiteral: (v, bind) => numberSql(typeof v === "boolean" ? String(Number(v)) : literalText(v), bind),
+};
+
+const dialectOf = (variant: Variant): JoinDialect => (variant === "mariadb" ? MARIADB_JOIN_DIALECT : JOIN_DIALECT);
 
 /**
  * The relations GET /api/tables lists, and so the allow-list every route
@@ -253,50 +252,67 @@ const MARIADB_JSON_COLUMNS_SQL =
   "where constraint_schema = ? and table_name = ? " +
   "and check_clause = concat('json_valid(`', replace(constraint_name, '`', '``'), '`)')";
 
-/**
- * An ENUM's labels from its COLUMN_TYPE, `enum('a','b')`; undefined if it
- * can't be read, so the value is not checked.
- */
-export function mysqlEnumLabels(dataType: string, columnType: string, collation?: string): EnumLabels | undefined {
-  if (dataType.toLowerCase() !== "enum") return undefined;
-  const m = /^enum\((.*)\)$/s.exec(columnType);
-  if (!m) return undefined;
-  const items = /^'((?:[^']|'')*)'(,|$)/s;
-  // MySQL stores '' for a value no label matched, and renders it so.
-  const labels = [""];
-  let rest = m[1] as string;
-  while (rest.length > 0) {
-    const item = items.exec(rest);
-    if (!item) return undefined;
-    labels.push((item[1] as string).replaceAll("''", "'"));
-    rest = rest.slice(item[0].length);
-    if (item[2] === "," && rest.length === 0) return undefined;
-  }
-  if (labels.length === 1) return undefined;
-  return { labels, foldCase: collation?.endsWith("_ci") ?? false };
-}
-
-/** `spec/protocol.md` §5.11.2; the mapping is in `docs/adapter-decisions.md` §5.11. */
-export function mysqlColumnClass(dataType: string, columnType: string): ColumnClass {
-  const typed = typedClass(mysqlTypedCompare(dataType, columnType));
-  if (typed) return typed;
-  switch (dataType.toLowerCase()) {
+/** `spec/protocol.md` §5.4.1; the mapping is in `docs/adapter-decisions.md` §5.11. */
+export function mysqlColumnClass(dataType: string): ColumnClassName {
+  const dt = dataType.toLowerCase();
+  if (BINARY_TYPES.has(dt)) return "binary";
+  switch (dt) {
+    case "tinyint":
+    case "smallint":
+    case "mediumint":
+    case "int":
+    case "integer":
+    case "bigint":
+    case "decimal":
+    case "numeric":
+      return "number";
+    case "float":
+    case "double":
+      return "float";
+    case "date":
+    case "datetime":
+    case "timestamp":
+      return "temporal";
+    case "time":
+      return "time";
     case "char":
     case "varchar":
     case "tinytext":
     case "text":
     case "mediumtext":
     case "longtext":
-      return { kind: "text" };
+      return "text";
     case "uuid":
-      return { kind: "uuid" };
+      return "uuid";
     case "enum":
-      return { kind: "enum", enumType: columnType };
+      return "enum";
     case "json":
-      return { kind: "json" };
+      return "json";
     default:
-      return { kind: "other" };
+      return "other";
   }
+}
+
+/** A column with everything its type decides. */
+export function mysqlColumnMeta(name: string, dataType: string, columnType: string, variant: Variant): ColMeta {
+  const dt = dataType.toLowerCase();
+  const cls = mysqlColumnClass(dt);
+  const col: ColMeta = {
+    name,
+    type: columnType,
+    class: cls,
+    // MySQL stores these as characters, so its own LIKE reads what the grid shows.
+    nativeLike: ["text", "enum", "json"].includes(cls) || dt === "set",
+    // MySQL finds no row for a TIME in a list of bound values, cast or not.
+    splitsLists: cls === "time" && variant === "mysql",
+    sortsByPrefix: mysqlSortsByPrefix(dt),
+  };
+  const render = mysqlColumnRender(dt, columnType, variant === "mariadb");
+  if (render) col.render = render;
+  // A spatial value or a vector has no `=` that takes the text the grid shows.
+  if (render === "wkt" || render === "mariadb-vector" || render === "mysql-vector") col.comparesText = "equality";
+  if (dt === "float" || dt === "json") col.cast = dt.toUpperCase();
+  return col;
 }
 
 // Explicit aliases keep row keys stable across MySQL and MariaDB.
@@ -307,6 +323,43 @@ async function queryRows(
 ): Promise<Record<string, unknown>[]> {
   const [rows] = await conn.query<RowDataPacket[]>(sql, params);
   return rows;
+}
+
+/**
+ * Runs a data statement. What MySQL's missing SELECT gate lets through is
+ * not_readable: a table (1142) or a column (1143) the role can't read, and a
+ * view that no longer resolves (1356) or whose definer is gone (1449, reported
+ * as 1045 to a role without SET_USER_ID).
+ */
+async function dataRows(
+  conn: PoolConnection,
+  sql: string,
+  params: BoundValue[],
+  table: string,
+  compares: boolean,
+): Promise<Record<string, unknown>[]> {
+  return queryRows(conn, sql, params).catch((err: unknown) => {
+    const { errno } = err as { errno?: unknown };
+    if ([1045, 1142, 1143, 1356, 1449].includes(Number(errno))) {
+      throw new NotAllowedError(`table "${table}"`, "not_readable");
+    }
+    throw queryError(err, compares);
+  });
+}
+
+/**
+ * What the last statement on `conn` warned about, asked only when it held a
+ * comparison from the request. `show warnings` stops at `max_error_count`, its
+ * count doesn't.
+ */
+async function readWarnings(conn: PoolConnection, compares: boolean): Promise<Warnings | undefined> {
+  if (!compares) return undefined;
+  const [counted] = await queryRows(conn, "show count(*) warnings");
+  const count = Number(Object.values(counted)[0]);
+  if (count === 0) return undefined;
+  const [first] = await queryRows(conn, "show warnings limit 1");
+  // Empty where max_error_count is 0, which keeps no messages.
+  return { first: String(first?.Message ?? ""), count };
 }
 
 /** One column pair of a foreign key, each end with the database it is in. */
@@ -359,7 +412,11 @@ export class MySqlSource implements DbSource {
     if (this.variantPromise === undefined) {
       const detect = (async (): Promise<Variant> => {
         // The variant picks the server-side timeout syntax, so this probe is bounded on the client.
-        const [rows] = await this.pool.query<RowDataPacket[]>({ sql: "select version() as v", timeout: timeoutMs });
+        const [rows] = await this.pool
+          .query<RowDataPacket[]>({ sql: "select version() as v", timeout: timeoutMs })
+          .catch((err: unknown) => {
+            throw isQueryTimeout(err) ? err : new ConnectionError(err);
+          });
         const version = String(rows[0]?.v ?? "");
         return version.toLowerCase().includes("mariadb") ? "mariadb" : "mysql";
       })();
@@ -376,9 +433,13 @@ export class MySqlSource implements DbSource {
   // Keep schema resolution on one connection (`spec/protocol.md` §5).
   private async withTx<T>(timeoutMs: number, fn: (conn: PoolConnection, variant: Variant) => Promise<T>): Promise<T> {
     const variant = await this.variant(timeoutMs);
-    const conn = await this.pool.getConnection();
+    const conn = await this.pool.getConnection().catch((err: unknown) => {
+      throw new ConnectionError(err);
+    });
     try {
-      await conn.query("START TRANSACTION READ ONLY");
+      await conn.query("START TRANSACTION READ ONLY").catch((err: unknown) => {
+        throw new ConnectionError(err);
+      });
       const result = await fn(conn, variant);
       await conn.commit();
       return result;
@@ -622,23 +683,12 @@ export class MySqlSource implements DbSource {
     const jsonColumns = await this.mariadbJsonColumns(conn, variant, schema, table, timeoutMs);
     const columns = rows.map((r): ColMeta => {
       const name = r.column_name as string;
-      const col: ColMeta = jsonColumns.has(name)
-        ? { name, type: "json", class: { kind: "json" } }
-        : // column_type keeps what data_type drops: tinyint(1), int unsigned, an enum's members.
-          { name, type: String(r.column_type), class: mysqlColumnClass(r.data_type as string, String(r.column_type)) };
-      const compare = jsonColumns.has(name)
-        ? undefined
-        : mysqlTypedCompare(r.data_type as string, String(r.column_type));
-      if (compare) col.compare = compare;
-      const labels = mysqlEnumLabels(
-        r.data_type as string,
-        String(r.column_type),
-        (r.collation_name as string | null) ?? undefined,
-      );
-      if (labels) col.labels = labels;
-      const render = mysqlColumnRender(r.data_type as string, r.column_type as string, variant === "mariadb");
-      if (render) col.render = render;
-      if (mysqlSortsByPrefix(r.data_type as string)) col.sortsByPrefix = true;
+      // column_type keeps what data_type drops: tinyint(1), int unsigned, an enum's members.
+      const col = mysqlColumnMeta(name, r.data_type as string, String(r.column_type), variant);
+      if (jsonColumns.has(name)) {
+        col.type = "json";
+        col.class = "json";
+      }
       if (r.collation_name) col.collation = r.collation_name as string;
       applyKeys(col, pkColumns, fkColumns);
       const comment = r.column_comment as string;
@@ -712,19 +762,18 @@ export class MySqlSource implements DbSource {
     table: string,
     filter: FilterItem[],
     timeoutMs: number,
-  ): Promise<number> {
+  ): Promise<RowCount> {
     return this.withTx(timeoutMs, async (conn, variant) => {
       const realSchema = await this.resolveSchemaInTx(conn, variant, schema, timeoutMs);
       const tables = await this.allowedTablesInTx(conn, variant, realSchema, timeoutMs);
       const realTable = requireExact(tables, table, "table");
       const meta = await this.tableMeta(conn, variant, realSchema, realTable, timeoutMs);
-      const { where, values } = tableWhereClause(filter, meta, JOIN_DIALECT, COUNT_FIRST_PARAM);
+      const { where, values } = tableWhereClause(filter, meta, dialectOf(variant), COUNT_FIRST_PARAM);
       // Identifiers are catalog-validated as in queryTable; every value is a bound ? parameter.
       const body = `count(*) as n from ${quoteIdentMysql(realSchema)}.${quoteIdentMysql(realTable)}${where}`;
-      const rows = await queryRows(conn, timedSelect(variant, timeoutMs, body), values).catch((err: unknown) => {
-        throw mapSelectDeniedMysql(err, realTable, values.length > 0);
-      });
-      return Number(rows[0].n);
+      const compares = filter.length > 0;
+      const rows = await dataRows(conn, timedSelect(variant, timeoutMs, body), values, realTable, compares);
+      return { count: Number(rows[0].n), warnings: await readWarnings(conn, compares) };
     });
   }
 
@@ -733,15 +782,14 @@ export class MySqlSource implements DbSource {
     spec: JoinSpec,
     filter: FilterItem[],
     timeoutMs: number,
-  ): Promise<number> {
+  ): Promise<RowCount> {
     return this.withTx(timeoutMs, async (conn, variant) => {
       const { plan } = await this.planJoinOn(conn, variant, schema, spec, countJoinOpts(filter), timeoutMs);
       // Built from catalog names and generated aliases only.
-      const { body, values } = buildJoinCount(plan, JOIN_DIALECT);
-      const rows = await queryRows(conn, timedSelect(variant, timeoutMs, body), values).catch((err: unknown) => {
-        throw mapSelectDeniedMysql(err, spec.table, values.length > 0);
-      });
-      return Number(rows[0].n);
+      const { body, values } = buildJoinCount(plan, dialectOf(variant));
+      const compares = planCompares(plan);
+      const rows = await dataRows(conn, timedSelect(variant, timeoutMs, body), values, spec.table, compares);
+      return { count: Number(rows[0].n), warnings: await readWarnings(conn, compares) };
     });
   }
 
@@ -759,10 +807,9 @@ export class MySqlSource implements DbSource {
       const meta = await this.tableMeta(conn, variant, realSchema, realTable, timeoutMs);
       // Identifiers are catalog-validated as in queryTable; every value is a bound ? parameter.
       const from = `${quoteIdentMysql(realSchema)}.${quoteIdentMysql(realTable)}`;
-      const { body, values } = buildTableValueCounts(meta, from, column, filter, JOIN_DIALECT);
-      const rows = await queryRows(conn, timedSelect(variant, timeoutMs, body), values).catch((err: unknown) => {
-        throw mapSelectDeniedMysql(err, realTable, values.length > 0);
-      });
+      const { body, values } = buildTableValueCounts(meta, from, column, filter, dialectOf(variant));
+      const sql = timedSelect(variant, timeoutMs, body);
+      const rows = await dataRows(conn, sql, values, realTable, filter.length > 0);
       return valueCountsFromRows(rows as ValueCountRow[]);
     });
   }
@@ -778,10 +825,9 @@ export class MySqlSource implements DbSource {
     return this.withTx(timeoutMs, async (conn, variant) => {
       const { plan } = await this.planJoinOn(conn, variant, schema, spec, countJoinOpts(filter), timeoutMs);
       // Built from catalog names and generated aliases only.
-      const { body, values } = buildJoinValueCounts(plan, JOIN_DIALECT, columnJoin, column);
-      const rows = await queryRows(conn, timedSelect(variant, timeoutMs, body), values).catch((err: unknown) => {
-        throw mapSelectDeniedMysql(err, spec.table, values.length > 0);
-      });
+      const { body, values } = buildJoinValueCounts(plan, dialectOf(variant), columnJoin, column);
+      const sql = timedSelect(variant, timeoutMs, body);
+      const rows = await dataRows(conn, sql, values, spec.table, planCompares(plan));
       return valueCountsFromRows(rows as ValueCountRow[]);
     });
   }
@@ -792,16 +838,13 @@ export class MySqlSource implements DbSource {
 
       // The statement is built from catalog names and generated aliases
       // only; every value is a bound ? parameter.
-      const { body, values } = buildJoinSelect(plan, JOIN_DIALECT);
-      const rows = await queryRows(conn, timedSelect(variant, timeoutMs, body), [
-        ...values,
-        opts.limit + 1,
-        opts.offset,
-      ]).catch((err: unknown) => {
-        throw mapSelectDeniedMysql(err, spec.table, values.length > 0);
-      });
+      const { body, values } = buildJoinSelect(plan, dialectOf(variant));
+      const compares = planCompares(plan);
+      const params = [...values, opts.limit + 1, opts.offset];
+      const rows = await dataRows(conn, timedSelect(variant, timeoutMs, body), params, spec.table, compares);
+      const warnings = await readWarnings(conn, compares);
       const out = joinRows(plan, rows, opts.limit, cellToJson);
-      return { columns: joinColumnInfos(plan, realSchema), rows: out.rows, has_more: out.hasMore };
+      return { columns: joinColumnInfos(plan, realSchema), rows: out.rows, has_more: out.hasMore, warnings };
     });
   }
 
@@ -819,15 +862,12 @@ export class MySqlSource implements DbSource {
 
       // The statement is built from catalog names and generated aliases
       // only; every value is a bound ? parameter.
-      const { body, values: filterValues } = buildJoinSelect(plan, JOIN_DIALECT);
-      const dataRows = await queryRows(conn, timedSelect(variant, timeoutMs, body), [
-        ...filterValues,
-        opts.limit,
-        opts.offset,
-      ]).catch((err: unknown) => {
-        throw mapSelectDeniedMysql(err, realTable, filterValues.length > 0);
-      });
-      const outRows = joinRows(plan, dataRows, opts.limit, cellToJson).rows;
+      const { body, values: filterValues } = buildJoinSelect(plan, dialectOf(variant));
+      const compares = planCompares(plan);
+      const params = [...filterValues, opts.limit, opts.offset];
+      const rows = await dataRows(conn, timedSelect(variant, timeoutMs, body), params, realTable, compares);
+      const warnings = await readWarnings(conn, compares);
+      const outRows = joinRows(plan, rows, opts.limit, cellToJson).rows;
 
       const totalSql = timedSelect(
         variant,
@@ -839,7 +879,7 @@ export class MySqlSource implements DbSource {
       const totalApprox =
         totalRows.length > 0 && totalRows[0].table_rows !== null ? Number(totalRows[0].table_rows) : -1;
 
-      return { columns, rows: outRows, total_approx: totalApprox };
+      return { columns, rows: outRows, total_approx: totalApprox, warnings };
     });
   }
 

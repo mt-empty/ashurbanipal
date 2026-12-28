@@ -1,32 +1,25 @@
 import mysql, { type Pool } from "mysql2/promise";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import {
   JOIN_DIALECT,
   MySqlSource,
-  mysqlColumnClass,
+  mysqlColumnMeta,
   mysqlColumnRender,
-  mysqlEnumLabels,
   mysqlRender,
   mysqlSortsByPrefix,
   timedSelect,
   type Variant,
 } from "../../src/db/mysql.js";
 import type { QueryOpts } from "../../src/db/types.js";
-import { isQueryTimeout, NotAllowedError } from "../../src/errors.js";
-import {
-  BadJoinError,
-  buildJoinSelect,
-  buildTableValueCounts,
-  parseJoin,
-  planTable,
-  type TableMeta,
-} from "../../src/join.js";
+import { ConnectionError, isQueryTimeout, NotAllowedError, QueryFailedError } from "../../src/errors.js";
+import { errorResult } from "../../src/handlers.js";
+import { buildJoinSelect, buildTableValueCounts, parseJoin, planTable, type TableMeta } from "../../src/join.js";
 import { describeWithEnv } from "../helpers.js";
 
 // Live-instance coverage against the devcontainer's MySQL and MariaDB services.
 
 // No live instance needed: a fake pool proves a failed variant() probe is retried, not cached.
-describe("MySqlSource variant() detection", () => {
+describe("MySqlSource on a failing pool", () => {
   it("does not permanently poison itself after one failed detection", async () => {
     let calls = 0;
     const fakePool = {
@@ -42,9 +35,21 @@ describe("MySqlSource variant() detection", () => {
     const source = new MySqlSource(fakePool);
     const variant = source as unknown as { variant(): Promise<Variant> };
 
-    await expect(variant.variant()).rejects.toThrow(/simulated transient failure/);
+    await expect(variant.variant()).rejects.toBeInstanceOf(ConnectionError);
     await expect(variant.variant()).resolves.toBe("mysql");
     expect(calls).toBe(2);
+  });
+
+  it("calls a pool or a first statement that fails a lost connection", async () => {
+    const lost = async () => {
+      throw new Error("connect ECONNREFUSED 10.0.0.5:3306");
+    };
+    const query = async () => [[{ v: "8.0.35" }]];
+    const dead = { query: lost, rollback: lost, release: () => {} };
+    for (const getConnection of [lost, async () => dead]) {
+      const source = new MySqlSource({ query, getConnection } as unknown as Pool);
+      await expect(source.listTables(undefined, 5000)).rejects.toBeInstanceOf(ConnectionError);
+    }
   });
 });
 
@@ -272,7 +277,9 @@ function runSuiteFor(label: string, envVar: "MYSQL_TEST_URL" | "MARIADB_TEST_URL
       const left = parseJoin(
         JSON.stringify({
           table: "users",
-          joins: [{ type: "left", table: "orders", on: [{ left: { join: 0, column: "id" }, right: "user_id" }] }],
+          joins: [
+            { type: "left", table: "orders", on: [{ left: { join: 0, column: "id" }, op: "=", right: "user_id" }] },
+          ],
         }),
       );
       const all = await source.queryJoin(undefined, left, { ...baseOpts, filter: [] }, 5000);
@@ -290,42 +297,93 @@ function runSuiteFor(label: string, envVar: "MYSQL_TEST_URL" | "MARIADB_TEST_URL
       expect(one.rows).toHaveLength(1);
     });
 
-    it("joins: differing text collations are a BadJoinError, not a database error", async () => {
+    it("joins: clashing text collations fail with the database's own message", async () => {
       const db = await fresh();
-      await db.pool.query("create table ca (v varchar(20) collate utf8mb4_bin)");
+      await db.pool.query("create table ca (v varchar(20) collate utf8mb4_unicode_ci)");
       await db.pool.query("create table cb (v varchar(20) collate utf8mb4_general_ci)");
       const source = new MySqlSource(db.pool);
       const clash = parseJoin(
         JSON.stringify({
           table: "ca",
-          joins: [{ type: "inner", table: "cb", on: [{ left: { join: 0, column: "v" }, right: "v" }] }],
+          joins: [{ type: "inner", table: "cb", on: [{ left: { join: 0, column: "v" }, op: "=", right: "v" }] }],
         }),
       );
-      await expect(source.queryJoin(undefined, clash, { ...baseOpts, filter: [] }, 5000)).rejects.toBeInstanceOf(
-        BadJoinError,
-      );
+      const failed = source.queryJoin(undefined, clash, { ...baseOpts, filter: [] }, 5000);
+      await expect(failed).rejects.toBeInstanceOf(QueryFailedError);
+      await expect(failed).rejects.toThrow(/^Illegal mix of collations/);
     });
 
-    it("joins: column classes follow data_type", () => {
-      expect(mysqlColumnClass("bigint", "bigint")).toEqual({ kind: "number" });
-      expect(mysqlColumnClass("VARCHAR", "varchar(20)")).toEqual({ kind: "text" });
-      expect(mysqlColumnClass("enum", "enum('a','b')")).toEqual({ kind: "enum", enumType: "enum('a','b')" });
-      expect(mysqlColumnClass("json", "json")).toEqual({ kind: "json" });
-      for (const [t, kind] of [
-        ["TINYINT", "number"],
-        ["decimal", "number"],
-        ["date", "temporal"],
-        ["datetime", "temporal"],
-        ["timestamp", "temporal"],
-        ["time", "time"],
-        ["float", "float"],
-        ["double", "float"],
-        ["year", "other"],
-      ] as const) {
-        expect(mysqlColumnClass(t, t), t).toEqual({ kind });
+    it("reports what a filter or a join warned about, and nothing else", async () => {
+      const db = await fresh();
+      const source = new MySqlSource(db.pool);
+      const filter: QueryOpts["filter"] = [{ column: "age", op: "=", value: "abc" }];
+      const self = parseJoin(
+        JSON.stringify({
+          table: "users",
+          joins: [
+            { type: "inner", table: "users", on: [{ left: { join: 0, column: "email" }, op: "=", right: "age" }] },
+          ],
+        }),
+      );
+      const warned = { first: expect.stringContaining("Truncated incorrect"), count: expect.any(Number) };
+      expect((await source.queryTable(undefined, "users", { ...baseOpts, filter }, 5000)).warnings).toEqual(warned);
+      expect((await source.countTable(undefined, "users", filter, 5000)).warnings).toEqual(warned);
+      expect((await source.queryJoin(undefined, self, baseOpts, 5000)).warnings).toEqual(warned);
+      expect((await source.countJoin(undefined, self, [], 5000)).warnings).toEqual(warned);
+
+      expect(await source.valueCounts(undefined, "users", "age", filter, 5000)).not.toHaveProperty("warnings");
+      const clean: QueryOpts["filter"] = [{ column: "age", op: "=", value: { number: "30" } }];
+      expect(await source.countTable(undefined, "users", clean, 5000)).toEqual({ count: 2 });
+    });
+
+    it("counts every warning, past the ones the server keeps", async () => {
+      const db = await fresh();
+      await db.pool.query("create table codes (code varchar(20))");
+      await db.pool.query("insert into codes select concat('x', a.id, b.id, c.id) from users a, users b, users c");
+      const conn = await db.pool.getConnection();
+      await conn.query("set session max_error_count = 1");
+      const pinned = { query: conn.query.bind(conn), getConnection: async () => conn } as unknown as Pool;
+      const filter: QueryOpts["filter"] = [{ column: "code", op: "=", value: { number: "1" } }];
+      const { count, warnings } = await new MySqlSource(pinned).countTable(undefined, "codes", filter, 5000);
+      expect([count, warnings?.count]).toEqual([0, 27]);
+    });
+
+    it("a list of times finds its rows", async () => {
+      const db = await fresh();
+      await db.pool.query("create table shifts (id integer primary key, starts time)");
+      await db.pool.query("insert into shifts values (1, '08:00:00'), (2, '12:30:00'), (3, '20:00:00')");
+      const source = new MySqlSource(db.pool);
+      const filter: QueryOpts["filter"] = [{ column: "starts", op: "IN", value: ["08:00", "20:00:00"] }];
+      const { rows } = await source.queryTable(undefined, "shifts", { ...baseOpts, filter }, 5000);
+      expect(rows.map((r) => r.id)).toEqual(["1", "3"]);
+    });
+
+    // MySQL's JSON `true` equals no number, and MariaDB has no JSON boolean.
+    it("compares a boolean at a path as this fork reads one", async () => {
+      const db = await fresh();
+      await db.pool.query("create table docs (id integer primary key, doc json)");
+      await db.pool.query(`insert into docs values (1, '{"on": true}'), (2, '{"on": 1}'), (3, '{"on": false}')`);
+      const source = new MySqlSource(db.pool);
+      const filter: QueryOpts["filter"] = [{ column: "doc", path: ["on"], op: "=", value: true }];
+      const { rows } = await source.queryTable(undefined, "docs", { ...baseOpts, filter }, 5000);
+      expect(rows.map((r) => r.id)).toEqual(expectedVariant === "mariadb" ? ["1", "2"] : ["1"]);
+    });
+
+    it("a failed login names no user or host", async () => {
+      const url = new URL(baseUrl ?? "");
+      url.username = "app_user";
+      url.password = "wrong";
+      const pool = mysql.createPool({ uri: url.toString(), allowPublicKeyRetrieval: true });
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const err = await new MySqlSource(pool).listTables(undefined, 5000).catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(ConnectionError);
+        expect(String((err as Error).cause)).toContain("app_user");
+        expect(errorResult(err).body).not.toContain("app_user");
+      } finally {
+        log.mockRestore();
+        await pool.end();
       }
-      expect(mysqlColumnClass("double", "double")).toEqual({ kind: "float" });
-      expect(mysqlColumnClass("set", "set('a','b')")).toEqual({ kind: "other" });
     });
 
     // Each fork has its own timeout syntax (MAX_EXECUTION_TIME hint, SET STATEMENT
@@ -365,19 +423,32 @@ function runSuiteFor(label: string, envVar: "MYSQL_TEST_URL" | "MARIADB_TEST_URL
 runSuiteFor("MySQL", "MYSQL_TEST_URL", "mysql");
 runSuiteFor("MariaDB", "MARIADB_TEST_URL", "mariadb");
 
-describe("mysqlEnumLabels", () => {
-  it("reads the labels from the column type", () => {
-    expect(mysqlEnumLabels("enum", "enum('a','it''s','x,y')")?.labels).toEqual(["", "a", "it's", "x,y"]);
-    expect(mysqlEnumLabels("enum", "enum('a'")).toBeUndefined();
-    expect(mysqlEnumLabels("set", "set('a')")).toBeUndefined();
+describe("mysqlColumnMeta", () => {
+  it("classes follow data_type", () => {
+    for (const [t, cls] of [
+      ["TINYINT", "number"],
+      ["bigint", "number"],
+      ["decimal", "number"],
+      ["VARCHAR", "text"],
+      ["enum", "enum"],
+      ["json", "json"],
+      ["date", "temporal"],
+      ["datetime", "temporal"],
+      ["timestamp", "temporal"],
+      ["time", "time"],
+      ["float", "float"],
+      ["double", "float"],
+      ["blob", "binary"],
+      ["year", "other"],
+      ["set", "other"],
+    ] as const) {
+      expect(mysqlColumnMeta("c", t, t, "mysql").class, t).toBe(cls);
+    }
   });
 
-  it("folds case only under a _ci collation", () => {
-    expect(mysqlEnumLabels("enum", "enum('Paid')", "utf8mb4_0900_ai_ci")).toEqual({
-      labels: ["", "Paid"],
-      foldCase: true,
-    });
-    expect(mysqlEnumLabels("enum", "enum('Paid')", "utf8mb4_bin")).toEqual({ labels: ["", "Paid"], foldCase: false });
+  it("splits a list of times only on MySQL", () => {
+    expect(mysqlColumnMeta("c", "time", "time", "mysql").splitsLists).toBe(true);
+    expect(mysqlColumnMeta("c", "time", "time", "mariadb").splitsLists).toBe(false);
   });
 });
 
@@ -401,8 +472,8 @@ describe("a MySQL vector column", () => {
   const meta: TableMeta = {
     name: "t",
     columns: [
-      { name: "v", type: "vector(3)", class: { kind: "other" }, render: "mysql-vector" },
-      { name: "p", type: "point", class: { kind: "other" }, render: "wkt" },
+      { name: "v", type: "vector(3)", class: "other", render: "mysql-vector" },
+      { name: "p", type: "point", class: "other", render: "wkt" },
     ],
     orderKeys: [],
   };
@@ -429,7 +500,7 @@ describe("a MySQL text or blob column", () => {
   it("sorts on a prefix but groups whole", () => {
     const meta: TableMeta = {
       name: "t",
-      columns: [{ name: "body", type: "longtext", class: { kind: "text" }, sortsByPrefix: true }],
+      columns: [{ name: "body", type: "longtext", class: "text", sortsByPrefix: true }],
       orderKeys: [],
     };
     const page = buildJoinSelect(

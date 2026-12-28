@@ -38,8 +38,7 @@ export function opTakesValue(op: string): boolean {
 
 // The hardcoded operator -> SQL-keyword table (spec/protocol.md §5.4.2) —
 // wire text never becomes an operator except through this match. join.ts's
-// filterSql wraps the keyword in each engine's cast and placeholder syntax,
-// and spells IN, BETWEEN and ILIKE itself.
+// compareSql spells IN, BETWEEN and ILIKE itself.
 export function opSql(op: string): string {
   switch (op) {
     case "=":
@@ -71,13 +70,15 @@ export function opSql(op: string): string {
   }
 }
 
-/** LIKE/ILIKE always compare the text cast, whatever the column's class. */
+/** The ops whose value is a pattern, which is always bound as text. */
 export function opIsPattern(op: string): boolean {
   return op === "LIKE" || op === "ILIKE";
 }
 
-/** The ops that may compare with a `value_column`. */
-export function opIsComparison(op: string): boolean {
+/** The ops that compare two columns: in an `on` pair, or with a `value_column`. */
+export type ComparisonOp = "=" | "!=" | ">" | "<" | ">=" | "<=";
+
+export function opIsComparison(op: string): op is ComparisonOp {
   return op === "=" || op === "!=" || op === ">" || op === "<" || op === ">=" || op === "<=";
 }
 
@@ -87,14 +88,17 @@ export interface ColumnOperand {
   join?: number;
 }
 
+/** One value by how the user typed it (spec/protocol.md §5.4.2): quoted text, `true` or `false`, or a number as its digits. */
+export type FilterLiteral = string | boolean | { number: string };
+
 /** Untrusted filter input; tableWhereClause validates `column` before SQL (spec/protocol.md §5.4.2). */
 export interface Condition {
   logic?: "AND" | "OR";
   not?: boolean;
   column: string;
   op: string;
-  /** A string for most ops; an array of strings for IN and BETWEEN. */
-  value?: string | string[];
+  /** One value for most ops; an array for IN and BETWEEN. */
+  value?: FilterLiteral | FilterLiteral[];
   /** Table position, accepted only by {@link parseFilterForJoin} (spec/protocol.md §5.11.3). */
   join?: number;
   path?: PathStep[];
@@ -137,7 +141,7 @@ export function mapItems<C extends object, D extends object>(
 /**
  * The structural rules of spec/protocol.md §5.4.2 that span items: `logic`
  * on every item but the first of each array, group depth and size, the
- * condition count; and per condition its op and value shape.
+ * condition count; and per condition its op, value shape and path.
  */
 export function checkItems(items: readonly FilterItem[]): void {
   let count = 0;
@@ -168,6 +172,7 @@ export function checkItems(items: readonly FilterItem[]): void {
       if (!VALID_OPS.has(item.op)) throw new FilterError(`condition ${at} has invalid op "${item.op}"`);
       if (item.value_column !== undefined) checkValueColumn(item, at);
       else checkValueShape(item, at);
+      if (item.path !== undefined) checkPath(item.path, at);
     });
   };
   walk(items, "", 0);
@@ -260,18 +265,13 @@ function validateItemShape(raw: unknown, index: string, depth: number, allowJoin
   if (obj.not !== undefined && typeof obj.not !== "boolean") {
     throw new FilterError(`condition ${index} has a non-boolean "not"`);
   }
-  if (
-    obj.value !== undefined &&
-    typeof obj.value !== "string" &&
-    !(Array.isArray(obj.value) && obj.value.every((v) => typeof v === "string"))
-  ) {
-    throw new FilterError(`condition ${index} has a "value" that is neither a string nor an array of strings`);
+  if (obj.value !== undefined && !(Array.isArray(obj.value) ? obj.value : [obj.value]).every(isLiteral)) {
+    throw new FilterError(`condition ${index} has a "value" that is not ${LITERAL_FORMS}, or an array of these`);
   }
   if (obj.join !== undefined && (typeof obj.join !== "number" || !Number.isInteger(obj.join) || obj.join < 0)) {
     throw new FilterError(`condition ${index} has an invalid "join" position`);
   }
   const path = obj.path ?? undefined;
-  if (path !== undefined) checkPath(path, index);
   const valueColumn = obj.value_column ?? undefined;
   if (valueColumn !== undefined) checkOperandShape(valueColumn, index, allowJoin);
   return {
@@ -279,11 +279,23 @@ function validateItemShape(raw: unknown, index: string, depth: number, allowJoin
     not: (obj.not as boolean | undefined) ?? false,
     column: obj.column,
     op: obj.op,
-    value: obj.value as string | string[] | undefined,
+    value: obj.value as FilterLiteral | FilterLiteral[] | undefined,
     ...(obj.join !== undefined ? { join: obj.join as number } : {}),
-    ...(path !== undefined ? { path } : {}),
+    ...(path !== undefined ? { path: path as PathStep[] } : {}),
     ...(valueColumn !== undefined ? { value_column: valueColumn } : {}),
   };
+}
+
+const LITERAL_FORMS = 'a string, true, false or {"number": "60"}';
+
+// An optional sign, digits with an optional `.` among or beside them, and an optional exponent.
+const NUMBER = /^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$/;
+
+function isLiteral(raw: unknown): raw is FilterLiteral {
+  if (typeof raw === "string" || typeof raw === "boolean") return true;
+  if (typeof raw !== "object" || raw === null || Object.keys(raw).join() !== "number") return false;
+  const { number } = raw as { number: unknown };
+  return typeof number === "string" && NUMBER.test(number);
 }
 
 function checkOperandShape(raw: unknown, index: string, allowJoin: boolean): asserts raw is ColumnOperand {
@@ -355,183 +367,37 @@ export function checkValueShape(cond: Condition, index: string | number): void {
   if (value === undefined) fail(`op "${op}" requires a value`);
   if (op === "IN") {
     if (!Array.isArray(value) || value.length < 1 || value.length > MAX_IN_ITEMS) {
-      fail(`op "IN" needs an array of 1 to ${MAX_IN_ITEMS} strings`);
+      fail(`op "IN" needs an array of 1 to ${MAX_IN_ITEMS} values`);
     }
   } else if (op === "BETWEEN") {
-    if (!Array.isArray(value) || value.length !== 2) fail(`op "BETWEEN" needs an array of two strings, [low, high]`);
-  } else if (Array.isArray(value)) {
-    fail(`op "${op}" needs a string value`);
+    if (!Array.isArray(value) || value.length !== 2) fail(`op "BETWEEN" needs an array of two values, [low, high]`);
+  } else if (Array.isArray(value) || (opIsPattern(op) && typeof value !== "string")) {
+    fail(`op "${op}" needs ${opIsPattern(op) ? "a string" : "one value"}`);
   }
 }
 
-/** A condition's value as a list (one item for a string value). */
-export function valueItems(cond: Condition): string[] {
+/** A condition's value as a list (one item for a single value). */
+export function valueItems(cond: Condition): FilterLiteral[] {
   if (cond.value === undefined) return [];
   return Array.isArray(cond.value) ? cond.value : [cond.value];
 }
 
-/** The form a value compared in its column's own type must have (spec/protocol.md §5.4.2). */
-export type ValueForm =
-  | "mysql-decimal"
-  | "mysql-float"
-  | "mysql-date"
-  | "mysql-datetime"
-  | "mysql-time"
-  /** 1 to 64 binary digits, for a `BIT` column. */
-  | "mysql-bits"
-  | "pg-numeric"
-  | "pg-float"
-  | "pg-date"
-  | "pg-timestamp"
-  | "pg-timestamptz"
-  | "pg-time"
-  | "pg-timetz"
-  /** `true` or `false` in any case, or `1` or `0`, on every engine. */
-  | "boolean"
-  /** `\x` and an even number of hex digits, on every engine. */
-  | "hex";
+/** The value as text: a number's digits as typed, `true` or `false`. */
+export function literalText(v: FilterLiteral): string {
+  return typeof v === "object" ? v.number : String(v);
+}
 
-const MYSQL_BITS_RE = /^[01]{1,64}$/;
-const HEX = /^\\x(?:[0-9a-fA-F]{2})*$/;
+const INT64_MIN = -(2n ** 63n);
+const INT64_MAX = 2n ** 63n - 1n;
 
-/** The bytes of a `hex` form value; undefined for any other. */
+/** The digits as a whole number that fits 64 bits; undefined for any other number. */
+export function int64(digits: string): bigint | undefined {
+  if (!/^[+-]?[0-9]+$/.test(digits)) return undefined;
+  const n = BigInt(digits);
+  return n >= INT64_MIN && n <= INT64_MAX ? n : undefined;
+}
+
+/** The bytes a `binary` cell's text shows, `\x` and pairs of hex digits; undefined for any other text. */
 export function hexBytes(v: string): Buffer | undefined {
-  return HEX.test(v) ? Buffer.from(v.slice(2), "hex") : undefined;
-}
-
-/** `1` or `0` for a value of `true` or `false` in any case. */
-export function boolWord(v: string): "1" | "0" | undefined {
-  const lower = v.toLowerCase();
-  return lower === "true" ? "1" : lower === "false" ? "0" : undefined;
-}
-
-// Each form is the common one widened to every value its engine stores and
-// renders (spec/protocol.md §5.4.2), so a cell's own text always filters
-// back to its row.
-const CLOCK_TAIL = String.raw`:[0-5][0-9](:[0-5][0-9](\.[0-9]{1,6})?)?`;
-const PG_CLOCK = String.raw`(([01][0-9]|2[0-3])${CLOCK_TAIL}|24:00(:00(\.0{1,6})?)?)`;
-const TZ_OFFSET = String.raw`(Z|[+-][0-9]{2}([0-9]{2}|:[0-9]{2}(:[0-9]{2})?)?)?`;
-const MYSQL_DECIMAL_RE = /^[+-]?[0-9]{1,35}(\.[0-9]{1,30})?$/;
-const MYSQL_FLOAT_RE = /^[+-]?[0-9]{1,35}(\.[0-9]{1,30})?([eE][+-]?[0-9]{1,3})?$/;
-const MYSQL_TIME_RE = new RegExp(String.raw`^-?([0-9]{2,3})${CLOCK_TAIL}$`);
-const PG_NUMERIC_RE = /^[+-]?[0-9]+(\.[0-9]+)?$/;
-const PG_FLOAT_RE = /^[+-]?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]{1,3})?$/;
-const PG_SPECIAL_NUMBER_RE = /^(nan|[+-]?infinity)$/i;
-const PG_INFINITY_RE = /^-?infinity$/i;
-const TIME_RE = new RegExp(String.raw`^([01][0-9]|2[0-3])${CLOCK_TAIL}$`);
-const PG_TIME_RE = new RegExp(`^${PG_CLOCK}$`);
-const PG_TIME_TZ_RE = new RegExp(`^${PG_CLOCK}${TZ_OFFSET}$`);
-
-/**
- * A real YYYY-MM-DD date from year 0001; `wideYears` allows up to 7 year
- * digits. A `bc` year counts back from 1 BC, which is a leap year.
- */
-function calendarDate(s: string, wideYears: boolean, bc: boolean): boolean {
-  const m = /^([0-9]{4,7})-([0-9]{2})-([0-9]{2})$/.exec(s);
-  if (!m || (!wideYears && m[1].length !== 4)) return false;
-  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
-  if (y < 1 || mo < 1 || mo > 12 || d < 1) return false;
-  const ly = bc ? y - 1 : y;
-  const leap = ly % 4 === 0 && (ly % 100 !== 0 || ly % 400 === 0);
-  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo - 1];
-  return d <= days;
-}
-
-const mysqlDate = (s: string): boolean => s === "0000-00-00" || calendarDate(s, false, false);
-
-/** A date accepted by `dateOk`, optionally followed by a space or `T` and a time accepted by `timeOk`. */
-function timestampOf(v: string, dateOk: (d: string) => boolean, timeOk: (t: string) => boolean): boolean {
-  const i = v.search(/[ T]/);
-  return i < 0 ? dateOk(v) : dateOk(v.slice(0, i)) && timeOk(v.slice(i + 1));
-}
-
-/** Calls `f` with `v` minus a trailing ` BC`, and whether it had one. */
-function pgDateBc(v: string, f: (rest: string, bc: boolean) => boolean): boolean {
-  return v.endsWith(" BC") ? f(v.slice(0, -3), true) : f(v, false);
-}
-
-function pgTimestamp(v: string, time: RegExp): boolean {
-  return (
-    PG_INFINITY_RE.test(v) ||
-    pgDateBc(v, (t, bc) =>
-      timestampOf(
-        t,
-        (d) => calendarDate(d, true, bc),
-        (c) => time.test(c),
-      ),
-    )
-  );
-}
-
-export function formAccepts(form: ValueForm, v: string): boolean {
-  switch (form) {
-    case "mysql-decimal":
-      return MYSQL_DECIMAL_RE.test(v);
-    case "mysql-float":
-      return MYSQL_FLOAT_RE.test(v);
-    case "mysql-date":
-      return mysqlDate(v);
-    case "mysql-datetime":
-      return timestampOf(v, mysqlDate, (t) => TIME_RE.test(t));
-    case "mysql-time": {
-      const m = MYSQL_TIME_RE.exec(v);
-      return m !== null && Number(m[1]) <= 838;
-    }
-    case "pg-numeric":
-      return PG_SPECIAL_NUMBER_RE.test(v) || PG_NUMERIC_RE.test(v);
-    case "pg-float":
-      return PG_SPECIAL_NUMBER_RE.test(v) || PG_FLOAT_RE.test(v);
-    case "pg-date":
-      return PG_INFINITY_RE.test(v) || pgDateBc(v, (d, bc) => calendarDate(d, true, bc));
-    case "pg-timestamp":
-      return pgTimestamp(v, PG_TIME_RE);
-    case "pg-timestamptz":
-      return pgTimestamp(v, PG_TIME_TZ_RE);
-    case "pg-time":
-      return PG_TIME_RE.test(v);
-    case "pg-timetz":
-      return PG_TIME_TZ_RE.test(v);
-    case "boolean":
-      return boolWord(v) !== undefined || v === "1" || v === "0";
-    case "hex":
-      // Not hexBytes: the Pages demo runs this in a browser, whose Buffer shim has no `from`.
-      return HEX.test(v);
-    case "mysql-bits":
-      return MYSQL_BITS_RE.test(v);
-  }
-}
-
-/** Names the expected form in an error title. */
-export function describeForm(form: ValueForm): string {
-  switch (form) {
-    case "mysql-decimal":
-      return "a decimal number such as -12 or 0.5";
-    case "mysql-float":
-      return "a number such as 0.5 or 1.5e-3";
-    case "mysql-date":
-      return "a date such as 2016-01-31";
-    case "mysql-datetime":
-    case "pg-timestamp":
-      return "a date such as 2016-01-31, optionally with a time such as 10:30:00";
-    case "mysql-time":
-      return "a time such as 10:30 or -100:00:00";
-    case "pg-numeric":
-      return "a decimal number such as -12, 0.5 or NaN";
-    case "pg-float":
-      return "a number such as 0.5, 1.5e-3 or Infinity";
-    case "pg-date":
-      return "a date such as 2016-01-31, 0044-03-15 BC or infinity";
-    case "pg-timestamptz":
-      return "a date such as 2016-01-31, optionally with a time such as 10:30:00 and an offset such as +02:00";
-    case "pg-time":
-      return "a time such as 10:30 or 10:30:00.5";
-    case "pg-timetz":
-      return "a time such as 10:30, optionally with an offset such as +02:00";
-    case "boolean":
-      return "true, false, 1 or 0";
-    case "hex":
-      return "hex bytes such as \\x00ff";
-    case "mysql-bits":
-      return "1 to 64 binary digits such as 101";
-  }
+  return /^\\x(?:[0-9a-fA-F]{2})*$/.test(v) ? Buffer.from(v.slice(2), "hex") : undefined;
 }

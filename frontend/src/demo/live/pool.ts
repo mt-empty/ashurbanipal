@@ -28,5 +28,6 @@ export function pgliteAsPool(db: PGlite): Pool {
 // node-postgres returns int8 as text; PGlite would return a number.
 export const NODE_POSTGRES_PARSERS = { 20: (value: string) => value };
 
-// node-postgres sends a string as it is; PGlite accepts only a Uint8Array for bytea.
-export const NODE_POSTGRES_SERIALIZERS = { 17: (value: string) => value };
+// node-postgres sends a string as it is; PGlite accepts only a Uint8Array for bytea, and refuses a bad
+// bool with an error of its own instead of Postgres's.
+export const NODE_POSTGRES_SERIALIZERS = { 16: (value: string) => value, 17: (value: string) => value };

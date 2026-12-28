@@ -1,4 +1,11 @@
-import { MAX_CONDITIONS, MAX_IN_ITEMS, MAX_PATH_INDEX, MAX_PATH_KEY_BYTES, MAX_PATH_STEPS } from "../src/filter.js";
+import {
+  type FilterLiteral,
+  MAX_CONDITIONS,
+  MAX_IN_ITEMS,
+  MAX_PATH_INDEX,
+  MAX_PATH_KEY_BYTES,
+  MAX_PATH_STEPS,
+} from "../src/filter.js";
 import { MAX_JOIN_PAIRS, MAX_JOIN_TABLES } from "../src/join.js";
 import { anyString, fc } from "./support/property.js";
 
@@ -12,12 +19,13 @@ export type WireCondition = {
   not?: boolean;
   column: string;
   op: string;
-  value?: string | string[];
+  value?: FilterLiteral | FilterLiteral[];
   path?: (string | number)[] | null;
   join?: number;
 };
 
-export const VALUE_OPS = ["=", "!=", ">", "<", ">=", "<=", "LIKE", "ILIKE"] as const;
+export const COMPARISON_OPS = ["=", "!=", ">", "<", ">=", "<="] as const;
+export const PATTERN_OPS = ["LIKE", "ILIKE"] as const;
 
 const utf8 = new TextEncoder();
 const keyOk = (k: string): boolean =>
@@ -32,21 +40,49 @@ export const pathIndex = fc.oneof(fc.nat({ max: 100 }), fc.constantFrom(0, MAX_P
 export const pathStep = fc.oneof(pathKey, pathIndex);
 export const path = fc.array(pathStep, { minLength: 1, maxLength: MAX_PATH_STEPS });
 
-// The op with its value in wire shape, `items` deciding each value string.
-export function predicate(items: fc.Arbitrary<string>) {
+const digits = (minLength: number, maxLength: number) =>
+  fc.array(fc.nat({ max: 9 }), { minLength, maxLength }).map((ds) => ds.join(""));
+
+// A number as typed: a sign, digits with a point among or beside them, an exponent. The digits go
+// well past what a double or 64 bits hold.
+export const numberDigits = fc
+  .tuple(
+    fc.constantFrom("", "+", "-"),
+    fc.oneof(
+      digits(1, 40),
+      fc.tuple(digits(1, 20), digits(0, 35)).map((d) => d.join(".")),
+      digits(1, 20).map((d) => `.${d}`),
+    ),
+    fc.oneof(
+      { weight: 3, arbitrary: fc.constant("") },
+      fc.tuple(fc.constantFrom("e", "E"), fc.constantFrom("", "+", "-"), digits(1, 3)).map((e) => e.join("")),
+    ),
+  )
+  .map((parts) => parts.join(""));
+
+// A filter value by how the user typed it: quoted text, true or false, or a number.
+export const literal: fc.Arbitrary<FilterLiteral> = fc.oneof(
+  anyString(),
+  fc.boolean(),
+  numberDigits.map((number) => ({ number })),
+);
+
+// The op with its value in wire shape.
+export function predicate() {
   return fc.oneof(
-    fc.record({ op: fc.constantFrom(...VALUE_OPS), value: items }, plain),
+    fc.record({ op: fc.constantFrom(...COMPARISON_OPS), value: literal }, plain),
+    fc.record({ op: fc.constantFrom(...PATTERN_OPS), value: anyString() }, plain),
     fc.record(
       {
         op: fc.constant("IN"),
         value: fc.oneof(
-          { weight: 9, arbitrary: fc.array(items, { minLength: 1, maxLength: 5 }) },
-          { weight: 1, arbitrary: fc.constant(Array<string>(MAX_IN_ITEMS).fill("")) },
+          { weight: 9, arbitrary: fc.array(literal, { minLength: 1, maxLength: 5 }) },
+          { weight: 1, arbitrary: fc.constant(Array<FilterLiteral>(MAX_IN_ITEMS).fill("")) },
         ),
       },
       plain,
     ),
-    fc.record({ op: fc.constant("BETWEEN"), value: fc.tuple(items, items) }, plain),
+    fc.record({ op: fc.constant("BETWEEN"), value: fc.tuple(literal, literal) }, plain),
     fc.record({ op: fc.constantFrom("IS NULL", "IS NOT NULL") }, plain),
   );
 }
@@ -64,7 +100,7 @@ export function wireFilter({ column = anyString(), join }: FilterOptions = {}): 
       logic: fc.constantFrom<"AND" | "OR">("AND", "OR"),
       not: fc.constantFrom(undefined, false, true),
       column,
-      predicate: predicate(anyString()),
+      predicate: predicate(),
       path: fc.oneof({ weight: 3, arbitrary: fc.constant(undefined) }, fc.constant(null), path),
       join: join ?? fc.constant(undefined),
     },
@@ -91,7 +127,7 @@ export type WireJoin = {
     type: "inner" | "left";
     table: string;
     schema?: string;
-    on: { left: { join: number; column: string }; right: string }[];
+    on: { left: { join: number; column: string }; op: string; right: string }[];
   }[];
   columns?: { join: number; column: string }[];
 };
@@ -116,7 +152,11 @@ export const wireJoin: fc.Arbitrary<WireJoin> = fc
                 schema: optionalSchema,
                 on: fc.array(
                   fc.record(
-                    { left: fc.record({ join: fc.nat({ max: i }), column: anyString() }, plain), right: anyString() },
+                    {
+                      left: fc.record({ join: fc.nat({ max: i }), column: anyString() }, plain),
+                      op: fc.constantFrom(...COMPARISON_OPS),
+                      right: anyString(),
+                    },
                     plain,
                   ),
                   { minLength: 1, maxLength: MAX_JOIN_PAIRS },

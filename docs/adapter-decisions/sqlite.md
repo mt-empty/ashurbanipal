@@ -109,6 +109,12 @@ around.
 A whole number bound as a double would miss the text `123`, which a `TEXT`
 column reads as `123.0`.
 
+Node's `sqlite3` binds a number as an integer only when it is whole and fits 32
+bits, and a BigInt as NULL. So the port writes `+CAST(? AS INTEGER)` for a larger
+whole number and `+CAST(? AS REAL)` for a small one typed with a point or an
+exponent. The `+` takes away the cast's affinity: the value compares as a bound
+one does, and an index still serves.
+
 A column with a numeric affinity turns quoted text that reads as a number into
 one, so `age = '60'` finds 60. SQLite does not enforce column types, and any
 other value stays text and compares as text. It orders every number before

@@ -11,7 +11,7 @@ export interface ColumnRef {
   schema?: string;
 }
 
-/** A §5.4.1 column class, as `class` carries it on the wire. `float`, `json`, `array` and `other` cannot be joined. */
+/** The kind of value a column holds, as `class` carries it on the wire (spec/protocol.md §5.4.1); never decides whether a comparison runs. */
 export type ColumnClassName =
   | "number"
   | "text"
@@ -31,10 +31,6 @@ export interface ColumnInfo {
   name: string;
   type: string;
   class: ColumnClassName;
-  /** The enumerated type's identity; set only when `class` is "enum". */
-  enum_type?: string;
-  /** The collation where two text columns can clash (spec/protocol.md §5.4.1). */
-  collation?: string;
   key?: KeyKind;
   references?: ColumnRef;
   comment?: string;
@@ -111,10 +107,24 @@ export interface TableInfo {
   comment?: string;
 }
 
+/** What MySQL or MariaDB warned about while running a filter or a join (spec/protocol.md §5.4.5). */
+export interface Warnings {
+  /** The first warning, in the database's own words. */
+  first: string;
+  count: number;
+}
+
 export interface TableData {
   columns: ColumnInfo[];
   rows: Record<string, string | null>[];
   total_approx: number;
+  warnings?: Warnings;
+}
+
+/** An exact count of the rows matching a filter or a join (spec/protocol.md §5.12). */
+export interface RowCount {
+  count: number;
+  warnings?: Warnings;
 }
 
 export interface CountEntry {
@@ -166,9 +176,9 @@ export interface DbSource {
   /** Rows from the tables a join names (`spec/protocol.md` §5.11). */
   queryJoin(schema: string | undefined, spec: JoinSpec, opts: JoinOpts, timeoutMs: number): Promise<JoinData>;
   /** The exact number of rows `queryTable` returns across all pages for `filter` (`spec/protocol.md` §5.12.1). */
-  countTable(schema: string | undefined, table: string, filter: FilterItem[], timeoutMs: number): Promise<number>;
+  countTable(schema: string | undefined, table: string, filter: FilterItem[], timeoutMs: number): Promise<RowCount>;
   /** The exact number of rows `queryJoin` returns across all pages for `spec` and `filter` (`spec/protocol.md` §5.12.2). */
-  countJoin(schema: string | undefined, spec: JoinSpec, filter: FilterItem[], timeoutMs: number): Promise<number>;
+  countJoin(schema: string | undefined, spec: JoinSpec, filter: FilterItem[], timeoutMs: number): Promise<RowCount>;
   /** The rows `queryTable` returns across all pages for `filter`, grouped by `column` (`spec/protocol.md` §5.13.1). */
   valueCounts(
     schema: string | undefined,

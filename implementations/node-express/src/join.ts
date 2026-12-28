@@ -7,25 +7,24 @@ import {
   mergeRuns,
   type QueryOpts,
   sameName,
+  type Warnings,
 } from "./db/types.js";
 import { FilterError, NotAllowedError } from "./errors.js";
 import {
-  boolWord,
+  type ColumnOperand,
+  type ComparisonOp,
   type Condition,
   checkItems,
-  checkPath,
-  describeForm,
   type FilterItem,
-  formAccepts,
-  hexBytes,
+  type FilterLiteral,
   isGroup,
+  literalText,
   mapItems,
+  opIsComparison,
   opIsPattern,
   opSql,
   opTakesValue,
   type PathStep,
-  VALID_OPS,
-  type ValueForm,
   valueItems,
 } from "./filter.js";
 
@@ -33,7 +32,7 @@ import {
 export const MAX_JOIN_TABLES = 4;
 export const MAX_JOIN_PAIRS = 3;
 
-/** Anything wrong with a join value (spec/protocol.md §5.11.1): its shape, an unknown table or column, an incompatible pair. Maps to 400 invalid_join. */
+/** Anything wrong with a join value (spec/protocol.md §5.11.1): its shape, an unknown table or column. Maps to 400 invalid_join. */
 export class BadJoinError extends Error {
   constructor(reason: string) {
     super(`invalid join: ${reason}`);
@@ -59,8 +58,10 @@ export interface ColumnPos {
   column: string;
 }
 
+/** One comparison of an `on`: `left op right`. */
 export interface OnPair {
   left: ColumnPos;
+  op: ComparisonOp;
   right: string;
 }
 
@@ -129,7 +130,7 @@ function toPos(raw: unknown, what: string): ColumnPos {
   return { join: raw.join, column: raw.column };
 }
 
-/** Validates the join object's structure only; names and types are checked by planJoin. */
+/** Validates the join object's structure only; names are checked by planJoin. */
 export function parseJoin(raw: string): JoinSpec {
   let parsed: unknown;
   try {
@@ -164,15 +165,19 @@ export function parseJoin(raw: string): JoinSpec {
     }
     const on: OnPair[] = rawEntry.on.map((rawPair: unknown) => {
       if (!isObject(rawPair)) throw new BadJoinError(`join ${position}: an on pair must be an object`);
-      checkKeys(rawPair, ["left", "right"], `join ${position}: on pair`);
+      checkKeys(rawPair, ["left", "op", "right"], `join ${position}: on pair`);
       const left = toPos(rawPair.left, `join ${position}: on.left`);
+      const { op } = rawPair;
+      if (typeof op !== "string" || !opIsComparison(op)) {
+        throw new BadJoinError(`join ${position}: on.op must be =, !=, <, <=, > or >=`);
+      }
       if (typeof rawPair.right !== "string") throw new BadJoinError(`join ${position}: on.right must be a string`);
       if (left.join >= position) {
         throw new BadJoinError(
           `join ${position}: on.left refers to position ${left.join}, which is not an earlier table`,
         );
       }
-      return { left, right: rawPair.right };
+      return { left, op, right: rawPair.right };
     });
     return { left: rawEntry.type === "left", table: rawEntry.table, schema: entrySchema, on };
   });
@@ -194,144 +199,11 @@ export function parseJoin(raw: string): JoinSpec {
   return { table: parsed.table, schema, joins, columns };
 }
 
-/**
- * Class of a column type (spec/protocol.md §5.4.1, §5.11.2). `enumType`
- * carries an enumerated type's identity; `untyped` is a SQLite column with
- * no declared type and pairs only with itself.
- */
-export interface ColumnClass {
-  kind: ColumnClassName;
-  enumType?: string;
-}
+/** A filter value as a statement binds it: text, bytes, an integer or a double. */
+export type BoundValue = string | Buffer | bigint | number;
 
-const classKey = (c: ColumnClass): string => `${c.kind}:${c.enumType ?? ""}`;
-
-const NOT_JOINABLE = new Set<ColumnClassName>(["float", "json", "array", "other"]);
-const NOT_COMPARABLE = new Set<ColumnClassName>(["json", "array", "other"]);
-
-/**
- * Whether a filter may compare columns of these classes (spec/protocol.md
- * §5.4.2): ordering two floats of one row is exact, unlike joining on float
- * equality.
- */
-function comparesWith(a: ColumnClass, b: ColumnClass): boolean {
-  if (NOT_COMPARABLE.has(a.kind) || NOT_COMPARABLE.has(b.kind)) return false;
-  if (classKey(a) === classKey(b)) return true;
-  const kinds = new Set([a.kind, b.kind]);
-  return kinds.has("number") && kinds.has("float");
-}
-
-/**
- * How a filter compares a column in its own type (spec/protocol.md §5.4.2):
- * the form a value must have, and the engine's cast target for the bound
- * value, from a hardcoded per-engine table or, on Postgres, the column's
- * catalog type quoted as identifiers (absent binds it bare).
- */
-export interface TypedCompare {
-  /**
-   * Absent skips the value check: SQLite does not enforce column types (only
-   * its hex values are checked), and a Postgres type outside the hardcoded
-   * table reads the value itself.
-   */
-  form?: ValueForm;
-  cast?: string;
-  /**
-   * The target for a whole number that fits 64 bits, so an integer column
-   * keeps its index (Postgres compares int = numeric by converting the column).
-   */
-  intCast?: string;
-  /** The column also takes `true` and `false`, bound as `1` and `0`. */
-  boolWords?: boolean;
-  /** The column renders an infinity as `Inf` or `-Inf`, which SQLite does not read as a number, so those are bound as `1e999` and `-1e999`. */
-  infWords?: boolean;
-  /**
-   * A `hex` form value is decoded and bound as its bytes, so the column's
-   * index serves it; Postgres decodes its own.
-   */
-  bindsBytes?: boolean;
-}
-
-/** A filter value as a statement binds it: bytes where {@link TypedCompare.bindsBytes}. */
-export type BoundValue = string | Buffer;
-
-const INF_BOUND: Record<string, string> = { Inf: "1e999", "-Inf": "-1e999" };
-
-/** The value as bound: `true` and `false` become `1` and `0` where `boolWords`, and `Inf` and `-Inf` become `1e999` and `-1e999` where `infWords`. */
-function bound(t: TypedCompare, v: string): string {
-  return (t.boolWords && boolWord(v)) || (t.infWords && Object.hasOwn(INF_BOUND, v) && INF_BOUND[v]) || v;
-}
-
-/** The values a column can hold, as its catalog lists them (MySQL `ENUM`). */
-export interface EnumLabels {
-  labels: string[];
-  /** The column's collation ignores case. */
-  foldCase: boolean;
-}
-
-function admits(l: EnumLabels, v: string): boolean {
-  const lower = v.toLowerCase();
-  return l.labels.some((label) => label === v || (l.foldCase && label.toLowerCase() === lower));
-}
-
-/** Leaves out `''`, MySQL's value for an invalid one, which no one means to type. */
-function describeLabels(l: EnumLabels): string {
-  const SHOWN = 10;
-  const named = l.labels.filter((label) => label !== "").map((label) => `'${label.replaceAll("'", "''")}'`);
-  return `one of ${named.slice(0, SHOWN).join(", ")}${named.length > SHOWN ? ", …" : ""}`;
-}
-
-/**
- * The class of a typed column, read from its value form so a backend's class
- * and typed comparison can't disagree.
- */
-export function typedClass(t: TypedCompare | undefined): ColumnClass | undefined {
-  switch (t?.form) {
-    case "mysql-decimal":
-    case "pg-numeric":
-      return { kind: "number" };
-    case "mysql-float":
-    case "pg-float":
-      return { kind: "float" };
-    case "mysql-date":
-    case "mysql-datetime":
-    case "pg-date":
-    case "pg-timestamp":
-    case "pg-timestamptz":
-      return { kind: "temporal" };
-    case "mysql-time":
-    case "pg-time":
-    case "pg-timetz":
-      return { kind: "time" };
-    case "boolean":
-      return { kind: "boolean" };
-    case "hex":
-      return { kind: "binary" };
-    case "mysql-bits":
-      return { kind: "other" };
-    default:
-      return undefined;
-  }
-}
-
-const INT64_MIN = -(2n ** 63n);
-const INT64_MAX = 2n ** 63n - 1n;
-
-/** The cast target for one bound value. */
-function castFor(t: TypedCompare, v: string): string | undefined {
-  if (t.intCast && /^[+-]?[0-9]+$/.test(v)) {
-    const n = BigInt(v);
-    if (n >= INT64_MIN && n <= INT64_MAX) return t.intCast;
-  }
-  return t.cast;
-}
-
-/**
- * MySQL's NO_ZERO_DATE mode rejects a zero-date literal (error 1525), so a
- * condition naming one compares the column's text instead.
- */
-function namesZeroDate(t: TypedCompare | undefined, values: readonly string[]): boolean {
-  return (t?.form === "mysql-date" || t?.form === "mysql-datetime") && values.some((v) => v.startsWith("0000-00-00"));
-}
+/** Records a value and returns its placeholder. */
+export type Bind = (v: BoundValue) => string;
 
 /**
  * How a column is read as text when the dialect's plain cast can't
@@ -368,15 +240,25 @@ function sortExpr(d: JoinDialect, expr: string, col: ColMeta): string {
 export interface ColMeta {
   name: string;
   type: string;
-  class: ColumnClass;
+  class: ColumnClassName;
   /** Absent: the dialect's plain cast to text. */
   render?: CellRender;
-  /** Absent: filters compare the column's text cast. */
-  compare?: TypedCompare;
-  /** Set where two text collations can clash (spec/protocol.md §5.4.1). */
+  /**
+   * Which comparisons with a value use the column's text (spec/protocol.md
+   * §5.4.2): every op; `=`, `!=` and `IN`; or those three with a quoted value.
+   * Absent: the database compares the column itself.
+   */
+  comparesText?: "always" | "equality" | "quoted-equality";
+  /** `LIKE` and `ILIKE` match the column itself rather than its text. */
+  nativeLike?: boolean;
+  /** The SQL type {@link JoinDialect.value} casts a value to, from the catalog or a hardcoded table, never the request. */
+  cast?: string;
+  /** `IN` is written as an `=` for each value. */
+  splitsLists?: boolean;
+  /** Value counts break ties by the text, since the type has no order. */
+  textTies?: boolean;
+  /** The column's collation, where the catalog reports one of its own. */
   collation?: string;
-  /** The only values a comparison may name, where the catalog lists them. */
-  labels?: EnumLabels;
   key?: KeyKind;
   references?: ColumnRef;
   comment?: string;
@@ -488,8 +370,6 @@ export interface JoinColumnInfo {
   schema?: string;
   column: string;
   class: ColumnClassName;
-  collation?: string;
-  enum_type?: string;
   key?: KeyKind;
   references?: ColumnRef;
   comment?: string;
@@ -499,6 +379,7 @@ export interface JoinData {
   columns: JoinColumnInfo[];
   rows: Record<string, string | null>[];
   has_more: boolean;
+  warnings?: Warnings;
 }
 
 interface ResolvedCondition {
@@ -509,18 +390,31 @@ interface ResolvedCondition {
   rhs?: [number, number];
 }
 
+/** An `on` pair as column indexes: `left` in the table at position `leftPos`, `right` in the joined table. */
+interface ResolvedPair {
+  leftPos: number;
+  left: number;
+  op: ComparisonOp;
+  right: number;
+}
+
 /** A request resolved against the catalog; every name in SQL text comes from `tables`, never the request. */
 export interface JoinPlan {
   tables: TableMeta[];
   left: boolean[];
-  /** Per join entry: [left position, left column, right column]. */
-  ons: [number, number, number][][];
+  /** Per join entry, its `on` pairs. */
+  ons: ResolvedPair[][];
   /** [position, column index] per returned column. */
   selection: [number, number][];
   labels: string[];
   filter: FilterItem<ResolvedCondition>[];
   sort?: [number, number];
   descending: boolean;
+}
+
+/** Whether the request has a comparison the database could refuse or warn about: a join or a filter. */
+export function planCompares(plan: JoinPlan): boolean {
+  return plan.ons.length > 0 || plan.filter.length > 0;
 }
 
 function columnIndex(table: TableMeta, column: string): number {
@@ -536,54 +430,13 @@ function joinColumnIndex(table: TableMeta, column: string): number {
   return i;
 }
 
-const describe = (t: TableMeta, c: ColMeta): string => `${t.name}.${c.name} (${c.type})`;
-
-function unjoinable(position: number, t: TableMeta, c: ColMeta): BadJoinError {
-  const why = c.class.kind === "float" ? ": floating-point values are not compared exactly" : "";
-  return new BadJoinError(`join ${position} on: ${describe(t, c)} cannot be used in a join${why}`);
-}
-
-function checkPair(position: number, lt: TableMeta, lc: ColMeta, rt: TableMeta, rc: ColMeta): void {
-  if (NOT_JOINABLE.has(lc.class.kind)) throw unjoinable(position, lt, lc);
-  if (NOT_JOINABLE.has(rc.class.kind)) throw unjoinable(position, rt, rc);
-  if (classKey(lc.class) !== classKey(rc.class)) {
-    throw new BadJoinError(`join ${position} on: ${describe(lt, lc)} cannot be joined to ${describe(rt, rc)}`);
+/** The [position, column index] of a condition's `value_column`; `at` is the condition's position in the filter. */
+function resolveOperand(at: string, tables: TableMeta[], operand: ColumnOperand): [number, number] {
+  const pos = operand.join ?? 0;
+  if (!Number.isInteger(pos) || pos < 0 || pos >= tables.length) {
+    throw new FilterError(`condition ${at}: value_column join position ${pos} is not in the join`);
   }
-  const clash = collationClash(lc, rc);
-  if (clash) {
-    throw new BadJoinError(
-      `join ${position} on: ${describe(lt, lc)} and ${describe(rt, rc)} use different text collations (${clash})`,
-    );
-  }
-}
-
-/** Two columns that both report a collation, and differ: the engine refuses to compare them (§5.11.2); on MySQL that includes two ENUMs of one label list (error 1267). */
-function collationClash(lc: ColMeta, rc: ColMeta): string | undefined {
-  return lc.collation && rc.collation && lc.collation !== rc.collation
-    ? `${lc.collation} and ${rc.collation}`
-    : undefined;
-}
-
-/** A condition's `value_column`, found at its position and checked against the condition's column (§5.4.2). */
-function resolveOperand(at: string, tables: TableMeta[], pos: number, col: number, cond: Condition): [number, number] {
-  const operand = cond.value_column as NonNullable<Condition["value_column"]>;
-  const rpos = operand.join ?? 0;
-  if (!Number.isInteger(rpos) || rpos < 0 || rpos >= tables.length) {
-    throw new FilterError(`condition ${at}: value_column join position ${rpos} is not in the join`);
-  }
-  const rcol = columnIndex(tables[rpos], operand.column);
-  const [lt, rt] = [tables[pos], tables[rpos]];
-  const [lc, rc] = [lt.columns[col], rt.columns[rcol]];
-  if (!comparesWith(lc.class, rc.class)) {
-    throw new FilterError(`condition ${at}: ${describe(lt, lc)} cannot be compared with ${describe(rt, rc)}`);
-  }
-  const clash = collationClash(lc, rc);
-  if (clash) {
-    throw new FilterError(
-      `condition ${at}: ${describe(lt, lc)} and ${describe(rt, rc)} use different text collations (${clash})`,
-    );
-  }
-  return [rpos, rcol];
+  return [pos, columnIndex(tables[pos], operand.column)];
 }
 
 /**
@@ -608,18 +461,17 @@ export function assignJoinLabels(names: string[], joins: number[]): string[] {
 /** Resolves a request against the catalog; `tables[i]` is the metadata of position i. */
 export function planJoin(spec: JoinSpec, tables: TableMeta[], opts: JoinOpts): JoinPlan {
   const left: boolean[] = [];
-  const ons: [number, number, number][][] = [];
+  const ons: ResolvedPair[][] = [];
   spec.joins.forEach((entry, i) => {
     const position = i + 1;
     left.push(entry.left);
     ons.push(
-      entry.on.map((pair) => {
-        const lt = tables[pair.left.join];
-        const lc = joinColumnIndex(lt, pair.left.column);
-        const rc = joinColumnIndex(tables[position], pair.right);
-        checkPair(position, lt, lt.columns[lc], tables[position], tables[position].columns[rc]);
-        return [pair.left.join, lc, rc];
-      }),
+      entry.on.map((pair) => ({
+        leftPos: pair.left.join,
+        left: joinColumnIndex(tables[pair.left.join], pair.left.column),
+        op: pair.op,
+        right: joinColumnIndex(tables[position], pair.right),
+      })),
     );
   });
 
@@ -645,9 +497,7 @@ export function planJoin(spec: JoinSpec, tables: TableMeta[], opts: JoinOpts): J
       throw new FilterError(`condition ${at}: join position ${pos} is not in the join`);
     }
     const col = columnIndex(tables[pos], cond.column);
-    checkPathColumn(tables[pos].columns[col], cond, at);
-    checkTypedValues(tables[pos].columns[col], cond);
-    const rhs = cond.value_column ? resolveOperand(at, tables, pos, col, cond) : undefined;
+    const rhs = cond.value_column ? resolveOperand(at, tables, cond.value_column) : undefined;
     return { cond, pos, col, ...(rhs ? { rhs } : {}) };
   });
 
@@ -679,34 +529,34 @@ export interface JoinDialect {
   quote(name: string): string;
   /** The expression reading a column as text. */
   render(expr: string, render?: CellRender): string;
-  /** Converts a bound placeholder to a {@link TypedCompare} cast target. */
-  castParam(placeholder: string, target: string): string;
+  /**
+   * Binds a value compared with the column itself, and returns the SQL that
+   * converts it to what the column's type compares with. The value is
+   * converted, never the column, so an index still serves.
+   */
+  value(col: ColMeta, v: FilterLiteral, bind: Bind): string;
   /** `$n` placeholders (Postgres) instead of `?`. */
   numbered: boolean;
   ilike: IlikeStyle;
   /** Appended to every `LIKE`, so `\` escapes `%`, `_` and itself (spec/protocol.md §5.4.2): SQLite has no default escape character. */
   likeEscape: string;
-  /** Whether a condition without a typed comparison or a JSON path compares the column as stored rather than its text. */
-  comparesBare(col: ColMeta, op: string): boolean;
-  /** The text at a validated path inside a JSON column; `bind` records each value and returns its placeholder. */
-  jsonPath(expr: string, path: PathStep[], bind: (value: string) => string): string;
+  /** The text at a validated path inside a JSON column. */
+  jsonText(expr: string, path: PathStep[], bind: Bind): string;
+  /**
+   * The JSON value at a validated path, as the SQL before and after a
+   * comparison with it: `{before} = 5{after}` is NULL for a JSON `null`.
+   */
+  jsonValue(expr: string, path: PathStep[], bind: Bind): [string, string];
+  /** Binds a number or a boolean to compare with what {@link jsonValue} reads. */
+  jsonLiteral(v: FilterLiteral, bind: Bind): string;
   /**
    * The value-counts statement without its leading `select`
-   * (spec/protocol.md §5.13), given the group expression, the text of a
-   * column without a {@link TypedCompare}, whose type may have equality but no
-   * ordering (undefined for a typed column), the expression ties sort by
-   * where it is not the group (undefined unless {@link ColMeta.sortsByPrefix}),
-   * the rendering of the subquery's group column `g.k`, and the
-   * `from … [where …]` it groups.
+   * (spec/protocol.md §5.13), given the group expression, what ties sort by
+   * where that is not the group, the rendering of the subquery's group column
+   * `g.k`, and the `from … [where …]` it groups.
    * Columns: `v` the rendering, `n` its count, `group_count`, `total`.
    */
-  valueCounts(
-    group: string,
-    textTie: string | undefined,
-    sortTie: string | undefined,
-    value: string,
-    fromWhere: string,
-  ): string;
+  valueCounts(group: string, tie: string | undefined, value: string, fromWhere: string): string;
   page: PageShape;
 }
 
@@ -721,34 +571,16 @@ export type PageShape = "plain" | "render-after-limit" | "key-first";
 
 /**
  * `$."key"[0]…` for MySQL and SQLite, bound as one parameter; safe unescaped
- * only because {@link checkPath} refuses `"`, `\` and control characters in keys.
+ * only because checkPath refuses `"`, `\` and control characters in keys.
+ * A step that is itself a path (`$`, `$.a[0]`, `$[0]`) continues this one, and
+ * any other key is quoted, `$price` included.
  */
 export function jsonPathString(path: PathStep[]): string {
-  return "$" + path.map((s) => (typeof s === "number" ? `[${s}]` : `."${s}"`)).join("");
-}
-
-/** Re-checks a path for callers that bypass parseFilter; a path is valid only on a class json column. */
-function checkPathColumn(col: ColMeta, cond: Condition, index: string): void {
-  if (cond.path === undefined) return;
-  checkPath(cond.path, index);
-  if (col.class.kind !== "json") {
-    throw new FilterError(
-      `condition ${index}: column ${JSON.stringify(col.name)} is not JSON; only json columns take a path`,
-    );
-  }
-}
-
-/** The column-typed half of the spec/protocol.md §5.4.2 value check. */
-function checkTypedValues(col: ColMeta, cond: Condition): void {
-  if (opIsPattern(cond.op) || cond.path !== undefined) return;
-  const bad = (v: string, expected: string) =>
-    new FilterError(`value ${JSON.stringify(v)} for column ${JSON.stringify(col.name)} must be ${expected}`);
-  const form = col.compare?.form;
-  for (const v of valueItems(cond)) {
-    if (col.labels && !admits(col.labels, v)) throw bad(v, describeLabels(col.labels));
-    if (!form || formAccepts(form, v) || (col.compare?.boolWords && boolWord(v))) continue;
-    throw bad(v, describeForm(form) + (col.compare?.boolWords ? ", or true or false" : ""));
-  }
+  const step = (s: PathStep): string => {
+    if (typeof s === "number") return `[${s}]`;
+    return /^\$($|[.[])/.test(s) ? s.slice(1) : `."${s}"`;
+  };
+  return `$${path.map(step).join("")}`;
 }
 
 /** One condition with its column resolved; `expr` is the column as SQL. */
@@ -776,7 +608,7 @@ function filterSql(
 ): { clause: string; values: BoundValue[] } {
   const values: BoundValue[] = [];
   let next = firstParam;
-  const bind = (v: BoundValue): string => {
+  const bind: Bind = (v) => {
     values.push(v);
     return d.numbered ? `$${next++}` : "?";
   };
@@ -784,7 +616,7 @@ function filterSql(
 }
 
 /** One array of items, a group's in parentheses, each wrapped and joined by its logic. */
-function itemsSql(terms: FilterItem<FilterTerm>[], d: JoinDialect, bind: (v: BoundValue) => string): string {
+function itemsSql(terms: FilterItem<FilterTerm>[], d: JoinDialect, bind: Bind): string {
   let clause = "";
   terms.forEach((item, i) => {
     const { logic, not } = isGroup(item) ? item : item.cond;
@@ -795,41 +627,88 @@ function itemsSql(terms: FilterItem<FilterTerm>[], d: JoinDialect, bind: (v: Bou
   return clause;
 }
 
+/** Whether `op` tests the column itself against `items`, not its text. */
+function comparesNatively(col: ColMeta, op: string, items: FilterLiteral[]): boolean {
+  if (!opTakesValue(op)) return true;
+  if (opIsPattern(op)) return col.nativeLike === true;
+  if (col.comparesText === undefined) return true;
+  if (col.comparesText === "always") return false;
+  if (op !== "=" && op !== "!=" && op !== "IN") return true;
+  return col.comparesText === "quoted-equality" && !items.some(isText);
+}
+
+const isText = (v: FilterLiteral): v is string => typeof v === "string";
+
 /** One condition's SQL, before any NOT. */
-function termSql({ cond, expr, col, rhs }: FilterTerm, d: JoinDialect, bind: (v: BoundValue) => string): string {
-  if (rhs !== undefined) return `${expr} ${opSql(cond.op)} ${rhs}`;
+function termSql({ cond, expr, col, rhs }: FilterTerm, d: JoinDialect, bind: Bind): string {
+  const { op, path } = cond;
+  if (rhs !== undefined) return `${expr} ${opSql(op)} ${rhs}`;
   const items = valueItems(cond);
-  const typed =
-    cond.path !== undefined || opIsPattern(cond.op) || namesZeroDate(col.compare, items) ? undefined : col.compare;
-  const placeholder = (value: string): string => {
-    const v = typed ? bound(typed, value) : value;
-    const p = bind((typed?.bindsBytes && hexBytes(v)) || v);
-    const target = typed && castFor(typed, v);
-    return target ? d.castParam(p, target) : p;
-  };
-  const bare = typed || d.comparesBare(col, cond.op);
-  const lhs = cond.path !== undefined ? d.jsonPath(expr, cond.path, bind) : bare ? expr : d.render(expr, col.render);
-  let inner: string;
-  if (!opTakesValue(cond.op)) {
-    inner = `${lhs} ${opSql(cond.op)}`;
-  } else if (cond.op === "IN") {
-    inner = `${lhs} IN (${items.map((v) => placeholder(v)).join(", ")})`;
-  } else if (cond.op === "BETWEEN") {
-    const [lo, hi] = items as [string, string];
-    inner = `${lhs} BETWEEN ${placeholder(lo)} AND ${placeholder(hi)}`;
-  } else {
-    const v = items[0] as string;
-    if (cond.op === "ILIKE") {
-      if (d.ilike === "native") inner = `${lhs} ILIKE ${placeholder(v)}`;
-      else if (d.ilike === "like") inner = `${lhs} LIKE ${placeholder(v)}${d.likeEscape}`;
-      else inner = `LOWER(${lhs}) LIKE LOWER(${placeholder(v)})${d.likeEscape}`;
-    } else if (cond.op === "LIKE") {
-      inner = `${lhs} LIKE ${placeholder(v)}${d.likeEscape}`;
-    } else {
-      inner = `${lhs} ${opSql(cond.op)} ${placeholder(v)}`;
+  if (path !== undefined) return jsonTermSql(op, expr, path, items, d, bind);
+  const native = comparesNatively(col, op, items);
+  const lhs = native ? expr : d.render(expr, col.render);
+  const values = items.map((v) => (native && !opIsPattern(op) ? d.value(col, v, bind) : bind(literalText(v))));
+  // MySQL has no BETWEEN for JSON (warning 1235): it misses rows in the range or rounds 0.5 up to 1.
+  if (op === "BETWEEN" && native && col.class === "json") return `${lhs} >= ${values[0]} AND ${lhs} <= ${values[1]}`;
+  if (op === "IN" && col.splitsLists) return values.map((v) => `${lhs} = ${v}`).join(" OR ");
+  return compareSql(lhs, op, values, d);
+}
+
+/**
+ * A condition on the value at `path`: quoted text compares with its text, a
+ * number or a boolean with the JSON value itself. One comparison takes one
+ * kind, so a list of several kinds becomes one comparison for each.
+ */
+function jsonTermSql(
+  op: string,
+  expr: string,
+  path: PathStep[],
+  items: FilterLiteral[],
+  d: JoinDialect,
+  bind: Bind,
+): string {
+  const compare = (op: string, items: FilterLiteral[]): string => {
+    if (items.every(isText)) {
+      const lhs = d.jsonText(expr, path, bind);
+      const values = items.map((v) => bind(v));
+      return compareSql(lhs, op, values, d);
     }
+    const [before, after] = d.jsonValue(expr, path, bind);
+    const values = items.map((v) => d.jsonLiteral(v, bind));
+    return compareSql(before, op, values, d) + after;
+  };
+  if (op === "BETWEEN" && !items.every(isText)) {
+    return `${compare(">=", items.slice(0, 1))} AND ${compare("<=", items.slice(1))}`;
   }
-  return inner;
+  if (op !== "IN") return compare(op, items);
+  const kinds = [...new Set(items.map((v) => typeof v))];
+  return kinds
+    .map((kind) =>
+      compare(
+        op,
+        items.filter((v) => typeof v === kind),
+      ),
+    )
+    .join(" OR ");
+}
+
+/** `lhs op values`, with the values already bound. */
+function compareSql(lhs: string, op: string, values: string[], d: JoinDialect): string {
+  const [v, hi] = values;
+  switch (op) {
+    case "IN":
+      return `${lhs} IN (${values.join(", ")})`;
+    case "BETWEEN":
+      return `${lhs} BETWEEN ${v} AND ${hi}`;
+    case "ILIKE":
+      if (d.ilike === "native") return `${lhs} ILIKE ${v}`;
+      if (d.ilike === "lowered-like") return `LOWER(${lhs}) LIKE LOWER(${v})${d.likeEscape}`;
+      return `${lhs} LIKE ${v}${d.likeEscape}`;
+    case "LIKE":
+      return `${lhs} LIKE ${v}${d.likeEscape}`;
+    default:
+      return opTakesValue(op) ? `${lhs} ${opSql(op)} ${v}` : `${lhs} ${opSql(op)}`;
+  }
 }
 
 /**
@@ -847,12 +726,9 @@ export function tableWhereClause(
   // Defends the SQL boundary when a caller bypasses parseFilter.
   checkItems(conditions);
   const terms = mapItems(conditions, (cond, at): FilterTerm => {
-    const index = columnIndex(table, cond.column);
-    const col = table.columns[index];
-    checkPathColumn(col, cond, at);
-    checkTypedValues(col, cond);
+    const col = table.columns[columnIndex(table, cond.column)];
     if (!cond.value_column) return { cond, expr: d.quote(col.name), col };
-    const [, rcol] = resolveOperand(at, [table], 0, index, cond);
+    const [, rcol] = resolveOperand(at, [table], cond.value_column);
     return { cond, expr: d.quote(col.name), col, rhs: d.quote(table.columns[rcol].name) };
   });
   const { clause, values } = filterSql(terms, d, firstParam);
@@ -861,11 +737,11 @@ export function tableWhereClause(
 
 /**
  * Each table's tie-break key as `[position, column]`, in position order. A key
- * whose every column an `on` pair binds, at the same type and collation, to a
+ * whose every column an `=` pair binds, at the same type and collation, to a
  * table already fixed by earlier keys is left out: it cannot change the order
  * (spec/protocol.md §5.11.3).
  */
-export function joinOrderKeys(tables: TableMeta[], ons: [number, number, number][][]): [number, number][] {
+export function joinOrderKeys(tables: TableMeta[], ons: ResolvedPair[][]): [number, number][] {
   const fixed: boolean[] = [];
   const keys: [number, number][] = [];
   tables.forEach((t, p) => {
@@ -873,10 +749,10 @@ export function joinOrderKeys(tables: TableMeta[], ons: [number, number, number]
       p > 0 &&
       t.orderKeys.length > 0 &&
       t.orderKeys.every((k) =>
-        ons[p - 1].some(([lp, lc, rc]) => {
-          const l = tables[lp].columns[lc];
-          const r = t.columns[rc];
-          return rc === k && fixed[lp] && l.type === r.type && l.collation === r.collation;
+        ons[p - 1].some(({ leftPos, left, op, right }) => {
+          const l = tables[leftPos].columns[left];
+          const r = t.columns[right];
+          return op === "=" && right === k && fixed[leftPos] && l.type === r.type && l.collation === r.collation;
         }),
       );
     if (!bound) for (const c of t.orderKeys) keys.push([p, c]);
@@ -1004,10 +880,11 @@ export function buildTableValueCounts(
  * column itself, and only the returned groups rendered (spec/protocol.md §5.13.1).
  */
 function valueCountsSql(d: JoinDialect, col: ColMeta, expr: string, fromWhere: string): string {
-  const textTie = col.compare === undefined ? d.render(expr, col.render) : undefined;
   const value = ordersByText(col.render) ? "g.k" : d.render("g.k", col.render);
-  const sortTie = col.sortsByPrefix ? sortExpr(d, expr, col) : undefined;
-  return d.valueCounts(orderExpr(d, expr, col.render), textTie, sortTie, value, fromWhere);
+  let tie: string | undefined;
+  if (col.textTies) tie = d.render(expr, col.render);
+  else if (col.sortsByPrefix) tie = sortExpr(d, expr, col);
+  return d.valueCounts(orderExpr(d, expr, col.render), tie, value, fromWhere);
 }
 
 /** Renders the value-counts statement over a join's rows, grouped by `column` of the table at `pos` (spec/protocol.md §5.13.2). */
@@ -1035,6 +912,16 @@ function fromItem(plan: JoinPlan, d: JoinDialect, pos: number): string {
   return schema !== undefined ? `${d.quote(schema)}.${d.quote(name)} t${pos}` : `${d.quote(name)} t${pos}`;
 }
 
+/** Each `on` operator's equal once the two columns trade sides. */
+const SWAPPED_OPS: Record<ComparisonOp, ComparisonOp> = {
+  "=": "=",
+  "!=": "!=",
+  "<": ">",
+  "<=": ">=",
+  ">": "<",
+  ">=": "<=",
+};
+
 /** `from … [join … on …]… [where …]`, shared by the page and the count. */
 function joinFromWhere(plan: JoinPlan, d: JoinDialect, firstParam: number): { sql: string; values: BoundValue[] } {
   const alias = (pos: number, col: number): string => joinAlias(plan, d, pos, col);
@@ -1042,7 +929,9 @@ function joinFromWhere(plan: JoinPlan, d: JoinDialect, firstParam: number): { sq
   plan.left.forEach((isLeft, i) => {
     const position = i + 1;
     // Right column first: SQLite compares with the left operand's collation, which key pruning (joinOrderKeys) relies on.
-    const on = plan.ons[i].map(([lp, lc, rc]) => `${alias(position, rc)} = ${alias(lp, lc)}`).join(" and ");
+    const on = plan.ons[i]
+      .map((p) => `${alias(position, p.right)} ${SWAPPED_OPS[p.op]} ${alias(p.leftPos, p.left)}`)
+      .join(" and ");
     sql += ` ${isLeft ? "left join" : "inner join"} ${fromItem(plan, d, position)} on ${on}`;
   });
 
@@ -1062,9 +951,7 @@ function joinFromWhere(plan: JoinPlan, d: JoinDialect, firstParam: number): { sq
 
 /** The §5.4.1 shape of a column. */
 export function columnInfo(col: ColMeta): ColumnInfo {
-  const info: ColumnInfo = { name: col.name, type: col.type, class: col.class.kind };
-  if (col.class.enumType) info.enum_type = col.class.enumType;
-  if (col.collation && col.class.kind === "text") info.collation = col.collation;
+  const info: ColumnInfo = { name: col.name, type: col.type, class: col.class };
   if (col.key) info.key = col.key;
   if (col.references) info.references = col.references;
   if (col.comment) info.comment = col.comment;
