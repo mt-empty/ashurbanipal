@@ -331,9 +331,11 @@ configuration read that never touches the database or fails when it is down.
 **Mechanism:** `list_tables`/`table_counts`/allow-list all from
 `information_schema.tables` (`table_type in ('BASE TABLE', 'SYSTEM VERSIONED',
 'VIEW')`; `VIEW` is `kind: view`) — the listing is **not** privilege-gated; a
-residual `ER_TABLEACCESS_DENIED_ERROR` (1142, both engines) at the row fetch
-is mapped to `NotAllowed` (→ 400) at the fetch site, mirroring the Postgres
-42501 mapping.
+residual `ER_TABLEACCESS_DENIED_ERROR` (1142, both engines), or
+`ER_COLUMNACCESS_DENIED_ERROR` (1143) for a table with a column the role can't
+read, at the row fetch is mapped to `NotAllowed` (→ 400) at the fetch site,
+mirroring the Postgres 42501 mapping. Both messages name the database user and
+host.
 
 A view whose definition no longer resolves (1356) or whose definer is gone
 (1449, which MySQL reports as 1045 to a role without `SET_USER_ID`) maps to

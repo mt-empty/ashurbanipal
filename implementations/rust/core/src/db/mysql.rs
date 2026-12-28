@@ -165,7 +165,7 @@ fn number(n: &str, bind: &mut dyn FnMut(BoundValue) -> String) -> String {
 
 /// The digits MySQL reads as a day beside a date column, with or without a
 /// time (`20160101`), when they are text or part of the SQL. A bound integer
-/// compares as that number, so every date would be before it.
+/// compares as that number, so every `DATETIME` would be after it.
 fn has_date_digits(n: &str) -> bool {
     matches!(n.len(), 6 | 8 | 12 | 14) && n.bytes().all(|b| b.is_ascii_digit())
 }
@@ -874,14 +874,14 @@ async fn fetch_value_counts(
     ValueCounts::from_rows(&rows)
 }
 
-/// [`query_error`], with what MySQL's missing SELECT gate lets through as `not_readable`: error
-/// 1142, and a view that no longer resolves (1356) or whose definer is gone (1449, reported as
-/// 1045 to a role without SET_USER_ID).
+/// [`query_error`], with what MySQL's missing SELECT gate lets through as `not_readable`: a table
+/// (1142) or a column (1143) the role can't read, and a view that no longer resolves (1356) or
+/// whose definer is gone (1449, reported as 1045 to a role without SET_USER_ID).
 fn data_query_error(e: sqlx::Error, table: &str, compares: bool) -> DbError {
     if let sqlx::Error::Database(db) = &e {
         if db
             .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
-            .is_some_and(|m| matches!(m.number(), 1045 | 1142 | 1356 | 1449))
+            .is_some_and(|m| matches!(m.number(), 1045 | 1142 | 1143 | 1356 | 1449))
         {
             return DbError::not_allowed(NotAllowedKind::NotReadable, format!("table {table:?}"));
         }
