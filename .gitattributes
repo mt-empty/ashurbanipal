@@ -11,6 +11,7 @@ docs/feature-backlog/README.md linguist-generated
 conformance/seed/seed.sql linguist-generated
 conformance/seed/seed.mysql.sql linguist-generated
 conformance/seed/seed.sqlite.sql linguist-generated
+spec/fixtures/comparison-answers.json linguist-generated
 **/gradle.lockfile linguist-generated
 mise.lock linguist-generated
 .mise/locks/** linguist-generated

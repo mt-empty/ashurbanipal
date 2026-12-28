@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { FilterError, NotAllowedError } from "../src/errors.js";
 import {
+  type FilterLiteral,
+  int64,
+  literalText,
   MAX_CONDITIONS,
   MAX_IN_ITEMS,
   MAX_PATH_INDEX,
@@ -9,8 +12,8 @@ import {
   parseFilter,
   parseFilterForJoin,
 } from "../src/filter.js";
-import { type ColMeta, PAGE_FIRST_PARAM, type TableMeta, tableWhereClause } from "../src/join.js";
-import { pathIndex, pathKey, VALUE_OPS, type WireCondition, wireFilter } from "./arbitraries.js";
+import { type BoundValue, PAGE_FIRST_PARAM, type TableMeta, tableWhereClause } from "../src/join.js";
+import { path, pathIndex, pathKey, predicate, type WireCondition, wireFilter } from "./arbitraries.js";
 import { type Engine, engineCatalog, engines } from "./catalog-fixture.js";
 import { anyString, fc } from "./support/property.js";
 
@@ -70,7 +73,14 @@ describe("filter AST validation (spec/protocol.md §5.4.2)", () => {
     "string IN": (c) => ({ ...c, op: "IN", value: "x" }),
     "BETWEEN with one bound": (c) => ({ ...c, op: "BETWEEN", value: ["1"] }),
     "BETWEEN with three bounds": (c) => ({ ...c, op: "BETWEEN", value: ["1", "2", "3"] }),
-    "non-string item": (c) => ({ ...c, op: "IN", value: ["1", 2] }),
+    "bare JSON number": (c) => ({ ...c, op: "=", value: 5 }),
+    "bare JSON number in a list": (c) => ({ ...c, op: "IN", value: ["1", 2] }),
+    "null item": (c) => ({ ...c, op: "IN", value: ["1", null] }),
+    "number not a string": (c) => ({ ...c, op: "=", value: { number: 5 } }),
+    "number with another field": (c) => ({ ...c, op: "=", value: { number: "5", x: 1 } }),
+    "number that is not one": (c) => ({ ...c, op: "=", value: { number: "5x" } }),
+    "number pattern": (c) => ({ ...c, op: "LIKE", value: { number: "5" } }),
+    "boolean pattern": (c) => ({ ...c, op: "ILIKE", value: true }),
     "empty path": (c) => ({ ...c, path: [] }),
     "path past 8 steps": (c) => ({ ...c, path: Array(MAX_PATH_STEPS + 1).fill("k") }),
     "empty key": (c) => ({ ...c, path: [""] }),
@@ -144,60 +154,50 @@ describe("filter AST validation (spec/protocol.md §5.4.2)", () => {
   });
 });
 
-// Columns whose comparison the spec fixes as a text compare whatever the value: any column
-// for LIKE/ILIKE and IS [NOT] NULL, an untyped column without enum labels for every op, and a
-// json column's path.
-function textComparedCondition(col: ColMeta): fc.Arbitrary<WireCondition> {
-  const typed = col.compare !== undefined || col.labels !== undefined;
-  const ops = typed
-    ? (["LIKE", "ILIKE", "IS NULL", "IS NOT NULL"] as const)
-    : ([...VALUE_OPS, "IN", "BETWEEN", "IS NULL", "IS NOT NULL"] as const);
-  const path =
-    col.class.kind === "json"
-      ? fc.option(fc.array(fc.oneof(pathKey, pathIndex), { minLength: 1, maxLength: MAX_PATH_STEPS }), {
-          nil: undefined,
-        })
-      : fc.constant(undefined);
-  return fc
+// A condition on one of the table's columns, with or without a path.
+const conditionOn = (table: TableMeta): fc.Arbitrary<WireCondition> =>
+  fc
     .record({
-      op: fc.constantFrom<string>(...ops),
+      column: fc.constantFrom(...table.columns.map((c) => c.name)),
       not: fc.boolean(),
-      path,
-      items: fc.array(anyString(), { minLength: 2, maxLength: 4 }),
+      path: fc.option(path, { nil: undefined }),
+      predicate: predicate(),
     })
-    .chain(({ op, not, path, items }) => {
-      // A typed column compares in its own type unless a path or LIKE makes it text.
-      const allowed = !typed || path !== undefined || op === "LIKE" || op === "ILIKE" || op.startsWith("IS ");
-      const finalOp = allowed ? op : "LIKE";
-      const value =
-        finalOp === "IN"
-          ? items
-          : finalOp === "BETWEEN"
-            ? items.slice(0, 2)
-            : finalOp.startsWith("IS ")
-              ? undefined
-              : items[0];
-      return fc.constant<WireCondition>({
-        column: col.name,
-        op: finalOp,
-        ...(not ? { not } : {}),
-        ...(value !== undefined ? { value } : {}),
-        ...(path ? { path } : {}),
-      });
-    });
+    .map(({ column, not, path, predicate }) => ({
+      column,
+      ...predicate,
+      ...(not ? { not } : {}),
+      ...(path ? { path } : {}),
+    }));
+
+// Other digits in the same form: the sign, length, point, exponent and zeros stay. 19 digits sit at
+// the limit of 64 bits, so those stay whole.
+const sameForm = (number: string): fc.Arbitrary<FilterLiteral> =>
+  /^[+-]?0*[0-9]{19}$/.test(number)
+    ? fc.constant({ number })
+    : fc
+        .array(fc.integer({ min: 1, max: 9 }), { minLength: number.length, maxLength: number.length })
+        .map((ds) => ({ number: number.replace(/[1-9]/g, (_, i: number) => String(ds[i])) }));
+
+// Another value of the same kind and form. Text a BIT column shows as its digits has a form of its own.
+function refillValue(v: FilterLiteral): fc.Arbitrary<FilterLiteral> {
+  if (typeof v === "boolean") return fc.boolean();
+  if (typeof v === "object") return sameForm(v.number);
+  return /^[01]+$/.test(v) ? fc.constant("0".repeat(v.length)) : anyString().filter((s) => !/^[01]+$/.test(s));
 }
 
-// The same filter with every value, key and index swapped for another of the same kind.
+// The same filter with every value, key and index swapped for another of the same kind and form. A
+// key that starts with `$` can be a path, but still reaches only the bound path string.
 function refill(ast: WireCondition[]): fc.Arbitrary<WireCondition[]> {
   return fc.tuple(
     ...ast.map((c) =>
       fc
         .record({
           value: Array.isArray(c.value)
-            ? fc.tuple(...c.value.map(() => anyString()))
+            ? fc.tuple(...c.value.map(refillValue))
             : c.value === undefined
               ? fc.constant(undefined)
-              : anyString(),
+              : refillValue(c.value),
           path: c.path
             ? fc.tuple(...c.path.map((s) => (typeof s === "number" ? pathIndex : pathKey)))
             : fc.constant(undefined),
@@ -220,38 +220,58 @@ const catalogTable = fc
   .constantFrom(...catalogTables.keys())
   .map((name) => ({ name, table: (catalogTables.get(name) as [Engine, TableMeta])[1] }));
 
-const flatValues = (ast: WireCondition[]): string[] =>
-  ast.flatMap((c) => (c.value === undefined ? [] : Array.isArray(c.value) ? c.value : [c.value]));
-
-// Is `sub` an in-order subsequence of `all`?
-const subsequence = (sub: string[], all: (string | Buffer)[]): boolean => {
-  let i = 0;
-  for (const v of all) if (v === sub[i]) i++;
-  return i === sub.length;
+// A condition's values, the ones that can be bound in fewest ways first: `true` is also a bound 1.
+const pickiestFirst = ({ value }: WireCondition): FilterLiteral[] => {
+  const kinds = ["string", "object", "boolean"];
+  const values = value === undefined ? [] : Array.isArray(value) ? value : [value];
+  return [...values].sort((a, b) => kinds.indexOf(typeof a) - kinds.indexOf(typeof b));
 };
 
+// Whether `bound` carries `v` whole: a number's digits, or the integer or double they are.
+function carries(bound: BoundValue, v: FilterLiteral): boolean {
+  if (Buffer.isBuffer(bound)) return typeof v === "string" && v.slice(2).toLowerCase() === bound.toString("hex");
+  if (typeof bound === "string") return bound === literalText(v);
+  if (typeof v === "boolean") return bound === (v ? 1n : 0n);
+  if (typeof v === "string") return false;
+  const whole = int64(v.number);
+  return typeof bound === "bigint" ? bound === whole : whole === undefined && bound === Number(v.number);
+}
+
 describe("filter SQL (spec/protocol.md §5.4.2: values are bound, never spliced)", () => {
-  it("property: the WHERE text is the same whatever the values, keys and indexes", () => {
+  const filterOn = catalogTable.chain(({ name, table }) =>
+    fc
+      .array(conditionOn(table), { minLength: 1, maxLength: MAX_CONDITIONS })
+      .map((cs) => cs.map((c, i): WireCondition => (i > 0 ? { ...c, logic: i % 2 ? "AND" : "OR" } : c)))
+      .map((ast) => ({ name, ast })),
+  );
+  const where = (name: string, ast: WireCondition[]) => {
+    const [engine, table] = catalogTables.get(name) as [Engine, TableMeta];
+    return tableWhereClause(parseFilter(JSON.stringify(ast)), table, engine.dialect, PAGE_FIRST_PARAM);
+  };
+
+  it("property: the WHERE text depends on the kind and form of the values, never on what they are", () => {
     fc.assert(
       fc.property(
-        catalogTable.chain(({ name, table }) =>
-          fc
-            .array(fc.constantFrom(...table.columns).chain(textComparedCondition), {
-              minLength: 1,
-              maxLength: MAX_CONDITIONS,
-            })
-            .map((cs) => cs.map((c, i) => (i > 0 ? ({ ...c, logic: i % 2 ? "AND" : "OR" } as WireCondition) : c)))
-            .chain((a) => fc.tuple(fc.constant(name), fc.constant(a), refill(a))),
-        ),
+        filterOn.chain(({ name, ast }) => fc.tuple(fc.constant(name), fc.constant(ast), refill(ast))),
         ([name, a, b]) => {
-          const [engine, table] = catalogTables.get(name) as [Engine, TableMeta];
-          const sqlA = tableWhereClause(parseFilter(JSON.stringify(a)), table, engine.dialect, PAGE_FIRST_PARAM);
-          const sqlB = tableWhereClause(parseFilter(JSON.stringify(b)), table, engine.dialect, PAGE_FIRST_PARAM);
-          expect(sqlB.where).toBe(sqlA.where);
-          expect(subsequence(flatValues(a), sqlA.values)).toBe(true);
-          expect(subsequence(flatValues(b), sqlB.values)).toBe(true);
+          expect(where(name, b).where).toBe(where(name, a).where);
         },
       ),
+    );
+  });
+
+  it("property: every value is bound whole", () => {
+    fc.assert(
+      fc.property(filterOn, fc.nat(), ({ name, ast }, i) => {
+        // One condition, so that each kind of value is bound in one way.
+        const { logic, ...condition } = ast[i % ast.length];
+        const unmatched = [...where(name, [condition]).values];
+        for (const v of pickiestFirst(condition)) {
+          const at = unmatched.findIndex((bound) => carries(bound, v));
+          if (at < 0) throw new Error(`${JSON.stringify(v)} is not among the bound values`);
+          unmatched.splice(at, 1);
+        }
+      }),
     );
   });
 

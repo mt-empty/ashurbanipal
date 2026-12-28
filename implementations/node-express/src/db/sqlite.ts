@@ -1,15 +1,15 @@
 import type { Database } from "sqlite3";
-import { NotAllowedError } from "../errors.js";
-import type { FilterItem } from "../filter.js";
+import { NotAllowedError, queryError } from "../errors.js";
+import { type FilterItem, type FilterLiteral, hexBytes, int64 } from "../filter.js";
 import {
   BadJoinError,
+  type BoundValue,
   buildJoinCount,
   buildJoinSelect,
   buildJoinValueCounts,
   buildTableValueCounts,
   COUNT_FIRST_PARAM,
   type ColMeta,
-  type ColumnClass,
   columnInfo,
   countJoinOpts,
   groupUniqueKeys,
@@ -22,10 +22,10 @@ import {
   joinRows,
   joinTableRefs,
   jsonPathString,
+  planCompares,
   planJoin,
   planTable,
   type TableMeta,
-  type TypedCompare,
   tableSchemas,
   tableWhereClause,
   tieBreakKeys,
@@ -34,6 +34,7 @@ import {
 } from "../join.js";
 import {
   applyKeys,
+  type ColumnClassName,
   type ColumnInfo,
   type ColumnRef,
   type CommonValueEntry,
@@ -50,6 +51,7 @@ import {
   type QueryOpts,
   quoteIdent,
   type ReferencedByEntry,
+  type RowCount,
   requireExact,
   type SchemaListing,
   type Structure,
@@ -103,6 +105,40 @@ function dbAll<T extends Record<string, unknown>>(db: Database, sql: string, par
       if (err) reject(err);
       else resolve(rows);
     });
+  });
+}
+
+/**
+ * A value's placeholder, and what the driver binds for it. sqlite3 sends a
+ * number as an integer exactly when it is whole and fits 32 bits, and leaves a
+ * BigInt unbound. The `+` takes away the affinity of the CAST, so the value
+ * compares as a bound one does.
+ */
+function driverValue(v: BoundValue): [string, string | Buffer | number] {
+  const n = Number(v);
+  const inInt32 = n === (n | 0);
+  if (typeof v === "bigint") return inInt32 ? ["?", n] : ["+CAST(? AS INTEGER)", String(v)];
+  if (typeof v === "number" && inInt32) return ["+CAST(? AS REAL)", v];
+  return ["?", v];
+}
+
+/** Runs a data statement, `body` without its leading `select`; `compares` as in {@link queryError}. */
+async function dataRows<T extends Record<string, unknown>>(
+  db: Database,
+  body: string,
+  values: BoundValue[],
+  compares: boolean,
+): Promise<T[]> {
+  const bound = values.map(driverValue);
+  let next = 0;
+  // Skips a `?` inside a quoted name.
+  const sql = body.replace(/"(?:[^"]|"")*"|\?/g, (token) => (token === "?" ? bound[next++][0] : token));
+  return dbAll<T>(
+    db,
+    `select ${sql}`,
+    bound.map(([, param]) => param),
+  ).catch((err: unknown) => {
+    throw queryError(err, compares);
   });
 }
 
@@ -235,13 +271,13 @@ export const JOIN_DIALECT: JoinDialect = {
   // hex(NULL) is an empty string, hence the CASE.
   render: (expr, render) =>
     render === "hex" ? `CASE WHEN ${expr} IS NOT NULL THEN '\\x' || lower(hex(${expr})) END` : `CAST(${expr} AS TEXT)`,
-  castParam: (p, target) => `CAST(${p} AS ${target})`,
+  // The column's affinity converts the value.
+  value: (col, v, bind) => bind((typeof v === "string" && col.render === "hex" && hexBytes(v)) || boundLiteral(v)),
   page: "plain",
   numbered: false,
   ilike: "like",
   likeEscape: " ESCAPE '\\'",
-  comparesBare: () => false,
-  valueCounts: (group, _textTie, _sortTie, value, fromWhere) =>
+  valueCounts: (group, _tie, value, fromWhere) =>
     `${value} as v, n, group_count, total from (select ${group} as k, count(*) as n, ` +
     `count(*) over () as group_count, sum(count(*)) over () as total ` +
     `${fromWhere} group by ${group} order by count(*) desc, ${group} is null, ${group} limit ${VALUE_COUNTS_LIMIT}) g ` +
@@ -249,7 +285,7 @@ export const JOIN_DIALECT: JoinDialect = {
   // SQLite does not enforce a declared JSON type and json_extract raises on a
   // cell that is not JSON, hence json_valid. json_extract returns 1/0 for
   // booleans and an INTEGER for a number, hence the json_type branch and the CAST.
-  jsonPath: (expr, path, bind) => {
+  jsonText: (expr, path, bind) => {
     const p = jsonPathString(path);
     const [first, second] = [bind(p), bind(p)];
     return (
@@ -258,41 +294,51 @@ export const JOIN_DIALECT: JoinDialect = {
       `ELSE json_extract(${expr}, ${second}) END END AS TEXT)`
     );
   },
+  // json_extract reads a JSON `null` as NULL by itself.
+  jsonValue: (expr, path, bind) => [
+    `CASE WHEN json_valid(${expr}) THEN json_extract(${expr}, ${bind(jsonPathString(path))}) END`,
+    "",
+  ],
+  jsonLiteral: (v, bind) => bind(boundLiteral(v)),
 };
 
-/**
- * The typed filter comparison for a column class (spec/protocol.md §5.4.2).
- * A stored value need not match its declared type, so only a binary column's
- * values are checked; bound bare, any other column's affinity compares a value
- * that reads as a number numerically and anything else as text.
- */
-export function sqliteTypedCompare(cls: ColumnClass): TypedCompare | undefined {
-  if (cls.kind === "number") return { boolWords: true, infWords: true };
-  if (cls.kind === "boolean") return { boolWords: true };
-  if (cls.kind === "float") return { infWords: true };
-  if (cls.kind === "binary") return { form: "hex", bindsBytes: true };
-  return ["temporal", "time"].includes(cls.kind) ? {} : undefined;
+/** A value as SQLite reads it unquoted, or quoted text. A whole number is an integer, since a TEXT column reads the double 123 as `123.0`. */
+function boundLiteral(v: FilterLiteral): BoundValue {
+  if (typeof v === "string") return v;
+  if (typeof v === "boolean") return v ? 1n : 0n;
+  return int64(v.number) ?? Number(v.number);
 }
 
 /**
- * Recognised names first, then SQLite's own affinity rules (`docs/adapter-decisions.md` §5.11).
+ * Recognised names first, then SQLite's own affinity rules (`docs/adapter-decisions/sqlite.md` §5.11).
  * An `ANY` column of a `STRICT` table has no affinity, so it is untyped.
  */
-export function sqliteColumnClass(declared: string, strict = false): ColumnClass {
+export function sqliteColumnClass(declared: string, strict = false): ColumnClassName {
   const upper = declared.trim().toUpperCase();
-  if (upper === "" || (strict && upper === "ANY")) return { kind: "untyped" };
+  if (upper === "" || (strict && upper === "ANY")) return "untyped";
   const base = (upper.split("(")[0] as string).trim();
-  if (base === "UUID") return { kind: "uuid" };
-  if (base === "BOOLEAN" || base === "BOOL") return { kind: "boolean" };
-  if (base === "DATE" || base === "DATETIME" || base.startsWith("TIMESTAMP")) return { kind: "temporal" };
-  if (base === "TIME") return { kind: "time" };
-  if (base === "JSON" || base === "JSONB") return { kind: "json" };
-  if (base === "BINARY" || base === "VARBINARY") return { kind: "binary" };
-  if (upper.includes("INT")) return { kind: "number" };
-  if (upper.includes("CHAR") || upper.includes("CLOB") || upper.includes("TEXT")) return { kind: "text" };
-  if (upper.includes("BLOB")) return { kind: "binary" };
-  if (upper.includes("REAL") || upper.includes("FLOA") || upper.includes("DOUB")) return { kind: "float" };
-  return { kind: "number" };
+  if (base === "UUID") return "uuid";
+  if (base === "BOOLEAN" || base === "BOOL") return "boolean";
+  if (base === "DATE" || base === "DATETIME" || base.startsWith("TIMESTAMP")) return "temporal";
+  if (base === "TIME") return "time";
+  if (base === "JSON" || base === "JSONB") return "json";
+  if (base === "BINARY" || base === "VARBINARY") return "binary";
+  if (upper.includes("INT")) return "number";
+  if (upper.includes("CHAR") || upper.includes("CLOB") || upper.includes("TEXT")) return "text";
+  if (upper.includes("BLOB")) return "binary";
+  if (upper.includes("REAL") || upper.includes("FLOA") || upper.includes("DOUB")) return "float";
+  return "number";
+}
+
+/** A column with everything its declared type decides. */
+export function sqliteColumnMeta(name: string, declared: string, strict = false): ColMeta {
+  const cls = sqliteColumnClass(declared, strict);
+  // A declared type can be empty (""); a stable label beats emitting "".
+  const col: ColMeta = { name, type: declared || "unknown", class: cls };
+  if (cls === "binary") col.render = "hex";
+  // With no declared type `'1'` would miss the integer 1 the grid shows alike.
+  if (cls === "untyped") col.comparesText = "quoted-equality";
+  return col;
 }
 
 /** Whether `table` is `STRICT`. */
@@ -316,15 +362,7 @@ async function tableMeta(db: Database, table: string): Promise<TableMeta> {
   });
   const { pkColumns, fkColumns } = await keyMetadata(db, table);
   const columns = declared.map((ct): ColMeta => {
-    const col: ColMeta = {
-      name: ct.name,
-      // A declared type can be empty (""); a stable label beats emitting "".
-      type: ct.type || "unknown",
-      class: sqliteColumnClass(ct.type ?? "", strict),
-    };
-    const compare = sqliteTypedCompare(col.class);
-    if (compare) col.compare = compare;
-    if (col.class.kind === "binary") col.render = "hex";
+    const col = sqliteColumnMeta(ct.name, ct.type ?? "", strict);
     applyKeys(col, pkColumns, fkColumns);
     return col;
   });
@@ -452,19 +490,16 @@ export class SqliteSource implements DbSource {
     table: string,
     filter: FilterItem[],
     timeoutMs: number,
-  ): Promise<number> {
+  ): Promise<RowCount> {
     checkSchema(schema);
     return bounded(this.db, timeoutMs, async () => {
       const realTable = requireExact(await allowedTablesUnbounded(this.db), table, "table");
       const meta = await tableMeta(this.db, realTable);
       const { where, values } = tableWhereClause(filter, meta, JOIN_DIALECT, COUNT_FIRST_PARAM);
       // Identifiers are catalog-validated as in queryTable; every value is a bound ? parameter.
-      const rows = await dbAll<{ n: number }>(
-        this.db,
-        `select count(*) as n from ${quoteIdent(realTable)}${where}`,
-        values,
-      );
-      return rows[0].n;
+      const body = `count(*) as n from ${quoteIdent(realTable)}${where}`;
+      const rows = await dataRows<{ n: number }>(this.db, body, values, filter.length > 0);
+      return { count: rows[0].n };
     });
   }
 
@@ -473,14 +508,14 @@ export class SqliteSource implements DbSource {
     spec: JoinSpec,
     filter: FilterItem[],
     timeoutMs: number,
-  ): Promise<number> {
+  ): Promise<RowCount> {
     checkSchema(schema);
     return bounded(this.db, timeoutMs, async () => {
       const plan = await this.planJoinUnbounded(spec, countJoinOpts(filter));
       // Built from catalog names and generated aliases only.
       const { body, values } = buildJoinCount(plan, JOIN_DIALECT);
-      const rows = await dbAll<{ n: number }>(this.db, `select ${body}`, values);
-      return rows[0].n;
+      const rows = await dataRows<{ n: number }>(this.db, body, values, planCompares(plan));
+      return { count: rows[0].n };
     });
   }
 
@@ -497,7 +532,7 @@ export class SqliteSource implements DbSource {
       const meta = await tableMeta(this.db, realTable);
       // Identifiers are catalog-validated as in queryTable; every value is a bound ? parameter.
       const { body, values } = buildTableValueCounts(meta, quoteIdent(realTable), column, filter, JOIN_DIALECT);
-      return valueCountsFromRows(await dbAll<ValueCountRow>(this.db, `select ${body}`, values));
+      return valueCountsFromRows(await dataRows<ValueCountRow>(this.db, body, values, filter.length > 0));
     });
   }
 
@@ -514,7 +549,7 @@ export class SqliteSource implements DbSource {
       const plan = await this.planJoinUnbounded(spec, countJoinOpts(filter));
       // Built from catalog names and generated aliases only.
       const { body, values } = buildJoinValueCounts(plan, JOIN_DIALECT, columnJoin, column);
-      return valueCountsFromRows(await dbAll<ValueCountRow>(this.db, `select ${body}`, values));
+      return valueCountsFromRows(await dataRows<ValueCountRow>(this.db, body, values, planCompares(plan)));
     });
   }
 
@@ -528,11 +563,8 @@ export class SqliteSource implements DbSource {
       // The statement is built from catalog names and generated aliases
       // only; every value is a bound ? parameter.
       const { body, values } = buildJoinSelect(plan, JOIN_DIALECT);
-      const rows = await dbAll<Record<string, unknown>>(this.db, `select ${body}`, [
-        ...values,
-        opts.limit + 1,
-        opts.offset,
-      ]);
+      const params = [...values, BigInt(opts.limit + 1), BigInt(opts.offset)];
+      const rows = await dataRows(this.db, body, params, planCompares(plan));
       const out = joinRows(plan, rows, opts.limit, cellToJson);
       return { columns: joinColumnInfos(plan, ONLY_SCHEMA), rows: out.rows, has_more: out.hasMore };
     });
@@ -552,10 +584,8 @@ export class SqliteSource implements DbSource {
     // The statement is built from catalog names and generated aliases only;
     // every value is a bound ? parameter.
     const { body, values: filterValues } = buildJoinSelect(plan, JOIN_DIALECT);
-    const params = [...filterValues, opts.limit, opts.offset];
-    const rows = await bounded(this.db, timeoutMs, () =>
-      dbAll<Record<string, unknown>>(this.db, `select ${body}`, params),
-    );
+    const params = [...filterValues, BigInt(opts.limit), BigInt(opts.offset)];
+    const rows = await bounded(this.db, timeoutMs, () => dataRows(this.db, body, params, planCompares(plan)));
     const outRows = joinRows(plan, rows, opts.limit, cellToJson).rows;
 
     return {

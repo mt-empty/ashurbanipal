@@ -4,16 +4,16 @@ use std::time::{Duration, Instant};
 use sqlx::SqlitePool;
 
 use super::{
-    column_key, group_foreign_keys, group_referenced_by, merge_runs, quote_ident, row_to_json,
-    ColumnPair, ColumnRef, ConstraintFk, ConstraintPk, ConstraintUnique, Constraints, CountOpts,
-    DbError, DbSource, Engine, ForeignKey, ForeignKeyTarget, Ident, IndexInfo, NotAllowedKind,
-    QueryOpts, ReferencedBy, SchemaListing, Structure, TableData, TableInfo, TableKind,
-    ValueCounts, ValueCountsOpts, CATALOG_TIMEOUT_SECS,
+    column_key, group_foreign_keys, group_referenced_by, merge_runs, query_error, quote_ident,
+    row_to_json, ColumnPair, ColumnRef, ConstraintFk, ConstraintPk, ConstraintUnique, Constraints,
+    CountOpts, DbError, DbSource, Engine, ForeignKey, ForeignKeyTarget, Ident, IndexInfo,
+    NotAllowedKind, QueryOpts, ReferencedBy, RowCount, SchemaListing, Structure, TableData,
+    TableInfo, TableKind, ValueCounts, ValueCountsOpts, CATALOG_TIMEOUT_SECS,
 };
-use crate::filter::ValueForm;
+use crate::filter::{hex_bytes, FilterLiteral, PathStep};
 use crate::join::{
-    self, group_unique_keys, tie_break_keys, BoundValue, ColMeta, ColumnClass, Dialect, IlikeStyle,
-    JoinData, JoinOpts, JoinSpec, KeyPart, PageShape, Render, TableMeta, TypedCompare, UniqueKey,
+    self, group_unique_keys, tie_break_keys, BoundValue, ColMeta, ColumnClass, Comparison, Dialect,
+    IlikeStyle, JoinData, JoinOpts, JoinSpec, KeyPart, PageShape, Render, TableMeta, UniqueKey,
 };
 
 /// SQLite's only schema for a single database file.
@@ -48,7 +48,7 @@ impl SqliteSource {
         timeout_secs: u32,
         query: impl AsyncFnOnce(&mut sqlx::SqliteConnection) -> Result<T, DbError>,
     ) -> Result<T, DbError> {
-        let mut conn = self.pool.acquire().await?;
+        let mut conn = self.pool.acquire().await.map_err(DbError::Connection)?;
         let deadline = Instant::now() + Duration::from_secs(timeout_secs as u64);
         {
             let mut handle = conn.lock_handle().await?;
@@ -296,34 +296,45 @@ fn partial_index_predicate(sql: &str) -> Option<String> {
     None
 }
 
-/// The typed filter comparison for a column class (`spec/protocol.md`
-/// §5.4.2). A stored value need not match its declared type, so only a
-/// binary column's values are checked; bound bare, any other column's
-/// affinity compares a value that reads as a number numerically and anything
-/// else as text.
-fn typed_compare(class: &ColumnClass) -> Option<TypedCompare> {
-    let binary = *class == ColumnClass::Binary;
-    matches!(
-        class,
-        ColumnClass::Number
-            | ColumnClass::Boolean
-            | ColumnClass::Float
-            | ColumnClass::Temporal
-            | ColumnClass::Time
-            | ColumnClass::Binary
-    )
-    .then_some(TypedCompare {
-        form: binary.then_some(ValueForm::Hex),
-        cast: None,
-        int_cast: None,
-        bool_words: matches!(class, ColumnClass::Number | ColumnClass::Boolean),
-        inf_words: matches!(class, ColumnClass::Number | ColumnClass::Float),
-        binds_bytes: binary,
-    })
+/// A column with no declared type holds each value as it was stored and
+/// converts nothing, so `'1'` would miss the integer 1 the grid shows alike.
+fn comparison(class: ColumnClass) -> Comparison {
+    match class {
+        ColumnClass::Untyped => Comparison::QuotedTextEquality,
+        _ => Comparison::Native,
+    }
 }
 
-/// `spec/protocol.md` §5.11.2: recognised names first, then SQLite's own
-/// affinity rules (`docs/adapter-decisions.md` §5.11). An `ANY` column of a
+/// Binds a value for a comparison with `col` itself; the column's affinity
+/// converts it. A whole number is bound as an integer, since a TEXT column
+/// reads the float 123 as `123.0`.
+fn value(
+    col: &ColMeta,
+    value: &FilterLiteral,
+    bind: &mut dyn FnMut(BoundValue) -> String,
+) -> String {
+    let bytes = match value {
+        FilterLiteral::Text(v) if col.render == Render::Hex => hex_bytes(v),
+        _ => None,
+    };
+    bind(bytes.map_or_else(|| bound(value), BoundValue::Bytes))
+}
+
+/// A value as SQLite reads it unquoted, or quoted text.
+fn bound(value: &FilterLiteral) -> BoundValue {
+    match value {
+        FilterLiteral::Bool(b) => BoundValue::Int(i64::from(*b)),
+        FilterLiteral::Number(n) => n
+            .parse()
+            .map(BoundValue::Int)
+            .or_else(|_| n.parse().map(BoundValue::Float))
+            .unwrap_or_else(|_| BoundValue::Text(n.clone())),
+        FilterLiteral::Text(v) => BoundValue::Text(v.clone()),
+    }
+}
+
+/// `spec/protocol.md` §5.4.1: recognised names first, then SQLite's own
+/// affinity rules (`docs/adapter-decisions/sqlite.md` §5.11). An `ANY` column of a
 /// `STRICT` table has no affinity, so it is untyped.
 fn column_class(declared: &str, strict: bool) -> ColumnClass {
     let upper = declared.trim().to_ascii_uppercase();
@@ -364,26 +375,33 @@ fn render(column: &str, render: Render) -> String {
     }
 }
 
-fn column_render(class: &ColumnClass) -> Render {
+fn column_render(class: ColumnClass) -> Render {
     match class {
         ColumnClass::Binary => Render::Hex,
         _ => Render::Cast,
     }
 }
 
-fn cast_param(placeholder: &str, target: &str) -> String {
-    format!("CAST({placeholder} AS {target})")
+/// A column with everything its declared type decides.
+fn typed_column(name: Ident, declared: &str, strict: bool) -> ColMeta {
+    let class = column_class(declared, strict);
+    let type_name = if declared.is_empty() {
+        "unknown"
+    } else {
+        declared
+    };
+    ColMeta {
+        render: column_render(class),
+        comparison: comparison(class),
+        ..ColMeta::new(name, type_name, class)
+    }
 }
 
 /// SQLite does not enforce a declared JSON type, and `json_extract` raises on
 /// a cell that is not JSON, hence `json_valid`. `json_extract` returns 1/0 for
 /// booleans and an INTEGER for a number, hence the `json_type` branch and the
 /// `CAST`.
-fn json_path(
-    column: &str,
-    path: &[crate::filter::PathStep],
-    bind: &mut dyn FnMut(String) -> String,
-) -> String {
+fn json_text(column: &str, path: &[PathStep], bind: &mut dyn FnMut(String) -> String) -> String {
     let p = crate::join::json_path_string(path);
     let (first, second) = (bind(p.clone()), bind(p));
     format!(
@@ -393,13 +411,18 @@ fn json_path(
     )
 }
 
-fn value_counts(
-    group: &str,
-    _text_tie: Option<&str>,
-    _sort_tie: Option<&str>,
-    value: &str,
-    from_where: &str,
-) -> String {
+/// `json_extract` reads a JSON `null` as NULL by itself.
+fn json_value(
+    column: &str,
+    path: &[PathStep],
+    bind: &mut dyn FnMut(String) -> String,
+) -> (String, &'static str) {
+    let p = bind(crate::join::json_path_string(path));
+    let value = format!("CASE WHEN json_valid({column}) THEN json_extract({column}, {p}) END");
+    (value, "")
+}
+
+fn value_counts(group: &str, _tie: Option<&str>, value: &str, from_where: &str) -> String {
     format!(
         "{value} as v, n, group_count, total from (select {group} as k, count(*) as n, \
          count(*) over () as group_count, sum(count(*)) over () as total \
@@ -412,12 +435,13 @@ fn value_counts(
 const DIALECT: Dialect = Dialect {
     quote: quote_ident,
     render,
-    cast_param,
+    value,
     numbered: false,
     ilike: IlikeStyle::Like,
     like_escape: " ESCAPE '\\'",
-    compares_bare: |_, _| false,
-    json_path,
+    json_text,
+    json_value,
+    json_literal: |value, bind| bind(bound(value)),
     value_counts,
     page: PageShape::Plain,
 };
@@ -451,23 +475,10 @@ async fn table_meta(
         .into_iter()
         .map(|(_, name, declared)| {
             let (key, references) = column_key(&name, pk_columns.contains(&name), &fk_columns);
-            let class = column_class(&declared, strict);
             ColMeta {
-                render: column_render(&class),
-                sorts_by_prefix: false,
-                compare: typed_compare(&class),
-                class,
-                collation: None,
-                labels: None,
-                comment: None,
                 key,
                 references,
-                type_name: if declared.is_empty() {
-                    "unknown".to_string()
-                } else {
-                    declared
-                },
-                name: Ident::from_catalog(name),
+                ..typed_column(Ident::from_catalog(name), &declared, strict)
             }
         })
         .collect();
@@ -479,19 +490,39 @@ async fn table_meta(
     })
 }
 
+/// [`query_error`] with SQLite's own codes for trouble.
+fn data_query_error(e: sqlx::Error, compares: bool) -> DbError {
+    query_error(e, compares, |db| {
+        db.code()
+            .and_then(|c| c.parse().ok())
+            .is_some_and(server_trouble)
+    })
+}
+
+/// `SQLITE_BUSY`, `LOCKED`, `NOMEM`, `IOERR`, `CORRUPT`, `FULL` and `NOTADB`;
+/// the low byte of an extended code is its primary one.
+fn server_trouble(code: i32) -> bool {
+    matches!(code & 0xff, 5 | 6 | 7 | 10 | 11 | 13 | 26)
+}
+
 /// Runs a `count(*)` statement on `conn`, binding `values` in order.
 async fn fetch_count(
     conn: &mut sqlx::SqliteConnection,
     sql: String,
     values: Vec<BoundValue>,
-) -> Result<i64, DbError> {
+    compares: bool,
+) -> Result<RowCount, DbError> {
     // AssertSqlSafe: callers build sql from catalog-validated identifiers,
     // generated aliases and hardcoded operator fragments; all values are bound.
     let mut query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql));
     for value in values {
         query = query.bind(value);
     }
-    Ok(query.fetch_one(conn).await?)
+    query
+        .fetch_one(conn)
+        .await
+        .map(RowCount::from)
+        .map_err(|e| data_query_error(e, compares))
 }
 
 /// Runs a value-counts statement on `conn`, binding `values` in order.
@@ -499,6 +530,7 @@ async fn fetch_value_counts(
     conn: &mut sqlx::SqliteConnection,
     sql: String,
     values: Vec<BoundValue>,
+    compares: bool,
 ) -> Result<ValueCounts, DbError> {
     // AssertSqlSafe: callers build sql from catalog-validated identifiers,
     // generated aliases and hardcoded fragments; all values are bound.
@@ -506,7 +538,11 @@ async fn fetch_value_counts(
     for value in values {
         query = query.bind(value);
     }
-    ValueCounts::from_rows(&query.fetch_all(conn).await?)
+    let rows = query
+        .fetch_all(conn)
+        .await
+        .map_err(|e| data_query_error(e, compares))?;
+    ValueCounts::from_rows(&rows)
 }
 
 /// Resolves every table of `spec` on `conn` and plans the join
@@ -598,7 +634,10 @@ impl DbSource for SqliteSource {
                     query = query.bind(value);
                 }
                 query = query.bind(opts.limit as i64).bind(opts.offset as i64);
-                let sqlite_rows = query.fetch_all(&mut *conn).await?;
+                let sqlite_rows = query
+                    .fetch_all(&mut *conn)
+                    .await
+                    .map_err(|e| data_query_error(e, plan.compares()))?;
 
                 let rows = sqlite_rows
                     .iter()
@@ -615,6 +654,7 @@ impl DbSource for SqliteSource {
             // documented "no estimate" sentinel (spec/protocol.md §5.4.4),
             // not a second COUNT(*) scan on every page load.
             total_approx: -1,
+            warnings: None,
         })
     }
 
@@ -638,7 +678,10 @@ impl DbSource for SqliteSource {
                 query = query.bind(value);
             }
             query = query.bind(opts.limit as i64 + 1).bind(opts.offset as i64);
-            let mut sqlite_rows = query.fetch_all(&mut *conn).await?;
+            let mut sqlite_rows = query
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(|e| data_query_error(e, plan.compares()))?;
 
             let has_more = sqlite_rows.len() > opts.limit as usize;
             sqlite_rows.truncate(opts.limit as usize);
@@ -649,6 +692,7 @@ impl DbSource for SqliteSource {
                     .map(|r| row_to_json(r, plan.labels().iter().map(String::as_str)))
                     .collect(),
                 has_more,
+                warnings: None,
             })
         })
         .await
@@ -659,7 +703,7 @@ impl DbSource for SqliteSource {
         schema: Option<&str>,
         table: &str,
         opts: CountOpts,
-    ) -> Result<i64, DbError> {
+    ) -> Result<RowCount, DbError> {
         check_schema(schema)?;
         self.bounded(opts.timeout_secs, async move |conn| {
             let tables = allowed_tables_on(conn).await?;
@@ -669,7 +713,7 @@ impl DbSource for SqliteSource {
             let (where_clause, values) =
                 join::table_where_clause(filter, &meta, &DIALECT, join::COUNT_FIRST_PARAM)?;
             let sql = format!("select count(*) from {}{where_clause}", quote_ident(table));
-            fetch_count(conn, sql, values).await
+            fetch_count(conn, sql, values, !filter.is_empty()).await
         })
         .await
     }
@@ -679,14 +723,14 @@ impl DbSource for SqliteSource {
         schema: Option<&str>,
         spec: &JoinSpec,
         opts: CountOpts,
-    ) -> Result<i64, DbError> {
+    ) -> Result<RowCount, DbError> {
         check_schema(schema)?;
         let timeout = opts.timeout_secs;
         let join_opts = opts.join_opts();
         self.bounded(timeout, async |conn| {
             let plan = join_plan_on(conn, spec, &join_opts).await?;
             let (body, values) = join::build_count(&plan, &DIALECT);
-            fetch_count(conn, format!("select {body}"), values).await
+            fetch_count(conn, format!("select {body}"), values, plan.compares()).await
         })
         .await
     }
@@ -710,7 +754,7 @@ impl DbSource for SqliteSource {
                 filter,
                 &DIALECT,
             )?;
-            fetch_value_counts(conn, format!("select {body}"), values).await
+            fetch_value_counts(conn, format!("select {body}"), values, !filter.is_empty()).await
         })
         .await
     }
@@ -728,7 +772,7 @@ impl DbSource for SqliteSource {
             let plan = join_plan_on(conn, spec, &join_opts).await?;
             let (body, values) =
                 join::build_value_counts(&plan, &DIALECT, column_join, &opts.column)?;
-            fetch_value_counts(conn, format!("select {body}"), values).await
+            fetch_value_counts(conn, format!("select {body}"), values, plan.compares()).await
         })
         .await
     }
@@ -1663,7 +1707,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let classes: Vec<_> = data.columns.iter().map(|c| c.class.clone()).collect();
+        let classes: Vec<_> = data.columns.iter().map(|c| c.class).collect();
         assert_eq!(
             classes,
             [
@@ -1677,57 +1721,6 @@ mod tests {
         assert_eq!(wire[0]["class"], "number");
         assert_eq!(wire[2]["class"], "json");
         assert_eq!(wire[3]["type"], "unknown");
-    }
-
-    #[tokio::test]
-    async fn an_infinity_filters_back_to_its_row() {
-        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
-        sqlx::query(sqlx::AssertSqlSafe(
-            "create table t (id integer primary key, n numeric, r real); \
-             insert into t values (1, 1e999, -1e999), (2, 5, 2.5);"
-                .to_string(),
-        ))
-        .execute(&pool)
-        .await
-        .unwrap();
-        let source = SqliteSource::new(pool);
-        let ids = |column: &'static str,
-                   op: crate::filter::FilterOp,
-                   value: crate::filter::FilterValue| {
-            let source = &source;
-            async move {
-                let opts = QueryOpts {
-                    limit: 10,
-                    offset: 0,
-                    sort: Some("id".into()),
-                    descending: false,
-                    timeout_secs: 5,
-                    filter: Some(vec![crate::filter::FilterItem::Condition(
-                        crate::filter::Condition {
-                            logic: None,
-                            not: false,
-                            column: column.into(),
-                            op,
-                            value: Some(value),
-                            join: None,
-                            path: None,
-                            value_column: None,
-                        },
-                    )]),
-                };
-                let data = source.query_table(None, "t", opts).await.unwrap();
-                data.rows
-                    .iter()
-                    .map(|r| r["id"].as_str().unwrap().to_string())
-                    .collect::<Vec<_>>()
-            }
-        };
-        use crate::filter::FilterOp::{Between, Eq, Lt};
-        assert_eq!(ids("n", Eq, "Inf".into()).await, ["1"]);
-        assert_eq!(ids("r", Eq, "-Inf".into()).await, ["1"]);
-        assert_eq!(ids("n", Lt, "Inf".into()).await, ["2"]);
-        let range = crate::filter::FilterValue::List(vec!["-Inf".into(), "Inf".into()]);
-        assert_eq!(ids("r", Between, range).await, ["1", "2"]);
     }
 
     #[tokio::test]
@@ -2046,7 +2039,7 @@ mod tests {
     }
 
     const USERS_ORDERS: &str = r#"{"table":"users","joins":[{"type":"TYPE","table":"orders",
-        "on":[{"left":{"join":0,"column":"id"},"right":"user_id"}]}]}"#;
+        "on":[{"left":{"join":0,"column":"id"},"op":"=","right":"user_id"}]}]}"#;
 
     #[tokio::test]
     async fn left_join_keeps_unmatched_rows_and_inner_drops_them() {
@@ -2086,7 +2079,7 @@ mod tests {
         let source = SqliteSource::new(seeded_pool().await);
         let self_join = spec(
             r#"{"table":"users","joins":[{"type":"inner","table":"users",
-                "on":[{"left":{"join":0,"column":"age"},"right":"age"}]}],
+                "on":[{"left":{"join":0,"column":"age"},"op":"=","right":"age"}]}],
                 "columns":[{"join":0,"column":"id"},{"join":1,"column":"id"}]}"#,
         );
         let mut opts = join_opts();
@@ -2104,8 +2097,8 @@ mod tests {
         let source = SqliteSource::new(seeded_pool().await);
         let three = spec(
             r#"{"table":"orders","joins":[
-                {"type":"left","table":"users","on":[{"left":{"join":0,"column":"user_id"},"right":"id"}]},
-                {"type":"left","table":"order_extra","on":[{"left":{"join":0,"column":"id"},"right":"order_id"}]}],
+                {"type":"left","table":"users","on":[{"left":{"join":0,"column":"user_id"},"op":"=","right":"id"}]},
+                {"type":"left","table":"order_extra","on":[{"left":{"join":0,"column":"id"},"op":"=","right":"order_id"}]}],
                 "columns":[{"join":0,"column":"id"},{"join":1,"column":"email"},{"join":2,"column":"gift_message"}]}"#,
         );
         let mut opts = join_opts();
@@ -2129,24 +2122,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_hostile_names_and_incompatible_pairs() {
+    async fn rejects_hostile_names_and_joins_any_two_types() {
         let source = SqliteSource::new(seeded_pool().await);
         let hostile = spec(
             r#"{"table":"users\"; drop table users; --","joins":[{"type":"left","table":"orders",
-                "on":[{"left":{"join":0,"column":"id"},"right":"user_id"}]}]}"#,
+                "on":[{"left":{"join":0,"column":"id"},"op":"=","right":"user_id"}]}]}"#,
         );
         assert!(matches!(
             source.query_join(None, &hostile, join_opts()).await,
             Err(DbError::BadJoin(_))
         ));
-        let mismatch = spec(
+        let mixed = spec(
             r#"{"table":"users","joins":[{"type":"left","table":"orders",
-                "on":[{"left":{"join":0,"column":"email"},"right":"user_id"}]}]}"#,
+                "on":[{"left":{"join":0,"column":"email"},"op":"=","right":"user_id"}]}]}"#,
         );
-        assert!(matches!(
-            source.query_join(None, &mismatch, join_opts()).await,
-            Err(DbError::BadJoin(_))
-        ));
+        source.query_join(None, &mixed, join_opts()).await.unwrap();
         assert!(matches!(
             source
                 .query_join(
@@ -2187,25 +2177,14 @@ mod tests {
     }
 
     fn fixture_column(c: &serde_json::Value) -> ColMeta {
-        let declared = c["declared"].as_str().unwrap();
-        let class = column_class(declared, false);
-        ColMeta {
-            name: Ident::for_test(c["name"].as_str().unwrap()),
-            type_name: if declared.is_empty() {
-                "unknown".to_string()
-            } else {
-                declared.to_string()
-            },
-            compare: typed_compare(&class),
-            render: column_render(&class),
-            class,
-            sorts_by_prefix: false,
-            collation: None,
-            labels: None,
-            key: None,
-            references: None,
-            comment: None,
-        }
+        let s = |k: &str| c[k].as_str().unwrap();
+        typed_column(Ident::for_test(s("name")), s("declared"), false)
+    }
+
+    #[test]
+    fn a_locked_database_is_not_the_requests_fault() {
+        // 261 is SQLITE_BUSY_RECOVERY; 1 is a plain error.
+        assert!(server_trouble(261) && !server_trouble(1));
     }
 
     fn fixture_engine() -> super::super::catalog_fixture::Engine {

@@ -13,7 +13,7 @@ import kotlin.system.measureTimeMillis
 
 /**
  * `GET /api/tables/join` (`spec/protocol.md` §5.11) against Postgres catalog
- * types the conformance seed cannot vary: enum identity, arrays, and the
+ * types the conformance seed cannot vary: enums, arrays, composites, collations and domains, and the
  * timeout label (also for the §5.12 and §5.13 counts). One schema per test so JUnit's method order cannot make two
  * of them race over one `create schema`.
  */
@@ -43,7 +43,7 @@ class JoinIntegrationTest {
         }
     }
 
-    private fun source(timeoutSecs: Int): Pair<PostgresSource, HikariDataSource> {
+    private fun source(timeoutSecs: Int, initSql: String? = null): Pair<PostgresSource, HikariDataSource> {
         // Local vals: inside `apply`, `credentials`/`jdbcUrl` would resolve to HikariConfig's own members.
         val url = jdbcUrl
         val (user, pass) = credentials
@@ -54,6 +54,7 @@ class JoinIntegrationTest {
                 password = pass
                 maximumPoolSize = 2
                 poolName = "join-it-${System.nanoTime()}"
+                connectionInitSql = initSql
             },
         )
         return PostgresSource(ds, timeoutSecs) to ds
@@ -61,13 +62,13 @@ class JoinIntegrationTest {
 
     private fun pair(left: String, leftCol: String, right: String, rightCol: String) = parseJoin(
         """{"table":"$left","joins":[{"type":"inner","table":"$right",
-            "on":[{"left":{"join":0,"column":"$leftCol"},"right":"$rightCol"}]}]}""",
+            "on":[{"left":{"join":0,"column":"$leftCol"},"op":"=","right":"$rightCol"}]}]}""",
     )
 
     private val opts = JoinOpts(10, 0, null, null, false, null)
 
     @Test
-    fun `enums pair only within one type and arrays never join`() {
+    fun `enums of one type and arrays join and two enum types do not`() {
         val s = "ashb_test_spring_join_types"
         withSchema(
             s,
@@ -81,18 +82,18 @@ class JoinIntegrationTest {
             val (source, ds) = source(5)
             ds.use {
                 assertEquals(1, source.queryJoin(s, pair("a", "m", "b", "m"), opts).rows.size)
-                assertThrows(BadJoinException::class.java) { source.queryJoin(s, pair("a", "m", "b", "z"), opts) }
-                assertThrows(BadJoinException::class.java) { source.queryJoin(s, pair("a", "tags", "b", "tags"), opts) }
+                val refused = assertThrows(QueryFailedException::class.java) { source.queryJoin(s, pair("a", "m", "b", "z"), opts) }
+                assertEquals("operator does not exist: $s.size = $s.mood", refused.message)
+                assertEquals(1, source.queryJoin(s, pair("a", "tags", "b", "tags"), opts).rows.size)
                 assertEquals(1, source.queryJoin(s, pair("a", "n", "b", "n"), opts).rows.size)
             }
         }
     }
 
     // Postgres rejects a comparison of two different explicit collations, while
-    // the default collation yields to an explicit one; the metadata reports only
-    // the explicit ones.
+    // the default collation yields to an explicit one.
     @Test
-    fun `text columns with clashing collations do not join`() {
+    fun `clashing text collations fail with Postgres's own message`() {
         val s = "ashb_test_spring_join_collation"
         withSchema(
             s,
@@ -103,14 +104,78 @@ class JoinIntegrationTest {
         ) {
             val (source, ds) = source(5)
             ds.use {
-                val table = source.queryTable(s, "a", QueryOpts(10, 0, null, false, null))
-                assertEquals(listOf(null, "C", "POSIX", null), table.columns.map { it.collation })
                 for ((left, right) in listOf("c" to "c", "c" to "d", "d" to "c", "d" to "d")) {
                     assertEquals(1, source.queryJoin(s, pair("a", left, "b", right), opts).rows.size, "$left to $right")
                 }
-                val clash = assertThrows(BadJoinException::class.java) { source.queryJoin(s, pair("a", "p", "b", "p"), opts) }
-                assertTrue(clash.message!!.contains("different text collations"), clash.message)
+                val clash = assertThrows(QueryFailedException::class.java) { source.queryJoin(s, pair("a", "p", "b", "p"), opts) }
+                assertTrue(clash.message!!.startsWith("could not determine which collation to use"), clash.message)
             }
+        }
+    }
+
+    // Postgres compares an array or a composite part by part, and fails on the first
+    // part type with no default B-tree or hash class. Such a column compares its
+    // text, so a cell's own text still finds its row.
+    @Test
+    fun `arrays, composites and domains compare themselves only where every part can`() {
+        val s = "ashb_test_spring_part_types"
+        withSchema(
+            s,
+            "create type $s.event as (id int, detail json)",
+            "create type $s.nested as (n int, e $s.event)",
+            "create type $s.price as (amount numeric, currency text)",
+            "create domain $s.positive as int check (value > 0)",
+            "create domain $s.small as $s.positive check (value < 100)",
+            "create table $s.t (id int primary key, event $s.event, nested $s.nested, events $s.event[], " +
+                "boxes box[], price $s.price, prices $s.price[], n $s.small)",
+            "insert into $s.t values (1, row(7, '{\"x\":1}'), row(1, row(7, '{\"x\":1}')), array[row(7, '{\"x\":1}')]::$s.event[], " +
+                "'{(1,1),(0,0)}', row(5.0, 'EUR'), array[row(5.0, 'EUR')]::$s.price[], 5)",
+        ) {
+            val (source, ds) = source(5)
+            ds.use {
+                fun rows(column: String? = null, op: String = "=", value: Any? = null) = source.queryTable(
+                    s, "t", QueryOpts(10, 0, null, false, column?.let { listOf(Condition(column = it, op = op, value = value)) }),
+                ).rows
+                val row = rows().single()
+                for (column in row.keys) assertEquals(1, rows(column, value = row[column]).size, "$column = ${row[column]}")
+                // As text, 5 is not 5.0.
+                assertEquals(1, rows("price", value = "(5,EUR)").size)
+                assertEquals(1, rows("prices", value = """{"(5,EUR)"}""").size)
+                // A cast to either domain would run its checks and fail.
+                assertEquals(1, rows("n", ">", mapOf("number" to "-1")).size)
+                assertEquals(1, rows("n", "!=", "500").size)
+            }
+        }
+    }
+
+    @Test
+    fun `a type the role may not use compares as text`() {
+        val s = "ashb_test_spring_unusable_type"
+        val role = "${s}_role"
+        try {
+            withSchema(
+                s,
+                "drop role if exists $role",
+                "create role $role nosuperuser",
+                "grant $role to current_user",
+                "create type $s.mood as enum ('sad', 'ok')",
+                "revoke usage on type $s.mood from public",
+                "create table $s.t (id int primary key, m $s.mood)",
+                "insert into $s.t values (1, 'ok')",
+                "grant usage on schema $s to $role",
+                "grant select on $s.t to $role",
+            ) {
+                val (source, ds) = source(5, "set role $role")
+                ds.use {
+                    // `ok` comes after `sad` in the type's own order, and before it as text.
+                    for ((op, value, want) in listOf(Triple("=", "ok", 1), Triple(">", "sad", 0), Triple("LIKE", "o%", 1))) {
+                        val filter = listOf(Condition(column = "m", op = op, value = value))
+                        assertEquals(RowCount(want.toLong()), source.countTable(s, "t", filter), "m $op $value")
+                    }
+                }
+            }
+        } finally {
+            withAdminConnection { it.execute("drop role if exists $role") }
         }
     }
 
@@ -137,6 +202,15 @@ class JoinIntegrationTest {
                     source.queryJoin(s, pair("a", "id", "b", "id"), opts.copy(sort = "doc", sortJoin = 0))
                 }
                 for (column in listOf("bag", "dom", "id")) source.queryTable(s, "a", page(column))
+                // A refused comparison has the same SQLSTATE as a refused sort, and is not blamed on it.
+                val compared = assertThrows(QueryFailedException::class.java) {
+                    source.queryJoin(s, pair("a", "doc", "b", "id"), opts.copy(sort = "id"))
+                }
+                assertEquals("operator does not exist: integer = json", compared.message)
+                // Each bound value moves the position Postgres reports.
+                val ids = listOf(Condition(column = "id", op = "IN", value = List(12) { mapOf("number" to "$it") }))
+                assertThrows(UnsortableException::class.java) { source.queryTable(s, "a", page("doc").copy(filter = ids)) }
+                assertThrows(UngroupableException::class.java) { source.valueCounts(s, "a", "doc", ids) }
                 assertEquals("json", source.queryTable(s, "a", page()).columns[3].columnClass)
             }
         }
@@ -194,8 +268,8 @@ class JoinIntegrationTest {
                 }
                 assertTrue(elapsedMs < 5_000, "took ${elapsedMs}ms")
 
-                assertEquals(20_000L, source.countTable(s, "a", null))
-                assertEquals(20_000L, source.countJoin(s, pair("a", "id", "b", "id"), null))
+                assertEquals(RowCount(20_000), source.countTable(s, "a", null))
+                assertEquals(RowCount(20_000), source.countJoin(s, pair("a", "id", "b", "id"), null))
             }
         }
     }

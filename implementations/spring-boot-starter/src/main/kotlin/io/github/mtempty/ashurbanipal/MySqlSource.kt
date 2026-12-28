@@ -3,6 +3,7 @@ package io.github.mtempty.ashurbanipal
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.jdbc.datasource.DataSourceUtils
 import org.springframework.transaction.support.TransactionTemplate
+import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.sql.SQLException
 import java.util.concurrent.atomic.AtomicReference
@@ -20,33 +21,58 @@ internal fun timedSelect(variant: Variant, timeoutSecs: Int, body: String): Stri
 /** Backtick-escape live-catalog identifiers for MySQL (`spec/protocol.md` §5). */
 private fun quoteIdentMysql(ident: String): String = "`" + ident.replace("`", "``") + "`"
 
-/** Connector/J rejects MariaDB's wrapper in executeQuery; use execute instead (`spec/protocol.md` §6). */
-private fun <T> query(
+/**
+ * Runs [sql] and gives [then] the statement, still open, and its rows. Connector/J
+ * rejects MariaDB's wrapper in executeQuery, so this uses execute (`spec/protocol.md` §6).
+ */
+private fun <T, R> query(
     dataSource: DataSource,
     sql: String,
-    params: List<Any?> = emptyList(),
-    timeoutSecs: Int = 0,
+    params: List<Any?>,
+    timeoutSecs: Int,
     mapper: (ResultSet) -> T,
-): List<T> {
+    then: (PreparedStatement, List<T>) -> R,
+): R {
     val conn = DataSourceUtils.getConnection(dataSource)
     try {
-        conn.prepareStatement(sql).use { ps ->
+        return conn.prepareStatement(sql).use { ps ->
             ps.queryTimeout = timeoutSecs
             bindParams(ps, params)
             ps.execute()
             // getResultSet is nullable after non-SELECT statements.
             val rs: ResultSet? = ps.resultSet
             checkNotNull(rs) { "query produced no result set: $sql" }
-            rs.use {
-                val results = mutableListOf<T>()
-                while (rs.next()) {
-                    results.add(mapper(rs))
-                }
-                return results
+            val rows = rs.use {
+                generateSequence { if (rs.next()) rs else null }.map(mapper).toList()
             }
+            then(ps, rows)
         }
     } finally {
         DataSourceUtils.releaseConnection(conn, dataSource)
+    }
+}
+
+private fun <T> query(
+    dataSource: DataSource,
+    sql: String,
+    params: List<Any?> = emptyList(),
+    timeoutSecs: Int = 0,
+    mapper: (ResultSet) -> T,
+): List<T> = query(dataSource, sql, params, timeoutSecs, mapper) { _, rows -> rows }
+
+/**
+ * What the statement [ps] just ran warned about, asked only when it held a
+ * comparison from the request. The driver knows from the server's reply whether it
+ * warned, and only then fetches the list, which stops at `max_error_count`; the count
+ * does not.
+ */
+private fun warningsOf(ps: PreparedStatement, compares: Boolean): Warnings? {
+    val first = (if (compares) ps.warnings?.message else null) ?: return null
+    ps.connection.createStatement().use { st ->
+        st.executeQuery("show count(*) warnings").use { rs ->
+            rs.next()
+            return Warnings(first, rs.getLong(1))
+        }
     }
 }
 
@@ -115,35 +141,79 @@ internal fun mysqlColumnRender(dataType: String, columnType: String, variant: Va
 }
 
 /**
- * A `utf8mb4` text, ENUM or SET column compares as stored for every op, so its
- * own collation decides case, and a UUID column for all but LIKE/ILIKE. Any
- * other charset keeps the text cast, since a value it cannot store would be a
- * database error (`spec/protocol.md` §5.4.2).
+ * A number as MySQL reads it unquoted: an integer, an exact decimal with the
+ * digits typed, or a double where it has an exponent or no decimal holds it. The
+ * cast keeps its SQL text apart from quoted text's: a driver can reuse a prepared
+ * statement by its text, and MySQL goes on comparing `sku = ?` as a number once it
+ * has run with one.
  */
-private fun mysqlComparesBare(col: ColMeta, op: String): Boolean {
-    val utf8mb4 = col.collation?.startsWith("utf8mb4") == true
-    return when (col.columnClass.kind) {
-        "text", "enum" -> utf8mb4
-        "uuid" -> op !in PATTERN_OPS
-        else -> utf8mb4 && col.type.startsWith("set(")
+internal fun mysqlNumber(n: String, binds: Binds): String {
+    n.toLongOrNull()?.let { return mysqlWhole(it, binds) }
+    val placeholder = binds.add(n)
+    val digits = n.trimStart('+', '-')
+    val fraction = digits.substringAfter('.', "")
+    val exact = !digits.contains('e', ignoreCase = true) &&
+        fraction.length <= MAX_DECIMAL_FRACTION && digits.count { it != '.' } <= MAX_DECIMAL_DIGITS
+    return if (exact) "CAST($placeholder AS DECIMAL($MAX_DECIMAL_DIGITS,${fraction.length}))" else "CAST($placeholder AS DOUBLE)"
+}
+
+private const val MAX_DECIMAL_DIGITS = 65
+private const val MAX_DECIMAL_FRACTION = 30
+
+private fun mysqlWhole(n: Long, binds: Binds): String = "CAST(${binds.add(n)} AS SIGNED)"
+
+private fun mysqlBool(b: FilterLiteral.Bool, binds: Binds): String = mysqlWhole(if (b.value) 1 else 0, binds)
+
+/**
+ * The digits MySQL reads as a day beside a date column, with or without a time
+ * (`20160101`), when they are text. A bound integer compares as that number.
+ */
+private val DATE_DIGITS_RE = Regex("([0-9]{2}){3,4}|([0-9]{2}){6,7}")
+
+/** Quoted text for a `BIT` column that is the digits the grid shows. */
+private val BIT_DIGITS_RE = Regex("[01]{1,64}")
+
+/** Binds a value for a comparison with [col] itself. */
+private fun mysqlValue(col: ColMeta, value: FilterLiteral, binds: Binds): String = when (value) {
+    is FilterLiteral.Number -> when {
+        col.cast == ValueCast.MysqlFloat -> "CAST(${binds.add(value.text)} AS FLOAT)"
+        col.columnClass == ColumnClass.TEMPORAL && DATE_DIGITS_RE.matches(value.text) -> binds.add(value.text)
+        else -> mysqlNumber(value.text, binds)
+    }
+    is FilterLiteral.Bool -> if (col.cast == ValueCast.MysqlJson) mysqlJsonDocument(value, binds) else mysqlBool(value, binds)
+    is FilterLiteral.Text -> when {
+        col.cast == ValueCast.MysqlJson -> mysqlJsonDocument(value, binds)
+        col.render is BitsRender && BIT_DIGITS_RE.matches(value.text) -> "CAST(CONV(${binds.add(value.text)}, 2, 10) AS UNSIGNED)"
+        col.render == CellRender.HEX -> binds.add(hexBytes(value.text) ?: value.text)
+        else -> binds.add(value.text)
     }
 }
 
-/** A `BIT` column's cast target, which `castParam` spells: not an SQL type, so no other column's cast can be read as binary digits. */
-private const val BIT_DIGITS = "bit digits"
+/** Without the cast, MySQL reads `{}` as a JSON string, which never equals a document. */
+private fun mysqlJsonDocument(value: FilterLiteral, binds: Binds): String = "CAST(${binds.add(value.text)} AS JSON)"
 
-internal val MYSQL_DIALECT = JoinDialect(
+/**
+ * The `CASE` that maps a JSON null to SQL NULL, up to its `ELSE`, and the value
+ * that follows it. Only JSON_EXTRACT takes a bound path; CONVERT is for MariaDB's
+ * collation check.
+ */
+private fun jsonGuarded(expr: String, path: List<Any>, binds: Binds): Pair<String, String> {
+    val p = jsonPathString(path)
+    val guard = "CASE WHEN JSON_TYPE(JSON_EXTRACT($expr, ${binds.add(p)})) = CONVERT('NULL' USING utf8mb4) THEN NULL ELSE"
+    return guard to "JSON_EXTRACT($expr, ${binds.add(p)})"
+}
+
+internal fun mysqlDialect(variant: Variant) = JoinDialect(
     quote = ::quoteIdentMysql,
     render = ::mysqlRender,
-    castParam = { ph, target -> if (target == BIT_DIGITS) "CAST(CONV($ph, 2, 10) AS UNSIGNED)" else "CAST($ph AS $target)" },
+    value = ::mysqlValue,
     ilike = "lowered-like",
-    comparesBare = ::mysqlComparesBare,
     page = PageShape.KEY_FIRST,
     // MySQL doesn't treat `group is null` as grouped when group is an
     // expression, as for a vector (error 1055), so the groups are
     // ordered and cut one level out, by g0.k, or by g0.o where ties sort on a
     // prefix of the group.
-    valueCounts = { group, _, sortTie, value, fromWhere ->
+    valueCounts = { group, sortTie, value, fromWhere ->
         val tieSelect = if (sortTie == null) "" else ", $sortTie as o"
         val tieCarry = if (sortTie == null) "" else ", g0.o"
         val tie = if (sortTie == null) "k" else "o"
@@ -153,53 +223,52 @@ internal val MYSQL_DIALECT = JoinDialect(
             "order by g0.n desc, g0.k is null, g0.$tie limit $VALUE_COUNTS_LIMIT) g " +
             "order by n desc, g.k is null, g.$tie"
     },
-    // Only JSON_EXTRACT takes a bound path; the CASE maps a JSON null to SQL
-    // NULL, with CONVERT for MariaDB's collation check. Left uncast so the
-    // utf8mb4_bin text compares case-sensitively.
-    jsonPath = { expr, path ->
-        val p = jsonPathString(path)
-        ("CASE WHEN JSON_TYPE(JSON_EXTRACT($expr, ?)) = CONVERT('NULL' USING utf8mb4) " +
-            "THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT($expr, ?)) END") to listOf(p, p)
+    // Left uncast, so the utf8mb4_bin text compares case-sensitively.
+    jsonText = { expr, path, binds ->
+        val (guard, value) = jsonGuarded(expr, path, binds)
+        "$guard JSON_UNQUOTE($value) END"
+    },
+    // The whole comparison sits inside the CASE: MariaDB reads a JSON true as 1
+    // only straight from JSON_EXTRACT.
+    jsonValue = { expr, path, binds ->
+        val (guard, value) = jsonGuarded(expr, path, binds)
+        "$guard $value" to " END"
+    },
+    // MySQL has a JSON boolean, which equals no number. MariaDB has none.
+    jsonLiteral = { v, binds ->
+        when {
+            v !is FilterLiteral.Bool -> mysqlNumber(v.text, binds)
+            variant == Variant.MYSQL -> mysqlJsonDocument(v, binds)
+            else -> mysqlBool(v, binds)
+        }
     },
 )
 
-/**
- * The typed filter comparison for an `information_schema.COLUMNS.DATA_TYPE`
- * (`spec/protocol.md` §5.4.2); the casts are in `docs/adapter-decisions.md` §5.4.2.
- */
-internal fun mysqlTypedCompare(dataType: String, columnType: String): TypedCompare? = when (dataType.lowercase()) {
-    // A tinyint(1) is MySQL's BOOLEAN.
-    "tinyint", "smallint", "mediumint", "int", "integer", "bigint", "decimal", "numeric" ->
-        TypedCompare(ValueForm.MYSQL_DECIMAL, "DECIMAL(65,30)", boolWords = columnType.lowercase().startsWith("tinyint(1)"))
-    "float" -> TypedCompare(ValueForm.MYSQL_FLOAT, "FLOAT")
-    "double" -> TypedCompare(ValueForm.MYSQL_FLOAT, "DOUBLE")
-    "date" -> TypedCompare(ValueForm.MYSQL_DATE)
-    "datetime", "timestamp" -> TypedCompare(ValueForm.MYSQL_DATETIME)
-    "time" -> TypedCompare(ValueForm.MYSQL_TIME)
-    // Some frameworks store a boolean as bit(1).
-    "bit" -> TypedCompare(ValueForm.MYSQL_BITS, BIT_DIGITS, boolWords = columnType.equals("bit(1)", ignoreCase = true))
-    in BINARY_TYPES -> TypedCompare(ValueForm.HEX, bindsBytes = true)
-    else -> null
-}
+private val DIALECTS = Variant.entries.associateWith(::mysqlDialect)
 
-private val ENUM_LABEL_RE = Regex("'((?:[^']|'')*)'(,|$)", RegexOption.DOT_MATCHES_ALL)
-
-/** An `ENUM`'s labels from its `COLUMN_TYPE`, `enum('a','b')`; null if it can't be read, so the value is not checked. */
-internal fun mysqlEnumLabels(dataType: String, columnType: String, collation: String?): EnumLabels? {
-    if (!dataType.equals("enum", ignoreCase = true) || !columnType.startsWith("enum(") || !columnType.endsWith(")")) {
-        return null
-    }
-    var rest = columnType.substring("enum(".length, columnType.length - 1)
-    // MySQL stores '' for a value no label matched, and renders it so.
-    val labels = mutableListOf("")
-    while (rest.isNotEmpty()) {
-        val m = ENUM_LABEL_RE.matchAt(rest, 0) ?: return null
-        labels += m.groupValues[1].replace("''", "'")
-        rest = rest.substring(m.range.last + 1)
-        if (m.groupValues[2] == "," && rest.isEmpty()) return null
-    }
-    if (labels.size == 1) return null
-    return EnumLabels(labels, foldCase = collation?.endsWith("_ci") == true)
+/** A column with everything its `information_schema.columns` `data_type` and `column_type` decide. */
+internal fun mysqlColumnMeta(name: String, dataType: String, columnType: String, variant: Variant): ColMeta {
+    val columnClass = mysqlColumnClass(dataType)
+    val render = mysqlColumnRender(dataType, columnType, variant)
+    val type = dataType.lowercase()
+    return ColMeta(
+        name = name,
+        type = columnType,
+        columnClass = columnClass,
+        render = render,
+        // A spatial value or a vector has no `=` that takes the text the grid shows.
+        comparison = if (render == CellRender.WKT || render.ordersByText) Comparison.TEXT_EQUALITY else Comparison.NATIVE,
+        // Stored as characters, so its own LIKE reads what the grid shows, under its collation.
+        nativeLike = columnClass in setOf(ColumnClass.TEXT, ColumnClass.ENUM, ColumnClass.JSON) || type == "set",
+        cast = when (type) {
+            "float" -> ValueCast.MysqlFloat
+            "json" -> ValueCast.MysqlJson
+            else -> ValueCast.AsTyped
+        },
+        // MySQL finds no row for a TIME in a list of bound values, cast or not.
+        splitsLists = columnClass == ColumnClass.TIME && variant == Variant.MYSQL,
+        sortsByPrefix = mysqlSortsByPrefix(dataType),
+    )
 }
 
 /**
@@ -208,8 +277,34 @@ internal fun mysqlEnumLabels(dataType: String, columnType: String, collation: St
  */
 private const val LISTED_TABLE_TYPE_SQL = "table_type in ('BASE TABLE', 'SYSTEM VERSIONED', 'VIEW')"
 
-/** Errors that mean the relation can't be read; see [MySqlSource.mapSelectError]. */
-private val NOT_READABLE_ERRNOS = setOf(1045, 1142, 1356, 1449)
+/**
+ * Errors that mean the relation can't be read, since MySQL has no SELECT
+ * privilege gate: a table (1142) or a column (1143) denied, and a view that no
+ * longer resolves (1356) or whose definer is gone (1449, reported as 1045 to a
+ * role without SET_USER_ID).
+ */
+private val NOT_READABLE_ERRNOS = setOf(1045, 1142, 1143, 1356, 1449)
+
+/**
+ * A file, memory or storage error (every code under 1000 is one), a shutdown, a
+ * full temporary table, a lock timeout, a deadlock, or a killed query.
+ */
+internal fun mysqlServerTrouble(errno: Int): Boolean =
+    errno < 1000 || errno in setOf(1021, 1024, 1026, 1030, 1034, 1037, 1038, 1041, 1053, 1114, 1205, 1213, 1317)
+
+private val MARIADB_DRIVER_PREFIX = Regex("^\\(conn=[0-9]+\\) ")
+
+/**
+ * The server's own message, without what either driver puts before it. Null for
+ * an error the driver raised, which has no server error code, and for a
+ * connection error.
+ */
+internal fun mysqlReported(e: SQLException): String? =
+    if (e.errorCode <= 0 || e.sqlState.orEmpty().startsWith("08")) {
+        null
+    } else {
+        e.message.orEmpty().removePrefix("Data truncation: ").replace(MARIADB_DRIVER_PREFIX, "")
+    }
 
 /** Matches the column check MariaDB adds to every JSON column exactly, so a user's own json_valid check on another column doesn't count. */
 private const val MARIADB_JSON_COLUMNS_SQL =
@@ -217,15 +312,19 @@ private const val MARIADB_JSON_COLUMNS_SQL =
         "where constraint_schema = ? and table_name = ? " +
         "and check_clause = concat('json_valid(`', replace(constraint_name, '`', '``'), '`)')"
 
-/** `spec/protocol.md` §5.11.2; the mapping is in `docs/adapter-decisions.md` §5.11. */
-internal fun mysqlColumnClass(dataType: String, columnType: String): ColumnClass =
-    typedClass(mysqlTypedCompare(dataType, columnType)) ?: when (dataType.lowercase()) {
-        "char", "varchar", "tinytext", "text", "mediumtext", "longtext" -> ColumnClass.TEXT
-        "uuid" -> ColumnClass.UUID
-        "enum" -> ColumnClass.enum(columnType)
-        "json" -> ColumnClass.JSON
-        else -> ColumnClass.OTHER
-    }
+/** The `spec/protocol.md` §5.4.1 class of a native type; `docs/adapter-decisions/mysql-mariadb.md` §5.11 has the mapping. */
+internal fun mysqlColumnClass(dataType: String): ColumnClass = when (dataType.lowercase()) {
+    "tinyint", "smallint", "mediumint", "int", "integer", "bigint", "decimal", "numeric" -> ColumnClass.NUMBER
+    "float", "double" -> ColumnClass.FLOAT
+    "date", "datetime", "timestamp" -> ColumnClass.TEMPORAL
+    "time" -> ColumnClass.TIME
+    "char", "varchar", "tinytext", "text", "mediumtext", "longtext" -> ColumnClass.TEXT
+    in BINARY_TYPES -> ColumnClass.BINARY
+    "uuid" -> ColumnClass.UUID
+    "enum" -> ColumnClass.ENUM
+    "json" -> ColumnClass.JSON
+    else -> ColumnClass.OTHER
+}
 
 internal data class TableName(val schema: String, val table: String)
 
@@ -284,7 +383,11 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
             } finally {
                 DataSourceUtils.releaseConnection(conn, dataSource)
             }
-            action()
+            try {
+                action()
+            } catch (e: SQLException) {
+                throw queryError(e, mysqlReported(e)) ?: e
+            }
         } ?: throw IllegalStateException("read-only transaction did not produce a result")
 
     /** Cache whether SELECT VERSION() contains MariaDB (`spec/protocol.md` §6). */
@@ -487,21 +590,14 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
         val (pkColumns, fkColumns) = keyMetadata(variant, schema, table)
         val jsonColumns = mariadbJsonColumns(variant, schema, table)
         val colMetas = columns.map { c ->
-            val isJson = c.name in jsonColumns
-            ColMeta(
-                name = c.name,
-                // column_type keeps what data_type drops: tinyint(1), int unsigned, an enum's members.
-                type = if (isJson) "json" else c.columnType,
-                columnClass = if (isJson) ColumnClass.JSON else mysqlColumnClass(c.type, c.columnType),
-                compare = if (isJson) null else mysqlTypedCompare(c.type, c.columnType),
-                labels = mysqlEnumLabels(c.type, c.columnType, c.collation?.takeIf { it.isNotEmpty() }),
-                render = mysqlColumnRender(c.type, c.columnType, variant),
-                sortsByPrefix = mysqlSortsByPrefix(c.type),
+            // column_type keeps what data_type drops: tinyint(1), int unsigned, an enum's members.
+            val column = mysqlColumnMeta(c.name, c.type, c.columnType, variant).copy(
                 collation = c.collation?.takeIf { it.isNotEmpty() },
                 key = columnKey(c.name, pkColumns, fkColumns),
                 references = fkColumns[c.name],
                 comment = c.comment?.takeIf { it.isNotEmpty() },
             )
+            if (c.name in jsonColumns) column.copy(type = "json", columnClass = ColumnClass.JSON) else column
         }
         return TableMeta(
             schema = schema,
@@ -546,30 +642,27 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
         return planJoin(spec, tables, opts) to realSchema
     }
 
-    override fun countTable(schema: String?, table: String, filter: List<FilterItem>?): Long = inReadOnlyTransaction {
+    override fun countTable(schema: String?, table: String, filter: List<FilterItem>?): RowCount = inReadOnlyTransaction {
         val variant = variant()
         val realSchema = resolveSchema(variant, schema)
         val realTable = requireTable(variant, realSchema, table)
         val meta = tableMeta(variant, realSchema, realTable)
-        val whereClause = filter?.let { tableWhereClause(it, meta, MYSQL_DIALECT) } ?: WhereClause("", emptyList())
+        val whereClause = filter?.let { tableWhereClause(it, meta, DIALECTS.getValue(variant)) } ?: WhereClause("", emptyList())
         // Identifiers are catalog-validated as in queryTable; every value is a bound parameter.
         val body = "count(*) from ${quoteIdentMysql(realSchema)}.${quoteIdentMysql(realTable)}${whereClause.sql}"
-        scanCount(timedSelect(variant, queryTimeoutSecs, body), whereClause.values, realTable)
+        scanCount(timedSelect(variant, queryTimeoutSecs, body), whereClause.values, realTable, !filter.isNullOrEmpty())
     }
 
-    override fun countJoin(schema: String?, spec: JoinSpec, filter: List<FilterItem>?): Long = inReadOnlyTransaction {
+    override fun countJoin(schema: String?, spec: JoinSpec, filter: List<FilterItem>?): RowCount = inReadOnlyTransaction {
         val variant = variant()
         val (plan, _) = planJoinInTransaction(variant, schema, spec, JoinOpts.forCount(filter))
         // Built from catalog names and generated aliases only.
-        val (body, values) = buildJoinCount(plan, MYSQL_DIALECT)
-        scanCount(timedSelect(variant, queryTimeoutSecs, body), values, spec.table)
+        val (body, values) = buildJoinCount(plan, DIALECTS.getValue(variant))
+        scanCount(timedSelect(variant, queryTimeoutSecs, body), values, spec.table, plan.compares)
     }
 
-    private fun scanCount(sql: String, values: List<Any>, table: String): Long = try {
-        query(dataSource, sql, values) { rs -> rs.getLong(1) }.single()
-    } catch (e: SQLException) {
-        throw mapSelectError(e, table, values.isNotEmpty())
-    }
+    private fun scanCount(sql: String, values: List<Any>, table: String, compares: Boolean): RowCount =
+        scan(sql, values, table, compares, { rs -> rs.getLong(1) }) { ps, rows -> RowCount(rows.single(), warningsOf(ps, compares)) }
 
     override fun valueCounts(schema: String?, table: String, column: String, filter: List<FilterItem>?): ValueCounts =
         inReadOnlyTransaction {
@@ -579,8 +672,8 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
             val meta = tableMeta(variant, realSchema, realTable)
             // Identifiers are catalog-validated as in queryTable; every value is a bound parameter.
             val from = "${quoteIdentMysql(realSchema)}.${quoteIdentMysql(realTable)}"
-            val (body, values) = buildTableValueCounts(meta, from, column, filter, MYSQL_DIALECT)
-            scanValueCounts(timedSelect(variant, queryTimeoutSecs, body), values, realTable)
+            val (body, values) = buildTableValueCounts(meta, from, column, filter, DIALECTS.getValue(variant))
+            scanValueCounts(timedSelect(variant, queryTimeoutSecs, body), values, realTable, !filter.isNullOrEmpty())
         }
 
     override fun valueCountsJoin(
@@ -593,15 +686,13 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
         val variant = variant()
         val (plan, _) = planJoinInTransaction(variant, schema, spec, JoinOpts.forCount(filter))
         // Built from catalog names and generated aliases only.
-        val (body, values) = buildJoinValueCounts(plan, MYSQL_DIALECT, columnJoin, column)
-        scanValueCounts(timedSelect(variant, queryTimeoutSecs, body), values, spec.table)
+        val (body, values) = buildJoinValueCounts(plan, DIALECTS.getValue(variant), columnJoin, column)
+        scanValueCounts(timedSelect(variant, queryTimeoutSecs, body), values, spec.table, plan.compares)
     }
 
-    private fun scanValueCounts(sql: String, values: List<Any>, table: String): ValueCounts = try {
-        valueCountsOf(query(dataSource, sql, values) { rs -> valueCountRow(rs) })
-    } catch (e: SQLException) {
-        throw mapSelectError(e, table, values.isNotEmpty())
-    }
+    /** Leaves out the warnings: ordering the groups raises some that the request did not cause. */
+    private fun scanValueCounts(sql: String, values: List<Any>, table: String, compares: Boolean): ValueCounts =
+        scan(sql, values, table, compares, ::valueCountRow) { _, rows -> valueCountsOf(rows) }
 
     override fun queryJoin(schema: String?, spec: JoinSpec, opts: JoinOpts): JoinData = inReadOnlyTransaction {
         val variant = variant()
@@ -609,28 +700,27 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
 
         // The statement is built from catalog names and generated aliases
         // only; every value is a bound parameter.
-        val (body, values) = buildJoinSelect(plan, MYSQL_DIALECT)
-        val bindArgs: List<Any?> = values + (opts.limit + 1) + opts.offset
-        val rows = try {
-            query(dataSource, timedSelect(variant, queryTimeoutSecs, body), bindArgs) { rs ->
-                List(plan.labels.size) { i -> readCell(rs, i + 1) }
-            }
-        } catch (e: SQLException) {
-            throw mapSelectError(e, spec.table, values.isNotEmpty())
+        val (body, values) = buildJoinSelect(plan, DIALECTS.getValue(variant))
+        val bindArgs: List<Any> = values + (opts.limit + 1) + opts.offset
+        val read = { rs: ResultSet -> List(plan.labels.size) { i -> readCell(rs, i + 1) } }
+        scan(timedSelect(variant, queryTimeoutSecs, body), bindArgs, spec.table, plan.compares, read) { ps, rows ->
+            plan.joinData(rows, opts.limit, realSchema, warningsOf(ps, plan.compares))
         }
-        plan.joinData(rows, opts.limit, realSchema)
     }
 
-    /**
-     * MySQL has no SELECT privilege gate, so a residual 1142 is NotAllowed, as is a
-     * view that no longer resolves (1356) or whose definer is gone (1449, reported
-     * as 1045 to a role without SET_USER_ID); a bad value in a filtered query (a
-     * cast out of range) is a filter error.
-     */
-    private fun mapSelectError(e: SQLException, table: String, filtered: Boolean): Exception = when {
-        e.errorCode in NOT_READABLE_ERRNOS -> NotAllowedException("not allowed: table $table", NotAllowedKind.NOT_READABLE)
-        filtered && e.sqlState in MYSQL_BAD_VALUE_SQLSTATES -> FilterException("value invalid for this backend: ${e.message}")
-        else -> e
+    /** Runs a data, count or value-counts SELECT and gives [then] its rows and its statement, still open. */
+    private fun <T, R> scan(
+        sql: String,
+        values: List<Any>,
+        table: String,
+        compares: Boolean,
+        read: (ResultSet) -> T,
+        then: (PreparedStatement, List<T>) -> R,
+    ): R = try {
+        query(dataSource, sql, values, timeoutSecs = 0, read, then)
+    } catch (e: SQLException) {
+        if (e.errorCode in NOT_READABLE_ERRNOS) throw NotAllowedException("not allowed: table $table", NotAllowedKind.NOT_READABLE)
+        throw queryError(e, mysqlReported(e), refused = compares && !mysqlServerTrouble(e.errorCode)) ?: e
     }
 
     override fun queryTable(schema: String?, table: String, opts: QueryOpts): TableData = inReadOnlyTransaction {
@@ -644,12 +734,11 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
         val plan = planTable(meta, opts)
         // The statement is built from catalog names and generated aliases only;
         // every value is a bound parameter.
-        val (body, values) = buildJoinSelect(plan, MYSQL_DIALECT)
-        val bindArgs: List<Any?> = values + opts.limit + opts.offset
-        val rows = try {
-            query(dataSource, timedSelect(variant, queryTimeoutSecs, body), bindArgs) { rs -> rowToJson(rs, columns) }
-        } catch (e: SQLException) {
-            throw mapSelectError(e, realTable, values.isNotEmpty())
+        val (body, values) = buildJoinSelect(plan, DIALECTS.getValue(variant))
+        val bindArgs: List<Any> = values + opts.limit + opts.offset
+        val read = { rs: ResultSet -> rowToJson(rs, columns) }
+        val (rows, warnings) = scan(timedSelect(variant, queryTimeoutSecs, body), bindArgs, realTable, plan.compares, read) { ps, rows ->
+            rows to warningsOf(ps, plan.compares)
         }
 
         val totalApprox = query(
@@ -665,7 +754,7 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
             if (rs.wasNull()) -1L else count
         }.firstOrNull() ?: -1L
 
-        TableData(columns, rows, totalApprox)
+        TableData(columns, rows, totalApprox, warnings)
     }
 
     /** MySQL has no portable common-value statistics (`spec/protocol.md` §5.5). */

@@ -32,7 +32,7 @@ design.
 
 - Free-form multi-table queries. A table is browsed on its own, or through
   one structured, server-checked join (`GET /tables/join`, up to four tables,
-  `INNER`/`LEFT` equality joins only, counted only when asked). Surfacing a foreign key
+  `INNER`/`LEFT` joins only, counted only when asked). Surfacing a foreign key
   as a clickable UI link that switches tables is not a join — it's two
   sequential single-table queries triggered by a click.
 - Multi-column sort (single column only; multi-column is a future addition).
@@ -163,15 +163,15 @@ binding.
   parser serves every port, so no two copies can drift on what the grammar
   accepts. Values
   are always bound parameters and operators come from a fixed table.
-  A comparison compares the column in its own type wherever the engine
-  can, as SQL itself would: ranges and `IN`/`BETWEEN` mean what they say,
-  an enum orders by its labels, and an index on the column can serve the
-  filter, where a cast on the column would force a scan. Numbers, dates
-  and times have their form checked first, because some engines would
-  otherwise coerce a bad value silently. Postgres reads every other
-  ordered type's value itself; MySQL/MariaDB text, `ENUM` and `SET`
-  columns compare bare, so their collation decides case. A type with no
-  ordering, and `LIKE`/`ILIKE`, compare the text cast. Parentheses group
+  A comparison compares the column itself, as SQL would, and the database
+  decides whether it runs and what it finds: ranges and `IN`/`BETWEEN` mean
+  what they say, an enum orders by its labels, a text column's collation
+  decides case, and an index on the column can serve the filter, where a cast
+  on the column would force a scan. The viewer checks no value and refuses no
+  type, since its own lists could only disagree with the database; it shows
+  the database's error or warning. The request keeps how a value was typed,
+  because `'true'` and `true` find different rows on MySQL. Only a comparison
+  the database lacks uses the text cast. Parentheses group
   conditions, at most 3 deep.
   The grammar stays close to RSQL's `field op value` shape, so nothing in
   it is novel. RSQL/FIQL crates and `postgrest-parser` were considered and
@@ -241,11 +241,12 @@ can't:
      `common-values` frequencies (a float in `[0,1]`, not an exact value
      — `pg_stats` sampling isn't reproducible run to run).
    - **status code only** — error responses: assert 400 vs 500, never
-     assert the body text.
+     assert the body text. The exception is `query_failed`, whose `title`
+     holds the database's message (`spec/protocol.md` §2).
    - **not checked** — HTTP-layer framing beyond headers the spec
      actually requires (e.g. `Date`, `Server`).
 
-   `spec/fixtures/parser-tests.json`, `filter-builder-tests.json` and
+   `spec/fixtures/parser-tests.json`, `filter-builder/` and
    `join-builder-tests.json` (the last two over a shared `catalogs.json`)
    are this pattern scoped to the filter DSL and the join route; the
    conformance kit generalizes it to every route.

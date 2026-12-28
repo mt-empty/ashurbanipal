@@ -119,7 +119,8 @@ for specific coverage:
   unsigned and 35-digit decimals, float limits, the zero date and ±838-hour
   times; SQLite int64 limits and `REAL` extremes. Each seed declares its
   own columns. `filter_dsl::a_typed_cells_own_text_filters_back_to_its_row`
-  filters every cell by its own text and expects its row back.
+  filters every cell by its own text and expects its row back, but for the
+  MySQL zero date and SQLite's infinities, which don't read back.
 - **`mysql_types`** (MySQL/MariaDB seed only) — `point`, `geometry` and
   `bit` columns, plus a `vector` column added at load time on MariaDB 11.7+ and
   MySQL 9. A plain `CAST(… AS CHAR)` can't read these types (§5.4.3);
@@ -144,9 +145,15 @@ for specific coverage:
 - **`builtin_types`** (Postgres seed only) — a column of every built-in type
   that accepts input, plus `xml[]`: one row of values and one of nulls. Some
   compare in their own type and the rest as text (§5.4.2); `engine_types`
-  filters each cell by its own text with every comparison op. The list is
-  written by hand in `tools/seed-gen/src/fixtures.rs`, so a type a new
+  filters each cell by its own text with `=`, `IN` and every other op the type
+  has. The list is written by hand in `tools/seed-gen/src/fixtures.rs`, so a type a new
   Postgres version adds goes in there.
+- **`comparable_types`** — a column of each common type, with
+  three filled rows and a null row; on Postgres, also domains over
+  domains, an enum, arrays and a composite. Many cells hold a 1 or a 10, or
+  text that reads as one, so an answer shows how the engine converts.
+  `comparison_answers` compares every column with every other and with every
+  condition a filter can hold.
 - **`other_schema.decoy_items`** — a second Postgres schema with its own
   table, so `current_schema()`-scoping (`spec/protocol.md` §6) is
   falsifiable: `decoy_items` must never appear in `/api/tables`, and

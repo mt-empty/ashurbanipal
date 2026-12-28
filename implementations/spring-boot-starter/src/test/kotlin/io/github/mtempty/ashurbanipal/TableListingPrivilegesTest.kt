@@ -147,10 +147,8 @@ class TableListingPrivilegesTest {
                     source.referencedBy(SCHEMA, nulByteTable)
                 }
 
-                // A NUL byte in a filter value is a Postgres-only limit, not
-                // a protocol one (docs/adapter-decisions.md §5.4.2) — still
-                // rejected as FilterException, not a raw 500.
-                assertThrows<FilterException>("a NUL byte in a filter value must be rejected, not reach the driver") {
+                // Postgres refuses a NUL byte in a filter value (docs/adapter-decisions.md §5.4.2).
+                assertThrows<QueryFailedException>("a NUL byte in a filter value must be a client error, not a 500") {
                     source.queryTable(
                         SCHEMA,
                         "readable",

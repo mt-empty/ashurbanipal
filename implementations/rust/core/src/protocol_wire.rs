@@ -120,18 +120,6 @@ impl From<Vec<(String, f32)>> for CommonValuesResponse {
     }
 }
 
-/// `GET /api/tables/count` and `GET /api/tables/join/count` (§5.12).
-#[derive(Debug, Serialize)]
-pub struct RowCountResponse {
-    pub count: i64,
-}
-
-impl From<i64> for RowCountResponse {
-    fn from(count: i64) -> Self {
-        Self { count }
-    }
-}
-
 /// `GET /api/tables/referenced-by` (§5.9).
 #[derive(Debug, Serialize)]
 pub struct ReferencedByResponse {
@@ -444,7 +432,7 @@ mod tests {
             Err(DbError::BadParameter(_))
         ));
         let join: JoinParams = serde_json::from_value(json!({
-            "join": r#"{"table":"a","joins":[{"type":"left","table":"b","on":[{"left":{"join":0,"column":"id"},"right":"a_id"}]}]}"#,
+            "join": r#"{"table":"a","joins":[{"type":"left","table":"b","on":[{"left":{"join":0,"column":"id"},"op":"=","right":"a_id"}]}]}"#,
             "sort_join": "first",
         }))
         .unwrap();

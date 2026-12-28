@@ -1,10 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { FilterError, NOT_ALLOWED_CODE, NotAllowedError } from "../src/errors.js";
+import { NOT_ALLOWED_CODE, NotAllowedError } from "../src/errors.js";
 import { parseFilter } from "../src/filter.js";
 import { type BoundValue, PAGE_FIRST_PARAM, type TableMeta, tableWhereClause } from "../src/join.js";
-import { boundValues, type Engine, engineCatalog, engines, type FixtureValue, readFixture } from "./catalog-fixture.js";
+import {
+  boundValues,
+  type Engine,
+  engineCatalog,
+  engines,
+  type FixtureValue,
+  readFixtureCases,
+} from "./catalog-fixture.js";
 
-// Consumes spec/fixtures/filter-builder-tests.json (schema: spec/fixtures/README.md).
+// Consumes every file in spec/fixtures/filter-builder/ (schema: spec/fixtures/README.md).
 
 interface Outcome {
   where?: string;
@@ -17,17 +24,17 @@ interface FixtureCase {
   table: string;
   conditions?: unknown;
   raw?: string;
-  expect?: Record<string, { where?: string; values?: FixtureValue[]; error?: string }>;
+  expect?: Record<string, { where: string; values: FixtureValue[] }>;
   expect_error?: string;
 }
 
-const fixture = readFixture<{ cases: FixtureCase[] }>("filter-builder-tests.json");
+const allCases = readFixtureCases<FixtureCase>("filter-builder");
 
 /** Structural kinds all fail the parse before any schema access, so they compare as one. */
 const STRUCTURAL = "structural";
 
 function kind(k: string): string {
-  return k === "unknown_column" || k === "invalid_value" ? k : STRUCTURAL;
+  return k === "unknown_column" ? k : STRUCTURAL;
 }
 
 function expected(c: FixtureCase, engine: string): Outcome | undefined {
@@ -36,8 +43,7 @@ function expected(c: FixtureCase, engine: string): Outcome | undefined {
   }
   if (c.expect_error !== undefined) return { error: kind(c.expect_error) };
   const want = c.expect?.[engine];
-  if (want?.error !== undefined) return { error: kind(want.error) };
-  return want && { where: want.where && ` where ${want.where}`, values: boundValues(want.values ?? []) };
+  return want && { where: want.where && ` where ${want.where}`, values: boundValues(want.values) };
 }
 
 function runCase(engine: Engine, table: TableMeta, c: FixtureCase): Outcome {
@@ -54,16 +60,15 @@ function runCase(engine: Engine, table: TableMeta, c: FixtureCase): Outcome {
     return tableWhereClause(conditions, table, engine.dialect, PAGE_FIRST_PARAM);
   } catch (err) {
     if (err instanceof NotAllowedError) return { error: NOT_ALLOWED_CODE[err.kind] };
-    if (err instanceof FilterError) return { error: "invalid_value" };
     throw err;
   }
 }
 
 for (const engine of engines) {
   const { catalog, tables } = engineCatalog(engine);
-  const cases = fixture.cases.filter((c) => expected(c, engine.name) !== undefined);
+  const cases = allCases.filter((c) => expected(c, engine.name) !== undefined);
 
-  describe(`filter-builder-tests.json fixtures (${engine.name})`, () => {
+  describe(`filter-builder fixtures (${engine.name})`, () => {
     it("has cases for this engine", () => {
       expect(cases.length).toBeGreaterThan(0);
     });

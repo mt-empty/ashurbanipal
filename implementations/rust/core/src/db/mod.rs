@@ -79,6 +79,32 @@ impl ValueCountsOpts {
     }
 }
 
+/// What MySQL or MariaDB warned about while running a filter or a join
+/// (`spec/protocol.md` §5.4.5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Warnings {
+    /// The first warning, in the database's own words.
+    pub first: String,
+    pub count: i64,
+}
+
+/// The rows matching a filter or a join (`spec/protocol.md` §5.12).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RowCount {
+    pub count: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warnings: Option<Warnings>,
+}
+
+impl From<i64> for RowCount {
+    fn from(count: i64) -> Self {
+        Self {
+            count,
+            warnings: None,
+        }
+    }
+}
+
 /// One group of a value-counts response; `value` is `None` for the `NULL`s.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ValueCount {
@@ -141,12 +167,6 @@ pub struct ColumnInfo {
     pub type_name: String,
     /// The §5.4.1 column class.
     pub class: ColumnClass,
-    /// The enumerated type's identity; set only when `class` is enum.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub enum_type: Option<String>,
-    /// The column's collation where two text columns can clash (§5.4.1).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub collation: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<KeyKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -204,6 +224,8 @@ pub struct TableData {
     pub columns: Vec<ColumnInfo>,
     pub rows: Vec<serde_json::Map<String, serde_json::Value>>,
     pub total_approx: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warnings: Option<Warnings>,
 }
 
 /// One `{from, to}` column pairing of an incoming FK (`spec/protocol.md`
@@ -366,11 +388,10 @@ pub struct NotAllowedDetail {
 pub enum DbError {
     /// A source, schema, table or column that doesn't exist or can't be read.
     NotAllowed(NotAllowedDetail),
-    /// An invalid filter, or a value the column's type can't hold.
+    /// An invalid filter (`spec/protocol.md` §5.4.2). Maps to `invalid_filter`.
     FilterParse(String),
     /// Anything wrong with a `join` value (`spec/protocol.md` §5.11.1): its
-    /// shape, an unknown table or column, an incompatible column pair. Maps to
-    /// `invalid_join`.
+    /// shape, or an unknown table or column. Maps to `invalid_join`.
     BadJoin(String),
     /// A request parameter outside the allowed values. Maps to
     /// `invalid_parameter`.
@@ -381,9 +402,15 @@ pub enum DbError {
     /// A value-counts `column` whose type has no equality (`spec/protocol.md`
     /// §5.13). Maps to `ungroupable_column`.
     Ungroupable(String),
+    /// The database's own message for a query it refused, where the request
+    /// had a filter or a join (`spec/protocol.md` §2). Maps to `query_failed`.
+    QueryFailed(String),
     /// The engine's own timeout signal (`impl From<sqlx::Error>`).
     QueryTimeout,
-    /// Any other database or connection failure.
+    /// No connection to the database. Its detail can name the host and user,
+    /// so it is only logged.
+    Connection(sqlx::Error),
+    /// Any other database or driver failure.
     Sqlx(sqlx::Error),
 }
 
@@ -396,8 +423,9 @@ impl DbError {
     }
 
     /// `(HTTP status, spec/protocol.md §2 code, human-readable title)`,
-    /// shared by both adapters. The title is `Display`'s rendering, except
-    /// a database error's, which carries no engine text (`spec/protocol.md` §2).
+    /// shared by both adapters. The title is `Display`'s rendering, except that
+    /// a failure the database didn't report itself stays generic
+    /// (`spec/protocol.md` §2).
     pub fn problem(&self) -> (u16, &'static str, String) {
         let (status, code) = match self {
             Self::NotAllowed(d) => (400, d.kind.code()),
@@ -406,20 +434,22 @@ impl DbError {
             Self::BadParameter(_) => (400, "invalid_parameter"),
             Self::Unsortable(_) => (400, "unsortable_column"),
             Self::Ungroupable(_) => (400, "ungroupable_column"),
+            Self::QueryFailed(_) => (400, "query_failed"),
             Self::QueryTimeout => (500, "query_timeout"),
-            Self::Sqlx(_) => (500, "database_error"),
+            Self::Connection(_) | Self::Sqlx(_) => (500, "database_error"),
         };
         let title = match self {
-            Self::Sqlx(_) => "database error".to_string(),
+            Self::Sqlx(sqlx::Error::Database(db)) => db.message().to_string(),
+            Self::Connection(_) | Self::Sqlx(_) => "database error".to_string(),
             _ => self.to_string(),
         };
         (status, code, title)
     }
 
-    /// Logs a database error's detail, which its `problem()` title leaves out.
-    /// Adapters call it once per response.
+    /// Logs a database error's detail, which its `problem()` title can leave
+    /// out. Adapters call it once per response.
     pub fn log_if_server_error(&self) {
-        if let Self::Sqlx(e) = self {
+        if let Self::Connection(e) | Self::Sqlx(e) = self {
             tracing::error!(error = %e, "ashurbanipal database error");
         }
     }
@@ -438,7 +468,9 @@ impl std::fmt::Display for DbError {
             Self::Ungroupable(column) => {
                 write!(f, "cannot group by {column}: its type has no equality")
             }
+            Self::QueryFailed(message) => f.write_str(message),
             Self::QueryTimeout => write!(f, "query timed out"),
+            Self::Connection(e) => write!(f, "database connection error: {e}"),
             Self::Sqlx(e) => write!(f, "database error: {e}"),
         }
     }
@@ -580,7 +612,7 @@ pub trait DbSource: Send + Sync + 'static {
         schema: Option<&str>,
         table: &str,
         opts: CountOpts,
-    ) -> impl std::future::Future<Output = Result<i64, DbError>> + Send;
+    ) -> impl std::future::Future<Output = Result<RowCount, DbError>> + Send;
     /// The exact number of rows `query_join` returns across all pages for
     /// the same join and filter (`spec/protocol.md` §5.12.2).
     fn count_join(
@@ -588,7 +620,7 @@ pub trait DbSource: Send + Sync + 'static {
         schema: Option<&str>,
         spec: &JoinSpec,
         opts: CountOpts,
-    ) -> impl std::future::Future<Output = Result<i64, DbError>> + Send;
+    ) -> impl std::future::Future<Output = Result<RowCount, DbError>> + Send;
     /// The rows `query_table` returns across all pages for the same filter,
     /// grouped by one column (`spec/protocol.md` §5.13.1).
     fn value_counts(
@@ -648,32 +680,20 @@ pub(crate) fn quote_ident(ident: &Ident) -> String {
 /// Bounds catalog queries (`spec/protocol.md` §6).
 pub(crate) const CATALOG_TIMEOUT_SECS: u32 = 5;
 
-/// Maps a bad-value SQLSTATE to a filter error when the query bound filter
-/// values; only then is the bad value the filter's (`spec/protocol.md` §5.4.2).
-/// `54000` is a Postgres array value with more than 6 dimensions.
-pub(crate) fn filter_value_error(
-    db: &dyn sqlx::error::DatabaseError,
-    filtered: bool,
-) -> Option<DbError> {
-    if !filtered {
-        return None;
+/// What a failed data query means (`spec/protocol.md` §2). Where the request
+/// `compares` (a filter or a join), whatever the database reports is its answer
+/// to that request, unless `server_trouble` says no request causes it.
+pub(crate) fn query_error(
+    e: sqlx::Error,
+    compares: bool,
+    server_trouble: fn(&dyn sqlx::error::DatabaseError) -> bool,
+) -> DbError {
+    match DbError::from(e) {
+        DbError::Sqlx(sqlx::Error::Database(db)) if compares && !server_trouble(&*db) => {
+            DbError::QueryFailed(db.message().to_string())
+        }
+        other => other,
     }
-    let code = db.code()?;
-    matches!(
-        code.as_ref(),
-        "22000"
-            | "22P02"
-            | "22003"
-            | "22007"
-            | "22008"
-            | "22015"
-            | "22021"
-            | "22023"
-            | "22025"
-            | "22P05"
-            | "54000"
-    )
-    .then(|| DbError::FilterParse(format!("value invalid for this backend: {}", db.message())))
 }
 
 impl<DB: sqlx::Database> sqlx::Type<DB> for BoundValue
@@ -689,6 +709,8 @@ impl<'q, DB: sqlx::Database> sqlx::Encode<'q, DB> for BoundValue
 where
     String: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
     Vec<u8>: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
+    i64: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
+    f64: sqlx::Encode<'q, DB> + sqlx::Type<DB>,
 {
     fn encode_by_ref(
         &self,
@@ -697,6 +719,8 @@ where
         match self {
             BoundValue::Text(v) => v.encode_by_ref(buf),
             BoundValue::Bytes(v) => v.encode_by_ref(buf),
+            BoundValue::Int(v) => v.encode_by_ref(buf),
+            BoundValue::Float(v) => v.encode_by_ref(buf),
         }
     }
 
@@ -704,6 +728,8 @@ where
         Some(match self {
             BoundValue::Text(_) => <String as sqlx::Type<DB>>::type_info(),
             BoundValue::Bytes(_) => <Vec<u8> as sqlx::Type<DB>>::type_info(),
+            BoundValue::Int(_) => <i64 as sqlx::Type<DB>>::type_info(),
+            BoundValue::Float(_) => <f64 as sqlx::Type<DB>>::type_info(),
         })
     }
 }
@@ -826,13 +852,15 @@ mod tests {
     use super::{quote_ident, resolve_source, DbError, Ident};
 
     #[test]
-    fn database_error_title_carries_no_engine_text() {
-        let err = DbError::Sqlx(sqlx::Error::Protocol("select secret from t".into()));
-        assert_eq!(
-            err.problem(),
-            (500, "database_error", "database error".to_string())
-        );
-        assert!(err.to_string().contains("select secret from t"));
+    fn a_failure_the_database_did_not_report_keeps_its_detail_in_the_log() {
+        let detail = || sqlx::Error::Protocol("no route to db.internal".into());
+        for err in [DbError::Sqlx(detail()), DbError::Connection(detail())] {
+            assert_eq!(
+                err.problem(),
+                (500, "database_error", "database error".to_string())
+            );
+            assert!(err.to_string().contains("no route to db.internal"));
+        }
     }
 
     #[test]

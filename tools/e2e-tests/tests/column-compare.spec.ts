@@ -25,11 +25,11 @@ test("a column typed on the right compares the two columns of each row", async (
   await expect(page.locator("#filter-hl-text .t-column")).toHaveText(["last_login_at", "created_at"]);
 });
 
-test("columns that cannot be compared show the server's message", async ({ page }) => {
+test("columns the database will not compare show its own message", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "users");
   await applyFilter(page, "age > email");
-  await expect(page.locator("#error")).toContainText("cannot be compared with");
+  await expect(page.locator("#error")).toHaveText("operator does not exist: smallint > text");
 });
 
 test("a word that is no column asks for quotes and sends no request", async ({ page }) => {
@@ -41,7 +41,7 @@ test("a word that is no column asks for quotes and sends no request", async ({ p
   expect(requests).toEqual([]);
 });
 
-test("autocomplete offers a comparable column once its first letters are typed", async ({ page }) => {
+test("autocomplete offers a column once its first letters are typed", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "users");
   const filter = page.locator("#filter");
@@ -52,11 +52,11 @@ test("autocomplete offers a comparable column once its first letters are typed",
   await filter.press("Tab");
   await expect(filter).toHaveValue("last_login_at > created_at ");
 
-  // Nothing typed: values only. A number column offers no text column.
+  // Nothing typed: values only. Any other column is offered, whatever its type.
   await filter.fill("age > ");
   await expect(suggestions(page).filter({ hasText: "column" })).toHaveCount(0);
   await filter.fill("age > em");
-  await expect(page.locator("#filter-suggest")).toBeHidden();
+  await expect(suggestions(page).filter({ hasText: "email" }).locator(".sg-tag")).toHaveText("column");
   await filter.fill("age > lo");
   await expect(suggestions(page)).toHaveCount(1);
   await expect(suggestions(page).first()).toContainText("login_count");

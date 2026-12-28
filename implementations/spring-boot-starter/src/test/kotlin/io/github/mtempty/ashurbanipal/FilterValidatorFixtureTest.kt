@@ -6,14 +6,14 @@ import org.junit.jupiter.api.DynamicTest
 import org.junit.jupiter.api.TestFactory
 import tools.jackson.databind.JsonNode
 
-/** Consumes `spec/fixtures/filter-builder-tests.json` (schema: `spec/fixtures/README.md`) for each engine. */
+/** Consumes every file of `spec/fixtures/filter-builder/` (schema: `spec/fixtures/README.md`) for each engine. */
 class FilterValidatorFixtureTest {
-    private val root: JsonNode = CatalogFixture.read("filter-builder-tests.json")
+    private val fixtures = CatalogFixture.cases("filter-builder")
 
     private data class Outcome(val where: String? = null, val values: List<Any>? = null, val error: String? = null)
 
     /** Structural kinds all fail the parse before any schema access, so they compare as one. */
-    private fun kind(k: String): String = if (k == "unknown_column" || k == "invalid_value") k else STRUCTURAL
+    private fun kind(k: String): String = if (k == "unknown_column") k else STRUCTURAL
 
     private fun expected(engine: CatalogFixture.Engine, case: JsonNode): Outcome? {
         require(case.has("expect") != case.has("expect_error")) {
@@ -21,7 +21,6 @@ class FilterValidatorFixtureTest {
         }
         case["expect_error"]?.let { return Outcome(error = kind(it.asText())) }
         val want = case["expect"][engine.name] ?: return null
-        want["error"]?.let { return Outcome(error = kind(it.asText())) }
         val where = want.text("where").let { if (it.isEmpty()) it else " where " + normalizePlaceholders(it) }
         return Outcome(where, want["values"].fixtureValues())
     }
@@ -41,8 +40,6 @@ class FilterValidatorFixtureTest {
             Outcome(where.sql, asFixtureValues(where.values))
         } catch (e: NotAllowedException) {
             Outcome(error = e.kind.code)
-        } catch (_: FilterException) {
-            Outcome(error = "invalid_value")
         }
     }
 
@@ -50,7 +47,7 @@ class FilterValidatorFixtureTest {
     fun filterBuilderFixtures(): List<DynamicTest> = CatalogFixture.engines.flatMap { engine ->
         val schema = CatalogFixture.catalog(engine).text("default_schema")
         val tables = CatalogFixture.tables(engine)
-        val cases = root["cases"].items().mapNotNull { case -> expected(engine, case)?.let { case to it } }
+        val cases = fixtures.mapNotNull { case -> expected(engine, case)?.let { case to it } }
         assertTrue(cases.isNotEmpty(), "no filter fixture cases for ${engine.name}")
         cases.map { (case, want) ->
             DynamicTest.dynamicTest("${engine.name}: ${case.text("name")}") {

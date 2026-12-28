@@ -28,6 +28,7 @@ import {
   tableLabelOf,
   tableNameInView,
   type ViewRequest,
+  viewIsShown,
   viewKey,
 } from "../core/state.js";
 import type { JoinDef, View, ViewData } from "../core/types.js";
@@ -38,7 +39,7 @@ import { hideColumnNotes, renderColumnMenu, renderHeader, renderRows, updatePage
 import { followGridAnchors } from "../features/grid-anchor.js";
 import { gridIsStale, syncGridLock } from "../features/grid-lock.js";
 import { joinWire, seedColumns } from "../features/join-catalog.js";
-import { openJoinDialog, refreshSavedChips } from "../features/join-dialog.js";
+import { isPendingJoin, openJoinDialog, refreshSavedChips } from "../features/join-dialog.js";
 import {
   clearJoinNotice,
   operandTextHint,
@@ -53,7 +54,7 @@ import { setActiveTable, setTableChipLoading } from "../features/table-chips.js"
 import { loadTableMeta, type TableMeta, tableMeta } from "../features/table-meta.js";
 import { syncValueCounts } from "../features/value-counts.js";
 import { syncUrl } from "../features/view-history.js";
-import { offerViewNotice, syncViewNotice } from "../features/view-notice.js";
+import { databaseWarning, offerViewNotice, syncViewNotice } from "../features/view-notice.js";
 import { joinLabel } from "../lib/join-def.js";
 import { changedRowsText, type RowChanges } from "../lib/row-diff.js";
 import { distinctRefs } from "../lib/table-ref.js";
@@ -111,22 +112,21 @@ async function joinPath(def: JoinDef, params: URLSearchParams): Promise<string> 
   return `/tables/join?${params}`;
 }
 
-// A timeout or a rejected join gets the join's own UI instead of the plain
-// error line; on this route `not_readable` can only name one of the join's
-// tables. Any other 400 (filter, sort) is the plain error line's. `next` is
-// the join not yet in view, if this load was trying one.
+// Shows a timeout or a rejected join in the join's own UI; false leaves the failure to the error line.
+// The database's refusal is the join's until the join has been shown, then the filter's.
 function reportJoinFailure(e: ApiError, def: JoinDef, next: ViewRequest | undefined, replaceHistory: boolean): boolean {
   if (e.code === "query_timeout") {
-    showJoinNotice(
-      "This join took longer than the time limit and was stopped. Add a filter, remove a table, or join on key columns.",
-      [
-        { label: "Retry", run: () => loadData({ next, replaceHistory }) },
-        { label: "Edit join", run: () => openJoinDialog({ def }) },
-      ],
-    );
+    const remedy = def.joins.every((j) => j.on.some((p) => p.op === "="))
+      ? "Add a filter, remove a table, or join on key columns."
+      : "Every join needs an = pair to be fast. Add one, or a filter.";
+    showJoinNotice(`This join took longer than the time limit and was stopped. ${remedy}`, [
+      { label: "Retry", run: () => loadData({ next, replaceHistory }) },
+      { label: "Edit join", run: () => openJoinDialog({ def }) },
+    ]);
     return true;
   }
-  if (e.code === "invalid_join" || e.code === "not_readable") {
+  const refused = e.code === "query_failed" && !viewIsShown(next?.view);
+  if (refused || e.code === "invalid_join" || e.code === "not_readable") {
     openJoinDialog({ error: e.message, def });
     return true;
   }
@@ -244,6 +244,7 @@ async function runLoad({
   askNextPage = false,
   reason,
   notice,
+  onAccepted,
 }: LoadDataOpts & { reason: LoadReason; notice?: unknown }): Promise<void> {
   if (!auto) {
     clearError();
@@ -276,6 +277,8 @@ async function runLoad({
   try {
     data = await fetchViewData(req);
   } catch (e) {
+    const code = e instanceof ApiError ? e.code : undefined;
+    if (code === "query_timeout") onAccepted?.();
     if (superseded()) return;
     // The rows on screen are unchanged, but a filter submitted for this load may now differ from theirs.
     syncRowCount(shownRequest());
@@ -285,15 +288,22 @@ async function runLoad({
       noteTickFailed(plainError(e, view));
       return;
     }
-    const code = e instanceof ApiError ? e.code : undefined;
     // A restored sort or a URL-restored filter can each name a column that no
     // longer exists, so drop one and retry — at most one per call (sort before
     // filter, ui-guidelines R11), leaving the other a chance to render.
     // A view not yet in view can only have restored its sort; its failure leaves the state alone.
     if (!next && dropOneStaleInput(code)) return runLoad({ resetScroll, highlightNew, replaceHistory, reason });
     const retry = next && dropStaleSort(next, code);
-    if (retry) return runLoad({ next: retry, resetScroll, highlightNew, replaceHistory, reason });
-    if (view.kind === "join" && e instanceof ApiError && reportJoinFailure(e, view.def, next, replaceHistory)) return;
+    if (retry) return runLoad({ next: retry, resetScroll, highlightNew, replaceHistory, reason, onAccepted });
+    if (view.kind === "join") {
+      if (e instanceof ApiError && reportJoinFailure(e, view.def, next, replaceHistory)) return;
+      // Whatever the failure, a join typed in the dialog goes back there: it is nowhere else yet.
+      if (isPendingJoin(view.text)) {
+        const failure = failedLoadError(e, view, next);
+        openJoinDialog({ error: failure instanceof Error ? failure.message : String(failure), def: view.def });
+        return;
+      }
+    }
     // A column the engine cannot order: drop the sort so the page shows rows in
     // a state it can reload, then say why.
     // The reload says why only once its rows are in view, so a view switched
@@ -305,6 +315,7 @@ async function runLoad({
     reportError(failedLoadError(e, view, next));
     return;
   }
+  onAccepted?.();
   if (superseded()) return;
   let before: ShownRequest | null = null;
   let shown!: ShownRequest;
@@ -397,5 +408,5 @@ async function runLoad({
     $("main").scrollTo({ top: 0, left: 0, behavior: reduce ? "instant" : "smooth" });
   }
   if (notice !== undefined) reportError(notice);
-  offerViewNotice(textOrderNotice(req.ast));
+  offerViewNotice(databaseWarning(data.warnings) ?? textOrderNotice(req.ast));
 }

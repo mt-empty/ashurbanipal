@@ -4,8 +4,7 @@ export interface ColumnRef {
   column: string;
 }
 
-// spec/protocol.md §5.4.1, §5.11.2: the server's class for a column, the one it
-// checks join pairs with. `float`, `json`, `array` and `other` cannot be joined.
+// spec/protocol.md §5.4.1: the kind of value a column holds, as the server reports it.
 export type ColumnClass =
   | "number"
   | "text"
@@ -25,10 +24,6 @@ interface ColumnBase {
   name: string;
   type: string;
   class: ColumnClass;
-  // The enumerated type's identity; set only when class is "enum".
-  enum_type?: string;
-  // The collation where two text columns can clash (spec/protocol.md §5.4.1).
-  collation?: string;
   comment?: string;
   // Join responses only (spec/protocol.md §5.11.4): `name` is a unique label;
   // these locate the column. Never parse the label. `schema` is present only
@@ -49,10 +44,16 @@ export type Column =
   | (ColumnBase & { key: "fk"; references: ColumnRef });
 
 /** The part of a column that decides its column class and display bucket. */
-export type ClassedColumn = Pick<Column, "type" | "class" | "enum_type" | "collation">;
+export type ClassedColumn = Pick<Column, "type" | "class">;
 
 export interface Row {
   [column: string]: string | null;
+}
+
+// What MySQL or MariaDB warned about while running the filter or join (spec/protocol.md §5.4.5).
+export interface QueryWarnings {
+  first: string;
+  count: number;
 }
 
 export interface ViewData {
@@ -61,6 +62,7 @@ export interface ViewData {
   // /tables/data carries total_approx, /tables/join carries has_more (§5.11.4).
   total_approx?: number;
   has_more?: boolean;
+  warnings?: QueryWarnings;
 }
 
 // spec/openapi.yaml StructureResponse (§5.10): one table's indexes and
@@ -109,6 +111,10 @@ export type FilterOp =
 
 export type PathStep = string | number;
 
+// A value by how it was typed (spec/protocol.md §5.4.2): quoted text, true or false, or a
+// bare number with every digit kept.
+export type FilterLiteral = string | boolean | { number: string };
+
 export interface FilterCondition {
   logic?: "AND" | "OR";
   not?: boolean;
@@ -118,8 +124,8 @@ export interface FilterCondition {
   // Steps into a JSON column (spec/protocol.md §5.4.2): a key, or an array index.
   path?: PathStep[];
   op: FilterOp;
-  // A string for most ops; the items for IN, [lo, hi] for BETWEEN.
-  value?: string | string[];
+  // One value for most ops; the items for IN, [lo, hi] for BETWEEN.
+  value?: FilterLiteral | FilterLiteral[];
   // A column of the same row compared with in place of `value` (spec/protocol.md §5.4.2).
   value_column?: ColumnOperand;
 }
@@ -240,8 +246,11 @@ export interface JoinTable {
   alias: string | null;
 }
 
+export type PairOp = "=" | "!=" | "<" | "<=" | ">" | ">=";
+
 export interface JoinPair {
   left: { join: number; column: string };
+  op: PairOp;
   right: string;
 }
 

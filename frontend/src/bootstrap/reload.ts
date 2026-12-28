@@ -13,6 +13,9 @@ export type LoadDataOpts = {
   auto?: boolean;
   // A view to try; it replaces the state only if its data arrives.
   next?: ViewRequest;
+  // The database ran the view, or only its time limit stopped it; it runs even when a newer load
+  // has replaced this one.
+  onAccepted?: () => void;
   // Start-up and history restores correct the current entry rather than add one (ui-guidelines R16).
   replaceHistory?: boolean;
   // Next: the page after is likely wanted too, so it is asked for once this one shows.

@@ -82,5 +82,5 @@ description = "GitHub Actions checks: zizmor security audit of .github/"
 depends = ["ci:zizmor"]
 
 [tasks.conformance]
-description = "conformance suite: seed sync check + black-box conformance + schema fuzzing"
-depends = ["conformance:seed-check", "conformance:test", "conformance:schema-test"]
+description = "conformance suite: seed sync and filter fixture checks + black-box conformance + schema fuzzing"
+depends = ["conformance:seed-check", "conformance:fixtures-check", "conformance:test", "conformance:schema-test"]

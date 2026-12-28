@@ -74,11 +74,12 @@ test("after ON a qualifier is expected, then a column of that qualifier", () => 
   ]);
 });
 
-test("the second colref of a pair knows the first", () => {
-  const c = joinCompletionAt("FROM orders o JOIN users u ON o.user_id = u.");
-  assert.equal(c.expect, "column");
-  assert.equal(c.qualifier, "u");
-  assert.deepEqual(c.otherSide, { qualifier: "o", column: "user_id" });
+test("every operator leads on to the second colref of a pair", () => {
+  for (const op of ["=", "!=", "<>", "<", "<=", ">", ">="]) {
+    const c = joinCompletionAt(`FROM orders o JOIN users u ON o.user_id ${op} u.`);
+    assert.equal(c.expect, "column", op);
+    assert.equal(c.qualifier, "u", op);
+  }
   assert.equal(joinCompletionAt("FROM orders o JOIN users u ON o.user_id = u.id A").expect, "keyword");
 });
 

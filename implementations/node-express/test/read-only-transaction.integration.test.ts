@@ -21,7 +21,7 @@ describeWithEnv("DATABASE_URL")("read-only transaction — postgres (live db)", 
   let rolePool: Pool;
 
   beforeAll(async () => {
-    adminPool = new Pool({ connectionString: process.env.DATABASE_URL, max: 1 });
+    adminPool = new Pool({ connectionString: process.env.DATABASE_URL, max: 1, options: "-c jit=on" });
     for (const stmt of [
       `drop schema if exists ${SCHEMA} cascade`,
       `drop role if exists ${ROLE}`,
@@ -41,7 +41,7 @@ describeWithEnv("DATABASE_URL")("read-only transaction — postgres (live db)", 
       `create policy log_every_read on ${SCHEMA}.watched for select to ${ROLE} using (${SCHEMA}.log_read())`,
       `grant select on ${SCHEMA}.watched to ${ROLE}`,
       `create view ${SCHEMA}.settings as select current_setting('statement_timeout') as statement_timeout,
-         current_setting('datestyle') as datestyle`,
+         current_setting('datestyle') as datestyle, current_setting('jit') as jit`,
     ]) {
       await adminPool.query(stmt);
     }
@@ -64,12 +64,19 @@ describeWithEnv("DATABASE_URL")("read-only transaction — postgres (live db)", 
     expect(rows[0].n).toBe("0");
   });
 
-  it("keeps the timeout and datestyle inside the operation's transaction", async () => {
+  it("keeps the timeout, datestyle and jit inside the operation's transaction", async () => {
     const source = new PostgresSource(adminPool);
     const page = await source.queryTable(SCHEMA, "settings", opts, 7000);
-    expect(page.rows[0]).toMatchObject({ statement_timeout: "7s", datestyle: expect.stringMatching(/^ISO/) });
-    const { rows } = await adminPool.query<{ t: string }>("select current_setting('statement_timeout') as t");
+    expect(page.rows[0]).toMatchObject({
+      statement_timeout: "7s",
+      datestyle: expect.stringMatching(/^ISO/),
+      jit: "off",
+    });
+    const { rows } = await adminPool.query<{ t: string; jit: string }>(
+      "select current_setting('statement_timeout') as t, current_setting('jit') as jit",
+    );
     expect(rows[0].t).not.toBe("7s");
+    expect(rows[0].jit).toBe("on");
   });
 });
 

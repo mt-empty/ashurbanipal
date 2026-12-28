@@ -16,6 +16,7 @@ from ashurbanipal.db import (
     FilterParseError,
     NotAllowed,
     NotAllowedKind,
+    QueryFailed,
     QueryTimeout,
     Unsortable,
 )
@@ -75,7 +76,7 @@ def _client(exc: Exception):
     return app.test_client()
 
 
-def test_database_error_is_a_problem_json_500_not_flasks_default_html_page(
+def test_a_failure_the_database_did_not_report_keeps_its_detail_in_the_log(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     client = _client(DatabaseError("connection reset"))
@@ -86,10 +87,24 @@ def test_database_error_is_a_problem_json_500_not_flasks_default_html_page(
     body = json.loads(resp.data)
     assert body["code"] == "database_error"
     assert body["status"] == 500
-    # The engine text goes to the server log, never the response (spec/protocol.md §2).
     assert body["title"] == "database error"
     assert b"connection reset" not in resp.data
     assert any("connection reset" in str(r.exc_info[1]) for r in caplog.records if r.exc_info)
+
+
+def test_a_database_error_carries_the_databases_own_message() -> None:
+    err = DatabaseError('disk full\nLINE 1: select "a"', "disk full")
+    resp = _client(err).get("/__ashurbanipal/api/schemas")
+    assert (resp.status_code, resp.get_json()["code"]) == (500, "database_error")
+    assert resp.get_json()["title"] == "disk full"
+
+
+def test_a_refused_query_is_a_400_with_the_databases_own_message() -> None:
+    resp = _client(QueryFailed("operator does not exist: json = json")).get(_JOIN)
+    assert resp.status_code == 400
+    assert resp.content_type == "application/problem+json"
+    assert resp.get_json()["code"] == "query_failed"
+    assert resp.get_json()["title"] == "operator does not exist: json = json"
 
 
 def test_not_allowed_is_a_400() -> None:
@@ -113,7 +128,8 @@ def test_filter_parse_error_is_a_400() -> None:
 _JOIN = (
     "/__ashurbanipal/api/tables/join?join="
     "%7B%22table%22%3A%22o%22%2C%22joins%22%3A%5B%7B%22type%22%3A%22left%22%2C%22table%22%3A%22u%22%2C"
-    "%22on%22%3A%5B%7B%22left%22%3A%7B%22join%22%3A0%2C%22column%22%3A%22a%22%7D%2C%22right%22%3A%22b%22%7D%5D%7D%5D%7D"
+    "%22on%22%3A%5B%7B%22left%22%3A%7B%22join%22%3A0%2C%22column%22%3A%22a%22%7D%2C"
+    "%22op%22%3A%22%3D%22%2C%22right%22%3A%22b%22%7D%5D%7D%5D%7D"
 )
 
 
@@ -125,12 +141,12 @@ def test_query_timeout_is_a_problem_json_500_named_query_timeout() -> None:
 
 
 def test_bad_join_is_a_400_invalid_join() -> None:
-    resp = _client(BadJoin("join 1 on: orders.status (text) cannot be joined to users.id (uuid)")).get(_JOIN)
+    resp = _client(BadJoin("users has no column 'nope'")).get(_JOIN)
     assert resp.status_code == 400
     assert resp.content_type == "application/problem+json"
     body = json.loads(resp.data)
     assert body["code"] == "invalid_join"
-    assert "orders.status (text)" in body["title"]
+    assert "users has no column 'nope'" in body["title"]
 
 
 def test_unsortable_column_is_a_400_with_its_own_code() -> None:

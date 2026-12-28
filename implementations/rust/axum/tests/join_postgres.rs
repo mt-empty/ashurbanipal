@@ -20,6 +20,7 @@ const SCHEMA_VALUE_COUNTS: &str = "ashb_test_value_counts";
 const SCHEMA_COLLATION: &str = "ashb_test_join_collation";
 const SCHEMA_SORT: &str = "ashb_test_join_sort";
 const SCHEMA_KEY_COLLATION: &str = "ashb_test_key_collation";
+const SCHEMA_PARTS: &str = "ashb_test_part_types";
 
 async fn setup(schema: &str, ddl: &str) -> (PgPool, PgCleanup) {
     let database_url = std::env::var("DATABASE_URL")
@@ -64,13 +65,13 @@ fn opts(timeout_secs: u32) -> JoinOpts {
 fn on(left_table: &str, left_col: &str, right_table: &str, right_col: &str) -> JoinSpec {
     JoinSpec::parse(&format!(
         r#"{{"table":"{left_table}","joins":[{{"type":"inner","table":"{right_table}",
-            "on":[{{"left":{{"join":0,"column":"{left_col}"}},"right":"{right_col}"}}]}}]}}"#
+            "on":[{{"left":{{"join":0,"column":"{left_col}"}},"op":"=","right":"{right_col}"}}]}}]}}"#
     ))
     .unwrap()
 }
 
 #[tokio::test]
-async fn enums_pair_only_within_one_type_and_arrays_never_join() {
+async fn enums_of_one_type_and_arrays_join_and_two_enum_types_do_not() {
     let s = SCHEMA_TYPES;
     let (pool, _cleanup) = setup(
         s,
@@ -92,19 +93,18 @@ async fn enums_pair_only_within_one_type_and_arrays_never_join() {
         .unwrap();
     assert_eq!(same.rows.len(), 1);
 
-    assert!(matches!(
-        source
-            .query_join(Some(s), &on("a", "m", "b", "z"), opts(5))
-            .await,
-        Err(DbError::BadJoin(_))
-    ));
-    assert!(matches!(
-        source
-            .query_join(Some(s), &on("a", "tags", "b", "tags"), opts(5))
-            .await,
-        Err(DbError::BadJoin(_))
-    ));
-    // numeric and bigint are one class.
+    let refused = source
+        .query_join(Some(s), &on("a", "m", "b", "z"), opts(5))
+        .await;
+    assert!(
+        matches!(&refused, Err(DbError::QueryFailed(m)) if m.starts_with("operator does not exist")),
+        "two enum types: {refused:?}"
+    );
+    let arrays = source
+        .query_join(Some(s), &on("a", "tags", "b", "tags"), opts(5))
+        .await
+        .unwrap();
+    assert_eq!(arrays.rows.len(), 1);
     let mixed = source
         .query_join(Some(s), &on("a", "n", "b", "n"), opts(5))
         .await
@@ -186,14 +186,14 @@ async fn slow_counts_are_a_query_timeout_and_release_the_connection() {
             .count_table(Some(s), "a", count_opts(5))
             .await
             .unwrap(),
-        20000
+        20000.into()
     );
     assert_eq!(
         source
             .count_join(Some(s), &on("a", "id", "b", "id"), count_opts(5))
             .await
             .unwrap(),
-        20000
+        20000.into()
     );
 }
 
@@ -261,10 +261,9 @@ async fn value_counts_group_by_type_and_time_out_like_any_query() {
 }
 
 // Postgres rejects a comparison of two different explicit collations, while
-// the default collation yields to an explicit one; the metadata reports only
-// the explicit ones.
+// the default collation yields to an explicit one.
 #[tokio::test]
-async fn text_columns_with_clashing_collations_do_not_join() {
+async fn clashing_text_collations_fail_with_postgress_own_message() {
     let s = SCHEMA_COLLATION;
     let (pool, _cleanup) = setup(
         s,
@@ -278,17 +277,6 @@ async fn text_columns_with_clashing_collations_do_not_join() {
     .await;
     let source = PgPoolSource::new(pool.clone());
 
-    let data = source
-        .query_table(Some(s), "a", table_opts())
-        .await
-        .unwrap();
-    let collations: Vec<_> = data
-        .columns
-        .iter()
-        .map(|c| c.collation.as_deref())
-        .collect();
-    assert_eq!(collations, [None, Some("C"), Some("POSIX"), None]);
-
     for (left, right) in [("c", "c"), ("c", "d"), ("d", "c"), ("d", "d")] {
         let joined = source
             .query_join(Some(s), &on("a", left, "b", right), opts(5))
@@ -300,7 +288,7 @@ async fn text_columns_with_clashing_collations_do_not_join() {
         .query_join(Some(s), &on("a", "p", "b", "p"), opts(5))
         .await;
     assert!(
-        matches!(&clash, Err(DbError::BadJoin(m)) if m.contains("different text collations")),
+        matches!(&clash, Err(DbError::QueryFailed(m)) if m.contains("collation")),
         "expected a collation clash, got {clash:?}"
     );
 }
@@ -354,6 +342,15 @@ async fn sorting_an_unorderable_column_is_a_client_error() {
         .unwrap_err();
     assert!(matches!(err, DbError::Unsortable(_)), "{err:?}");
 
+    // A refused comparison has the same SQLSTATE as a refused sort, and is not blamed on it.
+    let mut join_opts = opts(5);
+    join_opts.sort = Some("id".into());
+    let err = source
+        .query_join(Some(s), &on("a", "doc", "b", "id"), join_opts)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, DbError::QueryFailed(_)), "{err:?}");
+
     for column in ["bag", "dom", "id"] {
         source
             .query_table(Some(s), "a", sorted_by(column))
@@ -400,4 +397,45 @@ async fn a_unique_index_in_another_collation_is_no_tie_break_key() {
         ["b", "a"],
         "ordered by (a, b), not by the C-collated code index"
     );
+}
+
+// Postgres compares an array or a composite part by part, and fails on the first
+// part type with no default B-tree or hash class. Such a column compares its
+// text, so a cell's own text still finds its row.
+#[tokio::test]
+async fn arrays_and_composites_compare_themselves_only_where_every_part_can() {
+    let s = SCHEMA_PARTS;
+    let (pool, _cleanup) = setup(
+        s,
+        &format!(
+            r#"create type {s}.event as (id int, detail json);
+               create type {s}.nested as (n int, e {s}.event);
+               create type {s}.price as (amount numeric, currency text);
+               create table {s}.t (id int primary key, event {s}.event, nested {s}.nested,
+                   events {s}.event[], boxes box[], price {s}.price, prices {s}.price[]);
+               insert into {s}.t values (1, row(7, '{{"x":1}}'), row(1, row(7, '{{"x":1}}')),
+                   array[row(7, '{{"x":1}}')]::{s}.event[], '{{(1,1),(0,0)}}',
+                   row(5.0, 'EUR'), array[row(5.0, 'EUR')]::{s}.price[])"#
+        ),
+    )
+    .await;
+    let source = PgPoolSource::new(pool);
+    let found = async |column: &str, value: &str| {
+        let filter = serde_json::json!([{"column": column, "op": "=", "value": value}]);
+        let mut opts = table_opts();
+        opts.filter = Some(ashurbanipal::filter::parse(&filter.to_string()).unwrap());
+        let data = source.query_table(Some(s), "t", opts).await;
+        data.map(|d| d.rows.len()).map_err(|e| format!("{e:?}"))
+    };
+    let all = source
+        .query_table(Some(s), "t", table_opts())
+        .await
+        .unwrap();
+    for column in ["event", "nested", "events", "boxes", "price", "prices"] {
+        let cell = all.rows[0][column].as_str().unwrap();
+        assert_eq!(found(column, cell).await, Ok(1), "{column} = {cell}");
+    }
+    // As text, 5 is not 5.0.
+    assert_eq!(found("price", "(5,EUR)").await, Ok(1));
+    assert_eq!(found("prices", r#"{"(5,EUR)"}"#).await, Ok(1));
 }

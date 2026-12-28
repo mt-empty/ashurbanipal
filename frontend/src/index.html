@@ -219,11 +219,11 @@
       <pre class="j-sql j-grammar">SELECT alias.column, …                       optional
 FROM table [alias]
 {INNER | LEFT} JOIN table [alias]
-  ON a.col = b.col [AND …]    up to 3 pairs</pre>
+  ON a.col = b.col [AND …]    up to 3 pairs, with = != &lt; &lt;= &gt; &gt;=</pre>
       <p class="j-tip">At most 4 tables. Filter and sort with the controls above the grid.</p>
     </div>
-    <p id="join-error" role="alert"></p>
   </div>
+  <p id="join-error" role="alert"></p>
   <form id="join-foot" class="dialog-foot">
     <label id="join-name-label" for="join-name">Name</label>
     <input id="join-name" maxlength="60" autocomplete="off" spellcheck="false" placeholder="name it to save it">

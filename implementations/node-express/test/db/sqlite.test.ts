@@ -2,7 +2,7 @@ import { Database } from "sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 import { partialIndexPredicate, SqliteSource, sqliteColumnClass } from "../../src/db/sqlite.js";
 import type { QueryOpts } from "../../src/db/types.js";
-import { isQueryTimeout, NotAllowedError } from "../../src/errors.js";
+import { isQueryTimeout, NotAllowedError, QueryFailedError } from "../../src/errors.js";
 import { parseFilter } from "../../src/filter.js";
 import { BadJoinError, type JoinSpec, parseJoin } from "../../src/join.js";
 
@@ -100,30 +100,72 @@ describe("SqliteSource", () => {
       ["2", "2"],
       ["3", "1.5"],
     ]) {
-      const filter = parseFilter(JSON.stringify([{ column: "v", op: "=", value: text }]));
-      const found = await source.queryTable(undefined, "s", { ...baseOpts, filter }, 5000);
-      expect(found.rows.map((r) => r.id)).toEqual([id]);
+      expect(await matching("s", { column: "v", op: "=", value: text })).toEqual([id]);
     }
     const loose = await source.queryTable(undefined, "loose", baseOpts, 5000);
     expect(loose.columns[1]?.class).toBe("number");
   });
 
-  it("filters an infinity back to its row", async () => {
+  /** The ids of the rows of `table` that `condition` matches. */
+  async function matching(table: string, condition: object): Promise<(string | null)[]> {
+    const filter = parseFilter(JSON.stringify([condition]));
+    const opts = { ...baseOpts, sort: "id", filter };
+    const { rows } = await new SqliteSource(db).queryTable(undefined, table, opts, 5000);
+    return rows.map((r) => r.id);
+  }
+
+  // sqlite3 binds a JS number past 32 bits as a double, whose text is `3000000000.0`.
+  it("finds a whole number of up to 64 bits, with every digit", async () => {
+    db = await seededDb();
+    const numbers = ["5", "-2147483649", "3000000000", "9007199254740993", "9223372036854775807"];
+    await exec(
+      db,
+      `create table t (id integer primary key, i integer, x text, u, "a?b" integer);
+       ${numbers.map((n) => `insert into t (i, x, u, "a?b") values (${n}, '${n}', ${n}, ${n});`).join("\n")}
+       insert into t (x) values ('03000000000');`,
+    );
+    for (const [i, number] of numbers.entries()) {
+      const id = String(i + 1);
+      for (const column of ["i", "x", "u", "a?b"]) {
+        expect(await matching("t", { column, op: "=", value: { number } }), `${column} = ${number}`).toEqual([id]);
+      }
+      const list = [{ number }, { number: "1.5" }];
+      expect(await matching("t", { column: "i", op: "IN", value: list }), `IN ${number}`).toEqual([id]);
+    }
+  });
+
+  // sqlite3 binds a whole double within 32 bits as an integer, whose text is `1`.
+  it("keeps a whole number typed with a point or an exponent a double", async () => {
     db = await seededDb();
     await exec(
       db,
-      "create table t (id integer primary key, n numeric, r real); insert into t values (1, 1e999, -1e999), (2, 5, 2.5);",
+      "create table t (id integer primary key, x text, r real); insert into t values (1, '1', 1), (2, '1.0', 1);",
     );
-    const source = new SqliteSource(db);
-    const ids = async (condition: object) => {
-      const filter = parseFilter(JSON.stringify([condition]));
-      const data = await source.queryTable(undefined, "t", { ...baseOpts, sort: "id", filter }, 5000);
-      return data.rows.map((r) => r.id);
-    };
-    expect(await ids({ column: "n", op: "=", value: "Inf" })).toEqual(["1"]);
-    expect(await ids({ column: "r", op: "=", value: "-Inf" })).toEqual(["1"]);
-    expect(await ids({ column: "n", op: "<", value: "Inf" })).toEqual(["2"]);
-    expect(await ids({ column: "r", op: "BETWEEN", value: ["-Inf", "Inf"] })).toEqual(["1", "2"]);
+    for (const number of ["1.0", "1e0", "1."]) {
+      expect(await matching("t", { column: "x", op: "=", value: { number } }), number).toEqual(["2"]);
+      expect(await matching("t", { column: "r", op: "=", value: { number } }), number).toEqual(["1", "2"]);
+    }
+    expect(await matching("t", { column: "x", op: "=", value: { number: "1" } })).toEqual(["1"]);
+  });
+
+  it("takes a list of 1000 times", async () => {
+    db = await seededDb();
+    await exec(
+      db,
+      "create table t (id integer primary key, at time); insert into t values (1, '08:00'), (2, '09:00');",
+    );
+    const value = ["08:00", ...Array<string>(999).fill("10:00")];
+    expect(await matching("t", { column: "at", op: "IN", value })).toEqual(["1"]);
+  });
+
+  it("fails a filter with the database's own message, without the driver's code", async () => {
+    db = await seededDb();
+    await exec(db, "create view broken as select id, json_extract(email, '$') as doc from users;");
+    const failed = matching("broken", { column: "doc", op: "=", value: "x" });
+    await expect(failed).rejects.toBeInstanceOf(QueryFailedError);
+    await expect(failed).rejects.toThrow(/^malformed JSON$/);
+    const unfiltered = new SqliteSource(db).queryTable(undefined, "broken", baseOpts, 5000);
+    await expect(unfiltered).rejects.toMatchObject({ code: "SQLITE_ERROR" });
   });
 
   it("reports a foreign key column's key and references", async () => {
@@ -563,7 +605,7 @@ describe("SqliteSource.queryJoin", () => {
     parseJoin(
       JSON.stringify({
         table: "users",
-        joins: [{ type, table: "orders", on: [{ left: { join: 0, column: "id" }, right: "user_id" }] }],
+        joins: [{ type, table: "orders", on: [{ left: { join: 0, column: "id" }, op: "=", right: "user_id" }] }],
       }),
     );
 
@@ -584,7 +626,7 @@ describe("SqliteSource.queryJoin", () => {
     const self = parseJoin(
       JSON.stringify({
         table: "users",
-        joins: [{ type: "inner", table: "users", on: [{ left: { join: 0, column: "age" }, right: "age" }] }],
+        joins: [{ type: "inner", table: "users", on: [{ left: { join: 0, column: "age" }, op: "=", right: "age" }] }],
         columns: [
           { join: 0, column: "id" },
           { join: 1, column: "id" },
@@ -604,8 +646,8 @@ describe("SqliteSource.queryJoin", () => {
       JSON.stringify({
         table: "orders",
         joins: [
-          { type: "left", table: "users", on: [{ left: { join: 0, column: "user_id" }, right: "id" }] },
-          { type: "left", table: "order_extra", on: [{ left: { join: 0, column: "id" }, right: "order_id" }] },
+          { type: "left", table: "users", on: [{ left: { join: 0, column: "user_id" }, op: "=", right: "id" }] },
+          { type: "left", table: "order_extra", on: [{ left: { join: 0, column: "id" }, op: "=", right: "order_id" }] },
         ],
         columns: [
           { join: 0, column: "id" },
@@ -623,23 +665,27 @@ describe("SqliteSource.queryJoin", () => {
     expect(data.rows).toEqual([{ id: "1", email: "a@x.com", gift_message: "enjoy!" }]);
   });
 
-  it("rejects hostile names, mismatched types and other schemas", async () => {
+  it("rejects hostile names and other schemas, and joins any two types", async () => {
     db = await seededDb();
     const source = new SqliteSource(db);
     const hostile = parseJoin(
       JSON.stringify({
         table: 'users"; drop table users; --',
-        joins: [{ type: "left", table: "orders", on: [{ left: { join: 0, column: "id" }, right: "user_id" }] }],
+        joins: [
+          { type: "left", table: "orders", on: [{ left: { join: 0, column: "id" }, op: "=", right: "user_id" }] },
+        ],
       }),
     );
     await expect(source.queryJoin(undefined, hostile, joinOpts, 5000)).rejects.toBeInstanceOf(BadJoinError);
     const mismatch = parseJoin(
       JSON.stringify({
         table: "users",
-        joins: [{ type: "left", table: "orders", on: [{ left: { join: 0, column: "email" }, right: "user_id" }] }],
+        joins: [
+          { type: "left", table: "orders", on: [{ left: { join: 0, column: "email" }, op: "=", right: "user_id" }] },
+        ],
       }),
     );
-    await expect(source.queryJoin(undefined, mismatch, joinOpts, 5000)).rejects.toBeInstanceOf(BadJoinError);
+    expect((await source.queryJoin(undefined, mismatch, joinOpts, 5000)).rows).toHaveLength(3);
     await expect(source.queryJoin("other", usersOrders("left"), joinOpts, 5000)).rejects.toBeInstanceOf(
       NotAllowedError,
     );
@@ -648,18 +694,18 @@ describe("SqliteSource.queryJoin", () => {
 
 describe("sqliteColumnClass", () => {
   it("classes follow declared names, then affinity", () => {
-    expect(sqliteColumnClass("INTEGER")).toEqual({ kind: "number" });
-    expect(sqliteColumnClass("DECIMAL(10,2)")).toEqual({ kind: "number" });
-    expect(sqliteColumnClass("VARCHAR(20)")).toEqual({ kind: "text" });
-    expect(sqliteColumnClass("BLOB")).toEqual({ kind: "binary" });
-    expect(sqliteColumnClass("UUID")).toEqual({ kind: "uuid" });
-    expect(sqliteColumnClass("TIMESTAMP(6)")).toEqual({ kind: "temporal" });
-    expect(sqliteColumnClass("")).toEqual({ kind: "untyped" });
-    expect(sqliteColumnClass("REAL")).toEqual({ kind: "float" });
-    expect(sqliteColumnClass("DOUBLE PRECISION")).toEqual({ kind: "float" });
-    expect(sqliteColumnClass("JSON")).toEqual({ kind: "json" });
-    expect(sqliteColumnClass("ANY")).toEqual({ kind: "number" });
-    expect(sqliteColumnClass("any", true)).toEqual({ kind: "untyped" });
-    expect(sqliteColumnClass("INTEGER", true)).toEqual({ kind: "number" });
+    expect(sqliteColumnClass("INTEGER")).toBe("number");
+    expect(sqliteColumnClass("DECIMAL(10,2)")).toBe("number");
+    expect(sqliteColumnClass("VARCHAR(20)")).toBe("text");
+    expect(sqliteColumnClass("BLOB")).toBe("binary");
+    expect(sqliteColumnClass("UUID")).toBe("uuid");
+    expect(sqliteColumnClass("TIMESTAMP(6)")).toBe("temporal");
+    expect(sqliteColumnClass("")).toBe("untyped");
+    expect(sqliteColumnClass("REAL")).toBe("float");
+    expect(sqliteColumnClass("DOUBLE PRECISION")).toBe("float");
+    expect(sqliteColumnClass("JSON")).toBe("json");
+    expect(sqliteColumnClass("ANY")).toBe("number");
+    expect(sqliteColumnClass("any", true)).toBe("untyped");
+    expect(sqliteColumnClass("INTEGER", true)).toBe("number");
   });
 });

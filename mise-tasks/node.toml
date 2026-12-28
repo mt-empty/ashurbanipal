@@ -34,16 +34,17 @@ depends = ["node:install"]
 description = "typecheck, build and test with every direct dependency at its declared minimum, then reinstall from the lockfile"
 # pnpm prefers versions already in node_modules, and the release-age delay
 # overrides lowest-direct. Peers install from devDependencies, whose ranges must
-# start at the peer minimums.
+# start at the peer minimums. `pnpm run` would first put the lockfile's versions
+# back, hence verify_deps_before_run.
 run = [
   "rm -rf node_modules",
   "pnpm_config_resolution_mode=lowest-direct pnpm_config_minimum_release_age=0 pnpm install --lockfile=false",
   # The devcontainer's glibc is older than sqlite3's prebuilt binary needs.
   "npm_config_build_from_source=true pnpm rebuild sqlite3",
   "pnpm list --depth 0",
-  "pnpm run typecheck",
-  "pnpm run build",
-  "pnpm test",
+  "pnpm_config_verify_deps_before_run=false pnpm run typecheck",
+  "pnpm_config_verify_deps_before_run=false pnpm run build",
+  "pnpm_config_verify_deps_before_run=false pnpm test",
   "pnpm install --frozen-lockfile",
 ]
 dir = "implementations/node-express"

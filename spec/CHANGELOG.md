@@ -318,3 +318,40 @@ replace the whole value with `"<undecodable>"`, which stays for a value that
 cannot be read as text at all. Changing what a cell returns is not additive,
 so this lands under §7's alpha exception, with every port and the conformance
 runner changed together.
+
+The database decides which columns compare. An `on` pair (§5.11.1) gains a
+required `op`: `=`, `!=`, `<`, `<=`, `>` or `>=`. Any two columns may be
+paired there, or compared by a `value_column` (§5.4.2), in their native types;
+before, both had to be of one class, and `float`, `json`, `array` and `other`
+columns could not be joined. §5.4.1 no longer sends `enum_type` and
+`collation`, which only served that check, and `class` is for display only.
+What the database refuses is a 400 with the new code `query_failed` (§2),
+whose `title` is the database's own message; an error the database reports for
+a filtered request was `invalid_filter`, or a 500 `database_error` for codes no
+port knew. A `database_error` `title` may now hold the database's message too.
+A required field and two removed ones are not additive, so this lands under
+§7's alpha exception, with every port, the conformance runner and the bundled
+UI changing together.
+
+A filter value (§5.4.2) says how it was typed: a JSON string for quoted text,
+a JSON boolean, or `{"number": "60"}`. Before, every value was a string. The
+database reads the value and decides what matches: the value forms, the
+`ENUM` label check and their 400 `invalid_filter` are gone, every op but
+`LIKE`/`ILIKE` compares the column itself wherever the database can, and a
+refusal is a 400 `query_failed`. On MySQL and MariaDB, `warnings` (§5.4.5)
+carries what the database warned about to the rows and the counts. A string
+still filters, but on MySQL and MariaDB `'true'` and a quoted `FLOAT` find
+other rows than before, so this lands under §7's alpha exception, with every
+port, the conformance runner and the bundled UI changing together.
+
+A filter's answer does not depend on the requests before it (§5.4.2), and
+`BETWEEN` on JSON runs as `>=` and `<=`.
+
+A `path` (§5.4.2) compares a number, `true` or `false` with the JSON value
+itself, where every value was compared as text, so `doc->n > 9` finds 10. Quoted
+text still compares as text. Any column may take a path, where one on a column
+that is not class `json` was a 400 `invalid_filter`. On MySQL/MariaDB and SQLite
+a step that is `$`, or starts with `$.` or `$[`, is a path in the engine's own
+language, where it was a key's name. Changing what a filter finds is not
+additive, so this lands under §7's alpha exception, with every port, the
+conformance runner and the bundled UI changing together.

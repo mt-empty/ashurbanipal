@@ -161,7 +161,9 @@ fn fk_target(d: &Dialect, t: &Table, fk: &Fk) -> String {
 }
 
 fn column(d: &Dialect, t: &Table, c: &Col) -> String {
-    let mut s = format!("{} {}", d.ident(c.name), d.ty(c.ty, t.keyed(c.name)));
+    let mut s = format!("{} {}", d.ident(c.name), d.ty(c.ty, t.keyed(c.name)))
+        .trim_end()
+        .to_string();
     if c.pk {
         s.push_str(" primary key");
     }

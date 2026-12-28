@@ -1,6 +1,7 @@
 import { expect, type Page, test } from "./support/fixtures";
 import {
   applyFilter,
+  dataWith,
   gotoApp,
   problem,
   recordField,
@@ -82,15 +83,13 @@ test("values after a path's operator come from the loaded rows", async ({ page }
   expect(commonValues).toEqual([]);
 });
 
-test("a path on a column that isn't JSON is stopped before sending", async ({ page }) => {
+test("a path on a column that isn't JSON is the database's to answer", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "users");
-  const sent = recordRequests(page, (r) => tableData(r));
   await page.locator("#filter").fill("email->domain = 'example.net'");
-  await expect(page.locator("#filter-hl .t-err")).toHaveText(["->", "domain"]);
+  await expect(page.locator("#filter-hl .t-err")).toHaveCount(0);
   await page.locator("#filter").press("Enter");
-  await expect(page.locator("#error")).toHaveText("email is text. Only json and jsonb columns take a path (->).");
-  expect(sent).toEqual([]);
+  await expect(page.locator("#error")).toHaveText("operator does not exist: text ->> text");
 });
 
 test("spaces inside a path are underlined and explained", async ({ page }) => {
@@ -151,13 +150,15 @@ test("the cell popup's tree filters by a leaf too", async ({ page }) => {
   await expect(page.locator("#filter")).toHaveValue(clause ?? "");
 });
 
-test("an order comparison against a number on a path says it compares as text", async ({ page }) => {
+test("a quoted number on a path compares as text and says so, and a bare one as a number", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "events");
-  await applyFilter(page, "payload->n > 9");
+  await applyFilter(page, "payload->n > '9'");
   await expect(rows(page)).toHaveCount(10);
   await expect(page.locator("#view-notice-text")).toHaveText("payload->n is compared as text, so 10 comes before 9.");
-  await applyFilter(page, "payload->n = 9");
+  await applyFilter(page, "payload->n > 9 AND payload->n < 20");
+  await expect(rows(page)).toHaveCount(10);
+  await expect(page.locator('#tbody td[data-col="payload"]').first()).toContainText(/"n": 1\d\b/);
   await expect(page.locator("#view-notice")).toBeHidden();
 });
 
@@ -187,7 +188,7 @@ test("a server from before paths gets a message that says so", async ({ page }) 
 test("a dismissed text-comparison notice stays dismissed when the rows are sorted", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "events");
-  await applyFilter(page, "payload->n > 9");
+  await applyFilter(page, "payload->n > '9'");
   await expect(page.locator("#view-notice")).toBeVisible();
   await page.locator("#view-notice-close").click();
   await page.locator('th[data-col="id"]').click({ position: { x: 6, y: 6 } });
@@ -252,4 +253,20 @@ test("the cell popup and record view mark the member the path filter matched", a
   await expect(marked).toHaveCount(1);
   await expect(marked).toHaveClass(/json-node/);
   await expect(marked.locator(".json-key").first()).toHaveText('"prefs"');
+});
+
+test("a JSON leaf's = quotes text and booleans, and leaves a number bare", async ({ page }) => {
+  await gotoApp(page);
+  await page.route(dataWith("table", "json_docs"), async (route) => {
+    const response = await route.fetch();
+    const body = (await response.json()) as { rows: Record<string, string>[] };
+    const doc = JSON.stringify({ text: "5", num: 5, on: true });
+    await route.fulfill({ response, json: { ...body, rows: [{ ...body.rows[0], doc }] } });
+  });
+  await selectTable(page, "json_docs");
+  await rows(page).first().locator(".record-btn").click();
+  const clauses = page.locator("#record-dialog .filter-eq[title^='doc->']");
+  await expect(clauses).toHaveCount(3);
+  const titles = await clauses.evaluateAll((all) => all.map((b) => (b as HTMLElement).title));
+  expect(titles).toEqual(["doc->text = '5'", "doc->num = 5", "doc->on = 'true'"]);
 });

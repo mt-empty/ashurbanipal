@@ -1,16 +1,9 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  mysqlColumnClass,
-  mysqlColumnRender,
-  JOIN_DIALECT as mysqlDialect,
-  mysqlEnumLabels,
-  mysqlSortsByPrefix,
-  mysqlTypedCompare,
-} from "../src/db/mysql.js";
-import { pgColumnClass, pgColumnCompare, JOIN_DIALECT as pgDialect } from "../src/db/postgres.js";
-import { sqliteColumnClass, JOIN_DIALECT as sqliteDialect, sqliteTypedCompare } from "../src/db/sqlite.js";
+import { mysqlColumnMeta, JOIN_DIALECT as mysqlDialect } from "../src/db/mysql.js";
+import { type PgColumn, pgColumnMeta, pgDataType, JOIN_DIALECT as pgDialect } from "../src/db/postgres.js";
+import { sqliteColumnMeta, JOIN_DIALECT as sqliteDialect } from "../src/db/sqlite.js";
 import { type BoundValue, type ColMeta, type JoinDialect, type TableMeta, tieBreakKeys } from "../src/join.js";
 
 // Engine-native catalogs from spec/fixtures/catalogs.json, shared by the join
@@ -22,11 +15,22 @@ export function readFixture<T>(name: string): T {
   return JSON.parse(readFileSync(join(fixturesDir, name), "utf8")) as T;
 }
 
-/** A value a fixture's statement binds: a string as text, `{hex}` as those bytes. */
-export type FixtureValue = string | { hex: string };
+/** The cases of every file in a folder of fixtures, so none is left out. */
+export function readFixtureCases<T>(folder: string): T[] {
+  return readdirSync(join(fixturesDir, folder)).flatMap(
+    (file) => readFixture<{ cases: T[] }>(join(folder, file)).cases,
+  );
+}
+
+/** A value a fixture's statement binds: a string as text, `{hex}` as those bytes, `{int}` as an integer, `{float}` as a double. */
+export type FixtureValue = string | { hex: string } | { int: string } | { float: number };
 
 export function boundValues(values: FixtureValue[]): BoundValue[] {
-  return values.map((v) => (typeof v === "string" ? v : Buffer.from(v.hex, "hex")));
+  return values.map((v) => {
+    if (typeof v === "string") return v;
+    if ("hex" in v) return Buffer.from(v.hex, "hex");
+    return "int" in v ? BigInt(v.int) : v.float;
+  });
 }
 
 type CatalogColumn = Record<string, string | boolean>;
@@ -51,74 +55,64 @@ export interface Engine {
 
 const str = (c: CatalogColumn, key: string): string => String(c[key] ?? "");
 
-function withRender(render: ColMeta["render"]): Pick<ColMeta, "render"> {
-  return render === undefined ? {} : { render };
+const fact = (c: CatalogColumn, key: string, absent: boolean): boolean => (key in c ? c[key] === true : absent);
+
+/** A column whose type is `sqlName`, ordered, comparable and usable unless `facts` says otherwise. */
+export function pgColumn(facts: Partial<PgColumn> & Pick<PgColumn, "base_name" | "sql_name">): PgColumn {
+  const kind = facts.base_kind ?? "b";
+  return {
+    name: "c",
+    base_kind: kind,
+    base_schema: "pg_catalog",
+    is_array: false,
+    element_kind: kind,
+    element_ordered: true,
+    has_equality: true,
+    has_like: false,
+    usable: true,
+    type_name: facts.sql_name,
+    comment: null,
+    collation: null,
+    ...facts,
+  };
 }
 
-function withOptional(
-  col: ColMeta,
-  compare: ColMeta["compare"],
-  collation: unknown,
-  labels?: ColMeta["labels"],
-): ColMeta {
-  if (compare) col.compare = compare;
-  if (typeof collation === "string") col.collation = collation;
-  if (labels) col.labels = labels;
-  return col;
+function pgFixtureColumn(c: CatalogColumn): ColMeta {
+  const column = pgColumn({
+    name: str(c, "name"),
+    base_kind: c.is_enum === true ? "e" : "b",
+    base_name: str(c, "udt_name"),
+    base_schema: str(c, "udt_schema"),
+    is_array: c.data_type === "ARRAY",
+    sql_name: str(c, "data_type"),
+    element_ordered: fact(c, "ordered", true),
+    has_equality: fact(c, "has_equality", true),
+    has_like: fact(c, "has_like", false),
+    usable: fact(c, "usable", true),
+    type_name: str(c, "type"),
+    collation: typeof c.collation === "string" ? c.collation : null,
+  });
+  if (pgDataType(column) !== c.data_type)
+    throw new Error(`${column.name} is ${pgDataType(column)}, not ${c.data_type}`);
+  return pgColumnMeta(column);
 }
 
 export const engines: Engine[] = [
-  {
-    name: "postgres",
-    dialect: pgDialect,
-    splicesSchema: true,
-    column: (c) =>
-      withOptional(
-        {
-          name: str(c, "name"),
-          type: str(c, "type"),
-          class: pgColumnClass(str(c, "data_type"), str(c, "udt_schema"), str(c, "udt_name"), c.is_enum === true),
-        },
-        pgColumnCompare(str(c, "data_type"), str(c, "udt_schema"), str(c, "udt_name"), c.typed === true),
-        c.collation,
-      ),
-  },
+  { name: "postgres", dialect: pgDialect, splicesSchema: true, column: pgFixtureColumn },
   {
     name: "mysql",
     dialect: mysqlDialect,
     splicesSchema: true,
-    column: (c) =>
-      withOptional(
-        {
-          name: str(c, "name"),
-          type: str(c, "column_type"),
-          class: mysqlColumnClass(str(c, "data_type"), str(c, "column_type")),
-          ...withRender(mysqlColumnRender(str(c, "data_type"), str(c, "column_type"), false)),
-          ...(mysqlSortsByPrefix(str(c, "data_type")) ? { sortsByPrefix: true } : {}),
-        },
-        mysqlTypedCompare(str(c, "data_type"), str(c, "column_type")),
-        c.collation,
-        mysqlEnumLabels(str(c, "data_type"), str(c, "column_type"), c.collation as string | undefined),
-      ),
+    column: (c) => ({
+      ...mysqlColumnMeta(str(c, "name"), str(c, "data_type"), str(c, "column_type"), "mysql"),
+      ...(typeof c.collation === "string" ? { collation: c.collation } : {}),
+    }),
   },
   {
     name: "sqlite",
     dialect: sqliteDialect,
     splicesSchema: false,
-    column: (c) => {
-      const declared = str(c, "declared");
-      const cls = sqliteColumnClass(declared);
-      return withOptional(
-        {
-          name: str(c, "name"),
-          type: declared || "unknown",
-          class: cls,
-          ...withRender(cls.kind === "binary" ? "hex" : undefined),
-        },
-        sqliteTypedCompare(cls),
-        undefined,
-      );
-    },
+    column: (c) => sqliteColumnMeta(str(c, "name"), str(c, "declared")),
   },
 ];
 

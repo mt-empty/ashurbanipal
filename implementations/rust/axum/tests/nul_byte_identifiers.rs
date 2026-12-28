@@ -131,7 +131,7 @@ async fn nul_byte_filter_value_is_rejected_as_filter_parse_not_a_500() {
         .query_table(Some(FILTER_SCHEMA), "probe_nul_byte", opts)
         .await;
     assert!(
-        matches!(result, Err(DbError::FilterParse(_))),
-        "a NUL byte in a filter value must be rejected as FilterParse, not reach the driver as a raw 500: got {result:?}"
+        matches!(result, Err(DbError::QueryFailed(_))),
+        "a NUL byte in a filter value must be a client error, not a raw 500: got {result:?}"
     );
 }

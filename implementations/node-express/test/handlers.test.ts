@@ -7,6 +7,7 @@ import type {
   ForeignKey,
   QueryOpts,
   ReferencedByEntry,
+  RowCount,
   SchemaListing,
   Structure,
   TableData,
@@ -58,13 +59,13 @@ class RecordingSource implements DbSource {
     this.record("queryJoin", [opts]);
     return { columns: [], rows: [], has_more: false };
   }
-  async countTable(schema: string | undefined, table: string, filter: Condition[]): Promise<number> {
+  async countTable(schema: string | undefined, table: string, filter: Condition[]): Promise<RowCount> {
     this.record("countTable", [schema, table, filter]);
-    return 7;
+    return { count: 7, warnings: { first: "odd value", count: 2 } };
   }
-  async countJoin(_schema: string | undefined, _spec: unknown, filter: Condition[]): Promise<number> {
+  async countJoin(_schema: string | undefined, _spec: unknown, filter: Condition[]): Promise<RowCount> {
     this.record("countJoin", [filter]);
-    return 3;
+    return { count: 3 };
   }
   async valueCounts(
     schema: string | undefined,
@@ -90,7 +91,7 @@ class RecordingSource implements DbSource {
 // Two tables joined on one pair: the smallest join parseJoin accepts.
 const JOIN = JSON.stringify({
   table: "orders",
-  joins: [{ type: "inner", table: "users", on: [{ left: { join: 0, column: "user_id" }, right: "id" }] }],
+  joins: [{ type: "inner", table: "users", on: [{ left: { join: 0, column: "user_id" }, op: "=", right: "id" }] }],
 });
 
 const opts = { limits: withDefaults(undefined), siblings: async () => ({ siblings: [] }) };
@@ -153,7 +154,10 @@ describe("handleApi", () => {
     const { sources, source } = setup();
     const filter = JSON.stringify([{ column: "c", op: "IS NULL" }]);
     const table = await call(sources, "/tables/count", { table: "t", filter });
-    expect([table.status, JSON.parse(table.body)]).toEqual([200, { count: 7 }]);
+    expect([table.status, JSON.parse(table.body)]).toEqual([
+      200,
+      { count: 7, warnings: { first: "odd value", count: 2 } },
+    ]);
     const join = await call(sources, "/tables/join/count", { join: JOIN, filter: "" });
     expect([join.status, JSON.parse(join.body)]).toEqual([200, { count: 3 }]);
     expect(source.calls).toMatchObject([

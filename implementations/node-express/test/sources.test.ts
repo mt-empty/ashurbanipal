@@ -7,6 +7,7 @@ import type {
   ForeignKey,
   QueryOpts,
   ReferencedByEntry,
+  RowCount,
   SchemaListing,
   Structure,
   TableData,
@@ -64,12 +65,12 @@ class FakeDbSource implements DbSource {
     return { columns: [], rows: [], has_more: false };
   }
 
-  async countTable(): Promise<number> {
-    return 1;
+  async countTable(): Promise<RowCount> {
+    return { count: 1 };
   }
 
-  async countJoin(): Promise<number> {
-    return 1;
+  async countJoin(): Promise<RowCount> {
+    return { count: 1 };
   }
 
   async valueCounts(): Promise<ValueCounts> {

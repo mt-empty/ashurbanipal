@@ -30,6 +30,51 @@ func isQueryTimeout(err error) bool {
 	return false
 }
 
+// databaseMessages are registered by each engine's file: the database's own
+// message in a driver error, or false when the driver raised the error itself.
+var databaseMessages []func(error) (string, bool)
+
+func registerDatabaseMessage(f func(error) (string, bool)) {
+	databaseMessages = append(databaseMessages, f)
+}
+
+func databaseMessage(err error) (string, bool) {
+	for _, find := range databaseMessages {
+		if message, ok := find(err); ok {
+			return message, true
+		}
+	}
+	return "", false
+}
+
+// connectionError is a failure to get a connection. Its detail can name the
+// host and user, a refused login's own message included, so it is only logged
+// (spec/protocol.md §2).
+type connectionError struct{ err error }
+
+func (e *connectionError) Error() string { return "database connection error: " + e.err.Error() }
+func (e *connectionError) Unwrap() error { return e.err }
+
+// QueryFailedError is the database's own message for a query it refused, where
+// the request had a filter or a join (spec/protocol.md §2); 400 query_failed.
+type QueryFailedError struct {
+	Message string
+}
+
+func (e *QueryFailedError) Error() string { return e.Message }
+
+// queryError is what a failed data query means. Where the request compares (it
+// has a filter or a join), whatever the database reports is its answer to that
+// request, unless serverTrouble: a shutdown, a lock or a lack of resources,
+// which no request causes.
+func queryError(err error, compares, serverTrouble bool) error {
+	message, ok := databaseMessage(err)
+	if !ok || !compares || serverTrouble || isQueryTimeout(err) {
+		return err
+	}
+	return &QueryFailedError{Message: message}
+}
+
 // NotAllowedKind identifies which allow-list (or privilege check) rejected
 // a request — maps 1:1 onto spec/protocol.md §2's unknown_source/
 // unknown_schema/unknown_table/unknown_column/not_readable error codes.
@@ -41,7 +86,7 @@ const (
 	NotAllowedTable
 	NotAllowedColumn
 	// NotAllowedNotReadable: cleared the allow-list but the connected role
-	// can't actually SELECT it (Postgres 42501, MySQL/MariaDB residual 1142).
+	// can't actually SELECT it (Postgres 42501, MySQL/MariaDB residual 1142 or 1143).
 	NotAllowedNotReadable
 )
 

@@ -1,6 +1,6 @@
 import { el } from "../core/dom.js";
 import { manySchemas, refFor, schemaRefFor, state } from "../core/state.js";
-import type { Column, TableRef } from "../core/types.js";
+import type { Column, PairOp, TableRef } from "../core/types.js";
 import {
   addJoin,
   type Draft,
@@ -11,8 +11,8 @@ import {
   removeJoin,
   setTableAt,
 } from "../lib/join-draft.js";
-import { JOIN_MAX_PAIRS, JOIN_MAX_TABLES } from "../lib/join-dsl.js";
-import { findForeignKey, joinMismatch, pairNote, truncateType } from "../lib/join-types.js";
+import { JOIN_MAX_PAIRS, JOIN_MAX_TABLES, PAIR_OPS } from "../lib/join-dsl.js";
+import { findForeignKey, truncateType } from "../lib/join-types.js";
 import { distinctRefs, refKey, relatedTables } from "../lib/table-ref.js";
 import { createDropdown, type DropdownOption, lastDropdownLabel, reattachOpenMenu } from "./dropdown.js";
 import { cachedColumns, cachedTablesIn, tableColumns, tablesIn, tablesInFailure } from "./join-catalog.js";
@@ -33,8 +33,6 @@ function textButton(text: string, className: string, label: string, run: () => v
 export interface JoinForm {
   setDraft(draft: Draft): void;
   draft(): Draft;
-  // The first pair whose two column types cannot be joined, as a sentence.
-  problem(): string | null;
 }
 
 export function mountJoinForm(root: HTMLElement, onChange: () => void): JoinForm {
@@ -48,18 +46,12 @@ export function mountJoinForm(root: HTMLElement, onChange: () => void): JoinForm
   const columnsAt = (pos: number): Column[] => (tableAt(pos) ? (cachedColumns(refAt(pos)) ?? []) : []);
   const columnOf = (pos: number, column: string): Column | undefined => columnsAt(pos).find((c) => c.name === column);
 
-  const mismatch = (pos: number, pair: DraftPair) => {
-    const leftCol = columnOf(pair.leftJoin, pair.leftColumn);
-    const rightCol = columnOf(pos, pair.rightColumn);
-    return leftCol && rightCol ? joinMismatch(leftCol, rightCol) : null;
-  };
-
   const earlierAt = (pos: number): { table: TableRef; columns: Column[] }[] =>
     Array.from({ length: pos }, (_, p) => ({ table: refAt(p), columns: columnsAt(p) }));
 
   function foreignKey(pos: number): DraftPair | null {
     const fk = findForeignKey(earlierAt(pos), refAt(pos), columnsAt(pos));
-    return fk && { leftJoin: fk.at, leftColumn: fk.leftColumn, rightColumn: fk.rightColumn };
+    return fk && { leftJoin: fk.at, leftColumn: fk.leftColumn, op: "=", rightColumn: fk.rightColumn };
   }
 
   const relatedAt = (pos: number): Map<string, string> =>
@@ -199,24 +191,16 @@ export function mountJoinForm(root: HTMLElement, onChange: () => void): JoinForm
   function pairParts(join: DraftJoin, pos: number, pair: DraftPair, k: number): Node[] {
     const first = k === 0;
     const which = first ? "" : ` pair ${k + 1}`;
-    const clash = mismatch(pos, pair);
     const rightCol = columnOf(pos, pair.rightColumn);
     const leftCol = columnOf(pair.leftJoin, pair.leftColumn);
     const leftOptions = Array.from({ length: pos }, (_, p) => p).flatMap((p) =>
-      columnsAt(p).map((c) => {
-        const note = pairNote(c, rightCol);
-        return {
-          value: `${p}|${c.name}`,
-          label: `${nameAt(p)}.${c.name}`,
-          note: note ?? truncateType(c.type),
-          blocked: note !== null,
-        };
-      }),
+      columnsAt(p).map((c) => ({
+        value: `${p}|${c.name}`,
+        label: `${nameAt(p)}.${c.name}`,
+        note: truncateType(c.type),
+      })),
     );
-    const rightOptions = columnsAt(pos).map((c) => {
-      const note = pairNote(c, leftCol);
-      return { value: c.name, label: c.name, note: note ?? truncateType(c.type), blocked: note !== null };
-    });
+    const rightOptions = columnsAt(pos).map((c) => ({ value: c.name, label: c.name, note: truncateType(c.type) }));
     const parts: Node[] = [
       el("span", "j-kw", first ? "on" : "and"),
       createDropdown({
@@ -233,7 +217,17 @@ export function mountJoinForm(root: HTMLElement, onChange: () => void): JoinForm
           changed(true);
         },
       }),
-      el("span", "j-eq", "="),
+      createDropdown({
+        ariaLabel: `join ${pos}${which}: operator`,
+        options: PAIR_OPS.map((op) => ({ value: op, label: op })),
+        value: pair.op,
+        placeholder: "=",
+        mono: true,
+        onPick: (v) => {
+          pair.op = v as PairOp;
+          changed(true);
+        },
+      }),
       createDropdown({
         ariaLabel: `join ${pos}${which}: column of ${nameAt(pos) || "this table"}`,
         options: rightOptions,
@@ -241,15 +235,14 @@ export function mountJoinForm(root: HTMLElement, onChange: () => void): JoinForm
         display: pair.rightColumn ? `${nameAt(pos)}.${pair.rightColumn}` : undefined,
         placeholder: "choose column",
         mono: true,
-        invalid: clash !== null,
         onPick: (v) => {
           pair.rightColumn = v;
           changed(true);
         },
       }),
     ];
-    if (leftCol && rightCol && !clash) {
-      parts.push(el("span", "j-ok", `${truncateType(leftCol.type)} = ${truncateType(rightCol.type)} ✓`));
+    if (leftCol && rightCol) {
+      parts.push(el("span", "j-types", `${truncateType(leftCol.type)} ${pair.op} ${truncateType(rightCol.type)}`));
     }
     if (!first) {
       parts.push(
@@ -304,6 +297,7 @@ export function mountJoinForm(root: HTMLElement, onChange: () => void): JoinForm
         first &&
         first.leftJoin === fk.leftJoin &&
         first.leftColumn === fk.leftColumn &&
+        first.op === fk.op &&
         first.rightColumn === fk.rightColumn;
       const hint = el("p", "j-hint");
       if (suggested)
@@ -333,8 +327,6 @@ export function mountJoinForm(root: HTMLElement, onChange: () => void): JoinForm
         hint.append(el("span", "jmuted", `up to ${JOIN_MAX_PAIRS}`));
       }
       box.appendChild(hint);
-      const bad = join.on.map((p) => mismatch(pos, p)).find((m) => m !== null);
-      if (bad) box.appendChild(el("p", "j-bad", bad.message));
     }
     head.appendChild(
       textButton("✕", "j-rm", `remove join ${pos}`, () => {
@@ -430,7 +422,7 @@ export function mountJoinForm(root: HTMLElement, onChange: () => void): JoinForm
         "jmuted",
         full
           ? `Joins are limited to ${JOIN_MAX_TABLES} tables. Remove one to add another.`
-          : "· inner and left joins only · equality only",
+          : "· inner and left joins only",
       ),
     );
     parts.push(add);
@@ -448,14 +440,5 @@ export function mountJoinForm(root: HTMLElement, onChange: () => void): JoinForm
       render();
     },
     draft: () => draft,
-    problem() {
-      for (const [i, j] of draft.joins.entries()) {
-        for (const p of j.on) {
-          const m = mismatch(i + 1, p);
-          if (m) return m.message;
-        }
-      }
-      return null;
-    },
   };
 }

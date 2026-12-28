@@ -128,22 +128,20 @@ Detail: [Postgres](adapter-decisions/postgres.md#nul-bytes-in-a-filter-value) ·
 
 ### Typed comparison
 
-Protocol property: a comparison op compares the column in its own type
-where §5.4.2 allows it, `LIKE`/`ILIKE` compare text, and a typed value on a
-`number`, `float`, `temporal`, `time`, `boolean`, `binary` or MySQL/MariaDB
-`BIT` column passes the form check first (on SQLite only `binary` is
-checked). The column is left as it is and the bound value is converted, so an
-index on the column serves the condition. Each port picks the conversion from
-the catalog, never from request text.
+Protocol property: a comparison op compares the column itself, and the bound
+value is converted to what the column's type compares with, so an index on the
+column serves the condition (`spec/protocol.md` §5.4.2). Each port picks the
+conversion from the catalog and from how the value was typed, never from
+request text. No port checks a value: the database reads it, refuses it, or
+runs it and warns.
 
 `IN` expands to one placeholder per item, each with the same conversion,
 on every engine; an `IN` list's cap (1000) is far below every engine's
 parameter limit (Postgres 65535, MySQL 65535, SQLite 32766).
 
-Accepted gap: a view's own expression can raise a bad-value error too (a cast
-that fails on some row), and in a filtered read it is reported as
-`invalid_filter`, since the error does not say whether the bound value caused
-it.
+Accepted gap: a view's own expression can fail too (a cast that fails on some
+row), and in a filtered read it is a `query_failed` like any other error, since
+the database does not say whose fault it was.
 
 Detail: [Postgres](adapter-decisions/postgres.md#typed-comparison) · [MySQL/MariaDB](adapter-decisions/mysql-mariadb.md#typed-comparison) · [SQLite](adapter-decisions/sqlite.md#typed-comparison).
 
@@ -151,17 +149,18 @@ Detail: [Postgres](adapter-decisions/postgres.md#typed-comparison) · [MySQL/Mar
 
 Postgres `boolean` and SQLite `BOOLEAN` columns are class `boolean`.
 MySQL/MariaDB have no boolean type: `BOOLEAN` is `TINYINT(1)`, a `number`
-column, and some frameworks use `BIT(1)`, class `other`. Every engine takes
-`true` and `false` in any case, and `1` and `0` (§5.4.2), so `in_stock = true`
-and `in_stock = 1` match the same rows everywhere.
+column, and some frameworks use `BIT(1)`, class `other`. An unquoted `true` or
+`false` and the numbers `1` and `0` match the same rows everywhere. Quoted
+`'true'` is text: Postgres reads it as true, MySQL and MariaDB read it as 0 and
+warn, and SQLite matches only a cell holding that text.
 
 Detail: [Postgres](adapter-decisions/postgres.md#boolean-values-in-a-filter-comparison) · [MySQL/MariaDB](adapter-decisions/mysql-mariadb.md#boolean-values-in-a-filter-comparison) · [SQLite](adapter-decisions/sqlite.md#boolean-values-in-a-filter-comparison).
 
 ### ENUM labels in a filter comparison
 
-Protocol property: a value that is not one of an enum column's labels is a 400
-`invalid_filter`, not a filter that matches nothing (`spec/protocol.md`
-§5.4.2). SQLite has no enum type.
+A value that is not one of an enum column's labels is the database's to answer
+(`spec/protocol.md` §5.4.2): Postgres refuses it, and MySQL and MariaDB find
+nothing, with no warning. SQLite has no enum type.
 
 Detail: [Postgres](adapter-decisions/postgres.md#enum-labels-in-a-filter-comparison) · [MySQL/MariaDB](adapter-decisions/mysql-mariadb.md#enum-labels-in-a-filter-comparison).
 
@@ -169,28 +168,43 @@ Detail: [Postgres](adapter-decisions/postgres.md#enum-labels-in-a-filter-compari
 
 Protocol property: a condition with a `value_column` compares two columns
 of the same row in their native types, `col OP other`, with no cast and
-nothing bound; the pair must be of one class, or float with number
-(`spec/protocol.md` §5.4.2). Both names come from the catalog lookup, as
+nothing bound (`spec/protocol.md` §5.4.2). Both names come from the catalog lookup, as
 `column` does. Each engine then compares the pair by its own rules.
 
 Detail: [Postgres](adapter-decisions/postgres.md#column-comparison-value_column) · [MySQL/MariaDB](adapter-decisions/mysql-mariadb.md#column-comparison-value_column) · [SQLite](adapter-decisions/sqlite.md#column-comparison-value_column).
 
 ### JSON path conditions
 
-Protocol property: a condition's `path` reads the value at that path in a
-class `json` column and compares it as text; a missing key, JSON `null`,
-SQL NULL or wrong-kind step is NULL (`spec/protocol.md` §5.4.2). No key
-reaches SQL text: the SQL depends only on the column, the kind of each
-step and the op, and every key and index is bound.
+Protocol property: a condition's `path` reads the value at that path; a
+number or a boolean compares with the JSON value itself, and quoted text with
+its text. A missing key, JSON `null`, SQL NULL or wrong-kind step is NULL
+(`spec/protocol.md` §5.4.2). No key reaches SQL text: the SQL depends only on
+the column, the kind of each step, the kind and form of each value, and the op,
+and every key and index is bound.
 
-Accepted gaps, measured on Postgres 18, MySQL 8.4, MariaDB 11.8 and SQLite
-3.40: a stored `1.50` reads as `1.50` (Postgres, MariaDB) or `1.5` (MySQL,
-SQLite); index 0 on a scalar reads the scalar on Postgres `jsonb`, MySQL and
-MariaDB, and NULL on Postgres `json` and SQLite; an object or array leaf
-reads as the engine renders it (`{"k": "V"}` on Postgres `jsonb` and MySQL,
-as stored on Postgres `json` and MariaDB, `{"k":"V"}` on SQLite). Text
-comparison means `'10' < '9'`. MySQL raises error 3143 on a malformed path
-where MariaDB returns NULL; validation means no malformed path is built.
+What a number finds besides numbers is each database's own answer, measured on
+Postgres 18, MySQL 8.4, MariaDB 11.8 and SQLite 3.40:
+
+| `doc->n > 5` also finds | Postgres | MySQL | MariaDB | SQLite |
+|---|---|---|---|---|
+| the text `"abc"` | no | yes | no | yes |
+| the text `"7"` | no | yes | yes | yes |
+| `true` | yes | yes | no | no |
+| a list or an object | yes | yes | no | yes |
+
+MariaDB and SQLite have no JSON boolean, so `= true` also finds 1 there and
+`= false` finds 0; on MariaDB `= false` finds text, lists and objects too, which
+it reads as 0. MySQL's `BETWEEN 5 AND 10` finds the text `"5"`, though its `>=`
+with `<=` does not.
+
+Accepted gaps: a stored `1.50` reads as the text `1.50` (Postgres, MariaDB) or
+`1.5` (MySQL, SQLite); index 0 on a scalar reads the scalar on Postgres `jsonb`,
+MySQL and MariaDB, and NULL on Postgres `json` and SQLite; an object or array
+leaf reads as the engine renders it (`{"k": "V"}` on Postgres `jsonb` and MySQL,
+as stored on Postgres `json` and MariaDB, `{"k":"V"}` on SQLite). As text,
+`'10' < '9'`. A click on a value under a key named `$`, `$.…` or `$[…` misses its
+row on the engines that read such a step as a path. MySQL refuses a malformed
+path (error 3143) where MariaDB returns NULL.
 
 Detail: [Postgres](adapter-decisions/postgres.md#json-path-conditions) · [MySQL/MariaDB](adapter-decisions/mysql-mariadb.md#json-path-conditions) · [SQLite](adapter-decisions/sqlite.md#json-path-conditions).
 
@@ -335,23 +349,22 @@ Detail: [Postgres](adapter-decisions/postgres.md#510--table-structure-apitabless
 
 ## §5.11 — table join (`/api/tables/join`)
 
-Protocol property: each `on` pair joins columns of one column class
-(`spec/protocol.md` §5.11.2), checked from the catalog before the statement
-runs, with a 400 naming the pair. The classes are engine-neutral; how a native
-type reaches a class is not. The `float`, `json`, `array` and `other` classes
-are not joinable. `/tables/data` and the join route report each column's class
-(§5.4.1 `class`) from the same lookup, so the browser never re-derives it.
+Protocol property: any two columns may be paired, and the database decides
+whether they compare (`spec/protocol.md` §5.11.2). `/tables/data` and the join
+route report each column's class (§5.4.1 `class`) from the same lookup, so the
+browser never re-derives it. The classes are engine-neutral; how a native type
+reaches a class is on each engine's page.
 
-**Statement shape.** `ON` compares the columns' native types. Filters on
-joined columns compare by each column's class, as §5.4.2.
+**Statement shape.** `ON` compares the columns' native types, and a filter on a
+joined column compares as it does on its own table (§5.4.2).
 
 **Key pruning (§5.11.3).** Each port's `join_order_keys`
 (`joinOrderKeys` in Go, Node and Kotlin) applies the rule, comparing
-`type` strings and reported collations. Postgres reports no collation for
-the database default, so an explicit one on either side keeps the key.
-SQLite reports none at all; there the rule is safe only because every port
-writes `on` as `right = left`, and SQLite compares with the left operand's
-collation, the key column's own. A join that includes a table with no
+`type` strings and the catalog's collations. The Postgres catalog query leaves
+out the database default, so an explicit one on either side keeps the key.
+SQLite's catalog has none at all; there the rule is safe only because every port
+writes the pair's right column first, turning `<` and `>` with it, and SQLite
+compares with the left operand's collation, the key column's own. A join that includes a table with no
 tie-break key still MAY repeat or skip rows (tie-break keys, above).
 
 **A table's own `schema` (§5.11.1).** Checked against the §5.7 list in the

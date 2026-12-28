@@ -3,8 +3,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use super::{
-    CountOpts, DbError, DbSource, Engine, ForeignKey, QueryOpts, ReferencedBy, SchemaListing,
-    Structure, TableData, TableInfo, ValueCounts, ValueCountsOpts,
+    CountOpts, DbError, DbSource, Engine, ForeignKey, QueryOpts, ReferencedBy, RowCount,
+    SchemaListing, Structure, TableData, TableInfo, ValueCounts, ValueCountsOpts,
 };
 use crate::join::{JoinData, JoinOpts, JoinSpec};
 
@@ -45,13 +45,13 @@ trait ErasedSource: Send + Sync + 'static {
         schema: Option<&'a str>,
         table: &'a str,
         opts: CountOpts,
-    ) -> BoxFut<'a, i64>;
+    ) -> BoxFut<'a, RowCount>;
     fn count_join<'a>(
         &'a self,
         schema: Option<&'a str>,
         spec: &'a JoinSpec,
         opts: CountOpts,
-    ) -> BoxFut<'a, i64>;
+    ) -> BoxFut<'a, RowCount>;
     fn value_counts<'a>(
         &'a self,
         schema: Option<&'a str>,
@@ -120,7 +120,7 @@ impl<T: DbSource> ErasedSource for T {
         schema: Option<&'a str>,
         table: &'a str,
         opts: CountOpts,
-    ) -> BoxFut<'a, i64> {
+    ) -> BoxFut<'a, RowCount> {
         Box::pin(DbSource::count_table(self, schema, table, opts))
     }
     fn count_join<'a>(
@@ -128,7 +128,7 @@ impl<T: DbSource> ErasedSource for T {
         schema: Option<&'a str>,
         spec: &'a JoinSpec,
         opts: CountOpts,
-    ) -> BoxFut<'a, i64> {
+    ) -> BoxFut<'a, RowCount> {
         Box::pin(DbSource::count_join(self, schema, spec, opts))
     }
     fn value_counts<'a>(
@@ -223,7 +223,7 @@ impl DbSource for Source {
         schema: Option<&str>,
         table: &str,
         opts: CountOpts,
-    ) -> Result<i64, DbError> {
+    ) -> Result<RowCount, DbError> {
         self.0.count_table(schema, table, opts).await
     }
     async fn count_join(
@@ -231,7 +231,7 @@ impl DbSource for Source {
         schema: Option<&str>,
         spec: &JoinSpec,
         opts: CountOpts,
-    ) -> Result<i64, DbError> {
+    ) -> Result<RowCount, DbError> {
         self.0.count_join(schema, spec, opts).await
     }
     async fn value_counts(

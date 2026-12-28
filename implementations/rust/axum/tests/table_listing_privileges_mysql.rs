@@ -54,8 +54,10 @@ async fn setup(admin_url: &str) {
         format!("insert into {SCHEMA}.readable values (1, 'a'), (2, 'b')"),
         format!("create table {SCHEMA}.write_only (id int primary key)"),
         format!("create table {SCHEMA}.no_grant (id int primary key)"),
+        format!("create table {SCHEMA}.hidden_column (id int primary key, secret int)"),
         format!("grant select on {SCHEMA}.readable to '{USER}'@'%'"),
         format!("grant insert on {SCHEMA}.write_only to '{USER}'@'%'"),
+        format!("grant select (id), insert (secret) on {SCHEMA}.hidden_column to '{USER}'@'%'"),
         format!("create view {SCHEMA}.readable_view as select id from {SCHEMA}.readable"),
         format!("create view {SCHEMA}.no_grant_view as select id from {SCHEMA}.readable"),
         format!("grant select on {SCHEMA}.readable_view to '{USER}'@'%'"),
@@ -145,6 +147,16 @@ async fn run(admin_url: &str) {
         ),
         "an INSERT-only table must come back as NotAllowed, not a raw permission-denied 500"
     );
+
+    // The catalog lists the column, since the role may insert into it. MySQL's
+    // message (1143) names the user and host.
+    let denied = source
+        .query_table(Some(SCHEMA), "hidden_column", opts())
+        .await
+        .expect_err("a column the role can't read");
+    let (status, code, title) = denied.problem();
+    assert_eq!((status, code), (400, "not_readable"), "{title}");
+    assert!(!title.contains(USER), "{title}");
 
     assert!(
         matches!(

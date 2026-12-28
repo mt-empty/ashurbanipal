@@ -72,7 +72,7 @@ Mirror the shape of the existing ports, not their exact file names:
 - The filter grammar *parser* — frontend-only, lives in `dbviewer.html`
   already. Your backend only validates and executes the JSON filter AST
   (protocol.md §5.4.2), never parses DSL text.
-- `spec/fixtures/filter-builder-tests.json` — the AST → WHERE-fragment
+- `spec/fixtures/filter-builder/` — the AST → WHERE-fragment
   cases. Build your filter-to-SQL mapping against this table, not ad hoc
   cases.
 - `conformance/seed/seed.sql` and `conformance/runner` — apply/invoke as-is,
@@ -99,7 +99,7 @@ Mirror the shape of the existing ports, not their exact file names:
    WHERE-fragment-out. Columns validated against the live schema
    allow-list exactly like `sort`; operators mapped through a hardcoded
    allow-listed table; values always bound parameters, never
-   concatenated. Verify against `spec/fixtures/filter-builder-tests.json`.
+   concatenated. Verify against `spec/fixtures/filter-builder/`.
 5. A timeout on every query (§6) — catalog queries included, not just
    `tables/data`.
 6. `x-ashurbanipal-protocol` header on every API response (§7).

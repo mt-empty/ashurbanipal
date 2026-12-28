@@ -9,6 +9,8 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.springframework.jdbc.CannotGetJdbcConnectionException
+import org.springframework.jdbc.datasource.DriverManagerDataSource
 import java.nio.file.Files
 import java.sql.DriverManager
 import kotlin.system.measureTimeMillis
@@ -146,19 +148,37 @@ class SqliteSourceTest {
     }
 
     @Test
-    fun `an infinity filters back to its row`() {
+    fun `a value converts to the column's affinity and never the other way`() {
         dataSourceFor(
-            "create table t (id integer primary key, n numeric, r real)",
-            "insert into t values (1, 1e999, -1e999), (2, 5, 2.5)",
+            "create table t (id integer primary key, v text, n integer)",
+            "insert into t values (1, '123', 60), (2, '124', 7)",
         ).use { ds ->
             val source = SqliteSource(ds, 5)
-            fun ids(condition: Condition) =
-                source.queryTable(null, "t", QueryOpts(10, 0, "id", false, listOf(condition))).rows.map { it["id"] }
-            assertEquals(listOf("1"), ids(Condition(column = "n", op = "=", value = "Inf")))
-            assertEquals(listOf("1"), ids(Condition(column = "r", op = "=", value = "-Inf")))
-            assertEquals(listOf("2"), ids(Condition(column = "n", op = "<", value = "Inf")))
-            assertEquals(listOf("1", "2"), ids(Condition(column = "r", op = "BETWEEN", value = listOf("-Inf", "Inf"))))
+            fun count(column: String, op: String, value: Any) =
+                source.countTable(null, "t", listOf(Condition(column = column, op = op, value = value))).count
+            assertEquals(1, count("v", "=", mapOf("number" to "123")), "bound as a double, 123 is the text 123.0")
+            assertEquals(1, count("n", "=", "60"))
+            assertEquals(1, count("n", ">", mapOf("number" to "7.5")))
+            // As an OR of equalities a list this long passes SQLite's limit on expression depth.
+            assertEquals(1, count("n", "IN", List(1000) { mapOf("number" to "${it + 8}") }))
         }
+    }
+
+    @Test
+    fun `an error carries SQLite's own message, and opening the database carries none`() {
+        dataSourceFor("create table t (id integer primary key, doc json)", "insert into t values (1, '{\"a\":[1]}')").use { ds ->
+            val malformed = listOf(Condition(column = "doc", op = "=", value = "x", path = listOf("$.a[")))
+            val e = assertThrows(QueryFailedException::class.java) { SqliteSource(ds, 5).countTable(null, "t", malformed) }
+            assertEquals("bad JSON path: '$.a['", e.message)
+        }
+        val missing = DriverManagerDataSource("jdbc:sqlite:/no/such/folder/secret.db")
+        assertThrows(CannotGetJdbcConnectionException::class.java) { SqliteSource(missing, 5).listTables(null) }
+    }
+
+    @Test
+    fun `a locked database is not the request's fault`() {
+        assertTrue(sqliteServerTrouble(5))
+        assertFalse(sqliteServerTrouble(1))
     }
 
     @Test
@@ -600,7 +620,7 @@ class SqliteSourceTest {
 
     private fun usersOrders(type: String) = parseJoin(
         """{"table":"users","joins":[{"type":"$type","table":"orders",
-            "on":[{"left":{"join":0,"column":"id"},"right":"user_id"}]}]}""",
+            "on":[{"left":{"join":0,"column":"id"},"op":"=","right":"user_id"}]}]}""",
     )
 
     private val joinOpts = JoinOpts(10, 0, null, null, false, null)
@@ -626,7 +646,7 @@ class SqliteSourceTest {
         try {
             val self = parseJoin(
                 """{"table":"users","joins":[{"type":"inner","table":"users",
-                    "on":[{"left":{"join":0,"column":"age"},"right":"age"}]}],
+                    "on":[{"left":{"join":0,"column":"age"},"op":"=","right":"age"}]}],
                     "columns":[{"join":0,"column":"id"},{"join":1,"column":"id"}]}""",
             )
             val page = SqliteSource(ds, 5).queryJoin(null, self, joinOpts.copy(limit = 2))
@@ -644,8 +664,8 @@ class SqliteSourceTest {
         try {
             val three = parseJoin(
                 """{"table":"orders","joins":[
-                    {"type":"left","table":"users","on":[{"left":{"join":0,"column":"user_id"},"right":"id"}]},
-                    {"type":"left","table":"order_extra","on":[{"left":{"join":0,"column":"id"},"right":"order_id"}]}],
+                    {"type":"left","table":"users","on":[{"left":{"join":0,"column":"user_id"},"op":"=","right":"id"}]},
+                    {"type":"left","table":"order_extra","on":[{"left":{"join":0,"column":"id"},"op":"=","right":"order_id"}]}],
                     "columns":[{"join":0,"column":"id"},{"join":1,"column":"email"},{"join":2,"column":"gift_message"}]}""",
             )
             val data = SqliteSource(ds, 5).queryJoin(
@@ -660,20 +680,20 @@ class SqliteSourceTest {
     }
 
     @Test
-    fun `join rejects hostile names, mismatched types and other schemas`() {
+    fun `join rejects hostile names and other schemas and takes any two types`() {
         val ds = seededDataSource()
         try {
             val source = SqliteSource(ds, 5)
             val hostile = parseJoin(
                 """{"table":"users\"; drop table users; --","joins":[{"type":"left","table":"orders",
-                    "on":[{"left":{"join":0,"column":"id"},"right":"user_id"}]}]}""",
+                    "on":[{"left":{"join":0,"column":"id"},"op":"=","right":"user_id"}]}]}""",
             )
             assertThrows(BadJoinException::class.java) { source.queryJoin(null, hostile, joinOpts) }
-            val mismatch = parseJoin(
+            val mixed = parseJoin(
                 """{"table":"users","joins":[{"type":"left","table":"orders",
-                    "on":[{"left":{"join":0,"column":"email"},"right":"user_id"}]}]}""",
+                    "on":[{"left":{"join":0,"column":"email"},"op":"=","right":"user_id"}]}]}""",
             )
-            assertThrows(BadJoinException::class.java) { source.queryJoin(null, mismatch, joinOpts) }
+            assertEquals(3, source.queryJoin(null, mixed, joinOpts).rows.size)
             assertThrows(NotAllowedException::class.java) { source.queryJoin("other", usersOrders("left"), joinOpts) }
         } finally {
             ds.close()

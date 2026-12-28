@@ -58,8 +58,8 @@ text that is not valid UTF-8.
 
 **Accepted gap:** a server, role or database set to `bytea_output = 'escape'`,
 the format from before Postgres 9.0, shows `\000\377a` where the default shows
-`\x00ff61`. A filter on that text is a 400 that names the hex form; a filter on
-the hex finds the row. The ports do not set `bytea_output` themselves.
+`\x00ff61`. A filter on either form finds the row. The ports do not set
+`bytea_output` themselves.
 
 ## §5.4.2 — filter operator mapping (`ILIKE`)
 
@@ -72,16 +72,16 @@ Native case-insensitive operator.
 **Mechanism:** None: `\` is the default escape.
 
 A pattern ending in a lone `\` raises SQLSTATE `22025`, reported as 400
-`invalid_filter`.
+`query_failed`.
 
 ### NUL bytes in a filter value
 
-**Mechanism:** A NUL byte (`\0`) in a bound filter `value` is rejected and
-mapped to the existing filter-validation `FilterParse` (→ 400):
-Rust/Go/Node/Spring bind the raw value and catch the server's own rejection
-(SQLSTATE `22021`/`22P05`); Flask's driver (psycopg) validates client-side
-before the value ever reaches the server (a `psycopg.DataError` with no
-SQLSTATE at all) and is caught the same way.
+**Mechanism:** The server rejects a NUL byte (`\0`) in a bound filter `value`
+(SQLSTATE `22021`/`22P05`), a 400 `query_failed` like any other refusal.
+Flask's driver (psycopg) rejects it before sending (a `psycopg.DataError` with
+no SQLSTATE), which is reported the same way. It and PyMySQL also refuse a
+character that the connection's encoding lacks (a `UnicodeEncodeError`): the same
+400, without the position in the message.
 
 Empirically probed (not assumed): binding a NUL byte as a text parameter
 against a live Postgres always fails — Postgres text can never hold `\0`, at
@@ -89,8 +89,7 @@ the wire/encoding level, regardless of driver.
 
 The value can never match a real row on this backend, but the request itself
 is well-formed (spec/protocol.md §5.4.2 puts no restriction on `value`'s
-content), so it isn't a server fault either — 400, matching the treatment
-already given to other filter-value-shaped violations, not a raw 500.
+content), so it isn't a server fault either: 400, not a raw 500.
 
 Each port's table gate (`readable_table_oid_in_tx` / `readableTableOID` /
 `readableTableOid` / `_readable_table_oid`) handles the identifier-side case
@@ -98,108 +97,92 @@ of the same limit.
 
 ### Typed comparison
 
-**Conversions for `number`, `float`, `temporal` and `time`:**
+**Conversion:** a cast to the column's own type, named from the catalog row
+with each part quoted (`$n::"pg_catalog"."uuid"`). A domain takes its base type,
+through every domain in between, since a cast to a domain would run its checks
+(`23514`).
 
-- number: `$n::numeric`; `$n::int8` for a whole number that fits 64 bits on a
-  `smallint`/`integer`/`bigint` column
-- float: `$n::real` or `$n::float8`, matching the column
-- date / timestamp: `$n::date`, `$n::timestamp` or `$n::timestamptz`, matching
-  the column
-- time: `$n::time` or `$n::timetz`
+A number in a `smallint`, `integer`, `bigint` or `numeric` column is the
+exception: `$n::int8` for a whole number that fits 64 bits, else `$n::numeric`.
+So `int_col > 1.5` runs, where a cast to the column's type would refuse it.
+Postgres compares `int = numeric` by converting the column, which rules out its
+index, and `int8` compares with every integer width inside the index's operator
+family. One condition mixing a whole number with a fraction (`id IN (1, 2.5)`)
+compares as `numeric` throughout, without the index (accepted gap). Quoted text
+in such a list still takes the column's type, so `id IN ('1.5', 2.5)` is refused
+where Postgres would read `'1.5'` as `numeric` (accepted gap).
 
-Every port's driver binds the value as text or unknown; the explicit cast
-makes them agree.
+A `float` column does take its own type, because `0.1::real = 0.1::float8` is
+false and the grid shows `0.1`. So a number a `real` cannot hold (`real_col >
+1e-50`, `< 1e39`) is refused, where Postgres would compare it as `float8`
+(accepted gap).
 
-The float target matches the column because `0.1::real = 0.1::float8` is
-false. Postgres compares `int = numeric` by converting the column, which rules
-out its index, so an integer column takes `int8` when the value fits; `int8`
-compares with every integer width inside the index's operator family.
+Every other number is cast like text, so `sku = 123` finds the text `123`,
+where Postgres itself has no `text = integer`.
 
-Any other value (`1.5`, `99999999999999999999`) stays `numeric`, so it matches
-what it should instead of failing. Such a value, or one condition mixing it
-with whole numbers (`id IN (1, 2.5)`, `id BETWEEN 1 AND 9.5`), compares the
-whole condition as `numeric`, so the integer index is not used (EXPLAIN on the
-seed; accepted gap: the results are right, and rewriting such values per op is
-not worth its edge cases). A `timestamptz` value without an offset is read in
-the session time zone.
+**What has no comparison.** The column catalog query asks `pg_operator`
+whether the search path has an `=` for the type, or for a type it is implicitly
+binary-coercible to (`varchar` to `text`); enums, ranges and multiranges have
+one, but a domain over an enum does not. Without one, `=`, `!=` and `IN` compare
+the column's text.
 
-Every operation sets `DateStyle` to ISO, since a server default such as `SQL,
-DMY` renders `31/01/2016`, which no form accepts. The forms also take what
-Postgres renders beyond the common ones: any number of digits, `NaN` and
-`±Infinity` for numbers, years above 9999, ` BC` dates and `±infinity` for
-dates and timestamps, and `24:00` for times (probed).
+Postgres compares an array or a composite part by part, using each part type's
+default B-tree or hash class, and fails on the first part that has none:
+`box = box` runs, but `box[]` and a composite with a `box` or `json` part do
+not. So for those the query follows the parts down, through nested composites,
+arrays and domains. Compared as text such a column reads every row, but no index
+is lost: Postgres builds one on it, then fails when the search reaches the row.
 
-A bad-value error (SQLSTATE `22000`, `22P02`, `22003`, `22007`, `22008`,
-`22015`, `22021`, `22023`, `22025`, `22P05`, `54000`) in a filtered query is a
-400; any other class-22 error is not the filter's. `22000` is a range whose
-lower bound exceeds its upper, `22015` an interval out of range, `22023` a
-`bytea[]` item with an odd number of hex digits and `54000` an array value with
-more than 6 dimensions.
+This agrees with Postgres 18 on every type of the `builtin_types` seed, alone,
+in an array, in a composite and nested, but for `int2vector` inside another
+type, which compares as text though it need not.
 
-**Postgres, every other ordered type.** Each port works out one flag per
-column, `typed`, from the catalog, for the §5.4.2 rule. A domain counts as its
-base type; a domain over a domain does not, since its base is itself a domain
-whose checks a cast would run (`23514`, not a bad-value error). The base types
-are limited to `pg_catalog`'s, plus enums and `citext`, because an extension's
-input function may raise any SQLSTATE (PostGIS `geometry` raises `XX000`).
+Every other op goes to the database: `point < point` is refused, and so is
+`!=` on a type with `=` but no `<>` (`box`, `path`, `cid`). Postgres's own `=`
+on `box` and `circle` compares the area, and on `path` the number of points, so
+a cell's text also finds other shapes of the same size.
 
-Within `pg_catalog`, a default B-tree class of the type's own or of a type it
-is implicitly binary-coercible to (`varchar` and `char(n)` use `text_ops` and
-`bpchar_ops`) leaves out what has no ordering (`json`, `xml`, `jsonpath`, the
-geometric types, `aclitem`, `cid`, `xid`, `refcursor`, `txid_snapshot`). The
-cast must be implicit (`castcontext = 'i'`): `xml` casts to `text` without a
-function too, but only on assignment, so `xml = xml` finds no operator.
+A type the role may not name (no `USAGE` on it or its schema,
+`has_type_privilege` and `has_schema_privilege`) would fail the cast with
+`42501`, so every op compares its text.
 
-Four more are left out by name, since their input is not a plain parse: the
-`reg*` OID aliases look names up (`42P01`, `42704`, `42883`), `tsquery` and
-`tsvector` report a syntax error (`42601`), and the statistics types
-(`pg_node_tree`, `pg_ndistinct`, `pg_dependencies`, `pg_mcv_list`) accept no
-input (`0A000`); every other `pg_catalog` type fed `zz top`, an empty string,
-a 26-digit number and malformed dates, ranges and hex raised only class 22
-(probed on Postgres 18). An array value with more than 6 dimensions raises
-`54000`, which maps to 400 too.
+**Extension types** compare as themselves only when the extension's schema is
+on the connection's `search_path`; without it their `=` is not visible and
+`=` compares the text, so `citext_col = 'paid'` misses `Paid`. The host's own
+queries on that connection do the same.
 
-The flag also needs `has_schema_privilege` and `has_type_privilege` `USAGE` on
-the type, since the cast names it (`42501` otherwise). With the flag, the
-value is cast to `"udt_schema"."udt_name"`, spliced from the catalog row
-through the identifier quoting. Only `boolean` and `bytea` have a form check
-(`bytea` would also read its escape format, `abc` as three bytes); for any
-other type its own input function rejects a bad value, which maps to 400
-`invalid_filter`.
+**`LIKE` and `ILIKE`** match the column itself where the search path has a
+`~~` for its type (`text`, `varchar`, `char(n)`, `name`, `citext`), so `citext`
+ignores case and `char(n)` counts its padding. `bytea` has one too, but it
+reads the raw bytes, so its hex text is matched instead, as every other type's
+text is.
 
 Quoted, `"bit"` and `"bpchar"` carry no length, unlike the bare keywords `bit`
 and `char` (length 1), so a longer value is compared whole rather than
 truncated (probed). A bit string's length is part of its value: on a `bit(8)`
-column `= '101'` misses `00000101`, which MySQL and MariaDB match. A `citext`
-column compares without case, a `char(n)` column ignores trailing spaces, an
-enum orders by its labels and a `uuid` ignores case, as each type's own
-operators do.
+column `= '101'` misses `00000101`, which MySQL and MariaDB match.
 
-**Accepted gap:** a `citext` column compares without case only when the
-extension's schema is on the connection's `search_path`. Without it Postgres
-finds no `citext` operator and compares as `text`, so `= 'paid'` misses `Paid`
-(probed). The host's own queries on that connection do the same.
+A driver that sends the value as `text` reaches a type's own cast from `text`
+where it has one, and any other driver its input function. Only `regclass`
+tells them apart: `'1'` is an OID to one and a table name to the other.
 
-On 500k rows an indexed `uuid`, `char(n)` or `citext` equality fell from about
-200 ms to under 0.1 ms (EXPLAIN ANALYZE). The column keeps its own collation:
-the cast value carries the type's default collation, which yields to the
-column's.
+Every operation sets `DateStyle` to ISO, since a server default such as `SQL,
+DMY` renders `31/01/2016`, which reads back as another date or not at all. A
+`timestamptz` value without an offset is read in the session time zone.
 
-`IS [NOT] NULL` tests the column itself, so `ROW(NULL, NULL)`, which renders
-as `(,)`, is NULL.
+The column keeps its own collation: the cast value carries the type's default
+collation, which yields to the column's. `IS [NOT] NULL` tests the column
+itself, so `ROW(NULL, NULL)`, which renders as `(,)`, is NULL.
 
 ### Boolean values in a filter comparison
 
-**Comparison:** typed, `col = $n::"pg_catalog"."bool"`; Postgres reads every
-accepted value itself.
-
-**Other values:** 400 before the query, though Postgres would read `yes`,
+**Comparison:** `col = $n::"pg_catalog"."bool"`. Postgres also reads `yes`,
 `on`, `t` and prefixes such as `tr`.
 
 ### ENUM labels in a filter comparison
 
-Postgres needs no port check: the cast to the enum type rejects a value that
-is not a label (`22P02`).
+The cast to the enum type rejects a value that is not a label (`22P02`), a 400
+`query_failed`.
 
 ### Column comparison (`value_column`)
 
@@ -207,17 +190,42 @@ A `number` column against a `float` one compares at double precision, so
 `16777217::int = 16777216::real` is false but a `numeric` beyond 15-17 digits
 rounds (`1.0000000000000001::numeric = 1::float8` is true).
 
-Two enums compare by declared label order, as a value does. Two text columns
-of different collations are refused before the query: Postgres would raise
-`42P22` on the first row, for `=` as for `<`.
+Two enums of one type compare by declared label order, as a value does. Two
+text columns of different explicit collations fail with `42P22` on the first
+row, for `=` as for `<`, so an empty table hides it.
+
+**Which part was refused.** SQLSTATE `42883` covers a missing comparison, sort
+order and grouping alike. The error's position in the statement tells them
+apart: right after our `order by ` it is `unsortable_column`, right after
+`group by ` it is `ungroupable_column`, and anywhere else it is `query_failed`.
+
+**Accepted gaps:** a driver that writes the values into the SQL text (pgx in
+`simple_protocol` mode, pgjdbc with `preferQueryMode=simple`) moves that
+position. With a filter, a refused sort or grouping is then `query_failed`, still
+with Postgres's message. A NUL byte in a value is a protocol error there
+(`08P01`), so a 500 `database_error`.
 
 A `timestamp` against a `timestamptz` is read in the session time zone (probed
 on Postgres 18).
 
 ### JSON path conditions
 
-**Mechanism:** `(col -> $3::text -> $4::int ->> $5::text)`: one bind per step,
-`->>` on the last.
+**Mechanism:** for text, `(col -> $3::text -> $4::int ->> $5::text)`: one bind
+per step, `->>` on the last. For a number or a boolean the last is `->` too, and
+the value compares as `jsonb`:
+`nullif((col -> $3::text)::jsonb, 'null'::jsonb) > (select to_jsonb($4::numeric))`.
+The subselect converts the value once: `to_jsonb` is only `stable`, so without it
+Postgres converts the value again for every row. It still does for an `IN` list
+of one such value, which it reads as a subquery, with the same answer.
+`json` has no comparison, so the value found is cast, not the whole document.
+
+**Accepted gaps:**
+
+- Postgres refuses a path into a `json` document that holds `\u0000` anywhere,
+  with or without the cast, so one such row fails every path filter on its
+  column. `jsonb` cannot store it.
+- An `hstore` takes a path only with a number or a boolean. Its `->` returns
+  text and it has no `->>`, so quoted text and `IS NULL` are refused.
 
 The cast picks the key or index operator; the same form serves `json` and
 `jsonb`. `#>>`, `@>`, `@?` and `jsonb_path_*` would need a second quoting
@@ -319,11 +327,8 @@ an ordering operator") for `json`, `xml`, `jsonpath` and the geometric types;
 `jsonb`, ranges, `tsvector` and `interval` sort. A `42883` is mapped only when
 the request has a `sort`, in both the data and join routes.
 
-A filter cannot raise `42883` itself: it compares a column in its own type
-only when that type has an ordering, else as text (§5.4.2). A `42883` from
-another part of a join statement, such as an `ON` pair of one class with no
-cross-type operator, is reported as `unsortable_column` too when the request
-sorts (accepted gap).
+A filter or an `ON` pair can raise `42883` as well: §5.4.2 (column comparison)
+has how the error's position tells them apart.
 
 ## §5.4 / §5.11.3 — tie-break keys
 
@@ -520,20 +525,14 @@ varying`, `character`, `text`, and the `citext` extension type. `uuid`,
 `boolean`, `bytea` map to their own classes. `temporal`: `date`, `timestamp
 without time zone`, `timestamp with time zone`. `time`: `time without time
 zone`, `time with time zone`. `enum`: a `USER-DEFINED` type whose
-`pg_type.typtype` is `e`; two enum columns pair only when `(udt_schema,
-udt_name)` match, reported as `enum_type` `schema.name` (a domain over an enum
-reports the enum beneath it).
+`pg_type.typtype` is `e`, a domain over one included.
 
 `real`, `double precision` → `float`; `json`, `jsonb` → `json` (a domain
 reports its base type, so a domain over `jsonb` is `json`); `ARRAY` → `array`;
 `money`, `interval`, `inet`, `xml`, geometric types and every other type →
 `other`.
 
-Two `text` columns that carry different explicit collations are rejected like
-on MySQL, because Postgres raises SQLSTATE `42P22`; the `collation` is
-`pg_attribute.attcollation` through `pg_collation`, and the database default
-(oid 100) is not reported because it yields to an explicit one. Tables are
-gated by `readable_table_oid_in_tx`, as §5.4.
+Tables are gated by `readable_table_oid_in_tx`, as §5.4.
 
 **A table's own `schema` (§5.11.1):** `"schema"."table"` in `FROM`/`JOIN`;
 each table gated by `readable_table_oid_in_tx` in its own schema. Same
@@ -541,19 +540,18 @@ each table gated by `readable_table_oid_in_tx` in its own schema. Same
 
 ## §5.13 — value counts (`/api/tables/value-counts`)
 
-**Mechanism:** Ties by the column when §5.4.2 compares it typed, else by
+**Mechanism:** Ties by the column when its type is an enum, a range or has a
+default B-tree class (an array's element type counting), else by
 `col::text collate "C"` (byte order), since `aclitem`, `cid`, `xid` and
 composites group but may not order; `sum(count(*)) over ()` cast to `int8`;
 `nulls last`.
 
-A `42883` ("could not identify an equality operator") is `ungroupable_column`,
-mapped only on these routes.
+A `42883` for the grouped column is `ungroupable_column`, told from a refused
+comparison by its position (§5.4.2, column comparison).
 
 `json`, `xml`, `point` and the other geometric types have no equality, nor
 does an array (`json[]`) or composite that holds one, so each is refused even
-on an empty table (probed). `jsonb` groups. A `42883` from a join's `ON` pair
-is reported as `ungroupable_column` too (accepted gap, as `unsortable_column`
-above).
+on an empty table (probed). `jsonb` groups.
 
 ## §5.14 — foreign keys of a schema (`/api/foreign-keys`)
 
@@ -586,6 +584,11 @@ transaction.
 
 Genuinely transaction-scoped in Postgres — set once, applies to every query in
 that transaction, no explicit cleanup needed.
+
+The same statement sets `jit` to `off`. The planner puts the column catalog query
+near 20,000, and several times that on a database with wide tables; past
+`jit_above_cost` (100,000) Postgres would compile it for 60 ms or more on every
+request, and it runs in 1 to 3 ms.
 
 **Timeout signal:** SQLSTATE `57014` (`query_canceled`), what `SET LOCAL
 statement_timeout` produces.

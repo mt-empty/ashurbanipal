@@ -1,5 +1,13 @@
 import { expect, test } from "./support/fixtures";
-import { applyFilter, clearFilterViaSearchEvent, gotoApp, selectTable, urlParam, waitForIdle } from "./support/helpers";
+import {
+  applyFilter,
+  clearFilterViaSearchEvent,
+  gotoApp,
+  selectTable,
+  tableData,
+  urlParam,
+  waitForIdle,
+} from "./support/helpers";
 
 // total_approx is the whole table's estimate whatever the filter, so these
 // assert on actual row content, not a count.
@@ -195,8 +203,8 @@ test("IN and BETWEEN cross the wire as arrays and narrow the rows", async ({ pag
   await filter.press("Enter");
   const request = await requestPromise;
   expect(JSON.parse(new URL(request.url()).searchParams.get("filter")!)).toEqual([
-    { column: "age", op: "BETWEEN", value: ["20", "30"] },
-    { logic: "AND", not: true, column: "age", op: "IN", value: ["25", "26"] },
+    { column: "age", op: "BETWEEN", value: [{ number: "20" }, { number: "30" }] },
+    { logic: "AND", not: true, column: "age", op: "IN", value: [{ number: "25" }, { number: "26" }] },
   ]);
   await expect(page.locator("#error")).toBeEmpty();
   await expect
@@ -221,8 +229,8 @@ test("a group crosses the wire as a group and narrows the rows as SQL does", asy
       logic: "AND",
       not: true,
       group: [
-        { column: "age", op: "<", value: "20" },
-        { logic: "OR", column: "age", op: ">", value: "30" },
+        { column: "age", op: "<", value: { number: "20" } },
+        { logic: "OR", column: "age", op: ">", value: { number: "30" } },
       ],
     },
   ]);
@@ -235,11 +243,60 @@ test("a group crosses the wire as a group and narrows the rows as SQL does", asy
     .toBe(true);
 });
 
-test("a value that does not fit a number column shows the server's rejection", async ({ page }) => {
+test("a value a number column can't read shows the database's own message", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "users");
   await applyFilter(page, "age > 'abc'");
-  await expect(page.locator("#error")).toHaveText(/abc.*age/);
+  await expect(page.locator("#error")).toHaveText('invalid input syntax for type smallint: "abc"');
+});
+
+test("a database warning shows above the rows, once per filter", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "users");
+  const warnings = { first: "Incorrect datetime value: 'junk'", count: 50 };
+  await page.route(tableData, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), warnings } });
+  });
+  await applyFilter(page, "age > 1");
+  const notice = page.locator("#view-notice");
+  await expect(notice).toContainText("The database gave 50 warnings. The first: Incorrect datetime value: 'junk'");
+  await expect(page.locator("#tbody tr").first()).toBeVisible();
+
+  await notice.getByRole("button").click();
+  await page.locator("#refresh").click();
+  await waitForIdle(page);
+  await expect(notice).toBeHidden();
+  await applyFilter(page, "age > 2");
+  await expect(notice).toBeVisible();
+
+  // Back on the first filter, after a view with nothing to warn about.
+  await page.unroute(tableData);
+  await applyFilter(page, "");
+  await expect(notice).toBeHidden();
+  await page.route(tableData, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), warnings } });
+  });
+  await applyFilter(page, "age > 2");
+  await expect(notice).toBeVisible();
+});
+
+test("a warning only the count raised shows too", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "users");
+  await applyFilter(page, "age > 1");
+  await expect(page.locator("#view-notice")).toBeHidden();
+  await page.route("**/api/tables/count*", (route) =>
+    route.fulfill({
+      headers: { "x-ashurbanipal-protocol": "1" },
+      json: { count: 3, warnings: { first: "Truncated incorrect DOUBLE value: 'x'", count: 1 } },
+    }),
+  );
+  await page.locator("#count-btn").click();
+  await expect(page.locator("#view-notice")).toContainText(
+    "The database warned: Truncated incorrect DOUBLE value: 'x'",
+  );
 });
 
 test("the field is marked while its text is not the filter behind the rows", async ({ page }) => {

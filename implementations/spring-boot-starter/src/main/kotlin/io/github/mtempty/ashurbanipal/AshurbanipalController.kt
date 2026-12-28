@@ -41,13 +41,11 @@ data class SchemasResponse(val schemas: List<SchemaEntry>, @JsonInclude(JsonIncl
 data class TablesResponse(val tables: List<TableInfo>)
 data class CountsResponse(val counts: List<CountEntry>)
 
-/** `GET /api/tables/count` and `/api/tables/join/count` (`spec/protocol.md` §5.12). */
-data class CountResponse(val count: Long)
-
 data class TableDataResponse(
     val columns: List<ColumnInfo>,
     val rows: List<LinkedHashMap<String, String?>>,
     @JsonProperty("total_approx") val totalApprox: Long,
+    @JsonInclude(JsonInclude.Include.NON_NULL) val warnings: Warnings?,
 )
 data class CommonValuesResponse(val values: List<CommonValueEntry>)
 data class ReferencedByResponse(@JsonProperty("referenced_by") val referencedBy: List<ReferencedByEntry>)
@@ -169,7 +167,7 @@ class AshurbanipalController(
                 filter = conditions,
             ),
         )
-        return apiOk(TableDataResponse(data.columns, data.rows, data.totalApprox))
+        return apiOk(TableDataResponse(data.columns, data.rows, data.totalApprox, data.warnings))
     }
 
     @GetMapping("/api/tables/join")
@@ -223,9 +221,9 @@ class AshurbanipalController(
         @RequestParam(required = false) source: String?,
         @RequestParam table: String,
         @RequestParam(required = false) filter: String?,
-    ): ResponseEntity<CountResponse> {
+    ): ResponseEntity<RowCount> {
         val conditions = parseFilterParam(filter, allowJoin = false)
-        return apiOk(CountResponse(resolveSource(source).countTable(schema, table, conditions)))
+        return apiOk(resolveSource(source).countTable(schema, table, conditions))
     }
 
     @GetMapping("/api/tables/join/count")
@@ -234,10 +232,10 @@ class AshurbanipalController(
         @RequestParam(required = false) source: String?,
         @RequestParam join: String,
         @RequestParam(required = false) filter: String?,
-    ): ResponseEntity<CountResponse> {
+    ): ResponseEntity<RowCount> {
         val spec = parseJoin(join)
         val conditions = parseFilterParam(filter, allowJoin = true)
-        return apiOk(CountResponse(resolveSource(source).countJoin(schema, spec, conditions)))
+        return apiOk(resolveSource(source).countJoin(schema, spec, conditions))
     }
 
     @GetMapping("/api/tables/value-counts")
@@ -355,6 +353,7 @@ class AshurbanipalController(
         BadParameterException::class,
         NotAllowedException::class,
         BadJoinException::class,
+        QueryFailedException::class,
         UnsortableException::class,
         UngroupableException::class,
     )
@@ -369,20 +368,6 @@ class AshurbanipalController(
     fun handleTypeMismatch(e: MethodArgumentTypeMismatchException): ResponseEntity<ProblemDetails> =
         problemResponse(HttpStatus.BAD_REQUEST, "invalid_parameter", e.message)
 
-    @ExceptionHandler(DataAccessException::class)
-    fun handleDatabaseError(e: DataAccessException): ResponseEntity<ProblemDetails> =
-        if (isQueryTimeout(e)) queryTimeoutResponse()
-        else databaseErrorResponse(e)
-
-    /** Spring's exception messages can carry the SQL text, so only the log sees them (`spec/protocol.md` §2). */
-    private fun databaseErrorResponse(e: Exception): ResponseEntity<ProblemDetails> {
-        log.error("ashurbanipal database error", e)
-        return problemResponse(HttpStatus.INTERNAL_SERVER_ERROR, "database_error", "database error")
-    }
-
-    private fun queryTimeoutResponse(): ResponseEntity<ProblemDetails> =
-        problemResponse(HttpStatus.INTERNAL_SERVER_ERROR, "query_timeout", "query timed out")
-
     // A query string the servlet container itself can't parse (e.g. a stray
     // `=value` with no parameter name) surfaces here as an IllegalStateException
     // thrown while Spring resolves @RequestParam, before any handler method
@@ -393,13 +378,18 @@ class AshurbanipalController(
         problemResponse(HttpStatus.BAD_REQUEST, "invalid_parameter", "malformed query string")
 
     @ExceptionHandler(Exception::class)
-    fun handleUnexpectedError(e: Exception): ResponseEntity<ProblemDetails> =
-        if (isQueryTimeout(e)) queryTimeoutResponse()
-        else if (e is DataAccessException) databaseErrorResponse(e)
-        else {
-            log.error("ashurbanipal unexpected error", e)
-            problemResponse(HttpStatus.INTERNAL_SERVER_ERROR, "database_error", "internal error")
+    fun handleUnexpectedError(e: Exception): ResponseEntity<ProblemDetails> {
+        if (isQueryTimeout(e)) return problemResponse(HttpStatus.INTERNAL_SERVER_ERROR, "query_timeout", "query timed out")
+        log.error("ashurbanipal unexpected error", e)
+        val title = when {
+            e is DatabaseErrorException -> e.message!!
+            // Spring's and a driver's messages can carry the SQL text, the host or the
+            // user, so only the log sees them (`spec/protocol.md` §2).
+            e is DataAccessException || sqlError(e) != null -> "database error"
+            else -> "internal error"
         }
+        return problemResponse(HttpStatus.INTERNAL_SERVER_ERROR, "database_error", title)
+    }
 }
 
 private val log = LogFactory.getLog(AshurbanipalController::class.java)
@@ -443,6 +433,7 @@ internal fun requestProblemCode(e: RuntimeException): String = when (e) {
     is BadParameterException -> "invalid_parameter"
     is NotAllowedException -> e.kind.code
     is BadJoinException -> "invalid_join"
+    is QueryFailedException -> "query_failed"
     is UnsortableException -> "unsortable_column"
     is UngroupableException -> "ungroupable_column"
     else -> throw e

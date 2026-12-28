@@ -17,9 +17,9 @@ async fn every_api_response_carries_the_protocol_version_header() {
         "/api/tables/data?table=users",
         "/api/tables/common-values?table=users&column=is_active",
         "/api/tables/count?table=users",
-        "/api/tables/join/count?join=%7B%22table%22%3A%22users%22%2C%22joins%22%3A%5B%7B%22type%22%3A%22left%22%2C%22table%22%3A%22orders%22%2C%22on%22%3A%5B%7B%22left%22%3A%7B%22join%22%3A0%2C%22column%22%3A%22id%22%7D%2C%22right%22%3A%22user_id%22%7D%5D%7D%5D%7D",
+        "/api/tables/join/count?join=%7B%22table%22%3A%22users%22%2C%22joins%22%3A%5B%7B%22type%22%3A%22left%22%2C%22table%22%3A%22orders%22%2C%22on%22%3A%5B%7B%22left%22%3A%7B%22join%22%3A0%2C%22column%22%3A%22id%22%7D%2C%22op%22%3A%22%3D%22%2C%22right%22%3A%22user_id%22%7D%5D%7D%5D%7D",
         "/api/tables/value-counts?table=users&column=is_active",
-        "/api/tables/join/value-counts?column=status&column_join=1&join=%7B%22table%22%3A%22users%22%2C%22joins%22%3A%5B%7B%22type%22%3A%22left%22%2C%22table%22%3A%22orders%22%2C%22on%22%3A%5B%7B%22left%22%3A%7B%22join%22%3A0%2C%22column%22%3A%22id%22%7D%2C%22right%22%3A%22user_id%22%7D%5D%7D%5D%7D",
+        "/api/tables/join/value-counts?column=status&column_join=1&join=%7B%22table%22%3A%22users%22%2C%22joins%22%3A%5B%7B%22type%22%3A%22left%22%2C%22table%22%3A%22orders%22%2C%22on%22%3A%5B%7B%22left%22%3A%7B%22join%22%3A0%2C%22column%22%3A%22id%22%7D%2C%22op%22%3A%22%3D%22%2C%22right%22%3A%22user_id%22%7D%5D%7D%5D%7D",
         "/api/foreign-keys",
         "/api/siblings",
     ];

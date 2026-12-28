@@ -105,7 +105,9 @@ Notes:
   (U+0000 to U+001F), and an index is at most 2147483647: the limits of
   `spec/protocol.md` §5.4.2, which refuses such keys rather than escaping
   them. A dot never starts a path (`data.status` is a qualified column),
-  and neither `data["k"]` nor `data#>'{k}'` is a path.
+  and neither `data["k"]` nor `data#>'{k}'` is a path. The parser knows no
+  column types, and a quoted step such as `'$.a[0]'` is sent as a key: the
+  server decides whether its engine reads it as a path.
 - **Longest-match on arrows**: `->>` is tried before `->`, and an arrow
   counts only right after a column or a step, so `metadata->n>5` is the
   path `[n]`, `>` and `5`, and `metadata->>n>5` is the same.
@@ -144,11 +146,12 @@ Notes:
   bare; everything else is single-quoted, dates, UUIDs and `LIKE`
   patterns included (`created_at > '2016-01-01'`, `name LIKE '%smith%'`).
   A literal `'` inside a quoted value is escaped by doubling (`''`).
-  `''` (empty quoted string) is a valid value. A quoted number is valid
-  and means the same value (`age = '60'` is `age = 60`): the wire value
-  is a string either way. The rule is by shape, since the parser knows no
-  column types, and it holds for comparisons, `IN` items, `BETWEEN`
-  bounds and `LIKE` patterns.
+  `''` (empty quoted string) is a valid value. The wire keeps how a value
+  was typed (`spec/protocol.md` §5.4.2): `60` is a number, `'60'` is text and
+  `true` a boolean, and the database decides what each finds. The parser
+  knows no column types. This holds for comparisons, `IN` items and
+  `BETWEEN` bounds. A `LIKE` pattern is always text, so `LIKE 5` is
+  `LIKE '5'`.
 - **A column on the right.** After a symbolic operator, a bare or
   `"quoted"` name is a column of the same row, as in SQL:
   `resolved_at < created_at`, `a = "unit price"`, and in a join view
@@ -243,6 +246,9 @@ fixtures, not this table.)
 
 ### Valid
 
+In an expected condition `"60"` is text, `60` a number (`{"number": "60"}` on
+the wire) and `true` a boolean.
+
 | # | Input | Expect |
 |---|-------|--------|
 | V1 | `status = 'completed'` | `(status, =, "completed")` |
@@ -269,14 +275,14 @@ fixtures, not this table.)
 | V22 | `o.status = 'completed'` with aliases `[o, u]` | `(join 0, status, =, "completed")` |
 | V23 | `u.email LIKE '%@x.com'` with aliases `[o, u]` | `(join 1, email, LIKE, "%@x.com")` |
 | V24 | `status = 'completed'` with aliases `[o, u]` | unqualified means position 0: `(join 0, status, =, "completed")` |
-| V25 | `"order items".id = 1` with aliases `[order items, x]` | quoted qualifier, `(join 0, id, =, "1")` |
+| V25 | `"order items".id = 1` with aliases `[order items, x]` | quoted qualifier, `(join 0, id, =, 1)` |
 | V26 | `o.a = 1 AND u.b = 2 OR NOT u.c IS NULL` with aliases `[o, u]` | `join` on each condition: 0, 1, 1 |
-| V27 | `id IN (1, 2, 3)` | `(id, IN, ["1", "2", "3"])` |
+| V27 | `id IN (1, 2, 3)` | `(id, IN, [1, 2, 3])` |
 | V28 | `id in(1,2)` | lowercase keyword, no optional spaces |
 | V29 | `status NOT IN ('a', 'b c')` | `not: true`, `(status, IN, ["a", "b c"])` |
 | V30 | `NOT status IN ('a')` | same AST as `status NOT IN ('a')` |
 | V31 | `name IN ('NULL', 'it''s')` | quoted `NULL` is a string; `''` escape inside a list |
-| V32 | `total BETWEEN 10 AND 20` | `(total, BETWEEN, ["10", "20"])` |
+| V32 | `total BETWEEN 10 AND 20` | `(total, BETWEEN, [10, 20])` |
 | V33 | `total BETWEEN 10 AND 20 AND status = 'a'` | the BETWEEN's `AND` is consumed; then a logic `AND` |
 | V34 | `NOT created_at BETWEEN '2016-01-01' AND '2016-12-31 23:59'` | negated BETWEEN with quoted bounds |
 | V35 | `total BETWEEN 20 AND 10` | reversed bounds parse (the server returns zero rows) |
@@ -288,39 +294,39 @@ fixtures, not this table.)
 | V41 | `doc->arr->0->'user id' = 42` | digits are an index: path `["arr", 0, "user id"]` |
 | V42 | `doc->'0' = 'x'` | a quoted `0` is the key `"0"`: path `["0"]` |
 | V43 | `doc->'it''s' = 'x'` | `''` in a quoted key: path `["it's"]` |
-| V44 | `metadata->n>5` | the arrow is not `>`: path `["n"]`, `>`, `"5"` |
+| V44 | `metadata->n>5` | the arrow is not `>`: path `["n"]`, `>`, `5` |
 | V45 | `metadata->>n>5` | same as V44 |
 | V46 | `metadata->'a b'>=5` | quoted key, then `>=` |
 | V47 | `doc->a->b->c->d->e->f->g->h = 1` | 8 steps, the most allowed |
 | V48 | `doc->n IN (9, 10) AND NOT doc->n BETWEEN 1 AND 2 OR doc->status IS NULL` | a path with IN, NOT BETWEEN and IS NULL |
 | V49 | `doc->'$'->'.'->'['->'*'->'ü' = 'x'` | characters a JSON path language would read are plain keys once quoted |
 | V50 | `"first name" = 'x'` | a quoted column: `(first name, =, "x")` |
-| V51 | `"a""b" = 1` | `""` is a literal quote: `(a"b, =, "1")` |
-| V52 | `"not" = 1` | a keyword quoted is a column: `(not, =, "1")` |
-| V53 | `"unit-price"->k = 1` | a quoted column with a path: `(unit-price, ["k"], =, "1")` |
-| V54 | `"o"."unit price" = 1` with aliases `[o, u]` | quoted alias and column: `(join 0, unit price, =, "1")` |
+| V51 | `"a""b" = 1` | `""` is a literal quote: `(a"b, =, 1)` |
+| V52 | `"not" = 1` | a keyword quoted is a column: `(not, =, 1)` |
+| V53 | `"unit-price"->k = 1` | a quoted column with a path: `(unit-price, ["k"], =, 1)` |
+| V54 | `"o"."unit price" = 1` with aliases `[o, u]` | quoted alias and column: `(join 0, unit price, =, 1)` |
 | V55 | `"unit price" = 1` with aliases `[o, u]` | a quoted name with no `.` is a column of position 0 |
-| V56 | `o."not" = 1` with aliases `[o, u]` | a quoted `not` after a qualifier: `(join 0, not, =, "1")` |
+| V56 | `o."not" = 1` with aliases `[o, u]` | a quoted `not` after a qualifier: `(join 0, not, =, 1)` |
 | V57 | 1 KiB+ filter string | parses: the DSL has no length limit |
-| V58 | `age <> 40` | `<>` is `!=`: `(age, !=, "40")` |
+| V58 | `age <> 40` | `<>` is `!=`: `(age, !=, 40)` |
 | V59 | `email NOT LIKE '%@x.com'` | `not: true`, `(email, LIKE, "%@x.com")` |
 | V60 | `email not ilike '%TEST%'` | `not: true`, `(email, ILIKE, "%TEST%")`, any case |
-| V61 | `is_active = TRUE AND score > -1.5e3 AND n = .5 AND m = +7.` | bare booleans in any case and numbers: `"TRUE"`, `"-1.5e3"`, `".5"`, `"+7."` |
-| V62 | `age = '60'` | a quoted number: `(age, =, "60")`, the same AST as `age = 60` |
-| V63 | `AGE > 60` with columns `[age, email]` | an unquoted name matches ignoring case: `(age, >, "60")` |
-| V64 | `age = 1` with columns `[age, AGE]` | an exact match wins: `(age, =, "1")` |
+| V61 | `is_active = TRUE AND score > -1.5e3 AND n = .5 AND m = +7.` | bare booleans in any case and numbers: `true`, then the numbers `-1.5e3`, `.5` and `+7.` as typed |
+| V62 | `age = '60'` | a quoted number is text: `(age, =, "60")`, where `age = 60` gives the number `(age, =, 60)` |
+| V63 | `AGE > 60` with columns `[age, email]` | an unquoted name matches ignoring case: `(age, >, 60)` |
+| V64 | `age = 1` with columns `[age, AGE]` | an exact match wins: `(age, =, 1)` |
 | V65 | `o.EMAIL = 'x'` with aliases `[o, u]` and shown columns `[email]`, `[email]` | case matching after a qualifier: `(join 0, email, =, "x")` |
 | V66 | `nickname = 'x'` with shown columns `[age]` | not a complete list, so an unknown name is sent as typed |
 | V67 | `email = 'x'` with shown columns `[Email]` | not a complete list: only the lowercase form folds, so `email` is sent as typed |
 | V68 | `(status = 'a')` | one group of one: `[{group: [(status, =, "a")]}]` |
-| V69 | `age > 60 AND (a = 1 OR b IS NULL)` | `(age, >, "60")`, then `{logic: AND, group: [(a, =, "1"), {logic: OR, (b, IS NULL)}]}` |
-| V70 | `(a = 1 OR b = 2) AND c = 3` | a group first, then `{logic: AND, (c, =, "3")}` |
-| V71 | `NOT (a = 1 OR b = 2)` | `{not: true, group: [(a, =, "1"), {logic: OR, (b, =, "2")}]}` |
+| V69 | `age > 60 AND (a = 1 OR b IS NULL)` | `(age, >, 60)`, then `{logic: AND, group: [(a, =, 1), {logic: OR, (b, IS NULL)}]}` |
+| V70 | `(a = 1 OR b = 2) AND c = 3` | a group first, then `{logic: AND, (c, =, 3)}` |
+| V71 | `NOT (a = 1 OR b = 2)` | `{not: true, group: [(a, =, 1), {logic: OR, (b, =, 2)}]}` |
 | V72 | `NOT(a = 1)AND(b IN (1, 2))` | whitespace next to a group's parenthesis is optional; a list inside a group |
 | V73 | `(((a = 1)))` | three levels of nesting, each a group |
 | V74 | `NOT (NOT a = 1)` | `not` on the group and on its condition |
 | V75 | `( o.status = 'x' OR u.id IS NULL )` with aliases `[o, u]` | a group's conditions may name different tables: `join 0` and `join 1` |
-| V76 | `(A = 1)` with columns `[a]` | case matching inside a group: `(a, =, "1")` |
+| V76 | `(A = 1)` with columns `[a]` | case matching inside a group: `(a, =, 1)` |
 | V77 | `resolved_at < created_at` | a column on the right: `{column: resolved_at, op: <, value_column: {column: created_at}}` |
 | V78 | `a = "b c"` | a quoted name on the right is a column: `value_column: {column: "b c"}` |
 | V79 | `a <> b` | `op: !=` with `value_column: {column: b}` |
@@ -330,7 +336,7 @@ fixtures, not this table.)
 | V83 | `email = "a@b.com"` | the same for a quoted name |
 | V84 | `p.amount_cents != o.total_cents` with aliases `[o, p]` | columns of two tables: `join 1` on the left, `value_column: {column: total_cents, join: 0}` |
 | V85 | `o.total_cents > discount_cents` with aliases `[o, u]` | an unqualified column on the right is the start table's: `join 0` |
-| V86 | `a = TRUE AND b = -1.5` | `true`, `false` and numbers stay values |
+| V86 | `a = TRUE AND b = -1.5` | `true`, `false` and numbers are values, not columns: `true` and the number `-1.5` |
 | V87 | `(a = b)` | a column comparison inside a group |
 
 ### Rejected (parse errors)
@@ -458,14 +464,17 @@ Several features write clauses against this grammar that the parser then
 reads back: click-to-filter on a grid cell or record-view field, FK cell
 navigation, the referenced-by drill-in, and the common-values dropdown.
 They build text through `quoteFilterValue()`, `filterClause()`,
-`eqClause()`, `filterClauses()`, `pathText()` and `pathEqClause()` in
+`eqClause()`, `filterClauses()`, `pathText()` and `pathClickClauses()` in
 `frontend/src/lib/filter-dsl.ts`,
 which implement §2's quoting notes — a column bare when it is a `name`
 other than `NOT`, double-quoted otherwise; a value bare only when it is a
-number or boolean in a column of class `number`, `float` or `boolean`
-(`spec/protocol.md` §5.4.1), so `60` in a `text` column is written `'60'`,
-and single-quoted with `''`-escaping otherwise. Without a class (a foreign
-key's target, a JSON leaf) the value's shape alone decides.
+number in a column of class `number`, `float` or `boolean`, or `true` or
+`false` in a `boolean` one (`spec/protocol.md` §5.4.1), so `60` in a `text`
+column is written `'60'`, and single-quoted with `''`-escaping otherwise. A
+key link takes the class of the column it reads the value from. Inside JSON a
+number is written bare and everything else quoted, `true` and `false`
+included: MariaDB and SQLite have no JSON boolean, so bare they would also
+find 1 and 0.
 They emit only `column = value` and, for a null cell, `column IS NULL`;
 the JSON tree's leaves emit the same with a path (`column->key->0 = value`),
 and `pathText()` returns nothing for a key §2 can't write.

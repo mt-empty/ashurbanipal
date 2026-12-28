@@ -6,7 +6,16 @@ import json
 from typing import Any
 
 import pytest
-from _catalog_fixture import CATALOGS, ENGINES, FIXTURES_DIR, TABLES, Engine, bound_values, native_placeholders
+from _catalog_fixture import (
+    CATALOGS,
+    ENGINES,
+    FIXTURES_DIR,
+    TABLES,
+    Engine,
+    bound_values,
+    native_placeholders,
+    with_types,
+)
 
 from ashurbanipal import filter as filter_module
 from ashurbanipal.db import BadJoin, DbError
@@ -47,7 +56,7 @@ def _run(engine: Engine, case: dict[str, Any]) -> dict[str, Any]:
     except DbError as err:
         return {"error": problem_for(err)[1]}
     sql, values = build_select(plan, engine.dialect)
-    return {"sql": sql, "values": values, "labels": plan.labels}
+    return {"sql": sql, "values": with_types(values), "labels": plan.labels}
 
 
 def _expected(engine: Engine, case: dict[str, Any]) -> dict[str, Any] | None:
@@ -56,7 +65,8 @@ def _expected(engine: Engine, case: dict[str, Any]) -> dict[str, Any] | None:
     want = case["expect"].get(engine.name)
     if want is None or "error" in want:
         return want
-    return {**want, "sql": native_placeholders(engine, want["sql"]), "values": bound_values(want["values"])}
+    values = with_types(bound_values(want["values"]))
+    return {**want, "sql": native_placeholders(engine, want["sql"]), "values": values}
 
 
 PARAMS = [

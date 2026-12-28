@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from "pg";
-import { mapSelectDenied, NotAllowedError, UngroupableError } from "../errors.js";
-import type { FilterItem } from "../filter.js";
+import { ConnectionError, NotAllowedError, queryError, UngroupableError, UnsortableError } from "../errors.js";
+import { type FilterItem, int64, literalText, type PathStep } from "../filter.js";
 import {
   type BoundValue,
   buildJoinCount,
@@ -9,7 +9,6 @@ import {
   buildTableValueCounts,
   COUNT_FIRST_PARAM,
   type ColMeta,
-  type ColumnClass,
   columnInfo,
   countJoinOpts,
   groupUniqueKeys,
@@ -21,20 +20,20 @@ import {
   joinColumnInfos,
   joinRows,
   joinTableRefs,
+  planCompares,
   planJoin,
   planTable,
   type TableMeta,
-  type TypedCompare,
   tableSchemas,
   tableWhereClause,
   tieBreakKeys,
-  typedClass,
   type UniqueKey,
   unknownJoinTable,
   VALUE_COUNTS_LIMIT,
 } from "../join.js";
 import {
   applyKeys,
+  type ColumnClassName,
   type ColumnInfo,
   type ColumnRef,
   type CommonValueEntry,
@@ -54,6 +53,7 @@ import {
   type QueryOpts,
   quoteIdent,
   type ReferencedByEntry,
+  type RowCount,
   type SchemaListing,
   type Structure,
   sameName,
@@ -66,19 +66,36 @@ import {
   valueCountsFromRows,
 } from "./types.js";
 
+/**
+ * `(col -> $3::text -> $4::int ->> $5::text)`: one bind per step; the cast
+ * picks the key or index form of the operator, on `json` and `jsonb` alike.
+ */
+function jsonArrows(expr: string, path: PathStep[], last: "->" | "->>", bind: (v: string) => string): string {
+  const steps = path.map((s, i) => {
+    const arrow = i === path.length - 1 ? last : "->";
+    return typeof s === "number" ? ` ${arrow} ${bind(String(s))}::int` : ` ${arrow} ${bind(s)}::text`;
+  });
+  return `(${expr}${steps.join("")})`;
+}
+
 export const JOIN_DIALECT: JoinDialect = {
   quote: quoteIdent,
   render: (expr) => `${expr}::text`,
-  castParam: (p, target) => `${p}::${target}`,
+  // The column's own type, and for a number in an integer or `numeric` column
+  // whatever holds it exactly, so `int_col > 1.5` runs and `int8` still serves
+  // the column's index.
+  value: (col, v, bind) => {
+    const p = bind(literalText(v));
+    const exact = typeof v === "object" && col.class === "number";
+    if (exact) return `${p}::${int64(v.number) === undefined ? "numeric" : "int8"}`;
+    return `${p}::${col.cast}`;
+  },
   page: "render-after-limit",
   numbered: true,
   ilike: "native",
   likeEscape: "",
-  // IS [NOT] NULL tests the column itself, so a row type whose fields are all
-  // NULL (text "(,)") is NULL; every other untyped op compares the text.
-  comparesBare: (_col, op) => op === "IS NULL" || op === "IS NOT NULL",
   // collate "C" makes a text tie byte order, whatever the column's collation.
-  valueCounts: (group, textTie, _sortTie, value, fromWhere) => {
+  valueCounts: (group, textTie, value, fromWhere) => {
     const tie = textTie === undefined ? group : `${textTie} collate "C"`;
     return (
       `${value} as v, n, group_count, total from (select ${group} as k, ${tie} as t, ` +
@@ -87,93 +104,54 @@ export const JOIN_DIALECT: JoinDialect = {
       `order by n desc, t nulls last`
     );
   },
-  // (col -> $3::text -> $4::int ->> $5::text): one bind per step; the cast
-  // picks the key or index form of the operator, on json and jsonb alike.
-  jsonPath: (expr, path, bind) =>
-    `(${expr}${path
-      .map((s, i) => {
-        const arrow = i === path.length - 1 ? "->>" : "->";
-        return typeof s === "number" ? ` ${arrow} ${bind(String(s))}::int` : ` ${arrow} ${bind(s)}::text`;
-      })
-      .join("")})`,
+  jsonText: (expr, path, bind) => jsonArrows(expr, path, "->>", bind),
+  // Read as `jsonb` whatever the column's type, since `json` has no comparison.
+  // Only the value found is converted.
+  jsonValue: (expr, path, bind) => [`nullif(${jsonArrows(expr, path, "->", bind)}::jsonb, 'null'::jsonb)`, ""],
+  // In a subselect, so Postgres converts the value once: `to_jsonb` is only
+  // `stable`, and it would run for every row.
+  jsonLiteral: (v, bind) =>
+    `(select to_jsonb(${bind(literalText(v))}::${typeof v === "boolean" ? "boolean" : "numeric"}))`,
 };
 
-/**
- * The typed filter comparison for an information_schema.columns.data_type
- * (spec/protocol.md §5.4.2); the cast target matches the column's own type
- * so real compares as real.
- */
-export function pgTypedCompare(dataType: string): TypedCompare | undefined {
+/** The spec/protocol.md §5.4.1 class of a native type; docs/adapter-decisions/postgres.md §5.11 has the mapping. */
+export function pgColumnClass(dataType: string, udtName: string, isEnum: boolean): ColumnClassName {
   switch (dataType) {
     case "smallint":
     case "integer":
     case "bigint":
-      return { form: "pg-numeric", cast: "numeric", intCast: "int8" };
     case "numeric":
-      return { form: "pg-numeric", cast: "numeric" };
+      return "number";
     case "real":
-      return { form: "pg-float", cast: "real" };
     case "double precision":
-      return { form: "pg-float", cast: "float8" };
+      return "float";
     case "date":
-      return { form: "pg-date", cast: "date" };
     case "timestamp without time zone":
-      return { form: "pg-timestamp", cast: "timestamp" };
     case "timestamp with time zone":
-      return { form: "pg-timestamptz", cast: "timestamptz" };
+      return "temporal";
     case "time without time zone":
-      return { form: "pg-time", cast: "time" };
     case "time with time zone":
-      return { form: "pg-timetz", cast: "timetz" };
-    default:
-      return undefined;
-  }
-}
-
-/**
- * The filter comparison for a column (spec/protocol.md §5.4.2): the hardcoded
- * conversion for a number, float, temporal or time type, else a cast to the
- * column's catalog type where {@link pgComparesInOwnType} holds.
- */
-export function pgColumnCompare(
-  dataType: string,
-  udtSchema: string,
-  udtName: string,
-  typed: boolean,
-): TypedCompare | undefined {
-  const own = pgTypedCompare(dataType);
-  if (own || !typed) return own;
-  const cast = `${quoteIdent(udtSchema)}.${quoteIdent(udtName)}`;
-  if (dataType === "boolean") return { form: "boolean", cast };
-  return dataType === "bytea" ? { form: "hex", cast } : { cast };
-}
-
-/** `spec/protocol.md` §5.11.2; the mapping is in `docs/adapter-decisions.md` §5.11. */
-export function pgColumnClass(dataType: string, udtSchema: string, udtName: string, isEnum: boolean): ColumnClass {
-  const typed = typedClass(pgTypedCompare(dataType));
-  if (typed) return typed;
-  switch (dataType) {
+      return "time";
     case "character varying":
     case "character":
     case "text":
-      return { kind: "text" };
+      return "text";
     case "uuid":
-      return { kind: "uuid" };
+      return "uuid";
     case "boolean":
-      return { kind: "boolean" };
+      return "boolean";
     case "bytea":
-      return { kind: "binary" };
+      return "binary";
     case "json":
     case "jsonb":
-      return { kind: "json" };
+      return "json";
     case "ARRAY":
-      return { kind: "array" };
+      return "array";
     case "USER-DEFINED":
-      if (isEnum) return { kind: "enum", enumType: `${udtSchema}.${udtName}` };
-      if (udtName === "citext") return { kind: "text" };
-      return { kind: "other" };
+      if (isEnum) return "enum";
+      return udtName === "citext" ? "text" : "other";
     default:
-      return { kind: "other" };
+      return "other";
   }
 }
 
@@ -192,65 +170,122 @@ function tableKind(relkind: string): TableKind {
 }
 
 /**
- * Each column of the relation $1 (an OID) the role can see, in table order,
- * as plain catalog facts ({@link PgColumnType} decides what they mean). Read
- * from pg_attribute because information_schema.columns leaves out
- * materialized views; the privilege filter is that view's own. The default
- * collation (oid 100) is left out: it yields to an explicit one in a
- * comparison, so it never clashes.
+ * Each column of the relation $1 (an OID) the role can see, in table order, as
+ * a {@link PgColumn}. `x` is the column's type or a domain's base type, `e` an
+ * array's element type or `x`; docs/adapter-decisions/postgres.md §5.4.2 ("What
+ * has no comparison") explains `type_fact`, §5.4.1 the use of pg_attribute.
+ * Collation 100 is the database's default.
  */
-const READABLE_COLUMNS_SQL = `select a.attname::text as name,
-          x.typtype::text as base_kind, x.typname::text as base_name, nx.nspname::text as base_schema,
-          x.typelem <> 0 and x.typlen = -1 as is_array,
-          format_type(x.oid, null) as sql_name,
-          e.typtype::text as element_kind, e.typname::text as element_name, ne.nspname::text as element_schema,
-          exists (select 1 from pg_opclass oc
-                  join pg_am am on am.oid = oc.opcmethod
-                  where am.amname = 'btree' and oc.opcdefault and oc.opcintype = e.oid)
-            or exists (select 1 from pg_cast k
-                       join pg_opclass oc on oc.opcintype = k.casttarget and oc.opcdefault
-                       join pg_am am on am.oid = oc.opcmethod and am.amname = 'btree'
-                       where k.castsource = e.oid and k.castmethod = 'b'
-                         and k.castcontext = 'i') as element_ordered,
-          has_type_privilege(x.oid, 'USAGE') and has_schema_privilege(x.typnamespace, 'USAGE') as usable,
-          format_type(a.atttypid, a.atttypmod) as type_name,
-          col_description(a.attrelid, a.attnum::int) as comment,
-          (select case when n.nspname = 'pg_catalog' then co.collname
-                       else n.nspname || '.' || co.collname end
-             from pg_collation co
-             join pg_namespace n on n.oid = co.collnamespace
-            where co.oid = a.attcollation and a.attcollation not in (0, 100)) as collation
-   from pg_attribute a
-   join pg_class c on c.oid = a.attrelid
-   join pg_type t on t.oid = a.atttypid
-   join pg_type x on x.oid = case when t.typtype = 'd' then t.typbasetype else t.oid end
-   join pg_namespace nx on nx.oid = x.typnamespace
-   join pg_type e on e.oid = case when x.typelem <> 0 and x.typlen = -1 then x.typelem else x.oid end
-   join pg_namespace ne on ne.oid = e.typnamespace
-   where a.attrelid = $1 and a.attnum > 0 and not a.attisdropped
-     and (pg_has_role(c.relowner, 'USAGE')
-          or has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))
-   order by a.attnum`;
+const READABLE_COLUMNS_SQL = `with own(fact, typ) as (
+  select o.oprname::text, o.oprleft
+    from pg_operator o
+   where o.oprname in ('=', '~~') and (o.oprname = '~~' or o.oprleft = o.oprright)
+     and pg_operator_is_visible(o.oid)
+  union all
+  select am.amname::text, oc.opcintype
+    from pg_opclass oc
+    join pg_am am on am.oid = oc.opcmethod
+   where oc.opcdefault and am.amname in ('btree', 'hash')
+), type_fact(fact, typ) as (
+  select fact, typ from own
+  union all
+  select own.fact, k.castsource
+    from own
+    join pg_cast k on k.casttarget = own.typ
+   where k.castmethod = 'b' and k.castcontext = 'i'
+)
+select a.attname::text as name,
+       x.typtype::text as base_kind, x.typname::text as base_name, nx.nspname::text as base_schema,
+       x.typelem <> 0 and x.typlen = -1 as is_array,
+       format_type(x.oid, null) as sql_name,
+       e.typtype::text as element_kind,
+       e.oid in (select typ from type_fact where fact = 'btree') as element_ordered,
+       case when e.typtype = 'c' or e.typarray = x.oid then (
+         with recursive part(typ) as (
+           select x.oid
+           union
+           select inner_type.typ
+             from part
+             join pg_type p on p.oid = part.typ
+             cross join lateral (
+               select p.typbasetype where p.typtype = 'd'
+               union all
+               select i.oid from pg_type i
+                where p.typlen = -1 and i.oid = p.typelem and i.typarray = p.oid
+               union all
+               select m.atttypid from pg_attribute m
+                where p.typtype = 'c' and m.attrelid = p.typrelid
+                  and m.attnum > 0 and not m.attisdropped
+             ) inner_type(typ))
+         select coalesce(bool_and(
+                  p.typtype in ('e', 'r', 'm')
+                  or p.oid in (select typ from type_fact where fact in ('btree', 'hash'))), true)
+           from part
+           join pg_type p on p.oid = part.typ
+          where p.typtype not in ('c', 'd')
+            and not exists (select 1 from pg_type i
+                             where p.typlen = -1 and i.oid = p.typelem and i.typarray = p.oid))
+       when t.typtype = 'd' and x.typtype = 'e' then false
+       else e.typtype in ('e', 'r', 'm')
+            or e.oid in (select typ from type_fact where fact = '=')
+       end as has_equality,
+       x.oid <> 'pg_catalog.bytea'::regtype
+         and x.oid in (select typ from type_fact where fact = '~~') as has_like,
+       has_type_privilege(x.oid, 'USAGE')
+         and has_schema_privilege(x.typnamespace, 'USAGE') as usable,
+       format_type(a.atttypid, a.atttypmod) as type_name,
+       col_description(a.attrelid, a.attnum::int) as comment,
+       (select case when n.nspname = 'pg_catalog' then co.collname
+                    else n.nspname || '.' || co.collname end
+          from pg_collation co
+          join pg_namespace n on n.oid = co.collnamespace
+         where co.oid = a.attcollation and a.attcollation not in (0, 100)) as collation
+from pg_attribute a
+join pg_class c on c.oid = a.attrelid
+join pg_type t on t.oid = a.atttypid
+join pg_type x on x.oid = case when t.typtype <> 'd' then t.oid else (
+  with recursive base(typ) as (
+    select t.typbasetype
+    union all
+    select p.typbasetype from base join pg_type p on p.oid = base.typ where p.typtype = 'd')
+  select base.typ from base join pg_type p on p.oid = base.typ where p.typtype <> 'd') end
+join pg_namespace nx on nx.oid = x.typnamespace
+join pg_type e on e.oid = case when x.typelem <> 0 and x.typlen = -1 then x.typelem else x.oid end
+where a.attrelid = $1 and a.attnum > 0 and not a.attisdropped
+  and (pg_has_role(c.relowner, 'USAGE')
+       or has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))
+order by a.attnum`;
 
-/** One row of {@link READABLE_COLUMNS_SQL}. */
-interface ColumnRow {
+/** One row of {@link READABLE_COLUMNS_SQL}: a readable column and its type. */
+export interface PgColumn {
   name: string;
+  /**
+   * `pg_type.typtype` of the column's type, or of its domain's base type: `b`
+   * base, `e` enum, `r` range, `m` multirange, `c` composite, `p` pseudo.
+   */
   base_kind: string;
   base_name: string;
   base_schema: string;
   is_array: boolean;
+  /** `format_type(base, null)`: `integer`, `timestamp with time zone`. */
   sql_name: string;
+  /** `base_kind`, or the element type's when the type is an array. */
   element_kind: string;
-  element_name: string;
-  element_schema: string;
+  /** The type, or its element type, has a default B-tree class. */
   element_ordered: boolean;
+  /** Postgres can compare two values of the type for equality. */
+  has_equality: boolean;
+  /** The search path has a `LIKE` for the type that reads what the grid shows. */
+  has_like: boolean;
+  /** The role may name the type in a cast: `USAGE` on it and its schema. */
   usable: boolean;
+  /** `format_type(type, typmod)`: `character varying(255)`. */
   type_name: string;
   comment: string | null;
   collation: string | null;
 }
 
-const COLUMN_ROW_COLUMNS = [
+const PG_COLUMN_COLUMNS = [
   "name",
   "base_kind",
   "base_name",
@@ -258,14 +293,14 @@ const COLUMN_ROW_COLUMNS = [
   "is_array",
   "sql_name",
   "element_kind",
-  "element_name",
-  "element_schema",
   "element_ordered",
+  "has_equality",
+  "has_like",
   "usable",
   "type_name",
   "comment",
   "collation",
-] as const satisfies readonly (keyof ColumnRow)[];
+] as const satisfies readonly (keyof PgColumn)[];
 
 /** A table readableTable cleared. */
 interface PgTable {
@@ -273,71 +308,33 @@ interface PgTable {
   unkeyedParent: boolean;
 }
 
-/**
- * A `pg_type` row's kind, name and schema. `kind` is `pg_type.typtype`: `b`
- * base, `d` domain, `e` enum, `r` range, `m` multirange, `c` composite, `p`
- * pseudo.
- */
-export interface PgType {
-  kind: string;
-  name: string;
-  schema: string;
-}
-
-/** A column's type as the catalog reports it, resolved through one domain. */
-export interface PgColumnType {
-  /** The column's type, or its domain's base type. */
-  base: PgType;
-  isArray: boolean;
-  /** `format_type(base, null)`: `integer`, `timestamp with time zone`. */
-  sqlName: string;
-  /** `base`, or its element type when `base` is an array. */
-  element: PgType;
-  /** `element` has a default B-tree class, of its own or of a type it is implicitly binary-coercible to. */
-  elementOrdered: boolean;
-  /** The role may name `base` in a cast: `USAGE` on the type and its schema. */
-  usable: boolean;
-}
-
-/**
- * `pg_catalog` types whose input is not a plain parse, so a bad value raises
- * no class 22 error (docs/adapter-decisions.md, typed comparison).
- */
-const NO_PLAIN_INPUT = ["tsquery", "tsvector", "pg_node_tree", "pg_ndistinct", "pg_dependencies", "pg_mcv_list"];
-
 /** `information_schema.columns.data_type`: `ARRAY`, a `pg_catalog` type's SQL name, or `USER-DEFINED`. */
-export function pgDataType(t: PgColumnType): string {
-  if (t.isArray) return "ARRAY";
-  return t.base.schema === "pg_catalog" ? t.sqlName : "USER-DEFINED";
+export function pgDataType(c: PgColumn): string {
+  if (c.is_array) return "ARRAY";
+  return c.base_schema === "pg_catalog" ? c.sql_name : "USER-DEFINED";
 }
 
-/**
- * Whether comparison ops compare the column in its own type
- * (spec/protocol.md §5.4.2): an enum, citext, or a pg_catalog range or
- * B-tree-ordered base type, an array's element type counting. The reg*
- * aliases look names up (docs/adapter-decisions.md).
- */
-export function pgComparesInOwnType(t: PgColumnType): boolean {
-  const e = t.element;
-  const inPgCatalog = e.schema === "pg_catalog";
-  let ownType = false;
-  if (e.kind === "e") ownType = true;
-  else if (e.kind === "b" && e.name === "citext") ownType = true;
-  else if (e.kind === "r" || e.kind === "m") ownType = inPgCatalog;
-  else if (e.kind === "b")
-    ownType = inPgCatalog && t.elementOrdered && !e.name.startsWith("reg") && !NO_PLAIN_INPUT.includes(e.name);
-  return ownType && t.usable;
+/** Whether `ORDER BY` accepts the type, an array's element type counting. */
+function isOrdered(c: PgColumn): boolean {
+  return ["e", "r", "m"].includes(c.element_kind) || (c.element_kind === "b" && c.element_ordered);
 }
 
-function columnType(r: ColumnRow): PgColumnType {
-  return {
-    base: { kind: r.base_kind, name: r.base_name, schema: r.base_schema },
-    isArray: r.is_array,
-    sqlName: r.sql_name,
-    element: { kind: r.element_kind, name: r.element_name, schema: r.element_schema },
-    elementOrdered: r.element_ordered,
-    usable: r.usable,
+/** The column without its keys, which its type does not decide. */
+export function pgColumnMeta(c: PgColumn): ColMeta {
+  const col: ColMeta = {
+    name: c.name,
+    type: c.type_name,
+    class: pgColumnClass(pgDataType(c), c.base_name, c.base_kind === "e"),
+    nativeLike: c.usable && c.has_like,
+    // A domain's base type, since a cast to the domain would run its checks.
+    cast: `${quoteIdent(c.base_schema)}.${quoteIdent(c.base_name)}`,
+    textTies: !isOrdered(c),
   };
+  if (!c.usable) col.comparesText = "always";
+  else if (!c.has_equality) col.comparesText = "equality";
+  if (c.collation !== null) col.collation = c.collation;
+  if (c.comment !== null) col.comment = c.comment;
+  return col;
 }
 
 /**
@@ -648,14 +645,21 @@ export class PostgresSource implements DbSource {
 
   // Transaction-local settings keep the timeout from leaking through the connection pool.
   private async withTimeout<T>(timeoutMs: number, fn: (client: PoolClient) => Promise<T>): Promise<T> {
-    const client = await this.pool.connect();
+    const client = await this.pool.connect().catch((err: unknown) => {
+      throw new ConnectionError(err);
+    });
     try {
-      await client.query("BEGIN READ ONLY");
-      // One statement, since the PGlite demo pool prepares every query. Typed
-      // filters read values in ISO form, and a cell's text must be one.
-      await client.query("select set_config('statement_timeout', $1, true), set_config('datestyle', 'ISO', true)", [
-        String(timeoutMs),
-      ]);
+      await client.query("BEGIN READ ONLY").catch((err: unknown) => {
+        throw new ConnectionError(err);
+      });
+      // One statement, since the PGlite demo pool prepares every query. Dates
+      // render in ISO form, so a cell's text reads back (spec/protocol.md §5.4.2).
+      // Compiling the column query would cost more than running it
+      // (docs/adapter-decisions/postgres.md §6).
+      await client.query(
+        "select set_config('statement_timeout', $1, true), set_config('datestyle', 'ISO', true), set_config('jit', 'off', true)",
+        [String(timeoutMs)],
+      );
       const result = await fn(client);
       await client.query("COMMIT");
       return result;
@@ -741,10 +745,10 @@ export class PostgresSource implements DbSource {
 
   // The data_type of column, which must exactly match a readable column of the table `oid`.
   private async columnType(client: PoolClient, oid: number, column: string): Promise<string> {
-    const { rows } = await client.query<ColumnRow>(READABLE_COLUMNS_SQL, [oid]);
-    const match = requireColumns(rows, COLUMN_ROW_COLUMNS).find((r) => r.name === column);
+    const { rows } = await client.query<PgColumn>(READABLE_COLUMNS_SQL, [oid]);
+    const match = requireColumns(rows, PG_COLUMN_COLUMNS).find((r) => r.name === column);
     if (match === undefined) throw new NotAllowedError(`column "${column}"`, "column");
-    return pgDataType(columnType(match));
+    return pgDataType(match);
   }
 
   async listSchemas(timeoutMs: number): Promise<SchemaListing> {
@@ -791,24 +795,11 @@ export class PostgresSource implements DbSource {
 
   // Column metadata of a table already cleared by readableTable.
   private async tableMeta(client: PoolClient, schema: string, table: string, found: PgTable): Promise<TableMeta> {
-    const { rows } = await client.query<ColumnRow>(READABLE_COLUMNS_SQL, [found.oid]);
+    const { rows } = await client.query<PgColumn>(READABLE_COLUMNS_SQL, [found.oid]);
     const keys = await keyFacts(client, found.oid);
     const { pkColumns, fkColumns } = keyColumns(keys.constraints, schema, found.unkeyedParent);
-    const columns = requireColumns(rows, COLUMN_ROW_COLUMNS).map((r): ColMeta => {
-      const t = columnType(r);
-      const dataType = pgDataType(t);
-      const col: ColMeta = {
-        name: r.name,
-        type: r.type_name,
-        class: pgColumnClass(dataType, t.base.schema, t.base.name, t.base.kind === "e"),
-      };
-      const compare = pgColumnCompare(dataType, t.base.schema, t.base.name, pgComparesInOwnType(t));
-      if (compare) col.compare = compare;
-      if (r.collation) col.collation = r.collation;
-      applyKeys(col, pkColumns, fkColumns);
-      if (r.comment !== null) col.comment = r.comment;
-      return col;
-    });
+    const columns = requireColumns(rows, PG_COLUMN_COLUMNS).map(pgColumnMeta);
+    for (const col of columns) applyKeys(col, pkColumns, fkColumns);
     const orderKeys = tieBreakKeys(columns, uniqueKeys(keys.indexes, found.unkeyedParent));
     return { schema, name: table, columns, orderKeys };
   }
@@ -846,7 +837,7 @@ export class PostgresSource implements DbSource {
     table: string,
     filter: FilterItem[],
     timeoutMs: number,
-  ): Promise<number> {
+  ): Promise<RowCount> {
     return this.withTimeout(timeoutMs, async (client) => {
       const realSchema = await this.resolveSchema(client, schema);
       const found = await this.readableTable(client, realSchema, table);
@@ -859,9 +850,9 @@ export class PostgresSource implements DbSource {
           values,
         )
         .catch((err: unknown) => {
-          throw mapSelectDenied(err, table, undefined, values.length > 0);
+          throw dataQueryError(err, table, filter.length > 0);
         });
-      return Number(rows[0].n);
+      return { count: Number(rows[0].n) };
     });
   }
 
@@ -870,15 +861,15 @@ export class PostgresSource implements DbSource {
     spec: JoinSpec,
     filter: FilterItem[],
     timeoutMs: number,
-  ): Promise<number> {
+  ): Promise<RowCount> {
     return this.withTimeout(timeoutMs, async (client) => {
       const { plan } = await this.planJoinOn(client, schema, spec, countJoinOpts(filter));
       // Built from catalog names and generated aliases only.
       const { body, values } = buildJoinCount(plan, JOIN_DIALECT);
       const { rows } = await client.query<{ n: string | number }>(`select ${body}`, values).catch((err: unknown) => {
-        throw mapSelectDenied(err, spec.table, undefined, values.length > 0);
+        throw dataQueryError(err, spec.table, planCompares(plan));
       });
-      return Number(rows[0].n);
+      return { count: Number(rows[0].n) };
     });
   }
 
@@ -896,7 +887,7 @@ export class PostgresSource implements DbSource {
       // Identifiers are catalog-validated as in queryTable; every value is a bound $N parameter.
       const from = `${quoteIdent(realSchema)}.${quoteIdent(table)}`;
       const { body, values } = buildTableValueCounts(meta, from, column, filter, JOIN_DIALECT);
-      return runValueCounts(client, body, values, table, column);
+      return runValueCounts(client, `select ${body}`, values, table, column, filter.length > 0);
     });
   }
 
@@ -912,7 +903,7 @@ export class PostgresSource implements DbSource {
       const { plan } = await this.planJoinOn(client, schema, spec, countJoinOpts(filter));
       // Built from catalog names and generated aliases only.
       const { body, values } = buildJoinValueCounts(plan, JOIN_DIALECT, columnJoin, column);
-      return runValueCounts(client, body, values, spec.table, column);
+      return runValueCounts(client, `select ${body}`, values, spec.table, column, planCompares(plan));
     });
   }
 
@@ -923,11 +914,10 @@ export class PostgresSource implements DbSource {
       // The statement is built from catalog names and generated aliases
       // only; every value is a bound $N parameter.
       const { body, values } = buildJoinSelect(plan, JOIN_DIALECT);
-      const { rows } = await client
-        .query(`select ${body}`, [opts.limit + 1, opts.offset, ...values])
-        .catch((err: unknown) => {
-          throw mapSelectDenied(err, spec.table, opts.sort, values.length > 0);
-        });
+      const sql = `select ${body}`;
+      const { rows } = await client.query(sql, [opts.limit + 1, opts.offset, ...values]).catch((err: unknown) => {
+        throw pageError(err, spec.table, sql, opts.sort, planCompares(plan));
+      });
       const out = joinRows(plan, rows as Record<string, unknown>[], opts.limit, cellToJson);
       return { columns: joinColumnInfos(plan, realSchema), rows: out.rows, has_more: out.hasMore };
     });
@@ -947,10 +937,11 @@ export class PostgresSource implements DbSource {
       // The statement is built from catalog names and generated aliases
       // only; every value is a bound $N parameter.
       const { body, values: filterValues } = buildJoinSelect(plan, JOIN_DIALECT);
+      const sql = `select ${body}`;
       const { rows: dataRows } = await client
-        .query(`select ${body}`, [opts.limit, opts.offset, ...filterValues])
+        .query(sql, [opts.limit, opts.offset, ...filterValues])
         .catch((err: unknown) => {
-          throw mapSelectDenied(err, table, opts.sort, filterValues.length > 0);
+          throw pageError(err, table, sql, opts.sort, planCompares(plan));
         });
       const outRows = joinRows(plan, dataRows as Record<string, unknown>[], opts.limit, cellToJson).rows;
 
@@ -1100,22 +1091,43 @@ export class PostgresSource implements DbSource {
   }
 }
 
-/**
- * Runs a value-counts statement. An "undefined function" error (SQLSTATE
- * 42883) is `column`'s type having no equality operator (json, xml,
- * geometric types).
- */
+/** Runs a value-counts statement. */
 async function runValueCounts(
   client: PoolClient,
-  body: string,
+  sql: string,
   values: BoundValue[],
   table: string,
   column: string,
+  compares: boolean,
 ): Promise<ValueCounts> {
-  const { rows } = await client.query<ValueCountRow>(`select ${body}`, values).catch((err: unknown) => {
-    const code =
-      typeof err === "object" && err !== null && "code" in err ? (err as { code?: unknown }).code : undefined;
-    throw code === "42883" ? new UngroupableError(column) : mapSelectDenied(err, table, undefined, values.length > 0);
+  const { rows } = await client.query<ValueCountRow>(sql, values).catch((err: unknown) => {
+    throw refusesClause(err, sql, "group by ") ? new UngroupableError(column) : dataQueryError(err, table, compares);
   });
   return valueCountsFromRows(rows);
+}
+
+/**
+ * Whether Postgres refused the first term of `clause` for want of an operator
+ * (SQLSTATE 42883). A comparison the type lacks has the same code, so the
+ * error's position in `sql` tells them apart.
+ */
+function refusesClause(err: unknown, sql: string, clause: string): boolean {
+  const { code, position } = err as { code?: unknown; position?: unknown };
+  if (code !== "42883") return false;
+  // 1-based, in characters, where a JS string counts UTF-16 units.
+  const before = [...sql].slice(0, Number(position) - 1).join("");
+  return before.endsWith(clause);
+}
+
+/** {@link dataQueryError} for a page: a sort the column's type has no order for (json, xml, geometric types) is unsortable_column. */
+function pageError(err: unknown, table: string, sql: string, sort: string | undefined, compares: boolean): unknown {
+  if (sort !== undefined && refusesClause(err, sql, "order by ")) return new UnsortableError(sort);
+  return dataQueryError(err, table, compares);
+}
+
+/** {@link queryError}, with SELECT denied (42501) and SQLSTATE 55000 as not_readable (docs/adapter-decisions.md §5.2/§5.3). */
+function dataQueryError(err: unknown, table: string, compares: boolean): unknown {
+  const { code } = err as { code?: unknown };
+  if (code === "42501" || code === "55000") return new NotAllowedError(`table "${table}"`, "not_readable");
+  return queryError(err, compares);
 }

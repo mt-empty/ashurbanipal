@@ -443,7 +443,7 @@ async fn join_value_counts_reject_bad_requests() {
             vec![(
                 "join",
                 json!({"table": "orders", "joins": [{"type": "left", "table": "nope",
-                    "on": [{"left": {"join": 0, "column": "id"}, "right": "id"}]}]})
+                    "on": [{"left": {"join": 0, "column": "id"}, "op": "=", "right": "id"}]}]})
                 .to_string(),
             )],
         ),

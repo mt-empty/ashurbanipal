@@ -5,14 +5,12 @@ import { keyIcon } from "./column-parts.js";
 export interface Suggestion {
   label: string;
   insert: string;
-  // Right-aligned beside the label: a type, a row count, or the reason a row is blocked.
+  // Right-aligned beside the label: a type or a row count.
   note?: string;
   // A small badge after the note (`foreign key`, `indexed`).
   tag?: string;
   // A column's key icon before the label; null draws the empty slot.
   key?: KeyDescription | null;
-  // The row shows greyed and cannot be taken.
-  blocked?: boolean;
   // Accepting it goes straight on to the next part, with no space after it (an object key's `->`).
   continues?: boolean;
 }
@@ -42,7 +40,7 @@ export interface SuggestList {
 // A listbox of suggestions under a text field. It opens with no row
 // highlighted; the arrow keys move a highlight, Enter accepts only a
 // highlighted row so it still submits otherwise, Escape and a click elsewhere
-// close it. Tab accepts the highlighted row, or the first unblocked one once
+// close it. Tab accepts the highlighted row, or the first one once
 // the user has typed; until then, and with Shift, it leaves the field as usual.
 // The field keeps focus throughout.
 export function createSuggestList(opts: SuggestOptions): SuggestList {
@@ -64,7 +62,7 @@ export function createSuggestList(opts: SuggestOptions): SuggestList {
   };
 
   const accept = (i: number): void => {
-    if (!matches[i] || matches[i].blocked) return;
+    if (!matches[i]) return;
     typed = true;
     opts.accept(matches[i], head);
   };
@@ -87,7 +85,6 @@ export function createSuggestList(opts: SuggestOptions): SuggestList {
           }
           btn.appendChild(note);
         }
-        if (suggestion.blocked) btn.setAttribute("aria-disabled", "true");
         btn.className = i === index ? "active" : "";
         btn.id = `${idPrefix}-${i}`;
         btn.setAttribute("role", "option");
@@ -123,7 +120,7 @@ export function createSuggestList(opts: SuggestOptions): SuggestList {
       e.preventDefault();
       accept(index);
     } else if (e.key === "Tab" && !e.shiftKey) {
-      const row = index >= 0 ? index : typed ? matches.findIndex((m) => !m.blocked) : -1;
+      const row = index >= 0 ? index : typed ? 0 : -1;
       if (row < 0) {
         // Before focus moves: the list's own buttons would be the next Tab stop, and they hide on blur.
         close();

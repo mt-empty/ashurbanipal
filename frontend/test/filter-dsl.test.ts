@@ -7,6 +7,7 @@ import {
   composeFilter,
   eqClause,
   type FilterColumns,
+  filterClauses,
   isFilterGroup,
   neClause,
   parseFilterDsl,
@@ -70,9 +71,10 @@ test("quoteFilterValue output round-trips through the parser unchanged", () => {
   for (const v of values)
     for (const cls of [undefined, "text", "number"] as const) {
       const q = quoteFilterValue(v, cls);
-      assert.equal(firstCondition(`col = ${q}`).value, v);
-      assert.deepEqual(firstCondition(`col BETWEEN ${q} AND ${q}`).value, [v, v]);
-      assert.deepEqual(firstCondition(`col IN (${q}, 'z')`).value, [v, "z"]);
+      const typed = cls === "number" && v === "-1.5e3" ? { number: v } : v;
+      assert.deepEqual(firstCondition(`col = ${q}`).value, typed);
+      assert.deepEqual(firstCondition(`col BETWEEN ${q} AND ${q}`).value, [typed, typed]);
+      assert.deepEqual(firstCondition(`col IN (${q}, 'z')`).value, [typed, "z"]);
     }
 });
 
@@ -82,8 +84,28 @@ test("quoteFilterValue writes a number or boolean bare only in a column of that 
   assert.equal(quoteFilterValue("true", "boolean"), "true");
   assert.equal(quoteFilterValue("NaN", "float"), "'NaN'");
   assert.equal(quoteFilterValue("2016-01-01", "temporal"), "'2016-01-01'");
-  assert.equal(quoteFilterValue("7"), "7");
+  assert.equal(quoteFilterValue("1", "boolean"), "1");
+  assert.equal(quoteFilterValue("true", "number"), "'true'");
+  assert.equal(quoteFilterValue("7"), "'7'", "a value of unknown class is text");
   assert.equal(quoteFilterValue("pending"), "'pending'");
+});
+
+test("a composite key's clause writes each value by its own column's class", () => {
+  assert.equal(
+    filterClauses([
+      { column: "code", value: "0123", cls: "text" },
+      { column: "line", value: "4", cls: "number" },
+    ]),
+    "code = '0123' AND line = 4",
+  );
+});
+
+test("a value keeps how it was typed, and a pattern is always text", () => {
+  assert.deepEqual(firstCondition("a = 9007199254740993").value, { number: "9007199254740993" });
+  assert.equal(firstCondition("a = TRUE").value, true);
+  assert.deepEqual(firstCondition("a IN (1, 'a', false)").value, [{ number: "1" }, "a", false]);
+  assert.equal(firstCondition("a LIKE 5").value, "5");
+  assert.equal(firstCondition("a NOT ILIKE TRUE").value, "TRUE");
 });
 
 // spec/filter-dsl.md fixes only accept or reject; these pin what the box says.
@@ -145,9 +167,9 @@ test("parseFilterText rewrites a case-matched column to its own spelling", () =>
   const columns = { names: [["age", "Email", "login_count"]], complete: true };
   assert.deepEqual(parseFilterText("AGE > 1 AND email = 'x' AND age < 9", undefined, columns), {
     ast: [
-      { column: "age", op: ">", value: "1" },
+      { column: "age", op: ">", value: { number: "1" } },
       { logic: "AND", column: "Email", op: "=", value: "x" },
-      { logic: "AND", column: "age", op: "<", value: "9" },
+      { logic: "AND", column: "age", op: "<", value: { number: "9" } },
     ],
     text: "age > 1 AND Email = 'x' AND age < 9",
   });
@@ -183,7 +205,7 @@ test("columnText writes any column name so the parser reads back that column", (
   ];
   for (const name of names) {
     const clause = `${columnText(name)} = 1`;
-    assert.deepEqual(parseFilterDsl(clause), [{ column: name, op: "=", value: "1" }], clause);
+    assert.deepEqual(parseFilterDsl(clause), [{ column: name, op: "=", value: { number: "1" } }], clause);
     // Autocomplete writes a column on the right with the same helper.
     const compared = `a = ${columnText(name)}`;
     assert.deepEqual(parseFilterDsl(compared), [{ column: "a", op: "=", value_column: { column: name } }], compared);
@@ -209,7 +231,8 @@ test("eqClause writes = or IS NULL, for a value of any length", () => {
 
 test("a filter longer than 1024 bytes parses", () => {
   const ids = Array.from({ length: 40 }, (_, i) => `'${String(i).padStart(36, "0")}'`);
-  assert.equal(firstCondition(`id IN (${ids.join(", ")})`).value?.length, 40);
+  const { value } = firstCondition(`id IN (${ids.join(", ")})`);
+  assert.ok(Array.isArray(value) && value.length === 40);
 });
 
 test("pathText writes bare keys, digits for an index, and quotes the rest", () => {
@@ -245,15 +268,15 @@ test("neClause writes != or IS NOT NULL", () => {
 });
 
 test("pathClickClauses writes both clauses on the path, or null where pathText can't", () => {
-  assert.deepEqual(pathClickClauses("metadata", ["prefs", "theme"], "dark"), {
+  assert.deepEqual(pathClickClauses("metadata", ["prefs", "theme"], "dark", false), {
     eq: "metadata->prefs->theme = 'dark'",
     ne: "metadata->prefs->theme != 'dark'",
   });
-  assert.deepEqual(pathClickClauses("metadata", ["x"], null), {
+  assert.deepEqual(pathClickClauses("metadata", ["x"], null, false), {
     eq: "metadata->x IS NULL",
     ne: "metadata->x IS NOT NULL",
   });
-  assert.equal(pathClickClauses("doc", ['"'], "v"), null);
+  assert.equal(pathClickClauses("doc", ['"'], "v", false), null);
 });
 
 test("composeFilter appends the clause, wrapping a top-level OR before AND", () => {
@@ -292,9 +315,12 @@ test("composeFilter output parses, for every mode on a parseable base", () => {
 });
 
 test("pathClickClauses writes = or IS NULL on the path", () => {
-  const pathEq = (c: string, p: (string | number)[], raw: string | null) => pathClickClauses(c, p, raw)?.eq ?? null;
+  const pathEq = (c: string, p: (string | number)[], raw: string | null, isNumber = false) =>
+    pathClickClauses(c, p, raw, isNumber)?.eq ?? null;
   assert.equal(pathEq("metadata", ["prefs", "theme"], "dark"), "metadata->prefs->theme = 'dark'");
-  assert.equal(pathEq("metadata", ["n"], "5"), "metadata->n = 5");
+  assert.equal(pathEq("metadata", ["n"], "5", true), "metadata->n = 5");
+  assert.equal(pathEq("metadata", ["n"], "5"), "metadata->n = '5'", 'the JSON text "5"');
+  assert.equal(pathEq("metadata", ["on"], "true"), "metadata->on = 'true'");
   assert.equal(
     pathEq("metadata", ["beta_features", 0], "new dashboard"),
     "metadata->beta_features->0 = 'new dashboard'",

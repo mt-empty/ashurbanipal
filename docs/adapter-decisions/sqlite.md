@@ -96,26 +96,43 @@ around.
 
 ### Typed comparison
 
-**Conversions for `number`, `float`, `temporal` and `time`:** none; every
-value is bound bare.
+**Conversion.** The column is never cast, and its affinity converts the value:
 
-**`binary`:** the value is decoded by the port and bound as bytes, which uses
-the column's index. `unhex()` needs SQLite 3.41.
+| Value | Bound as |
+|---|---|
+| A whole number that fits 64 bits | an integer |
+| Any other number | a double |
+| `true`, `false` | the integers 1 and 0 |
+| `\x00ff` in a `binary` column | its bytes, decoded by the port, which uses the index (`unhex()` needs SQLite 3.41) |
+| Any other quoted text | text |
 
-Other values are not form-checked (`spec/protocol.md` §5.4.2): SQLite does not
-enforce column types, so a `STRING` column (number affinity) can hold text and
-a `DATETIME` column epoch integers. Bound bare, the column's affinity converts
-a value that reads as a number, so `9 < 10` and `1.00 = 1`; any other value
-stays text and compares as text, so a cell's own text always finds its row.
+A whole number bound as a double would miss the text `123`, which a `TEXT`
+column reads as `123.0`.
 
-Because SQLite orders every number before every string, `int_col < 'abc'`
-matches every row with a number (accepted gap).
+Node's `sqlite3` binds a number as an integer only when it is whole and fits 32
+bits, and a BigInt as NULL. So the port writes `+CAST(? AS INTEGER)` for a larger
+whole number and `+CAST(? AS REAL)` for a small one typed with a point or an
+exponent. The `+` takes away the cast's affinity: the value compares as a bound
+one does, and an index still serves.
+
+A column with a numeric affinity turns quoted text that reads as a number into
+one, so `age = '60'` finds 60. SQLite does not enforce column types, and any
+other value stays text and compares as text. It orders every number before
+every string, so `int_col < 'abc'` matches every row with a number.
+
+**No declared type** (class `untyped`, an expression column of a view included)
+means no affinity, so `n = '5'` would miss the integer 5 the grid shows alike.
+There `=`, `!=` and `IN` with a quoted value compare `CAST(col AS TEXT)`. A
+number, and every other op, compares the column itself. One quoted item makes a
+whole `IN` list compare as text, so `n IN (5.0, 'a')` misses the integer 5
+(accepted gap).
+
+Text never equals a blob, so a `TEXT`, `UUID` or `JSON` cell stored as bytes
+does not filter back to its row, though the grid shows it like any other
+(accepted gap).
 
 A stored infinity renders as `Inf` or `-Inf`, which SQLite does not read as a
-number, so on a `number` or `float` column a value `Inf` or `-Inf` is bound as
-`1e999` or `-1e999` instead (accepted gap: a cell holding the text `Inf`
-renders the same and no longer matches `= 'Inf'`). A `CAST(? AS NUMERIC)`
-would be worse: it turns `'abc'` into `0`.
+number, so it does not filter back to its row (accepted gap).
 
 SQLite has no date or time type: such values are stored as text and compare in
 text order, which is chronological only when every stored value is ISO 8601 in
@@ -130,16 +147,14 @@ library: Flask uses the Python build's own, and Spring the host's
 
 ### Boolean values in a filter comparison
 
-**Comparison:** a `number` or `boolean` column compares as stored, `col = ?`,
-with `true`/`false` bound as `1`/`0`; the column's numeric affinity converts
-the bound text.
-
-**Other values:** not checked, as no SQLite value is (§5.4.2): `yes` matches
-only a cell holding that text.
+**Comparison:** `true` and `false` are the integers 1 and 0, as in SQL. Quoted
+`'true'` matches only a cell holding that text. A click on a `boolean` cell
+writes `true` without quotes, so on one holding the text it finds the rows that
+hold 1 instead (accepted gap).
 
 ### Column comparison (`value_column`)
 
-No collation is reported, so no pair is refused for one: SQLite compares with
+SQLite refuses no pair. It compares with
 the left operand's collation, which is the condition's own column (`a COLLATE
 NOCASE = b` matches `'A'` and `'a'`; `b = a` does not).
 
@@ -151,7 +166,9 @@ stored strings are equal: `'2016-01-01'` is below `'2016-01-01 00:00:00'`
 
 **Mechanism:** `CAST(CASE WHEN json_valid(col) THEN CASE json_type(col, ?)
 WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE json_extract(col, ?)
-END END AS TEXT)`, path string bound twice.
+END END AS TEXT)`, path string bound twice. A number or a boolean compares with
+`CASE WHEN json_valid(col) THEN json_extract(col, ?) END`, which reads a JSON
+`true` as 1 and a JSON `null` as NULL.
 
 SQLite does not enforce a declared `JSON` type, and `json_extract` raises on a
 cell that is not JSON, so `json_valid` guards it (such a cell is NULL).
@@ -360,18 +377,16 @@ or `DOUB` → `float`; any other non-empty type (`NUMERIC`, `DECIMAL`) →
 `number`.
 
 An empty declared type, and `ANY` in a `STRICT` table
-(`pragma_table_list.strict`), have no affinity: class `untyped`, which pairs
-only with another `untyped` column and compares as text, so a cell's own text
-finds its row. `ANY` in any other table has numeric affinity, so it is
-`number`.
+(`pragma_table_list.strict`), have no affinity: class `untyped`, whose quoted
+values compare as text (§5.4.2), so a cell's own text finds its row. `ANY` in any
+other table has numeric affinity, so it is `number`.
 
-No `collation` is reported: a column's collation is in no pragma, and SQLite
-resolves a clash silently (the left operand's collation wins) instead of
-raising an error.
+A column's collation is in no pragma; §5.4.2 (column comparison) has how two of
+them compare.
 
-Types are affinities, not enforced: a pair that passes the check can still
-hold mismatched values, which simply match no rows. This is a weaker guarantee
-than on the other engines and an accepted gap.
+Types are affinities, not enforced: a pair can hold values of different kinds.
+SQLite puts every number before every text, so `=` finds none of those and `<`
+may find rows.
 
 **SQLite connection.** The whole operation, catalog lookups and select,
 runs on one connection inside the timeout wrapper, as §6 requires of any

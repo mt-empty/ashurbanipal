@@ -829,22 +829,17 @@ async fn reported_column(srv: &TestServer, table: &str, name: &str) -> serde_jso
         .clone()
 }
 
-/// P5.4.1-CLASS: every column reports a §5.11.2 column class, the one the
-/// server checks join pairs with; only an enum column carries `enum_type`.
+/// P5.4.1-CLASS: every column reports a §5.4.1 column class.
 #[tokio::test]
 async fn columns_report_their_column_class() {
     let srv = TestServer::spawn().await;
     let backend = Backend::current();
     // No native uuid on MySQL or SQLite: tools/seed-gen stores one as text,
     // and an enum as text on SQLite.
-    let (id_class, status_class, status_enum_type) = match backend {
-        Backend::Postgres => ("uuid", "enum", "public.order_status"),
-        Backend::Mysql => (
-            "text",
-            "enum",
-            "enum('pending','completed','cancelled','refunded')",
-        ),
-        Backend::Sqlite => ("text", "text", ""),
+    let (id_class, status_class) = match backend {
+        Backend::Postgres => ("uuid", "enum"),
+        Backend::Mysql => ("text", "enum"),
+        Backend::Sqlite => ("text", "text"),
     };
     let mut expected = vec![
         ("orders", "total_cents", "number"),
@@ -863,12 +858,6 @@ async fn columns_report_their_column_class() {
             col.get("class").cloned(),
             Some(serde_json::json!(class)),
             &format!("{table}.{name} class"),
-        );
-        let enum_type = (class == "enum").then(|| serde_json::json!(status_enum_type));
-        assert_exact(
-            col.get("enum_type").cloned(),
-            enum_type,
-            &format!("{table}.{name} enum_type"),
         );
     }
 }

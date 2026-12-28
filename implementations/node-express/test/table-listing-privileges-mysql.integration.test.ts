@@ -50,8 +50,10 @@ function runSuiteFor(label: string, envVar: "MYSQL_TEST_URL" | "MARIADB_TEST_URL
         `insert into ${SCHEMA}.readable values (1, 'a'), (2, 'b')`,
         `create table ${SCHEMA}.write_only (id int primary key)`,
         `create table ${SCHEMA}.no_grant (id int primary key)`,
+        `create table ${SCHEMA}.hidden_column (id int primary key, secret int)`,
         `grant select on ${SCHEMA}.readable to '${USER}'@'%'`,
         `grant insert on ${SCHEMA}.write_only to '${USER}'@'%'`,
+        `grant select (id), insert (secret) on ${SCHEMA}.hidden_column to '${USER}'@'%'`,
         `create view ${SCHEMA}.readable_view as select id from ${SCHEMA}.readable`,
         `create view ${SCHEMA}.no_grant_view as select id from ${SCHEMA}.readable`,
         `grant select on ${SCHEMA}.readable_view to '${USER}'@'%'`,
@@ -101,6 +103,14 @@ function runSuiteFor(label: string, envVar: "MYSQL_TEST_URL" | "MARIADB_TEST_URL
 
     it("an INSERT-only table is rejected as NotAllowed, not a permission-denied 500", async () => {
       await expect(source.queryTable(SCHEMA, "write_only", opts, TIMEOUT_MS)).rejects.toBeInstanceOf(NotAllowedError);
+    });
+
+    // The catalog lists the column, since the role may insert into it. The
+    // server's message (1143) names the user and host.
+    it("a table with a column the role can't read is not_readable, and names no user", async () => {
+      const err = await source.queryTable(SCHEMA, "hidden_column", opts, TIMEOUT_MS).catch((e: unknown) => e);
+      expect(err).toMatchObject({ kind: "not_readable" });
+      expect((err as Error).message).not.toContain(USER);
     });
 
     it("a listed view that no longer resolves is not_readable, not a 500", async () => {

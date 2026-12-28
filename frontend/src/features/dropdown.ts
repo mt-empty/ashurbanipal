@@ -27,7 +27,6 @@ export interface DropdownOptions {
   // Shown on the button instead of the picked option's label.
   display?: string;
   mono?: boolean;
-  invalid?: boolean;
   // A search box above the rows narrows them by fuzzy match as the user types.
   searchable?: boolean;
   onPick: (value: string) => void;
@@ -140,7 +139,7 @@ function open(button: HTMLButtonElement, opts: DropdownOptions): void {
 export function createDropdown(opts: DropdownOptions): HTMLButtonElement {
   const button = el("button");
   button.type = "button";
-  button.className = `dd${opts.mono ? " mono" : ""}${opts.invalid ? " bad" : ""}`;
+  button.className = `dd${opts.mono ? " mono" : ""}`;
   button.setAttribute("aria-label", opts.ariaLabel);
   button.setAttribute("aria-haspopup", "listbox");
   // A menu built on demand names its button through `display`.

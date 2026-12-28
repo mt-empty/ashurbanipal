@@ -2,7 +2,7 @@ import { $ } from "../core/dom.js";
 import { joinAliases } from "../core/state.js";
 import { type FilterColumns, filterDslErrorAt } from "../lib/filter-dsl.js";
 import { endsInUnfinishedWord, nameOf, type Token, tokenizeFilterDsl } from "../lib/filter-tokens.js";
-import { columnNamed, filterColumnsInView } from "./join-view.js";
+import { filterColumnsInView } from "./join-view.js";
 import { attachOverlayHighlight, tokenSpans } from "./overlay-highlight.js";
 
 // A coloured copy of #filter's text drawn behind the transparent-text input, so
@@ -41,10 +41,7 @@ function render(): void {
   const bad = tokens.find((t) => t.start <= at && at < t.end);
   if (bad && bad.end >= lead + trimmed.length && (endsInUnfinishedWord(text) || startsAColumn(bad, text, columns)))
     at = -1;
-  // Only a json column takes a path, which the parser can't know (features/json-path.ts says why on submit).
-  const notJson = (t: Token): boolean =>
-    (t.kind === "arrow" || t.kind === "key") && (columnNamed(t.column)?.class ?? "json") !== "json";
-  textEl.replaceChildren(...tokenSpans(text, tokens, (t) => (t.start <= at && at < t.end) || notJson(t)));
+  textEl.replaceChildren(...tokenSpans(text, tokens, (t) => t.start <= at && at < t.end));
   wrap.classList.toggle("plain", input.scrollWidth > input.clientWidth);
 }
 

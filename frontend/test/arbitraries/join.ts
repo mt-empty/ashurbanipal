@@ -1,5 +1,11 @@
 import type { JoinColumn, JoinDef, JoinTable } from "../../src/core/types.ts";
-import { JOIN_KEYWORDS, JOIN_MAX_PAIRS, JOIN_MAX_TABLES, JOIN_REJECTED_KEYWORDS } from "../../src/lib/join-dsl.ts";
+import {
+  JOIN_KEYWORDS,
+  JOIN_MAX_PAIRS,
+  JOIN_MAX_TABLES,
+  JOIN_REJECTED_KEYWORDS,
+  PAIR_OPS,
+} from "../../src/lib/join-dsl.ts";
 import { fc, keywordSpelling, TRICKY_CHARS } from "../support/property.ts";
 
 // Generators for spec/join-dsl.md text and the JoinDef it parses to.
@@ -43,7 +49,11 @@ export const joinDef: fc.Arbitrary<JoinDef> = fc
                 type: fc.constantFrom<"inner" | "left">("inner", "left"),
                 on: fc.array(
                   fc.record(
-                    { left: fc.record({ join: fc.nat({ max: i }), column: joinName }, plain), right: joinName },
+                    {
+                      left: fc.record({ join: fc.nat({ max: i }), column: joinName }, plain),
+                      op: fc.constantFrom(...PAIR_OPS),
+                      right: joinName,
+                    },
                     plain,
                   ),
                   { minLength: 1, maxLength: JOIN_MAX_PAIRS },

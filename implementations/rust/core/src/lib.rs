@@ -24,10 +24,12 @@ pub use db::{
     default_source, resolve_source, ColumnInfo, ColumnPair, ConstraintCheck, ConstraintFk,
     ConstraintPk, ConstraintUnique, Constraints, CountOpts, DbError, DbSource, Engine, ForeignKey,
     ForeignKeyTarget, IndexInfo, NotAllowedDetail, NotAllowedKind, ProblemDetails, QueryOpts,
-    ReferencedBy, SchemaListing, Source, Structure, TableData, TableInfo, TableKind, ValueCount,
-    ValueCounts, ValueCountsOpts,
+    ReferencedBy, RowCount, SchemaListing, Source, Structure, TableData, TableInfo, TableKind,
+    ValueCount, ValueCounts, ValueCountsOpts, Warnings,
 };
-pub use filter::{Condition, FilterError, FilterGroup, FilterItem, FilterOp, FilterValue, Logic};
+pub use filter::{
+    Condition, FilterError, FilterGroup, FilterItem, FilterLiteral, FilterOp, FilterValue, Logic,
+};
 pub use host_allow_list::HostAllowList;
 pub use join::{JoinColumnInfo, JoinData, JoinError, JoinOpts, JoinSpec};
 pub use siblings::{SiblingChecker, SiblingStatus, SiblingsResponse};

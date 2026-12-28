@@ -14,6 +14,7 @@ import { $ } from "./dom.js";
 import { mountStorageKey, readStored, writeStored } from "./storage.js";
 import type {
   Column,
+  ColumnClass,
   FilterItem,
   JoinDef,
   JoinView,
@@ -343,8 +344,8 @@ export function shownRequest(): ShownRequest | null {
 }
 
 // A view set straight from a link or history that the server refused has never been shown.
-export function viewIsShown(): boolean {
-  return shown !== null && viewKey(shown.view) === viewKey(state.view);
+export function viewIsShown(view = state.view): boolean {
+  return shown !== null && viewKey(shown.view) === viewKey(view);
 }
 
 export function markFilterVerified(): void {
@@ -683,7 +684,8 @@ export function dropStaleSort(req: ViewRequest, code: string | undefined): ViewR
   persist();
   return { ...req, sort: null, order: "asc", restoredSort: false };
 }
-const FILTER_FAULTS = new Set(["unknown_column", "invalid_filter", "invalid_parameter"]);
+
+const FILTER_FAULTS = new Set(["unknown_column", "invalid_filter", "invalid_parameter", "query_failed"]);
 
 // Records the active schema against the current source (ui-guidelines R12),
 // so #source-select's onchange can restore it instead of resetting to the
@@ -795,6 +797,11 @@ function rowDiffKey(): string {
 let lastPayload: ViewData | null = null;
 export function getLastPayload(): ViewData | null {
   return lastPayload;
+}
+
+// The class of a column of the rows on screen, by its name in a row.
+export function shownColumnClass(name: string): ColumnClass | undefined {
+  return lastPayload?.columns.find((c) => c.name === name)?.class;
 }
 
 let lastRowDiffKey: string | null = null;

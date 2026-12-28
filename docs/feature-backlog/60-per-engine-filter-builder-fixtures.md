@@ -1,8 +1,8 @@
 # Per-engine expectations for the filter-builder fixtures
 
-> **Status:** DONE · **Area:** ports, conformance · **Ref:** `spec/fixtures/filter-builder-tests.json` over the shared `spec/fixtures/catalogs.json`, run per engine in all five ports; follow-up to [59](59-join-builder-golden-sql-fixtures.md)
+> **Status:** DONE · **Area:** ports, conformance · **Ref:** `spec/fixtures/filter-builder/` over the shared `spec/fixtures/catalogs.json`, run per engine in all five ports; follow-up to [59](59-join-builder-golden-sql-fixtures.md)
 
-**Ask:** give `spec/fixtures/filter-builder-tests.json` one expected
+**Ask:** give `spec/fixtures/filter-builder/` one expected
 WHERE clause per engine (Postgres, SQLite, MySQL/MariaDB), the way
 `join-builder-tests.json` pins one statement per engine. Every port runs
 each case once per engine against that engine's own catalog columns and

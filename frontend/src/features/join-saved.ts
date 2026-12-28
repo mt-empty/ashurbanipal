@@ -54,12 +54,24 @@ export function savedJoinFor(text: string): SavedJoin | undefined {
   return savedJoins().find((s) => s.text === text);
 }
 
-export function saveJoin(name: string, text: string, replacing?: string): string | null {
+// Checks now whether the join can be saved, for a `save` that may run later. It saves into the
+// scope in view now, and returns what went wrong, or null.
+export function prepareSaveJoin(
+  name: string,
+  text: string,
+  replacing?: string,
+): { error: string } | { save: () => string | null } {
   const scope = knownScopeKey();
-  if (scope === null) return "Saved joins need the source and schema, which didn't load.";
-  const result = withSaved(read(), scope, { name, text }, replacing);
-  if ("error" in result) return result.error;
-  return write(result.store) ? null : "This browser would not store the join.";
+  if (scope === null) return { error: "Saved joins need the source and schema, which didn't load." };
+  const entry = () => withSaved(read(), scope, { name, text }, replacing);
+  const check = entry();
+  if ("error" in check) return check;
+  const save = () => {
+    const result = entry();
+    if ("error" in result) return result.error;
+    return write(result.store) ? null : "This browser would not store the join.";
+  };
+  return { save };
 }
 
 export function deleteSavedJoin(name: string): void {

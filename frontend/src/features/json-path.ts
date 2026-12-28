@@ -1,20 +1,21 @@
 import { ApiError } from "../core/api.js";
 import { getAppliedFilterAst, lastRowsForView } from "../core/state.js";
-import type { Column, FilterCondition, FilterItem, FilterOp, PathStep, ViewData } from "../core/types.js";
+import type {
+  Column,
+  FilterCondition,
+  FilterItem,
+  FilterLiteral,
+  FilterOp,
+  PathStep,
+  ViewData,
+} from "../core/types.js";
 import { columnText, filterLeaves, isFilterGroup, pathText } from "../lib/filter-dsl.js";
-import { truncateType } from "../lib/join-types.js";
-import { compareText, type Doc, nodeAt, scanJson, spanAt, valuesAt } from "../lib/json-doc.js";
-import { columnKey, conditionColumn, conditionNames, filterColumn } from "./join-view.js";
+import { compareText, type Doc, type DocNode, nodeAt, scanJson, spanAt, valuesAt } from "../lib/json-doc.js";
+import { conditionColumn, conditionNames, filterColumn } from "./join-view.js";
 
 // ---- JSON path filters: what the page says and marks around a
 // condition with a `path`. Everything here reads the rows already loaded; none
 // of it asks the server. ----
-
-// A JSON number filters only in its shortest form: some engines read `1.50`,
-// `1e2` or a huge integer back in another form than the cell shows.
-export function numberFilterable(text: string): boolean {
-  return String(Number(text)) === text;
-}
 
 // Parsed JSON cells per payload and column. A page holds at most 100 rows.
 const docCache = new WeakMap<ViewData, Map<string, Doc[]>>();
@@ -44,26 +45,20 @@ function filterName(c: FilterCondition): string {
   return (c.path && pathText(column, c.path)) ?? column;
 }
 
-// Why a path is refused before sending: the server takes one only on a class
-// json column. Null when every path is on one, or the columns aren't known yet.
-export function pathColumnProblem(ast: readonly FilterItem[]): string | null {
-  for (const { condition: c } of filterLeaves(ast)) {
-    const col = c.path && conditionColumn(c);
-    if (col && col.class !== "json")
-      return `${columnKey(col)} is ${truncateType(col.type)}. Only json and jsonb columns take a path (->).`;
-  }
-  return null;
+function valuesOf(c: FilterCondition): FilterLiteral[] {
+  if (c.value === undefined) return [];
+  return Array.isArray(c.value) ? c.value : [c.value];
 }
 
 const NUMBER_LIKE = /^\s*-?[0-9]+(?:\.[0-9]+)?\s*$/;
 
-// A path compares as text, so an order comparison against a number surprises:
-// '10' < '9'. Dates and words order correctly as text, so they get no note.
+// Quoted text on a path compares as text, so an order comparison against a quoted number
+// surprises: '10' < '9'. Dates and words order correctly as text, so they get no note.
 export function textOrderNotice(ast: readonly FilterItem[]): string | null {
   for (const { condition: c } of filterLeaves(ast)) {
     if (!c.path || !["<", ">", "<=", ">=", "BETWEEN"].includes(c.op)) continue;
-    const values = Array.isArray(c.value) ? c.value : [c.value ?? ""];
-    if (values.some((v) => NUMBER_LIKE.test(v))) return `${filterName(c)} is compared as text, so 10 comes before 9.`;
+    if (valuesOf(c).some((v) => typeof v === "string" && NUMBER_LIKE.test(v)))
+      return `${filterName(c)} is compared as text, so 10 comes before 9.`;
   }
   return null;
 }
@@ -112,6 +107,15 @@ function hasOr(items: readonly FilterItem[]): boolean {
   return items.some((item) => item.logic === "OR" || (isFilterGroup(item) && hasOr(item.group)));
 }
 
+// Whether a member is the value, as every engine reads it: quoted text is its text, and a number
+// or a boolean the same JSON value. An engine may find more, such as 1 for true.
+function equalsNode(v: FilterLiteral, doc: Doc, node: DocNode): boolean {
+  const text = compareText(doc, node);
+  if (typeof v === "string") return text === v;
+  if (typeof v === "boolean") return node.kind === "boolean" && text === String(v);
+  return node.kind === "number" && Number(text) === Number(v.number);
+}
+
 // The members a document matched: equal to the value for = and IN, not equal
 // for !=, present otherwise. A JSON null reads as NULL, so it never matches.
 // Under OR a row can pass by another branch, so the page marks only what it can check here.
@@ -122,11 +126,10 @@ function matchedIn(doc: Doc, conditions: readonly FilterCondition[]): PathStep[]
     if (anyOr && !CHECKABLE_OPS.has(c.op)) continue;
     const path = c.path ?? [];
     const node = nodeAt(doc.root, path);
-    const text = node ? compareText(doc, node) : null;
-    if (text === null) continue;
-    if (c.op === "=" && text !== c.value) continue;
-    if (c.op === "!=" && text === c.value) continue;
-    if (c.op === "IN" && !(Array.isArray(c.value) && c.value.includes(text))) continue;
+    if (!node || node.kind === "null") continue;
+    const listed = valuesOf(c).some((v) => equalsNode(v, doc, node));
+    if ((c.op === "=" || c.op === "IN") && !listed) continue;
+    if (c.op === "!=" && listed) continue;
     paths.push(path);
   }
   return paths;

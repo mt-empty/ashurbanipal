@@ -13,10 +13,29 @@ import pytest
 from _env import require_env
 from sqlalchemy.pool import QueuePool
 
-from ashurbanipal.db import BadJoin, KeyKind, NotAllowed, QueryOpts, QueryTimeout, TableKind, wrap_driver_errors
-from ashurbanipal.db.mysql import _MARIADB, MySqlSource, connect_kwargs_from_url
-from ashurbanipal.filter import Comparison
-from ashurbanipal.join import JoinOpts, JoinSpec, parse_join
+from ashurbanipal.db import (
+    CountOpts,
+    DatabaseError,
+    KeyKind,
+    NotAllowed,
+    QueryFailed,
+    QueryOpts,
+    QueryTimeout,
+    TableKind,
+    ValueCountsOpts,
+    Warnings,
+    wrap_driver_errors,
+)
+from ashurbanipal.db.mysql import (
+    _MARIADB,
+    _MYSQL,
+    MySqlSource,
+    column_class,
+    connect_kwargs_from_url,
+    server_trouble,
+)
+from ashurbanipal.filter import Comparison, parse
+from ashurbanipal.join import ColumnClass, JoinOpts, JoinSpec, parse_join
 
 pytestmark = pytest.mark.mysql
 
@@ -318,7 +337,7 @@ def _join(kind: str = "left", right: str = "user_id") -> JoinSpec:
                     {
                         "type": kind,
                         "table": "orders",
-                        "on": [{"left": {"join": 0, "column": "id"}, "right": right}],
+                        "on": [{"left": {"join": 0, "column": "id"}, "op": "=", "right": right}],
                     }
                 ],
             }
@@ -345,10 +364,10 @@ def test_join_left_keeps_unmatched_rows_and_ilike_filters_a_joined_column(seeded
     assert len(one.rows) == 1
 
 
-def test_join_differing_text_collations_are_a_bad_join(seeded) -> None:
+def test_clashing_text_collations_fail_with_mysqls_own_message(seeded) -> None:
     conn = pymysql.connect(**seeded.kwargs)
     with conn.cursor() as cur:
-        cur.execute("create table ca (v varchar(20) collate utf8mb4_bin)")
+        cur.execute("create table ca (v varchar(20) collate utf8mb4_unicode_ci)")
         cur.execute("create table cb (v varchar(20) collate utf8mb4_general_ci)")
     conn.commit()
     conn.close()
@@ -357,36 +376,197 @@ def test_join_differing_text_collations_are_a_bad_join(seeded) -> None:
             {
                 "table": "ca",
                 "joins": [
-                    {"type": "inner", "table": "cb", "on": [{"left": {"join": 0, "column": "v"}, "right": "v"}]}
+                    {
+                        "type": "inner",
+                        "table": "cb",
+                        "on": [{"left": {"join": 0, "column": "v"}, "op": "=", "right": "v"}],
+                    }
                 ],
             }
         )
     )
-    with pytest.raises(BadJoin, match="collation"):
+    with pytest.raises(QueryFailed, match=r"^Illegal mix of collations"):
         seeded.source.query_join(None, spec, JoinOpts(limit=10, offset=0, timeout_secs=5))
 
 
-def test_join_column_classes() -> None:
-    from ashurbanipal.db.mysql import column_class
-    from ashurbanipal.join import FLOAT, JSON, NUMBER, OTHER, TEMPORAL, TEXT, TIME, enum_class
+def _count(source: MySqlSource, table: str, column: str, op: str, value: object):
+    conditions = parse(json.dumps([{"column": column, "op": op, "value": value}]))
+    return source.count_table(None, table, CountOpts(timeout_secs=5, filter=conditions))
 
-    assert column_class("bigint", "bigint") == NUMBER
-    assert column_class("VARCHAR", "varchar(20)") == TEXT
-    assert column_class("enum", "enum('a','b')") == enum_class("enum('a','b')")
-    assert column_class("json", "json") == JSON
-    assert column_class("double", "double") == FLOAT
-    assert column_class("set", "set('a','b')") == OTHER
-    for t, expected in (
-        ("TINYINT", NUMBER),
-        ("decimal", NUMBER),
-        ("date", TEMPORAL),
-        ("datetime", TEMPORAL),
-        ("timestamp", TEMPORAL),
-        ("time", TIME),
-        ("float", FLOAT),
-        ("year", OTHER),
+
+@pytest.fixture
+def typed(seeded):
+    """`seeded` with a table `v`: a text, a latin1 text, a datetime, a time, a decimal and a bigint."""
+    conn = pymysql.connect(**seeded.kwargs)
+    with conn.cursor() as cur:
+        cur.execute(
+            "create table v (id int primary key, t varchar(20), l varchar(20) character set latin1, "
+            "at datetime, clock time, d decimal(65,0), big bigint)"
+        )
+        cur.execute(
+            "insert into v values (1, '7x', 'é', '2016-01-01 10:30:00', '10:30:00', %s, %s), "
+            "(2, '7', 'e', '2017-01-01', '00:00:01', 0, -1)",
+            ("9" * 40, 2**63 - 1),
+        )
+    conn.commit()
+    conn.close()
+    return seeded
+
+
+def test_a_value_the_type_cannot_read_is_refused_or_warned_about(typed) -> None:
+    # PyMySQL writes the value into the SQL text, where MySQL refuses it and MariaDB warns.
+    typed.source.list_schemas()
+    if typed.source._variant == _MYSQL:
+        with pytest.raises(QueryFailed, match=r"^Incorrect DATETIME value: 'junk'$"):
+            _count(typed.source, "v", "at", ">", "junk")
+    else:
+        found = _count(typed.source, "v", "at", ">", "junk")
+        assert found.warnings is not None and "junk" in found.warnings.first
+    with pytest.raises(QueryFailed):
+        _count(typed.source, "v", "l", "=", "名")
+
+
+def test_a_list_of_times_finds_their_rows(typed) -> None:
+    assert _count(typed.source, "v", "clock", "IN", ["10:30:00", "00:00:01"]).count == 2
+
+
+def test_a_json_value_compares_as_what_it_is(seeded) -> None:
+    # MariaDB has no JSON boolean, and no cast to JSON.
+    conn = pymysql.connect(**seeded.kwargs)
+    with conn.cursor() as cur:
+        cur.execute("create table docs (id int primary key, doc json)")
+        cur.execute(
+            """insert into docs values (1, '{"flag": true, "n": 10}'), (2, '{"flag": false, "n": null}')"""
+        )
+    conn.commit()
+    conn.close()
+    for key, op, value in (
+        ("flag", "=", True),
+        ("flag", "!=", False),
+        ("flag", "=", "true"),
+        ("n", ">", {"number": "9"}),
+        ("n", "BETWEEN", [{"number": "5"}, {"number": "10.0"}]),
+        ("n", "!=", {"number": "5"}),
     ):
-        assert column_class(t, t) == expected, t
+        conditions = parse(json.dumps([{"column": "doc", "path": [key], "op": op, "value": value}]))
+        opts = QueryOpts(limit=10, offset=0, timeout_secs=5, filter=conditions)
+        assert [r["id"] for r in seeded.query_table(None, "docs", opts).rows] == ["1"], (key, op, value)
+
+
+def test_a_number_keeps_its_digits(typed) -> None:
+    for column, digits, found in (
+        ("d", "9" * 40, 1),
+        ("d", "9" * 39 + "8", 0),
+        ("big", str(2**63 - 1), 1),
+        ("big", str(2**63), 0),
+        ("big", "9" * 5000, 0),
+        ("big", "-" + "0" * 5000 + "1", 1),
+    ):
+        assert _count(typed.source, "v", column, "=", {"number": digits}).count == found, (column, len(digits))
+
+
+def test_warnings_come_with_a_filters_rows_and_counts_only(typed) -> None:
+    source = typed.source
+    page = {"limit": 10, "offset": 0, "timeout_secs": 5}
+    loose = parse('[{"column": "t", "op": "=", "value": {"number": "7"}}]')
+    data = source.query_table(None, "v", QueryOpts(filter=loose, **page))
+    assert len(data.rows) == 2
+    assert data.warnings is not None and data.warnings.count == 1 and "'7x'" in data.warnings.first
+    self_join = parse_join(
+        '{"table": "v", "joins": [{"type": "inner", "table": "v", '
+        '"on": [{"left": {"join": 0, "column": "big"}, "op": "=", "right": "t"}]}]}'
+    )
+    assert source.query_join(None, self_join, JoinOpts(**page)).warnings is not None
+    assert source.count_join(None, self_join, CountOpts(timeout_secs=5)).warnings is not None
+    # None without a warning, without a comparison, or on value counts, whose answer has no place for one.
+    exact = parse('[{"column": "t", "op": "=", "value": "7"}]')
+    assert source.query_table(None, "v", QueryOpts(filter=exact, **page)).warnings is None
+    assert source.query_table(None, "v", QueryOpts(**page)).warnings is None
+    assert source.value_counts(None, "v", ValueCountsOpts(5, "t", loose)).matching_rows == 2
+
+
+def test_the_warning_count_is_the_servers(typed) -> None:
+    # PyMySQL reads the count of a result as a signed 16-bit number, and the server stops it at 65,535.
+    conn = pymysql.connect(**typed.kwargs)
+    with conn.cursor() as cur:
+        cur.execute("create table many (t varchar(5) not null)")
+        cur.execute("insert into many select '1x' from information_schema.columns limit 200")
+        cur.execute("insert into many select a.t from many a join many b")
+        cur.execute("select count(*) from many")
+        ((rows,),) = cur.fetchall()
+    conn.commit()
+    conn.close()
+    assert 32_767 < rows < 65_536
+    found = _count(typed.source, "many", "t", "=", {"number": "1"})
+    assert found.count == rows
+    assert found.warnings == Warnings(first=found.warnings.first, count=rows)
+
+
+def test_no_connection_keeps_its_detail_out_of_the_message(variant_url) -> None:
+    # The server's own message for a failed login names the user and the host.
+    kwargs = {**connect_kwargs_from_url(variant_url), "user": "app_user", "password": "wrong"}
+    source = MySqlSource(QueuePool(lambda: pymysql.connect(**kwargs), pool_size=1))
+    with pytest.raises(DatabaseError, match="app_user") as failed:
+        source.list_schemas()
+    assert failed.value.message is None
+
+
+def test_an_exhausted_pool_is_a_database_error(variant_url) -> None:
+    kwargs = connect_kwargs_from_url(variant_url)
+    pool = QueuePool(lambda: pymysql.connect(**kwargs), pool_size=1, max_overflow=0, timeout=0.1)
+    held = pool.connect()
+    try:
+        with pytest.raises(DatabaseError) as failed:
+            MySqlSource(pool).list_schemas()
+        assert failed.value.message is None
+    finally:
+        held.close()
+        pool.dispose()
+
+
+def test_a_character_the_connections_encoding_lacks_is_a_refusal(typed) -> None:
+    pool = QueuePool(lambda: pymysql.connect(**{**typed.kwargs, "charset": "latin1"}), pool_size=1)
+    try:
+        assert _count(MySqlSource(pool), "v", "l", "=", "é").count >= 1
+        with pytest.raises(QueryFailed, match="can't encode character '名'") as refused:
+            _count(MySqlSource(pool), "v", "l", "=", "名")
+        assert "position" not in str(refused.value)
+    finally:
+        pool.dispose()
+
+
+@pytest.mark.parametrize(
+    ("errno", "trouble"),
+    [
+        # 3 is a full temporary disk.
+        *((n, True) for n in (3, 1026, 1053)),
+        # Mixed collations, a value too long, text that is not JSON.
+        *((n, False) for n in (1267, 1301, 3141)),
+    ],
+)
+def test_a_shutdown_is_not_the_requests_fault(errno: int, trouble: bool) -> None:
+    assert server_trouble(errno) is trouble
+
+
+def test_column_classes_follow_data_type() -> None:
+    for t, expected in (
+        ("bigint", ColumnClass.NUMBER),
+        ("TINYINT", ColumnClass.NUMBER),
+        ("decimal", ColumnClass.NUMBER),
+        ("VARCHAR", ColumnClass.TEXT),
+        ("enum", ColumnClass.ENUM),
+        ("json", ColumnClass.JSON),
+        ("float", ColumnClass.FLOAT),
+        ("double", ColumnClass.FLOAT),
+        ("date", ColumnClass.TEMPORAL),
+        ("datetime", ColumnClass.TEMPORAL),
+        ("timestamp", ColumnClass.TEMPORAL),
+        ("time", ColumnClass.TIME),
+        ("blob", ColumnClass.BINARY),
+        ("set", ColumnClass.OTHER),
+        ("year", ColumnClass.OTHER),
+    ):
+        assert column_class(t) == expected, t
 
 
 def test_types_cast_cannot_read_get_their_own_rendering() -> None:
@@ -408,7 +588,6 @@ def test_a_vector_sorts_and_groups_by_its_text() -> None:
     from ashurbanipal.db import QueryOpts
     from ashurbanipal.db.mysql import _JOIN_DIALECT
     from ashurbanipal.join import (
-        OTHER,
         CellRender,
         ColMeta,
         TableMeta,
@@ -420,8 +599,8 @@ def test_a_vector_sorts_and_groups_by_its_text() -> None:
     meta = TableMeta(
         name="t",
         columns=[
-            ColMeta("v", "vector(3)", OTHER, render=CellRender.MYSQL_VECTOR),
-            ColMeta("p", "point", OTHER, render=CellRender.WKT),
+            ColMeta("v", "vector(3)", ColumnClass.OTHER, render=CellRender.MYSQL_VECTOR),
+            ColMeta("p", "point", ColumnClass.OTHER, render=CellRender.WKT),
         ],
     )
 
@@ -464,7 +643,11 @@ def test_percent_signs_in_names_reach_sql_as_literal_text(seeded) -> None:
             {
                 "table": "%",
                 "joins": [
-                    {"type": "inner", "table": "%", "on": [{"left": {"join": 0, "column": "%s"}, "right": "%s"}]}
+                    {
+                        "type": "inner",
+                        "table": "%",
+                        "on": [{"left": {"join": 0, "column": "%s"}, "op": "=", "right": "%s"}],
+                    }
                 ],
             }
         )

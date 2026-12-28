@@ -14,7 +14,19 @@ import {
   waitForIdle,
   waitForTable,
 } from "./support/helpers";
-import { gotoJoin, joinParam, joinQuery, joinRequest, nextJoinResponse, ORDERS_USERS, writeSql } from "./support/join";
+import {
+  expandTableChips,
+  gotoJoin,
+  joinParam,
+  joinQuery,
+  joinRequest,
+  nextJoinResponse,
+  ORDERS_USERS,
+  openJoinOverlay,
+  showResult,
+  storedSavedJoins,
+  writeSql,
+} from "./support/join";
 
 // The result of a join in the normal grid.
 
@@ -84,7 +96,7 @@ test("sorting and filtering on a joined column send its table position", async (
   await page.locator("#filter").press("Enter");
   url = new URL((await response).url());
   expect(JSON.parse(url.searchParams.get("filter") as string)).toEqual([
-    { column: "is_active", join: 1, op: "=", value: "true" },
+    { column: "is_active", join: 1, op: "=", value: true },
     { logic: "AND", column: "status", join: 0, op: "=", value: "completed" },
   ]);
   await waitForIdle(page);
@@ -124,12 +136,12 @@ test("the record dialog groups a joined row by table, under the band's name", as
   await expect(page.locator("#record-referenced-by-wrap")).toBeHidden();
 });
 
-test("the server's 400 for a join it refuses shows in the overlay", async ({ page }) => {
+test("the database's own message for a join it refuses shows in the overlay", async ({ page }) => {
   const response = nextJoinResponse(page);
   await gotoApp(page, joinQuery("FROM orders o JOIN users u ON o.status = u.id"));
   expect((await response).status()).toBe(400);
   await expect(page.locator("#join-dialog")).toBeVisible();
-  await expect(page.locator("#join-error")).toContainText("cannot be joined");
+  await expect(page.locator("#join-error")).toHaveText("operator does not exist: uuid = order_status");
 });
 
 test("closing the overlay of a refused join link opens the join's start table", async ({ page }) => {
@@ -198,6 +210,130 @@ test("a filter on a column the join lacks is reported by the error line, not the
   expect((await response).status()).toBe(400);
   await expect(page.locator("#error")).not.toBeEmpty();
   await expect(page.locator("#join-dialog")).toBeHidden();
+});
+
+test("a filter the database refuses on a join in view is reported by the error line", async ({ page }) => {
+  await gotoJoin(page, ORDERS_USERS);
+  const response = nextJoinResponse(page);
+  await page.locator("#filter").fill("o.status = 'nope'");
+  await page.locator("#filter").press("Enter");
+  expect((await response).status()).toBe(400);
+  await expect(page.locator("#error")).toContainText('invalid input value for enum order_status: "nope"');
+  await expect(page.locator("#join-dialog")).toBeHidden();
+});
+
+test("saving a join whose filter fails keeps the message out of the join form", async ({ page }) => {
+  await gotoJoin(page, ORDERS_USERS);
+  await page.locator("#filter").fill("o.status = 'nope'");
+  await page.locator("#filter").press("Enter");
+  await expect(page.locator("#error")).toContainText("invalid input value for enum");
+  await page.getByRole("button", { name: "edit join" }).click();
+  await page.locator("#join-name").fill("orders with users");
+  const response = nextJoinResponse(page);
+  await page.locator("#join-run").click();
+  expect((await response).status()).toBe(400);
+  await expect(page.locator("#error")).toContainText("invalid input value for enum");
+  await expect(page.locator("#join-dialog")).toBeHidden();
+});
+
+test("a join the database refuses is not saved, and keeps the name typed for it", async ({ page }) => {
+  await openJoinOverlay(page);
+  await writeSql(page, ORDERS_USERS);
+  await page.locator("#join-name").fill("kept");
+  await showResult(page);
+  const before = await storedSavedJoins(page);
+  expect(before).toContain("kept");
+
+  // Editing the saved join into one the database refuses leaves the saved one as it was.
+  await page.locator("#join-edit-btn").click();
+  await writeSql(page, "FROM orders o JOIN users u ON o.status = u.id");
+  await page.locator("#join-name").fill("renamed");
+  let response = nextJoinResponse(page);
+  await page.locator("#join-run").click();
+  expect((await response).status()).toBe(400);
+  await expect(page.locator("#join-error")).toContainText("operator does not exist");
+  await expect(page.locator("#join-name")).toHaveValue("renamed");
+  await expect(page.locator("#join-delete")).toBeVisible();
+  expect(await storedSavedJoins(page)).toBe(before);
+
+  // Corrected, it replaces the saved join under the new name.
+  await writeSql(page, "FROM orders o JOIN users u ON o.user_id = u.id");
+  response = nextJoinResponse(page);
+  await page.locator("#join-run").click();
+  expect((await response).status()).toBe(200);
+  await expandTableChips(page);
+  await expect(page.locator("#tables li.join-chip.saved")).toHaveText("⋈ renamed");
+  expect(await storedSavedJoins(page)).not.toContain("kept");
+});
+
+test("a join that fails to load goes back to the overlay with all that was typed", async ({ page }) => {
+  await openJoinOverlay(page);
+  await page.route("**/api/tables/join*", (route) => route.abort());
+  await writeSql(page, ORDERS_USERS);
+  await page.locator("#join-name").fill("kept");
+  await page.locator("#join-run").click();
+  await expect(page.locator("#join-error")).toContainText("Couldn't open orders o ⟕ users u");
+  await expect(page.locator("#join-name")).toHaveValue("kept");
+  await expect(page.locator("#join-preview")).toContainText("JOIN users u ON o.user_id = u.id");
+  await expect(page.locator("#error")).toBeEmpty();
+  expect(await storedSavedJoins(page)).toBeNull();
+
+  await page.unroute("**/api/tables/join*");
+  const response = nextJoinResponse(page);
+  await page.locator("#join-run").click();
+  expect((await response).status()).toBe(200);
+  await expandTableChips(page);
+  await expect(page.locator("#tables li.join-chip.saved")).toHaveText("⋈ kept");
+});
+
+test("a slow join that loads late leaves the name of a newer one alone", async ({ page }) => {
+  await openJoinOverlay(page);
+  let answerSlow = () => {};
+  const slow = new Promise<void>((resolve) => {
+    answerSlow = resolve;
+  });
+  let requests = 0;
+  await page.route("**/api/tables/join?*", async (route) => {
+    requests++;
+    if (requests === 1) await slow;
+    await route.continue();
+  });
+  await writeSql(page, ORDERS_USERS);
+  await page.locator("#join-name").fill("slow one");
+  await page.locator("#join-run").click();
+  await expect.poll(() => requests).toBe(1);
+
+  await page.locator("#join-btn").click();
+  await writeSql(page, "FROM orders o JOIN users u ON o.status = u.id");
+  await page.locator("#join-name").fill("newer");
+  await page.route("**/api/tables/join?*", async (route) => {
+    // The older join answers first, then the database refuses the newer one.
+    const accepted = page.waitForResponse((r) => r.url().includes("/api/tables/join?") && r.status() === 200);
+    answerSlow();
+    await accepted;
+    await route.continue();
+  });
+  await page.locator("#join-run").click();
+  await expect(page.locator("#join-error")).toContainText("operator does not exist");
+  await expect(page.locator("#join-name")).toHaveValue("newer");
+  await expect.poll(() => storedSavedJoins(page)).toContain("slow one");
+});
+
+test("a join that only times out is saved", async ({ page }) => {
+  await page.route("**/api/tables/join*", (route) => route.fulfill(problem(500, "query timed out", "query_timeout")));
+  await openJoinOverlay(page);
+  await writeSql(page, ORDERS_USERS);
+  await page.locator("#join-name").fill("slow one");
+  await page.locator("#join-run").click();
+  await expect(page.locator("#join-notice")).toBeVisible();
+  await expandTableChips(page);
+  await expect(page.locator("#tables li.join-chip.saved")).toHaveText("⋈ slow one");
+});
+
+test("a timed-out join without an = pair is told to add one", async ({ page }) => {
+  await page.route("**/api/tables/join*", (route) => route.fulfill(problem(500, "query timed out", "query_timeout")));
+  await gotoApp(page, joinQuery("FROM orders o JOIN users u ON o.created_at > u.created_at"));
+  await expect(page.locator("#join-notice")).toContainText("Every join needs an = pair to be fast.");
 });
 
 test("a join the server rejects after it has loaded still opens the join overlay", async ({ page }) => {

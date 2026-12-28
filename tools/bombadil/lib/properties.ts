@@ -23,6 +23,8 @@ const DESIGNED_ERRORS = [
   // unknown column or a bad value is shown as it came (spec/protocol.md §5.4.2).
   /^not allowed: column "/,
   /^invalid filter: /,
+  // The same submit, for a value or a comparison Postgres itself refuses (§2 `query_failed`).
+  /^(operator does not exist: |invalid input (syntax|value) for |(value|date\/time field value) .*out of range|invalid hexadecimal d)/,
 ];
 
 // #error is for failures the reader can act on. Clicking around a healthy server on the seed

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple, assert_never
 from urllib.parse import urlsplit
 
@@ -14,33 +15,28 @@ from pymysql.cursors import Cursor
 if TYPE_CHECKING:
     from sqlalchemy.pool import Pool
 
-from ..filter import PATTERN_OPS, PathStep
+from ..filter import FilterLiteral, Number, PathStep, hex_bytes, literal_text
 from ..join import (
-    JSON,
-    OTHER,
-    TEXT,
-    UUID,
     VALUE_COUNTS_LIMIT,
+    Bind,
     BitsRender,
     BoundValue,
     CellRender,
     ColMeta,
     ColumnClass,
     ColumnRender,
+    Compared,
     Dialect,
-    EnumLabels,
     JoinData,
     JoinOpts,
     JoinPlan,
     JoinSpec,
     TableMeta,
-    TypedCompare,
     UniqueKey,
     build_count,
     build_select,
     build_table_value_counts,
     build_value_counts,
-    enum_class,
     group_unique_keys,
     json_path_string,
     plan_join,
@@ -48,7 +44,6 @@ from ..join import (
     table_schemas,
     table_where_clause,
     tie_break_keys,
-    typed_class,
 )
 from . import (
     CATALOG_TIMEOUT_SECS,
@@ -60,9 +55,9 @@ from . import (
     ConstraintPk,
     ConstraintUnique,
     CountOpts,
+    DatabaseError,
     DbSource,
     Engine,
-    FilterParseError,
     ForeignKey,
     ForeignKeyTarget,
     IndexInfo,
@@ -70,6 +65,7 @@ from . import (
     NotAllowedKind,
     QueryOpts,
     ReferencedBy,
+    RowCount,
     SchemaListing,
     Structure,
     TableData,
@@ -77,6 +73,7 @@ from . import (
     TableKind,
     ValueCounts,
     ValueCountsOpts,
+    Warnings,
     column_key,
     concat_columns,
     group_foreign_key_rows,
@@ -84,7 +81,9 @@ from . import (
     one_row,
     other_schema,
     pick_schema,
+    query_refusal,
     same_name,
+    unencodable,
     wrap_driver_errors,
 )
 
@@ -138,16 +137,88 @@ def _decode_cell(value: bytes | None, encoding: str) -> str | None:
     return None if value is None else value.decode(encoding, errors="replace")
 
 
-def _json_path(expr: str, path: tuple[PathStep, ...], ph: str) -> tuple[str, list[str]]:
-    """Only JSON_EXTRACT takes a bound path; the CASE maps a JSON null to SQL
-    NULL, with CONVERT for MariaDB's collation check. Left uncast so the
-    utf8mb4_bin text compares case-sensitively."""
+_MAX_DECIMAL_DIGITS = 65
+_MAX_DECIMAL_FRACTION = 30
+# The digits both engines read as a day beside a date column, with or without a
+# time, when they are text. An integer compares as that number, so every DATETIME
+# would be after it.
+_DATE_DIGITS_RE = re.compile(r"[0-9]{6}|[0-9]{8}|[0-9]{12}|[0-9]{14}")
+# Quoted text for a BIT column that is the digits the grid shows.
+_BIT_DIGITS_RE = re.compile(r"[01]{1,64}")
+
+
+def _value(col: ColMeta, value: FilterLiteral, bind: Bind) -> str:
+    """Binds a value for a comparison with `col` itself."""
+    if isinstance(value, Number):
+        if col.cast == "FLOAT":
+            return f"CAST({bind(value.digits)} AS FLOAT)"
+        if col.column_class == ColumnClass.TEMPORAL and _DATE_DIGITS_RE.fullmatch(value.digits):
+            return bind(value.digits)
+        return _number(value, bind)
+    if col.cast == "JSON":
+        # Without the cast, MySQL reads `{}` as a JSON string, which never equals a document.
+        return f"CAST({bind(literal_text(value))} AS JSON)"
+    if isinstance(value, bool):
+        return _whole(value, bind)
+    if isinstance(col.render, BitsRender) and _BIT_DIGITS_RE.fullmatch(value):
+        return f"CAST(CONV({bind(value)}, 2, 10) AS UNSIGNED)"
+    data = hex_bytes(value) if col.render is CellRender.HEX else None
+    return bind(value if data is None else data)
+
+
+def _whole(n: int, bind: Bind) -> str:
+    return f"CAST({bind(int(n))} AS SIGNED)"
+
+
+def _number(value: Number, bind: Bind) -> str:
+    """A number as MySQL reads it unquoted: an integer, an exact decimal with
+    the digits typed, or a double where it has an exponent or no decimal holds it."""
+    if (whole := value.int64()) is not None:
+        return _whole(whole, bind)
+    ph = bind(value.digits)
+    digits = value.digits.lstrip("+-")
+    integer, _, fraction = digits.partition(".")
+    exact = len(fraction) <= _MAX_DECIMAL_FRACTION and len(integer) + len(fraction) <= _MAX_DECIMAL_DIGITS
+    if exact and "e" not in digits.lower():
+        return f"CAST({ph} AS DECIMAL({_MAX_DECIMAL_DIGITS},{len(fraction)}))"
+    return f"CAST({ph} AS DOUBLE)"
+
+
+def _json_guarded(expr: str, path: tuple[PathStep, ...], bind: Bind) -> tuple[str, str]:
+    """The CASE that maps a JSON null to SQL NULL, up to its ELSE, and the value
+    that follows it. Only JSON_EXTRACT takes a bound path; CONVERT is for
+    MariaDB's collation check."""
     p = json_path_string(path)
-    sql = (
-        f"CASE WHEN JSON_TYPE(JSON_EXTRACT({expr}, {ph})) = CONVERT('NULL' USING utf8mb4) "
-        f"THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT({expr}, {ph})) END"
-    )
-    return sql, [p, p]
+    guard = f"CASE WHEN JSON_TYPE(JSON_EXTRACT({expr}, {bind(p)})) = CONVERT('NULL' USING utf8mb4) THEN NULL ELSE"
+    return guard, f"JSON_EXTRACT({expr}, {bind(p)})"
+
+
+def _json_text(expr: str, path: tuple[PathStep, ...], bind: Bind) -> str:
+    """Left uncast so the utf8mb4_bin text compares case-sensitively."""
+    guard, value = _json_guarded(expr, path, bind)
+    return f"{guard} JSON_UNQUOTE({value}) END"
+
+
+def _json_value(expr: str, path: tuple[PathStep, ...], bind: Bind) -> tuple[str, str]:
+    """The whole comparison sits inside the CASE: MariaDB reads a JSON `true`
+    as 1 only straight from JSON_EXTRACT."""
+    guard, value = _json_guarded(expr, path, bind)
+    return f"{guard} {value}", " END"
+
+
+def _json_literal(value: FilterLiteral, bind: Bind) -> str:
+    """MySQL has a JSON boolean, which equals no number."""
+    if isinstance(value, bool):
+        return f"CAST({bind(literal_text(value))} AS JSON)"
+    return _mariadb_json_literal(value, bind)
+
+
+def _mariadb_json_literal(value: FilterLiteral, bind: Bind) -> str:
+    """MariaDB has no JSON boolean, so `true` is 1 there, as in SQL."""
+    if isinstance(value, bool):
+        return _whole(value, bind)
+    assert isinstance(value, Number)
+    return _number(value, bind)
 
 
 def _render(column: str, render: ColumnRender) -> str:
@@ -241,26 +312,11 @@ def column_render(data_type: str, column_type: str, mariadb: bool) -> ColumnRend
     return CellRender.CAST
 
 
-def _compares_bare(col: ColMeta, op: str) -> bool:
-    """A utf8mb4 text, ENUM or SET column compares as stored for every op, so
-    its own collation decides case, and a UUID column for all but LIKE/ILIKE.
-    Any other charset keeps the text cast, since a value it cannot store would
-    be a database error (`spec/protocol.md` §5.4.2)."""
-    utf8mb4 = (col.collation or "").startswith("utf8mb4")
-    match col.column_class.kind:
-        case "text" | "enum":
-            return utf8mb4
-        case "uuid":
-            return op not in PATTERN_OPS
-        case _:
-            return utf8mb4 and col.type_name.startswith("set(")
-
-
 # MySQL doesn't treat `group is null` as grouped when group is an expression,
 # as for a vector (error 1055), so the groups are ordered and cut one level
 # out, by g0.k, or by g0.o where ties sort on a prefix of the group.
-def _value_counts(group: str, _text_tie: str | None, sort_tie: str | None, value: str, from_where: str) -> str:
-    tie_select, tie_carry, tie = ("", "", "k") if sort_tie is None else (f", {sort_tie} as o", ", g0.o", "o")
+def _value_counts(group: str, tie: str | None, value: str, from_where: str) -> str:
+    tie_select, tie_carry, tie = ("", "", "k") if tie is None else (f", {tie} as o", ", g0.o", "o")
     return (
         f"{value} as v, n, group_count, total from (select g0.k{tie_carry}, g0.n, g0.group_count, g0.total "
         f"from (select {group} as k{tie_select}, count(*) as n, count(*) over () as group_count, "
@@ -270,109 +326,137 @@ def _value_counts(group: str, _text_tie: str | None, sort_tie: str | None, value
     )
 
 
-# A BIT column's cast target, which _cast_param spells: not an SQL type, so no
-# other column's cast can be read as binary digits.
-_BIT_DIGITS = "bit digits"
-
-
-def _cast_param(ph: str, target: str) -> str:
-    return f"CAST(CONV({ph}, 2, 10) AS UNSIGNED)" if target == _BIT_DIGITS else f"CAST({ph} AS {target})"
-
-
 _JOIN_DIALECT = Dialect(
     quote=_quote_ident,
     render=_render,
-    cast_param=_cast_param,
+    value=_value,
     placeholder="%s",
     ilike="lowered-like",
-    compares_bare=_compares_bare,
     page="key-first",
-    json_path=_json_path,
+    json_text=_json_text,
+    json_value=_json_value,
+    json_literal=_json_literal,
     value_counts=_value_counts,
 )
+_MARIADB_DIALECT = dataclasses.replace(_JOIN_DIALECT, json_literal=_mariadb_json_literal)
 
 
-# The errors MySQL reports with SQLSTATE 22003, 22007 or 22008; pymysql
-# exposes only the error number.
-_BAD_VALUE_ERRNOS = frozenset({1264, 1292, 1367, 1441, 1690})
+def _dialect(variant: str) -> Dialect:
+    return _MARIADB_DIALECT if variant == _MARIADB else _JOIN_DIALECT
 
 
-@contextlib.contextmanager
-def _select_errors(table: str, filtered: bool) -> Iterator[None]:
-    """MySQL has no SELECT privilege gate, so a residual 1142 is NotAllowed, as is a
-    view that no longer resolves (1356) or whose definer is gone (1449, reported as
-    1045 to a role without SET_USER_ID); a bad value in a filtered query (a cast
-    out of range) is the filter's (`spec/protocol.md` §5.4.2)."""
+# A file, memory or storage error, a shutdown, a full temporary table, a lock
+# timeout, a deadlock, or a killed query. Every number under 1000 is one too.
+_TROUBLE_ERRNOS = frozenset({1021, 1024, 1026, 1030, 1034, 1037, 1038, 1041, 1053, 1114, 1205, 1213, 1317})
+
+
+def server_trouble(errno: int) -> bool:
+    """Whether the server failed for a reason no request causes."""
+    return errno < 1000 or errno in _TROUBLE_ERRNOS
+
+
+def _read(
+    conn: pymysql.connections.Connection,
+    cur: Cursor,
+    sql: str,
+    params: Sequence[BoundValue],
+    table: str,
+    compares: bool,
+) -> tuple[tuple[Any, ...], ...]:
+    """Runs the query that reads rows, a count or value counts, its text as
+    bytes, and names its failure (`spec/protocol.md` §2); any other error
+    propagates. MySQL has no SELECT privilege gate, so a table (1142) or a
+    column (1143) the role can't read is NotAllowed here, as is a view that no
+    longer resolves (1356) or whose definer is gone (1449, reported as 1045 to a
+    role without SET_USER_ID)."""
+    use_unicode, conn.use_unicode = conn.use_unicode, False
     try:
-        yield
+        cur.execute(sql, params)
+        return cur.fetchall()
+    except UnicodeEncodeError as exc:
+        raise unencodable(exc) from exc
     except pymysql.Error as exc:
-        if exc.args and exc.args[0] in (1045, 1142, 1356, 1449):
+        errno = exc.args[0] if exc.args and isinstance(exc.args[0], int) else 0
+        if errno in (1045, 1142, 1143, 1356, 1449):
             raise NotAllowed(f"table {table!r}", kind=NotAllowedKind.NOT_READABLE) from exc
-        if filtered and exc.args and exc.args[0] in _BAD_VALUE_ERRNOS:
-            raise FilterParseError(f"value invalid for this backend: {exc.args[-1]}") from exc
+        if compares and (refusal := query_refusal(exc, server_trouble(errno))) is not None:
+            raise refusal from exc
         raise
+    finally:
+        conn.use_unicode = use_unicode
 
 
-def typed_compare(data_type: str, column_type: str) -> TypedCompare | None:
-    """The typed filter comparison for an `information_schema.COLUMNS.DATA_TYPE`
-    and `COLUMN_TYPE` (`spec/protocol.md` §5.4.2); the casts are in
-    `docs/adapter-decisions.md` §5.4.2. A `tinyint(1)` is MySQL's `BOOLEAN`,
-    and some frameworks store a boolean as `bit(1)`."""
-    t = data_type.lower()
-    if t in ("tinyint", "smallint", "mediumint", "int", "integer", "bigint", "decimal", "numeric"):
-        bool_words = column_type.lower().startswith("tinyint(1)")
-        return TypedCompare("mysql-decimal", "DECIMAL(65,30)", bool_words=bool_words)
-    if t in _BINARY_TYPES:
-        return TypedCompare("hex", binds_bytes=True)
-    if t == "bit":
-        return TypedCompare("mysql-bits", _BIT_DIGITS, bool_words=column_type.lower() == "bit(1)")
-    return {
-        "float": TypedCompare("mysql-float", "FLOAT"),
-        "double": TypedCompare("mysql-float", "DOUBLE"),
-        "date": TypedCompare("mysql-date"),
-        "datetime": TypedCompare("mysql-datetime"),
-        "timestamp": TypedCompare("mysql-datetime"),
-        "time": TypedCompare("mysql-time"),
-    }.get(t)
-
-
-_ENUM_LABEL_RE = re.compile(r"'((?:[^']|'')*)'(,|$)", re.S)
-
-
-def enum_labels(data_type: str, column_type: str, collation: str | None) -> EnumLabels | None:
-    """An `ENUM`'s labels from its `COLUMN_TYPE`, `enum('a','b')`; None if it
-    can't be read, so the value is not checked."""
-    if data_type.lower() != "enum" or not (column_type.startswith("enum(") and column_type.endswith(")")):
+def _warnings(cur: Cursor, compares: bool) -> Warnings | None:
+    """What the statement `cur` last ran warned about, asked only when it held a
+    comparison from the request."""
+    # PyMySQL reads the count as a signed 16-bit number, so past 32,767 it is negative.
+    if not compares or cur.warning_count == 0:
         return None
-    rest = column_type[len("enum(") : -1]
-    labels = [""]  # MySQL stores '' for a value no label matched, and renders it so.
-    while rest:
-        m = _ENUM_LABEL_RE.match(rest)
-        if m is None:
-            return None
-        labels.append(m[1].replace("''", "'"))
-        rest = rest[m.end() :]
-        if m[2] == "," and not rest:
-            return None
-    if len(labels) == 1:
-        return None
-    return EnumLabels(tuple(labels), fold_case=(collation or "").endswith("_ci"))
+    # `show warnings` stops at max_error_count, its count doesn't.
+    cur.execute("show count(*) warnings")
+    count = int(one_row(cur)[0])
+    cur.execute("show warnings limit 1")
+    first = cur.fetchone()
+    # No row where max_error_count is 0, which keeps no messages.
+    return Warnings(first=first[2] if first else "", count=count)
 
 
-def column_class(data_type: str, column_type: str) -> ColumnClass:
-    """`spec/protocol.md` §5.11.2; the mapping is in `docs/adapter-decisions.md` §5.11."""
-    if (typed := typed_class(typed_compare(data_type, column_type))) is not None:
-        return typed
-    t = data_type.lower()
-    if t in ("char", "varchar", "tinytext", "text", "mediumtext", "longtext"):
-        return TEXT
-    if t == "uuid":
-        return UUID
-    if t == "enum":
-        return enum_class(column_type)
-    if t == "json":
-        return JSON
-    return OTHER
+_CLASSES = {
+    "tinyint": ColumnClass.NUMBER,
+    "smallint": ColumnClass.NUMBER,
+    "mediumint": ColumnClass.NUMBER,
+    "int": ColumnClass.NUMBER,
+    "integer": ColumnClass.NUMBER,
+    "bigint": ColumnClass.NUMBER,
+    "decimal": ColumnClass.NUMBER,
+    "numeric": ColumnClass.NUMBER,
+    "float": ColumnClass.FLOAT,
+    "double": ColumnClass.FLOAT,
+    "char": ColumnClass.TEXT,
+    "varchar": ColumnClass.TEXT,
+    "tinytext": ColumnClass.TEXT,
+    "text": ColumnClass.TEXT,
+    "mediumtext": ColumnClass.TEXT,
+    "longtext": ColumnClass.TEXT,
+    "uuid": ColumnClass.UUID,
+    "date": ColumnClass.TEMPORAL,
+    "datetime": ColumnClass.TEMPORAL,
+    "timestamp": ColumnClass.TEMPORAL,
+    "time": ColumnClass.TIME,
+    "enum": ColumnClass.ENUM,
+    "json": ColumnClass.JSON,
+    **dict.fromkeys(_BINARY_TYPES, ColumnClass.BINARY),
+}
+
+
+def column_class(data_type: str) -> ColumnClass:
+    """The `spec/protocol.md` §5.4.1 class of a native type; `docs/adapter-decisions/mysql-mariadb.md`
+    §5.11 has the mapping."""
+    return _CLASSES.get(data_type.lower(), ColumnClass.OTHER)
+
+
+def typed_column(name: str, data_type: str, column_type: str, mariadb: bool) -> ColMeta:
+    """A column with everything its type decides."""
+    dt = data_type.lower()
+    cls = column_class(dt)
+    render = column_render(dt, column_type, mariadb)
+    # A spatial value or a vector has no = that takes the text the grid shows.
+    by_text = render in (CellRender.WKT, CellRender.MARIADB_VECTOR, CellRender.MYSQL_VECTOR)
+    return ColMeta(
+        name=name,
+        type_name=column_type,
+        column_class=cls,
+        compared=Compared.TEXT_FOR_EQUALITY if by_text else Compared.ITSELF,
+        # Stored as characters, so its own LIKE reads what the grid shows.
+        native_like=cls in (ColumnClass.TEXT, ColumnClass.ENUM, ColumnClass.JSON) or dt == "set",
+        # What _value casts to: 0.1 is not the FLOAT the grid shows as 0.1, and `{}`
+        # would be a JSON string.
+        cast=dt.upper() if dt in ("float", "json") else None,
+        # MySQL finds no row for a TIME in a list of bound values.
+        splits_lists=cls == ColumnClass.TIME and not mariadb,
+        render=render,
+        sorts_by_prefix=sorts_by_prefix(dt),
+    )
 
 
 class ForeignKeyRow(NamedTuple):
@@ -422,7 +506,11 @@ class MySqlSource(DbSource):
     @contextlib.contextmanager
     def _operation(self) -> Iterator[pymysql.connections.Connection]:
         """One pooled connection and read-only transaction per operation, committed on success."""
-        pooled = self._pool.connect()
+        try:
+            pooled = self._pool.connect()
+        except Exception as exc:
+            # A failed login is the server's own error, which names the user and host.
+            raise DatabaseError(str(exc)) from exc
         try:
             conn: pymysql.connections.Connection = pooled.dbapi_connection  # type: ignore[assignment]
             # The operation's one transaction, ended by its commit (`spec/protocol.md` §6).
@@ -629,15 +717,11 @@ class MySqlSource(DbSource):
                 plan = plan_table(meta, opts)
                 # The statement is built from catalog names and generated
                 # aliases only; every value is a bound parameter.
-                body, filter_values = build_select(plan, _JOIN_DIALECT)
+                body, values = build_select(plan, _dialect(variant))
                 sql = _timed_select(variant, timeout, body)
-                use_unicode, conn.use_unicode = conn.use_unicode, False
-                try:
-                    with _select_errors(table, bool(filter_values)):
-                        cur.execute(sql, (*filter_values, opts.limit, opts.offset))
-                        mysql_rows = cur.fetchall()
-                finally:
-                    conn.use_unicode = use_unicode
+                params = (*values, opts.limit, opts.offset)
+                mysql_rows = _read(conn, cur, sql, params, table, plan.compares)
+                warnings = _warnings(cur, plan.compares)
                 rows = [
                     {col.name: _decode_cell(value, conn.encoding) for col, value in zip(columns, row, strict=True)}
                     for row in mysql_rows
@@ -654,7 +738,7 @@ class MySqlSource(DbSource):
                 )
                 (count,) = one_row(cur)
                 total_approx = count if count is not None else -1
-            return TableData(columns=columns, rows=rows, total_approx=total_approx)
+            return TableData(columns=columns, rows=rows, total_approx=total_approx, warnings=warnings)
 
     def _mariadb_json_columns(
         self, cur: Cursor, variant: str, schema: str, table: str, timeout_secs: int
@@ -684,23 +768,19 @@ class MySqlSource(DbSource):
             raise NotAllowed(f"table {table!r}", kind=NotAllowedKind.NOT_READABLE)
         pk_columns, fk_columns = self._key_metadata(cur, variant, schema, table, timeout_secs)
         json_columns = self._mariadb_json_columns(cur, variant, schema, table, timeout_secs)
-        columns = [
-            ColMeta(
-                name=name,
-                # column_type keeps what data_type drops: tinyint(1), int unsigned, an enum's members.
-                type_name="json" if name in json_columns else column_type,
-                column_class=JSON if name in json_columns else column_class(data_type, column_type),
-                compare=None if name in json_columns else typed_compare(data_type, column_type),
-                labels=enum_labels(data_type, column_type, collation or None),
-                render=column_render(data_type, column_type, variant == _MARIADB),
-                sorts_by_prefix=sorts_by_prefix(data_type),
+        columns = []
+        for name, data_type, comment, collation, column_type in column_rows:
+            # column_type keeps what data_type drops: tinyint(1), int unsigned, an enum's members.
+            col = dataclasses.replace(
+                typed_column(name, data_type, column_type, variant == _MARIADB),
                 collation=collation or None,
                 key=column_key(name, pk_columns, fk_columns),
                 references=fk_columns.get(name),
                 comment=(comment or None),
             )
-            for name, data_type, comment, collation, column_type in column_rows
-        ]
+            if name in json_columns:
+                col = dataclasses.replace(col, type_name="json", column_class=ColumnClass.JSON)
+            columns.append(col)
         keys = self._unique_keys(cur, variant, schema, table, timeout_secs)
         return TableMeta(schema=schema, name=table, columns=columns, order_keys=tie_break_keys(columns, keys))
 
@@ -744,7 +824,7 @@ class MySqlSource(DbSource):
         return plan_join(spec, tables, opts)
 
     @wrap_driver_errors(pymysql.Error)
-    def count_table(self, schema: str | None, table: str, opts: CountOpts) -> int:
+    def count_table(self, schema: str | None, table: str, opts: CountOpts) -> RowCount:
         with self._operation() as conn:
             variant = self._variant_of(conn)
             timeout = opts.timeout_secs
@@ -753,16 +833,15 @@ class MySqlSource(DbSource):
                 if table not in self._allowed_tables(cur, variant, resolved_schema, timeout):
                     raise NotAllowed(f"table {table!r}", kind=NotAllowedKind.TABLE)
                 meta = self._table_meta(cur, variant, resolved_schema, table, timeout)
-                where_clause, values = table_where_clause(opts.filter or [], meta, _JOIN_DIALECT)
+                where_clause, values = table_where_clause(opts.filter or [], meta, _dialect(variant))
                 # Identifiers are catalog-validated as in query_table; every value is a bound parameter.
                 body = f"count(*) from {_quote_ident(resolved_schema)}.{_quote_ident(table)}{where_clause}"
-                with _select_errors(table, bool(values)):
-                    cur.execute(_timed_select(variant, timeout, body), values)
-                    count = int(one_row(cur)[0])
-                return count
+                compares = bool(opts.filter)
+                ((count,),) = _read(conn, cur, _timed_select(variant, timeout, body), values, table, compares)
+                return RowCount(count, _warnings(cur, compares))
 
     @wrap_driver_errors(pymysql.Error)
-    def count_join(self, schema: str | None, spec: JoinSpec, opts: CountOpts) -> int:
+    def count_join(self, schema: str | None, spec: JoinSpec, opts: CountOpts) -> RowCount:
         with self._operation() as conn:
             variant = self._variant_of(conn)
             timeout = opts.timeout_secs
@@ -772,11 +851,10 @@ class MySqlSource(DbSource):
                 join_opts = JoinOpts.for_count(timeout, opts.filter)
                 plan = self._plan_join(cur, variant, listed, resolved_schema, spec, join_opts)
                 # Built from catalog names and generated aliases only.
-                body, values = build_count(plan, _JOIN_DIALECT)
-                with _select_errors(spec.table, bool(values)):
-                    cur.execute(_timed_select(variant, timeout, body), values)
-                    count = int(one_row(cur)[0])
-                return count
+                body, values = build_count(plan, _dialect(variant))
+                sql = _timed_select(variant, timeout, body)
+                ((count,),) = _read(conn, cur, sql, values, spec.table, plan.compares)
+                return RowCount(count, _warnings(cur, plan.compares))
 
     @wrap_driver_errors(pymysql.Error)
     def value_counts(self, schema: str | None, table: str, opts: ValueCountsOpts) -> ValueCounts:
@@ -790,8 +868,11 @@ class MySqlSource(DbSource):
                 meta = self._table_meta(cur, variant, resolved_schema, table, timeout)
                 # Identifiers are catalog-validated as in query_table; every value is a bound parameter.
                 from_ = f"{_quote_ident(resolved_schema)}.{_quote_ident(table)}"
-                body, values = build_table_value_counts(meta, from_, opts.column, opts.filter or [], _JOIN_DIALECT)
-                return self._fetch_value_counts(conn, cur, _timed_select(variant, timeout, body), values, table)
+                body, values = build_table_value_counts(
+                    meta, from_, opts.column, opts.filter or [], _dialect(variant)
+                )
+                rows = _read(conn, cur, _timed_select(variant, timeout, body), values, table, bool(opts.filter))
+                return ValueCounts.from_rows(rows, lambda v: _decode_cell(v, conn.encoding))
 
     @wrap_driver_errors(pymysql.Error)
     def value_counts_join(
@@ -806,24 +887,9 @@ class MySqlSource(DbSource):
                 join_opts = JoinOpts.for_count(timeout, opts.filter)
                 plan = self._plan_join(cur, variant, listed, resolved_schema, spec, join_opts)
                 # Built from catalog names and generated aliases only.
-                body, values = build_value_counts(plan, _JOIN_DIALECT, column_join, opts.column)
-                return self._fetch_value_counts(
-                    conn, cur, _timed_select(variant, timeout, body), values, spec.table
-                )
-
-    @staticmethod
-    def _fetch_value_counts(
-        conn: pymysql.connections.Connection, cur: Any, sql: str, values: list[BoundValue], table: str
-    ) -> ValueCounts:
-        """Runs a value-counts statement, reading each value as query_join reads a cell."""
-        use_unicode, conn.use_unicode = conn.use_unicode, False
-        try:
-            with _select_errors(table, bool(values)):
-                cur.execute(sql, values)
-                rows = cur.fetchall()
-        finally:
-            conn.use_unicode = use_unicode
-        return ValueCounts.from_rows(rows, lambda v: _decode_cell(v, conn.encoding))
+                body, values = build_value_counts(plan, _dialect(variant), column_join, opts.column)
+                rows = _read(conn, cur, _timed_select(variant, timeout, body), values, spec.table, plan.compares)
+                return ValueCounts.from_rows(rows, lambda v: _decode_cell(v, conn.encoding))
 
     @wrap_driver_errors(pymysql.Error)
     def query_join(self, schema: str | None, spec: JoinSpec, opts: JoinOpts) -> JoinData:
@@ -837,16 +903,15 @@ class MySqlSource(DbSource):
 
                 # The statement is built from catalog names and generated
                 # aliases only; every value is a bound parameter.
-                body, values = build_select(plan, _JOIN_DIALECT)
-                use_unicode, conn.use_unicode = conn.use_unicode, False
-                try:
-                    with _select_errors(spec.table, bool(values)):
-                        cur.execute(_timed_select(variant, timeout, body), (*values, opts.limit + 1, opts.offset))
-                        mysql_rows = cur.fetchall()
-                finally:
-                    conn.use_unicode = use_unicode
+                body, values = build_select(plan, _dialect(variant))
+                sql = _timed_select(variant, timeout, body)
+                params = (*values, opts.limit + 1, opts.offset)
+                mysql_rows = _read(conn, cur, sql, params, spec.table, plan.compares)
+                warnings = _warnings(cur, plan.compares)
                 rows, has_more = plan.rows_from(mysql_rows, opts.limit, lambda v: _decode_cell(v, conn.encoding))
-            return JoinData(columns=plan.column_infos(resolved_schema), rows=rows, has_more=has_more)
+            return JoinData(
+                columns=plan.column_infos(resolved_schema), rows=rows, has_more=has_more, warnings=warnings
+            )
 
     @wrap_driver_errors(pymysql.Error)
     def common_values(self, schema: str | None, table: str, column: str) -> list[tuple[str, float]]:

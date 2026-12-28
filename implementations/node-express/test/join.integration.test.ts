@@ -1,8 +1,10 @@
 import { Pool } from "pg";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { PostgresSource } from "../src/db/postgres.js";
-import { isQueryTimeout, UngroupableError, UnsortableError } from "../src/errors.js";
-import { BadJoinError, type JoinOpts, type JoinSpec, parseJoin } from "../src/join.js";
+import { ConnectionError, isQueryTimeout, QueryFailedError, UngroupableError, UnsortableError } from "../src/errors.js";
+import type { FilterItem } from "../src/filter.js";
+import { errorResult } from "../src/handlers.js";
+import { type JoinOpts, type JoinSpec, parseJoin } from "../src/join.js";
 import { describeWithEnv } from "./helpers.js";
 
 // Postgres catalog types the conformance seed cannot vary: enum identity,
@@ -23,7 +25,7 @@ function pairJoin(left: string, leftCol: string, right: string, rightCol: string
   return parseJoin(
     JSON.stringify({
       table: left,
-      joins: [{ type: "inner", table: right, on: [{ left: { join: 0, column: leftCol }, right: rightCol }] }],
+      joins: [{ type: "inner", table: right, on: [{ left: { join: 0, column: leftCol }, op: "=", right: rightCol }] }],
     }),
   );
 }
@@ -59,7 +61,9 @@ maybeDescribe("join against live Postgres", () => {
       create table ${sorting}.a (id int primary key, doc json, bag jsonb, dom ${sorting}.settings);
       create table ${sorting}.b (id int primary key);
       insert into ${sorting}.a values (1, '{}', '{}', '{}'), (2, '[]', '[]', '[]');
-      insert into ${sorting}.b values (1);`);
+      insert into ${sorting}.b values (1);
+      create table ${sorting}."😀" (id int primary key, "😀" int, doc json);
+      insert into ${sorting}."😀" values (1, 1, '{}');`);
     await pool.query(`drop schema if exists ${slow} cascade; create schema ${slow};`);
     await pool.query(`
       create table ${slow}.a as select g as id, g % 2 as k from generate_series(1, 20000) g;
@@ -76,30 +80,19 @@ maybeDescribe("join against live Postgres", () => {
     await pool.end();
   });
 
-  it("pairs enums only within one type and never joins arrays", async () => {
-    const same = await source.queryJoin(types, pairJoin("a", "m", "b", "m"), opts(), 5000);
-    expect(same.rows).toHaveLength(1);
-    await expect(source.queryJoin(types, pairJoin("a", "m", "b", "z"), opts(), 5000)).rejects.toBeInstanceOf(
-      BadJoinError,
-    );
-    await expect(source.queryJoin(types, pairJoin("a", "tags", "b", "tags"), opts(), 5000)).rejects.toBeInstanceOf(
-      BadJoinError,
-    );
-    const mixed = await source.queryJoin(types, pairJoin("a", "n", "b", "n"), opts(), 5000);
-    expect(mixed.rows).toHaveLength(1);
+  it("joins enums of one type and arrays, and leaves two enum types to Postgres to refuse", async () => {
+    for (const column of ["m", "tags", "n"]) {
+      const joined = await source.queryJoin(types, pairJoin("a", column, "b", column), opts(), 5000);
+      expect(joined.rows, column).toHaveLength(1);
+    }
+    const mixed = source.queryJoin(types, pairJoin("a", "m", "b", "z"), opts(), 5000);
+    await expect(mixed).rejects.toBeInstanceOf(QueryFailedError);
+    await expect(mixed).rejects.toThrow(/^operator does not exist: /);
   });
 
   // Postgres rejects a comparison of two different explicit collations, while
-  // the default collation yields to an explicit one; the metadata reports only
-  // the explicit ones.
-  it("reports explicit collations and refuses a pair that would clash", async () => {
-    const table = await source.queryTable(
-      collation,
-      "a",
-      { limit: 10, offset: 0, descending: false, filter: [] },
-      5000,
-    );
-    expect(table.columns.map((c) => c.collation)).toEqual([undefined, "C", "POSIX", undefined]);
+  // the default collation yields to an explicit one.
+  it("fails clashing text collations with Postgres's own message", async () => {
     for (const [l, r] of [
       ["c", "c"],
       ["c", "d"],
@@ -109,9 +102,9 @@ maybeDescribe("join against live Postgres", () => {
       const joined = await source.queryJoin(collation, pairJoin("a", l, "b", r), opts(), 5000);
       expect(joined.rows, `${l} to ${r}`).toHaveLength(1);
     }
-    await expect(source.queryJoin(collation, pairJoin("a", "p", "b", "p"), opts(), 5000)).rejects.toThrow(
-      /different text collations/,
-    );
+    const clash = source.queryJoin(collation, pairJoin("a", "p", "b", "p"), opts(), 5000);
+    await expect(clash).rejects.toBeInstanceOf(QueryFailedError);
+    await expect(clash).rejects.toThrow(/^could not determine which collation to use/);
   });
 
   // A json, xml or geometric column has no ordering operator, so a sort on it is
@@ -130,6 +123,38 @@ maybeDescribe("join against live Postgres", () => {
     }
     const table = await source.queryTable(sorting, "a", tableOpts, 5000);
     expect(table.columns[3].class).toBe("json");
+  });
+
+  // One code (42883) covers all three; only the error's position tells them
+  // apart, and it counts the emoji in the names as one character each.
+  it("tells a refused sort, grouping and comparison apart", async () => {
+    const table = "😀";
+    const page = (over: object) =>
+      source.queryTable(sorting, table, { limit: 10, offset: 0, descending: false, filter: [], ...over }, 5000);
+    const emoji = { column: "😀", op: "=", value: { number: "1" } };
+    const refused = { logic: "AND" as const, column: "doc", op: "<", value: "{}" };
+    await expect(page({ sort: "doc", filter: [emoji] })).rejects.toBeInstanceOf(UnsortableError);
+    await expect(page({ sort: "doc", filter: [emoji, refused] })).rejects.toThrow(/^operator does not exist: json </);
+    await expect(page({ sort: "id", filter: [emoji, refused] })).rejects.toBeInstanceOf(QueryFailedError);
+    const group = (filter: FilterItem[]) => source.valueCounts(sorting, table, "doc", filter, 5000);
+    await expect(group([emoji])).rejects.toBeInstanceOf(UngroupableError);
+    await expect(group([emoji, refused])).rejects.toBeInstanceOf(QueryFailedError);
+  });
+
+  it("a failed login names no user or host", async () => {
+    const url = new URL(databaseUrl ?? "");
+    url.password = "wrong";
+    const denied = new Pool({ connectionString: url.toString(), max: 1 });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const err = await new PostgresSource(denied).listTables(undefined, 5000).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ConnectionError);
+      expect(String((err as Error).cause)).toContain(url.username);
+      expect(errorResult(err).body).not.toContain(url.username);
+    } finally {
+      log.mockRestore();
+      await denied.end();
+    }
   });
 
   it("names a slow join a query timeout and keeps the pool usable", async () => {
@@ -158,8 +183,8 @@ maybeDescribe("join against live Postgres", () => {
     expect(isQueryTimeout(join), String(join)).toBe(true);
     expect(Date.now() - started).toBeLessThan(5000);
 
-    expect(await source.countTable(slow, "a", [], 5000)).toBe(20000);
-    expect(await source.countJoin(slow, pairJoin("a", "id", "b", "id"), [], 5000)).toBe(20000);
+    expect(await source.countTable(slow, "a", [], 5000)).toEqual({ count: 20000 });
+    expect(await source.countJoin(slow, pairJoin("a", "id", "b", "id"), [], 5000)).toEqual({ count: 20000 });
   });
 
   it("groups value counts by type, and names slow ones a query timeout", async () => {

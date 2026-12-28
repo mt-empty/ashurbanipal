@@ -55,6 +55,14 @@ const violations: Record<string, (j: Raw, i: number) => Raw> = {
     const [pair] = entry(j, i).on as Raw[];
     return withEntry(j, i, { ...entry(j, i), on: [{ ...pair, right: 3 }] });
   },
+  "no on.op": (j, i) => {
+    const [{ op, ...pair }] = entry(j, i).on as Raw[];
+    return withEntry(j, i, { ...entry(j, i), on: [pair] });
+  },
+  "on.op outside the six": (j, i) => {
+    const [pair] = entry(j, i).on as Raw[];
+    return withEntry(j, i, { ...entry(j, i), on: [{ ...pair, op: "LIKE" }] });
+  },
   "empty columns": (j) => ({ ...j, columns: [] }),
   "a column listed twice": (j) => ({
     ...j,

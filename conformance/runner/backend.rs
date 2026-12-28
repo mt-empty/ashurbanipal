@@ -104,24 +104,12 @@ pub enum ExpressionIndexes {
 /// What a `LIKE`/`ILIKE` pattern ending in `\` does (`spec/protocol.md`
 /// §5.4.2).
 pub enum TrailingLikeEscape {
-    /// Postgres: SQLSTATE `22025`, reported as 400 `invalid_filter`.
-    InvalidFilter,
+    /// Postgres: SQLSTATE `22025`, reported as 400 `query_failed`.
+    QueryFailed,
     /// MySQL/MariaDB: the `\` is a literal character.
     Literal,
     /// SQLite: the pattern matches nothing.
     MatchesNothing,
-}
-
-/// Whether a value compared typed must fit its column's form
-/// (`spec/protocol.md` §5.4.2).
-#[derive(PartialEq, Eq)]
-pub enum TypedValueCheck {
-    /// Postgres and MySQL/MariaDB: a value that does not fit is a 400.
-    Enforced,
-    /// SQLite: a stored value need not match its declared type, so the check
-    /// is skipped for every class but `binary` and a bad value simply matches
-    /// what it matches.
-    Skipped,
 }
 
 impl Backend {
@@ -220,16 +208,9 @@ impl Backend {
         }
     }
 
-    pub fn typed_value_check(self) -> TypedValueCheck {
-        match self {
-            Backend::Postgres | Backend::Mysql => TypedValueCheck::Enforced,
-            Backend::Sqlite => TypedValueCheck::Skipped,
-        }
-    }
-
     pub fn trailing_like_escape(self) -> TrailingLikeEscape {
         match self {
-            Backend::Postgres => TrailingLikeEscape::InvalidFilter,
+            Backend::Postgres => TrailingLikeEscape::QueryFailed,
             Backend::Mysql => TrailingLikeEscape::Literal,
             Backend::Sqlite => TrailingLikeEscape::MatchesNothing,
         }
@@ -253,7 +234,13 @@ impl Backend {
     /// Base tables this engine's seed has and Postgres's or another's lacks.
     pub fn engine_tables(self) -> &'static [&'static str] {
         match self {
-            Backend::Mysql => &["mysql_types", "long_values", "binary_keys", "binary_refs"],
+            Backend::Mysql => &[
+                "mysql_types",
+                "long_values",
+                "binary_keys",
+                "binary_refs",
+                "comparable_types",
+            ],
             Backend::Sqlite => &[
                 "strict_types",
                 "binary_keys",
@@ -261,8 +248,9 @@ impl Backend {
                 "generated_columns",
                 "damaged_text",
                 "search_docs",
+                "comparable_types",
             ],
-            Backend::Postgres => &["builtin_types"],
+            Backend::Postgres => &["builtin_types", "comparable_types"],
         }
     }
 

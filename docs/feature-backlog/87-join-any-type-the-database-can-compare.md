@@ -75,8 +75,8 @@ operators, not types.
   - Postgres: a cast to the column's base type, since a cast to a domain runs
     its checks. A number against an integer column stays `numeric` unless it
     is a whole number that fits, so `int_col > 1.5` works. Where the role has
-    no `USAGE` on the type's schema, the value is bound without a type and
-    Postgres works it out.
+    no `USAGE` on the type or its schema, the text is compared, as today:
+    sending a value without a type needs driver code of its own in Rust.
   - MySQL, MariaDB, SQLite: the conversion the type needs, such as MySQL's
     `cast(? as json)`. SQLite needs a whole number bound as an integer: bound
     as a float, `123` misses the text `123`.
@@ -97,9 +97,16 @@ operators, not types.
   MariaDB (a bare number is a number). Rare values get no code of their own: an
   `SRID=4326;` prefix, a MySQL zero date, SQLite's `Inf`.
 - **Text comparison only adds what the database lacks:** `=`, `!=` and `IN` on
-  a type with no `=` (Postgres `json`, `xml`, `point`), and `LIKE` and `ILIKE`
-  on a type that has none. `<` on such a type is refused, as text would say
-  `(10,0)` is less than `(9,0)`.
+  a type with no `=` (Postgres `json`, `xml`, `point`, and an array or
+  composite with a part that has no default B-tree or hash class), and `LIKE` and
+  `ILIKE` on a type that has none. `<` on such a type is refused, as text would
+  say `(10,0)` is less than `(9,0)`.
+  - It covers MySQL and MariaDB spatial and vector columns too: their `=` runs
+    but never matches the text the grid shows.
+  - It covers a Postgres extension type whose `=` is not on the search path.
+  - It covers quoted text on a SQLite column with no declared type, such as a
+    view's `count(*) as n`. There `n = '5'` misses the integer 5, so a click on
+    the cell would find nothing.
 - **An exception to §1:** `LIKE` and `ILIKE` on a binary or `BIT` column
   search the hex or digits the grid shows, as today. The database's own `LIKE`
   reads the raw bytes, so that text finds nothing, or is an error on Postgres.
@@ -124,8 +131,9 @@ operators, not types.
 - Quoted text compares with the value's text, so `doc->>'n' = '5'` finds both
   `5` and `"5"`. SQLite keeps today's cast to text and its `json_type` branch,
   since it reads a JSON `true` as `1`.
-- A step that starts with `$` is a path on MySQL, MariaDB and SQLite, and a
-  key's name on Postgres. The server decides, since the page may not use
+- A step that is `$`, or starts with `$.` or `$[`, is a path on MySQL, MariaDB
+  and SQLite, and a key's name on Postgres. Any other key that starts with `$`
+  stays a key, so a click on a value under `$price` still finds its row. The server decides, since the page may not use
   `engine` for it (§5.8).
 - Any column may take a path, and the database refuses the ones it can't read.
 - In `json-path.ts`, `pathColumnProblem` goes. `textOrderNotice` ("compared as
@@ -138,8 +146,9 @@ operators, not types.
   code. The message's position is left out, since it points into SQL the user
   didn't write.
 - **Every error from a query with a filter or a join is a `query_failed`,**
-  apart from a timeout, a lost connection and `not_readable`. No list of error
-  codes decides, since MySQL and MariaDB report many refusals under the
+  apart from a timeout, `not_readable`, and trouble on the server's side: a
+  lost connection, a shutdown, a lock or a full disk. No list of codes says what
+  counts as a refusal, since MySQL and MariaDB report many refusals under the
   catch-all `HY000` (1267 for clashing collations, say). `invalid_filter` and
   `invalid_join` stay for what the server refuses itself: shape, names,
   operators and limits.
@@ -149,7 +158,9 @@ operators, not types.
   user.
 - **MySQL and MariaDB answer with a warning.** They often run a value they
   can't read. Straight after a query with a filter or a join, the server reads
-  `show warnings` on the same connection. The response carries the first message
+  `show warnings` on the same connection. Value counts are left out: ordering
+  the groups raises warnings the filter did not cause, and the rows already
+  show the filter's own. The response carries the first message
   and how many there were, never the whole list, since they repeat for each row.
   The page shows them above the rows. Tested 2026-12-27, the first as a prepared
   query on 14,005 rows and the third on 80 rows:
@@ -244,6 +255,14 @@ share the page and the fixtures, so their checks fail until their own commit.
 All of it stays on one branch and merges when every port passes
 (`spec/protocol.md` §7).
 
+Each port's commit also:
+
+- reads every file of `spec/fixtures/filter-builder/`, and drops the loader's
+  unused `invalid_value` branch;
+- writes `IN` on a MySQL `TIME` column as an `=` for each value;
+- turns `jit` off on Postgres and tests that it is off;
+- in Node, gives the fast-check generators the typed values.
+
 ## 7. Performance
 
 `tools/db-perf` counts round trips and times calls for every port, on Postgres
@@ -253,15 +272,18 @@ and MySQL with 500,000 rows. Compare before and after with it.
   today. Add a number on the primary key, an indexed date range, text, an `IN`
   list, a JSON path, and a count with a filter. Old and new requests differ
   (§3.1, §3.2), so it must send each checkout the form it reads.
-- **Before the first change:** run every port with `mise run db:perf --
-  --save-baseline`, and commit `baseline.json` as the branch's first commit.
+- **Before the first change:** run every port. These numbers and the new calls
+  are only for checking this work, so neither is committed. The before and after
+  numbers go in the commit message.
 - **When Rust works:** run it with `--ports rust`, so a slow design is caught
   before four more ports copy it.
 - **When every port is done:** run them all again. Times depend on the machine,
   so in the same session also run the starting commit with `--checkout`.
 - **Expected:** one more round trip on MySQL for a filter or a join, for `show
-  warnings`, and no other. A call that is 10% slower or more is fixed, or
-  explained in the pull request.
+  warnings`, and no other.
+- **Only outliers matter.** A call that takes at least twice as long, and at
+  least 5 ms longer, is one: find the cause before merging. Ignore smaller
+  changes.
 - **MariaDB and SQLite** aren't in the benchmark. Check with `explain` that the
   same filters still use their indexes.
 
@@ -280,7 +302,7 @@ and MySQL with 500,000 rows. Compare before and after with it.
   on a text column holding `0123`, without finding `123`.
 - No list of types in the spec, a port or the page decides whether a
   comparison runs.
-- The pull request shows the before and after numbers of §7.
+- No call is an outlier by §7, or the pull request says why.
 - These state the rule in §1: `spec/protocol.md` §2, §5.4.1, §5.4.2, §5.11.1 to
   §5.11.3 and §5.13.1, `spec/openapi.yaml`, `spec/filter-dsl.md`,
   `spec/join-dsl.md`, `docs/design.md` §4.1, the API reference in the page

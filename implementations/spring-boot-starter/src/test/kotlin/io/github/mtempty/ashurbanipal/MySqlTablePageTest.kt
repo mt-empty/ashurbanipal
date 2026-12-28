@@ -9,7 +9,7 @@ class MySqlTablePageTest {
     private val orders = tables.getValue("ashurbanipal.orders").let { it.copy(columns = it.columns.take(4)) }
 
     private fun page(meta: TableMeta, sort: String? = null, descending: Boolean = false): String =
-        buildJoinSelect(planTable(meta, QueryOpts(50, 0, sort, descending, null)), MYSQL_DIALECT).first
+        buildJoinSelect(planTable(meta, QueryOpts(50, 0, sort, descending, null)), mysqlDialect(Variant.MYSQL)).first
 
     @Test
     fun `a keyed table page is cut from its key`() {

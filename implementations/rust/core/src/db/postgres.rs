@@ -1,21 +1,22 @@
-use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
+use sqlx::postgres::{PgDatabaseError, PgErrorPosition};
 use sqlx::{PgPool, Postgres, Transaction};
 
 use super::{
-    column_key, filter_value_error, group_foreign_keys, group_referenced_by, merge_runs,
-    no_default_schema, quote_ident, row_to_json, ColumnPair, ColumnRef, ConstraintCheck,
-    ConstraintFk, ConstraintPk, ConstraintUnique, Constraints, CountOpts, DbError, DbSource,
-    Engine, ForeignKey, ForeignKeyTarget, Ident, IndexInfo, NotAllowedKind, QueryOpts,
-    ReferencedBy, SchemaListing, Structure, TableData, TableInfo, TableKind, ValueCounts,
-    ValueCountsOpts, CATALOG_TIMEOUT_SECS,
+    column_key, group_foreign_keys, group_referenced_by, merge_runs, no_default_schema,
+    query_error, quote_ident, row_to_json, ColumnPair, ColumnRef, ConstraintCheck, ConstraintFk,
+    ConstraintPk, ConstraintUnique, Constraints, CountOpts, DbError, DbSource, Engine, ForeignKey,
+    ForeignKeyTarget, Ident, IndexInfo, NotAllowedKind, QueryOpts, ReferencedBy, RowCount,
+    SchemaListing, Structure, TableData, TableInfo, TableKind, ValueCounts, ValueCountsOpts,
+    CATALOG_TIMEOUT_SECS,
 };
-use crate::filter::{FilterOp, ValueForm};
+use crate::filter::{FilterLiteral, PathStep};
 use crate::join::{
-    self, group_unique_keys, tie_break_keys, BoundValue, ColMeta, ColumnClass, Dialect, IlikeStyle,
-    JoinData, JoinOpts, JoinSpec, KeyPart, PageShape, Render, TableMeta, TypedCompare, UniqueKey,
+    self, group_unique_keys, tie_break_keys, BoundValue, ColMeta, ColumnClass, Comparison, Dialect,
+    IlikeStyle, JoinData, JoinOpts, JoinSpec, KeyPart, PageShape, Render, TableMeta, UniqueKey,
+    ValueCast,
 };
 
 /// A table `readable_table_oid_in_tx` found, named as the catalog spells it.
@@ -33,23 +34,54 @@ fn render(column: &str, _render: Render) -> String {
     format!("{column}::text")
 }
 
-fn cast_param(placeholder: &str, target: &str) -> String {
-    format!("{placeholder}::{target}")
+/// Binds a value cast to the type it is compared as: the column's own, and for
+/// a number in an integer or `numeric` column whatever holds it exactly, so
+/// `int_col > 1.5` runs and `int8` still serves the column's index.
+fn value(
+    col: &ColMeta,
+    value: &FilterLiteral,
+    bind: &mut dyn FnMut(BoundValue) -> String,
+) -> String {
+    let p = bind(BoundValue::Text(value.as_text().to_string()));
+    match (&col.cast, value) {
+        (ValueCast::PgNumber(_), FilterLiteral::Number(n)) if n.parse::<i64>().is_ok() => {
+            format!("{p}::int8")
+        }
+        (ValueCast::PgNumber(_), FilterLiteral::Number(_)) => format!("{p}::numeric"),
+        (ValueCast::PgNumber(t) | ValueCast::PgType(t), _) => format!("{p}::{t}"),
+        _ => p,
+    }
 }
 
 /// `(col -> $3::text -> $4::int ->> $5::text)`: one bind per step; the cast
 /// picks the key or index form of the operator, on `json` and `jsonb` alike.
-fn json_path(
+fn json_text(column: &str, path: &[PathStep], bind: &mut dyn FnMut(String) -> String) -> String {
+    json_arrows(column, path, "->>", bind)
+}
+
+/// The same path ending in `->`, read as `jsonb` whatever the column's type,
+/// since `json` has no comparison. Only the value found is converted.
+fn json_value(
     column: &str,
-    path: &[crate::filter::PathStep],
+    path: &[PathStep],
+    bind: &mut dyn FnMut(String) -> String,
+) -> (String, &'static str) {
+    let value = json_arrows(column, path, "->", bind);
+    (format!("nullif({value}::jsonb, 'null'::jsonb)"), "")
+}
+
+fn json_arrows(
+    column: &str,
+    path: &[PathStep],
+    last: &str,
     bind: &mut dyn FnMut(String) -> String,
 ) -> String {
     let mut out = format!("({column}");
     for (i, step) in path.iter().enumerate() {
-        let arrow = if i + 1 == path.len() { "->>" } else { "->" };
+        let arrow = if i + 1 == path.len() { last } else { "->" };
         let p = match step {
-            crate::filter::PathStep::Key(k) => format!("{}::text", bind(k.clone())),
-            crate::filter::PathStep::Index(n) => format!("{}::int", bind(n.to_string())),
+            PathStep::Key(k) => format!("{}::text", bind(k.clone())),
+            PathStep::Index(n) => format!("{}::int", bind(n.to_string())),
         };
         out.push_str(&format!(" {arrow} {p}"));
     }
@@ -57,15 +89,20 @@ fn json_path(
     out
 }
 
+/// In a subselect, so Postgres converts the value once: `to_jsonb` is only `stable`, and it would
+/// run for every row.
+fn json_literal(value: &FilterLiteral, bind: &mut dyn FnMut(BoundValue) -> String) -> String {
+    let target = match value {
+        FilterLiteral::Bool(_) => "boolean",
+        _ => "numeric",
+    };
+    let p = bind(BoundValue::Text(value.as_text().to_string()));
+    format!("(select to_jsonb({p}::{target}))")
+}
+
 // `collate "C"` makes a text tie byte order, whatever the column's collation.
-fn value_counts(
-    group: &str,
-    text_tie: Option<&str>,
-    _sort_tie: Option<&str>,
-    value: &str,
-    from_where: &str,
-) -> String {
-    let tie = text_tie.map_or_else(|| group.to_string(), |t| format!("{t} collate \"C\""));
+fn value_counts(group: &str, tie: Option<&str>, value: &str, from_where: &str) -> String {
+    let tie = tie.map_or_else(|| group.to_string(), |t| format!("{t} collate \"C\""));
     format!(
         "{value} as v, n, group_count, total from (select {group} as k, {tie} as t, \
          count(*) as n, count(*) over () as group_count, (sum(count(*)) over ())::int8 as total \
@@ -75,21 +112,16 @@ fn value_counts(
     )
 }
 
-/// `IS [NOT] NULL` tests the column itself, so a row type whose fields are
-/// all NULL (text `(,)`) is NULL; every other untyped op compares the text.
-fn compares_bare(_col: &ColMeta, op: FilterOp) -> bool {
-    matches!(op, FilterOp::IsNull | FilterOp::IsNotNull)
-}
-
 const DIALECT: Dialect = Dialect {
     quote: quote_ident,
     render,
-    cast_param,
+    value,
     numbered: true,
     ilike: IlikeStyle::Native,
     like_escape: "",
-    compares_bare,
-    json_path,
+    json_text,
+    json_value,
+    json_literal,
     value_counts,
     page: PageShape::RenderAfterLimit,
 };
@@ -127,28 +159,67 @@ fn table_kind(relkind: &str) -> TableKind {
     }
 }
 
-/// Each column of the relation `$1` (an OID) the role can see, in table order,
-/// with the facts [`ColumnType`] reads. `x` is the column's type, or a
-/// domain's base type; `e` is `x`, or its element type when `x` is an array.
-/// Read from `pg_attribute` because `information_schema.columns` leaves out
-/// materialized views; the privilege filter is that view's own. The default
-/// collation (oid 100) is left out: it yields to an explicit one in a
-/// comparison, so it never clashes.
+/// Each column of the relation `$1` (an OID) the role can see, in table order, as
+/// a [`PgColumn`]. `x` is the column's type or a domain's base type, `e` an array's
+/// element type or `x`; `docs/adapter-decisions/postgres.md` §5.4.2 ("What has no
+/// comparison") explains `type_fact`, §5.4.1 the use of `pg_attribute`. Collation
+/// 100 is the database's default.
 const READABLE_COLUMNS_SQL: &str = "\
+with own(fact, typ) as (
+  select o.oprname::text, o.oprleft
+    from pg_operator o
+   where o.oprname in ('=', '~~') and (o.oprname = '~~' or o.oprleft = o.oprright)
+     and pg_operator_is_visible(o.oid)
+  union all
+  select am.amname::text, oc.opcintype
+    from pg_opclass oc
+    join pg_am am on am.oid = oc.opcmethod
+   where oc.opcdefault and am.amname in ('btree', 'hash')
+), type_fact(fact, typ) as (
+  select fact, typ from own
+  union all
+  select own.fact, k.castsource
+    from own
+    join pg_cast k on k.casttarget = own.typ
+   where k.castmethod = 'b' and k.castcontext = 'i'
+)
 select a.attname::text as name,
        x.typtype::text as base_kind, x.typname::text as base_name, nx.nspname::text as base_schema,
        x.typelem <> 0 and x.typlen = -1 as is_array,
        format_type(x.oid, null) as sql_name,
-       e.typtype::text as element_kind, e.typname::text as element_name,
-       ne.nspname::text as element_schema,
-       exists (select 1 from pg_opclass oc
-               join pg_am am on am.oid = oc.opcmethod
-               where am.amname = 'btree' and oc.opcdefault and oc.opcintype = e.oid)
-         or exists (select 1 from pg_cast k
-                    join pg_opclass oc on oc.opcintype = k.casttarget and oc.opcdefault
-                    join pg_am am on am.oid = oc.opcmethod and am.amname = 'btree'
-                    where k.castsource = e.oid and k.castmethod = 'b'
-                      and k.castcontext = 'i') as element_ordered,
+       e.typtype::text as element_kind,
+       e.oid in (select typ from type_fact where fact = 'btree') as element_ordered,
+       case when e.typtype = 'c' or e.typarray = x.oid then (
+         with recursive part(typ) as (
+           select x.oid
+           union
+           select inner_type.typ
+             from part
+             join pg_type p on p.oid = part.typ
+             cross join lateral (
+               select p.typbasetype where p.typtype = 'd'
+               union all
+               select i.oid from pg_type i
+                where p.typlen = -1 and i.oid = p.typelem and i.typarray = p.oid
+               union all
+               select m.atttypid from pg_attribute m
+                where p.typtype = 'c' and m.attrelid = p.typrelid
+                  and m.attnum > 0 and not m.attisdropped
+             ) inner_type(typ))
+         select coalesce(bool_and(
+                  p.typtype in ('e', 'r', 'm')
+                  or p.oid in (select typ from type_fact where fact in ('btree', 'hash'))), true)
+           from part
+           join pg_type p on p.oid = part.typ
+          where p.typtype not in ('c', 'd')
+            and not exists (select 1 from pg_type i
+                             where p.typlen = -1 and i.oid = p.typelem and i.typarray = p.oid))
+       when t.typtype = 'd' and x.typtype = 'e' then false
+       else e.typtype in ('e', 'r', 'm')
+            or e.oid in (select typ from type_fact where fact = '=')
+       end as has_equality,
+       x.oid <> 'pg_catalog.bytea'::regtype
+         and x.oid in (select typ from type_fact where fact = '~~') as has_like,
        has_type_privilege(x.oid, 'USAGE')
          and has_schema_privilege(x.typnamespace, 'USAGE') as usable,
        format_type(a.atttypid, a.atttypmod) as type_name,
@@ -161,85 +232,54 @@ select a.attname::text as name,
 from pg_attribute a
 join pg_class c on c.oid = a.attrelid
 join pg_type t on t.oid = a.atttypid
-join pg_type x on x.oid = case when t.typtype = 'd' then t.typbasetype else t.oid end
+join pg_type x on x.oid = case when t.typtype <> 'd' then t.oid else (
+  with recursive base(typ) as (
+    select t.typbasetype
+    union all
+    select p.typbasetype from base join pg_type p on p.oid = base.typ where p.typtype = 'd')
+  select base.typ from base join pg_type p on p.oid = base.typ where p.typtype <> 'd') end
 join pg_namespace nx on nx.oid = x.typnamespace
 join pg_type e on e.oid = case when x.typelem <> 0 and x.typlen = -1 then x.typelem else x.oid end
-join pg_namespace ne on ne.oid = e.typnamespace
 where a.attrelid = $1 and a.attnum > 0 and not a.attisdropped
   and (pg_has_role(c.relowner, 'USAGE')
        or has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))
 order by a.attnum";
 
-/// One row of [`READABLE_COLUMNS_SQL`].
-#[derive(sqlx::FromRow)]
-struct ColumnRow {
+/// One row of [`READABLE_COLUMNS_SQL`]: a readable column and its type.
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct PgColumn {
     name: String,
+    /// `pg_type.typtype` of the column's type, or of its domain's base type:
+    /// `b` base, `e` enum, `r` range, `m` multirange, `c` composite, `p` pseudo.
     base_kind: String,
     base_name: String,
     base_schema: String,
     is_array: bool,
+    /// `format_type(base, null)`: `integer`, `timestamp with time zone`.
     sql_name: String,
+    /// `base_kind`, or the element type's when the type is an array.
     element_kind: String,
-    element_name: String,
-    element_schema: String,
+    /// The type, or its element type, has a default B-tree class.
     element_ordered: bool,
+    /// Postgres can compare two values of the type for equality.
+    has_equality: bool,
+    /// The search path has a `LIKE` for the type that reads what the grid shows.
+    has_like: bool,
+    /// The role may name the type in a cast: `USAGE` on it and its schema.
     usable: bool,
+    /// `format_type(type, typmod)`: `character varying(255)`.
     type_name: String,
     comment: Option<String>,
     collation: Option<String>,
 }
 
-/// A `pg_type` row's kind, name and schema.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PgType {
-    /// `pg_type.typtype`: `b` base, `d` domain, `e` enum, `r` range,
-    /// `m` multirange, `c` composite, `p` pseudo.
-    kind: String,
-    name: String,
-    schema: String,
-}
-
-impl PgType {
-    fn in_pg_catalog(&self) -> bool {
-        self.schema == "pg_catalog"
-    }
-}
-
-/// A column's type as the catalog reports it, resolved through one domain.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ColumnType {
-    /// The column's type, or its domain's base type.
-    base: PgType,
-    is_array: bool,
-    /// `format_type(base, null)`: `integer`, `timestamp with time zone`.
-    sql_name: String,
-    /// `base`, or its element type when `base` is an array.
-    element: PgType,
-    /// `element` has a default B-tree class, of its own or of a type it is
-    /// implicitly binary-coercible to.
-    element_ordered: bool,
-    /// The role may name `base` in a cast: `USAGE` on the type and its schema.
-    usable: bool,
-}
-
-/// `pg_catalog` types whose input is not a plain parse, so a bad value
-/// raises no class 22 error (`docs/adapter-decisions.md`, typed comparison).
-const NO_PLAIN_INPUT: [&str; 6] = [
-    "tsquery",
-    "tsvector",
-    "pg_node_tree",
-    "pg_ndistinct",
-    "pg_dependencies",
-    "pg_mcv_list",
-];
-
-impl ColumnType {
+impl PgColumn {
     /// `information_schema.columns.data_type`: `ARRAY`, a `pg_catalog`
     /// type's SQL name, or `USER-DEFINED`.
     fn data_type(&self) -> &str {
         if self.is_array {
             "ARRAY"
-        } else if self.base.in_pg_catalog() {
+        } else if self.base_schema == "pg_catalog" {
             &self.sql_name
         } else {
             "USER-DEFINED"
@@ -247,64 +287,50 @@ impl ColumnType {
     }
 
     fn is_enum(&self) -> bool {
-        self.base.kind == "e"
+        self.base_kind == "e"
     }
 
-    /// Whether comparison ops compare the column in its own type
-    /// (`spec/protocol.md` §5.4.2): an enum, `citext`, or a `pg_catalog` range
-    /// or B-tree-ordered base type, an array's element type counting. The
-    /// `reg*` aliases look names up (`docs/adapter-decisions.md`).
-    fn compares_in_own_type(&self) -> bool {
-        let e = &self.element;
-        let own_type = match e.kind.as_str() {
-            "e" => true,
-            "b" if e.name == "citext" => true,
-            "r" | "m" => e.in_pg_catalog(),
-            "b" => {
-                e.in_pg_catalog()
-                    && self.element_ordered
-                    && !e.name.starts_with("reg")
-                    && !NO_PLAIN_INPUT.contains(&e.name.as_str())
-            }
+    /// Whether `ORDER BY` accepts the type, an array's element type counting.
+    fn is_ordered(&self) -> bool {
+        match self.element_kind.as_str() {
+            "e" | "r" | "m" => true,
+            "b" => self.element_ordered,
             _ => false,
-        };
-        own_type && self.usable
+        }
     }
-}
 
-/// One readable column of a relation.
-struct PgColumn {
-    name: String,
-    ty: ColumnType,
-    /// `format_type(type, typmod)`: `character varying(255)`.
-    type_name: String,
-    comment: Option<String>,
-    collation: Option<String>,
-}
+    fn comparison(&self) -> Comparison {
+        match (self.usable, self.has_equality) {
+            (false, _) => Comparison::Text,
+            (true, false) => Comparison::TextEquality,
+            (true, true) => Comparison::Native,
+        }
+    }
 
-impl From<ColumnRow> for PgColumn {
-    fn from(r: ColumnRow) -> Self {
-        PgColumn {
-            name: r.name,
-            ty: ColumnType {
-                base: PgType {
-                    kind: r.base_kind,
-                    name: r.base_name,
-                    schema: r.base_schema,
-                },
-                is_array: r.is_array,
-                sql_name: r.sql_name,
-                element: PgType {
-                    kind: r.element_kind,
-                    name: r.element_name,
-                    schema: r.element_schema,
-                },
-                element_ordered: r.element_ordered,
-                usable: r.usable,
+    /// The type a compared value is cast to, a domain's base type, since a cast
+    /// to the domain would run its checks.
+    fn cast_type(&self) -> String {
+        format!(
+            "{}.{}",
+            quote_ident(&Ident::from_catalog(self.base_schema.clone())),
+            quote_ident(&Ident::from_catalog(self.base_name.clone()))
+        )
+    }
+
+    /// The column without its keys, which its type does not decide.
+    fn into_meta(self) -> ColMeta {
+        let class = column_class(self.data_type(), &self.base_name, self.is_enum());
+        ColMeta {
+            comparison: self.comparison(),
+            native_like: self.usable && self.has_like,
+            cast: match class {
+                ColumnClass::Number => ValueCast::PgNumber(self.cast_type()),
+                _ => ValueCast::PgType(self.cast_type()),
             },
-            type_name: r.type_name,
-            comment: r.comment,
-            collation: r.collation,
+            text_ties: !self.is_ordered(),
+            collation: self.collation,
+            comment: self.comment,
+            ..ColMeta::new(Ident::from_catalog(self.name), self.type_name, class)
         }
     }
 }
@@ -374,75 +400,23 @@ macro_rules! visible_foreign_key_sql {
     };
 }
 
-/// The typed filter comparison for an `information_schema.columns.data_type`
-/// (`spec/protocol.md` §5.4.2); the cast target matches the column's own type
-/// so `real` compares as `real`.
-fn typed_compare(data_type: &str) -> Option<TypedCompare> {
-    let int_cast = matches!(data_type, "smallint" | "integer" | "bigint").then_some("int8");
-    let (form, cast) = match data_type {
-        "smallint" | "integer" | "bigint" | "numeric" => (ValueForm::PgNumeric, "numeric"),
-        "real" => (ValueForm::PgFloat, "real"),
-        "double precision" => (ValueForm::PgFloat, "float8"),
-        "date" => (ValueForm::PgDate, "date"),
-        "timestamp without time zone" => (ValueForm::PgTimestamp, "timestamp"),
-        "timestamp with time zone" => (ValueForm::PgTimestampTz, "timestamptz"),
-        "time without time zone" => (ValueForm::PgTime, "time"),
-        "time with time zone" => (ValueForm::PgTimeTz, "timetz"),
-        _ => return None,
-    };
-    Some(TypedCompare {
-        form: Some(form),
-        cast: Some(Cow::Borrowed(cast)),
-        int_cast,
-        bool_words: false,
-        inf_words: false,
-        binds_bytes: false,
-    })
-}
-
-/// The filter comparison for a column (`spec/protocol.md` §5.4.2): the
-/// hardcoded conversion for a number, float, temporal or time type, else a
-/// cast to the column's catalog type where
-/// [`ColumnType::compares_in_own_type`] holds.
-fn column_compare(
-    data_type: &str,
-    udt_schema: String,
-    udt_name: String,
-    typed: bool,
-) -> Option<TypedCompare> {
-    typed_compare(data_type).or_else(|| {
-        typed.then(|| TypedCompare {
-            form: match data_type {
-                "boolean" => Some(ValueForm::Boolean),
-                "bytea" => Some(ValueForm::Hex),
-                _ => None,
-            },
-            cast: Some(Cow::Owned(format!(
-                "{}.{}",
-                quote_ident(&Ident::from_catalog(udt_schema)),
-                quote_ident(&Ident::from_catalog(udt_name))
-            ))),
-            int_cast: None,
-            bool_words: false,
-            inf_words: false,
-            binds_bytes: false,
-        })
-    })
-}
-
-/// `spec/protocol.md` §5.11.2; the mapping is in `docs/adapter-decisions.md` §5.11.
-fn column_class(data_type: &str, udt_schema: &str, udt_name: &str, is_enum: bool) -> ColumnClass {
-    if let Some(form) = typed_compare(data_type).and_then(|c| c.form) {
-        return ColumnClass::of_form(form);
-    }
+/// The `spec/protocol.md` §5.4.1 class of a native type;
+/// `docs/adapter-decisions/postgres.md` §5.11 has the mapping.
+fn column_class(data_type: &str, udt_name: &str, is_enum: bool) -> ColumnClass {
     match data_type {
+        "smallint" | "integer" | "bigint" | "numeric" => ColumnClass::Number,
+        "real" | "double precision" => ColumnClass::Float,
+        "date" | "timestamp without time zone" | "timestamp with time zone" => {
+            ColumnClass::Temporal
+        }
+        "time without time zone" | "time with time zone" => ColumnClass::Time,
         "character varying" | "character" | "text" => ColumnClass::Text,
         "uuid" => ColumnClass::Uuid,
         "boolean" => ColumnClass::Boolean,
         "bytea" => ColumnClass::Binary,
         "json" | "jsonb" => ColumnClass::Json,
         "ARRAY" => ColumnClass::Array,
-        "USER-DEFINED" if is_enum => ColumnClass::Enum(format!("{udt_schema}.{udt_name}")),
+        "USER-DEFINED" if is_enum => ColumnClass::Enum,
         "USER-DEFINED" if udt_name == "citext" => ColumnClass::Text,
         _ => ColumnClass::Other,
     }
@@ -467,16 +441,20 @@ impl PgPoolSource {
         timeout_secs: u32,
     ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, DbError> {
         // One simple-protocol round trip; any failing statement fails the
-        // begin. Typed filters read values in ISO form, and a cell's text
-        // must be one. AssertSqlSafe: interpolates only a u32.
+        // begin. Dates render in ISO form, so a cell's text reads back
+        // (`spec/protocol.md` §5.4.2). Compiling the column query would cost more than running
+        // it (docs/adapter-decisions/postgres.md §6). AssertSqlSafe:
+        // interpolates only a u32.
         let tx = self
             .pool
             .begin_with(sqlx::AssertSqlSafe(format!(
                 "begin read only; \
                  set local statement_timeout = '{timeout_secs}s'; \
-                 set local datestyle = 'ISO'"
+                 set local datestyle = 'ISO'; \
+                 set local jit = off"
             )))
-            .await?;
+            .await
+            .map_err(DbError::Connection)?;
         Ok(tx)
     }
 
@@ -581,17 +559,16 @@ impl PgPoolSource {
         })
     }
 
-    /// Each readable column's name and `data_type`, in table order.
+    /// Each readable column with its type's facts, in table order.
     async fn readable_columns_in_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         table: i32,
     ) -> Result<Vec<PgColumn>, DbError> {
-        let rows = sqlx::query_as::<_, ColumnRow>(READABLE_COLUMNS_SQL)
+        Ok(sqlx::query_as(READABLE_COLUMNS_SQL)
             .bind(table)
             .fetch_all(&mut **tx)
-            .await?;
-        Ok(rows.into_iter().map(PgColumn::from).collect())
+            .await?)
     }
 
     async fn table_meta_in_tx(
@@ -610,29 +587,10 @@ impl PgPoolSource {
             .map(|c| {
                 let (key, references) =
                     column_key(&c.name, pk_columns.contains(&c.name), &fk_columns);
-                let ty = &c.ty;
                 ColMeta {
-                    render: Render::Cast,
-                    sorts_by_prefix: false,
-                    class: column_class(
-                        ty.data_type(),
-                        &ty.base.schema,
-                        &ty.base.name,
-                        ty.is_enum(),
-                    ),
-                    compare: column_compare(
-                        ty.data_type(),
-                        ty.base.schema.clone(),
-                        ty.base.name.clone(),
-                        ty.compares_in_own_type(),
-                    ),
-                    collation: c.collation,
-                    labels: None,
-                    comment: c.comment,
                     key,
                     references,
-                    type_name: c.type_name,
-                    name: Ident::from_catalog(c.name),
+                    ..c.into_meta()
                 }
             })
             .collect();
@@ -651,8 +609,8 @@ async fn fetch_count(
     sql: String,
     values: Vec<BoundValue>,
     table: &str,
-) -> Result<i64, DbError> {
-    let filtered = !values.is_empty();
+    compares: bool,
+) -> Result<RowCount, DbError> {
     // AssertSqlSafe: callers build sql from catalog-validated identifiers,
     // generated aliases and hardcoded operator fragments; all values are bound.
     let mut query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql));
@@ -662,61 +620,91 @@ async fn fetch_count(
     query
         .fetch_one(&mut **tx)
         .await
-        .map_err(|e| map_select_denied(e, table, None, filtered))
+        .map(RowCount::from)
+        .map_err(|e| data_query_error(e, table, compares))
 }
 
-/// Runs a value-counts statement on `tx`, binding `values` in order. An
-/// "undefined function" error (SQLSTATE 42883) is `column`'s type having no
-/// equality operator (`json`, `xml`, geometric types).
+/// Runs a value-counts statement on `tx`, binding `values` in order.
 async fn fetch_value_counts(
     tx: &mut Transaction<'_, Postgres>,
     sql: String,
     values: Vec<BoundValue>,
     table: &str,
     column: &str,
+    compares: bool,
 ) -> Result<ValueCounts, DbError> {
-    let filtered = !values.is_empty();
     // AssertSqlSafe: callers build sql from catalog-validated identifiers,
     // generated aliases and hardcoded fragments; all values are bound.
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.clone()));
     for value in values {
         query = query.bind(value);
     }
-    let rows = query.fetch_all(&mut **tx).await.map_err(|e| match &e {
-        sqlx::Error::Database(db) if db.code().as_deref() == Some("42883") => {
+    let rows = query.fetch_all(&mut **tx).await.map_err(|e| {
+        if refuses_clause(&e, &sql, "group by ") {
             DbError::Ungroupable(column.to_string())
+        } else {
+            data_query_error(e, table, compares)
         }
-        _ => map_select_denied(e, table, None, filtered),
     })?;
     ValueCounts::from_rows(&rows)
 }
 
-/// Maps a driver error to a `spec/protocol.md` §2 code, never a raw 500: SELECT denied (42501) or
-/// SQLSTATE 55000 to `NotReadable`, 57014 (the `bounded_tx` timeout) to `QueryTimeout`, and a
-/// bad-value SQLSTATE with bound values to `FilterParse` (`docs/adapter-decisions.md` §5.2/§5.3,
-/// §5.4.2). With a sort, 42883 means the sort column's type has no ordering operator (`json`,
-/// `xml`, geometric).
-fn map_select_denied(e: sqlx::Error, table: &str, sort: Option<&str>, filtered: bool) -> DbError {
-    if let sqlx::Error::Database(db) = &e {
-        match db.code().as_deref() {
-            Some("42501" | "55000") => {
-                return DbError::not_allowed(
-                    NotAllowedKind::NotReadable,
-                    format!("table {table:?}"),
-                )
-            }
-            Some("42883") => {
-                if let Some(column) = sort {
-                    return DbError::Unsortable(column.to_string());
-                }
-            }
-            _ => {}
+/// Whether Postgres refused the first term of `clause` for want of an operator
+/// (SQLSTATE 42883). A comparison the type lacks has the same code, so the
+/// error's position in `sql` tells them apart.
+fn refuses_clause(e: &sqlx::Error, sql: &str, clause: &str) -> bool {
+    let sqlx::Error::Database(db) = e else {
+        return false;
+    };
+    let Some(pg) = db.try_downcast_ref::<PgDatabaseError>() else {
+        return false;
+    };
+    match pg.position() {
+        // 1-based, in characters.
+        Some(PgErrorPosition::Original(at)) if pg.code() == "42883" => sql
+            .char_indices()
+            .nth(at - 1)
+            .is_some_and(|(byte, _)| sql[..byte].ends_with(clause)),
+        _ => false,
+    }
+}
+
+/// [`data_query_error`] for a page: a sort the column's type has no order for
+/// (`json`, `xml`, geometric types) is `unsortable_column`.
+fn page_error(
+    e: sqlx::Error,
+    table: &str,
+    sql: &str,
+    sort: Option<&str>,
+    compares: bool,
+) -> DbError {
+    match sort {
+        Some(column) if refuses_clause(&e, sql, "order by ") => {
+            DbError::Unsortable(column.to_string())
         }
-        if let Some(err) = filter_value_error(db.as_ref(), filtered) {
-            return err;
+        _ => data_query_error(e, table, compares),
+    }
+}
+
+/// [`query_error`], with SELECT denied (42501) and SQLSTATE 55000 as
+/// `not_readable` (`docs/adapter-decisions.md` §5.2/§5.3).
+fn data_query_error(e: sqlx::Error, table: &str, compares: bool) -> DbError {
+    if let sqlx::Error::Database(db) = &e {
+        if matches!(db.code().as_deref(), Some("42501" | "55000")) {
+            return DbError::not_allowed(NotAllowedKind::NotReadable, format!("table {table:?}"));
         }
     }
-    DbError::from(e)
+    query_error(e, compares, |db| {
+        db.code().is_some_and(|c| server_trouble(&c))
+    })
+}
+
+/// By SQLSTATE class: connection, transaction rollback, resources, operator
+/// intervention (a shutdown) and system errors; and a lock not available, or
+/// damaged data or a damaged index.
+fn server_trouble(code: &str) -> bool {
+    matches!(code.get(..2), Some("08" | "40" | "53" | "57" | "58"))
+        || matches!(code, "55P03" | "XX001" | "XX002")
 }
 
 impl PgPoolSource {
@@ -843,15 +831,16 @@ impl DbSource for PgPoolSource {
 
         // AssertSqlSafe: the statement is built from catalog names and
         // generated aliases only; all values are bound.
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(format!("select {body}")))
+        let sql = format!("select {body}");
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
             .bind(opts.limit as i64)
             .bind(opts.offset as i64);
-        let filtered = !filter_values.is_empty();
         for value in filter_values {
             query = query.bind(value);
         }
         let pg_rows = query.fetch_all(&mut *tx).await.map_err(|e| {
-            map_select_denied(e, found.name.as_str(), opts.sort.as_deref(), filtered)
+            let sort = opts.sort.as_deref();
+            page_error(e, found.name.as_str(), &sql, sort, plan.compares())
         })?;
         let total_approx = sqlx::query_scalar::<_, i64>(concat!(
             "select ",
@@ -871,6 +860,7 @@ impl DbSource for PgPoolSource {
             columns,
             rows,
             total_approx,
+            warnings: None,
         })
     }
 
@@ -886,17 +876,17 @@ impl DbSource for PgPoolSource {
 
         // AssertSqlSafe: the statement is built from catalog names and
         // generated aliases only; all values are bound.
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(format!("select {body}")))
+        let sql = format!("select {body}");
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
             .bind(opts.limit as i64 + 1)
             .bind(opts.offset as i64);
-        let filtered = !values.is_empty();
         for value in values {
             query = query.bind(value);
         }
-        let mut pg_rows = query
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|e| map_select_denied(e, &spec.table, opts.sort.as_deref(), filtered))?;
+        let mut pg_rows = query.fetch_all(&mut *tx).await.map_err(|e| {
+            let sort = opts.sort.as_deref();
+            page_error(e, &spec.table, &sql, sort, plan.compares())
+        })?;
         tx.commit().await?;
 
         let has_more = pg_rows.len() > opts.limit as usize;
@@ -909,6 +899,7 @@ impl DbSource for PgPoolSource {
             columns: plan.columns(Some(schema.as_str())),
             rows,
             has_more,
+            warnings: None,
         })
     }
 
@@ -917,7 +908,7 @@ impl DbSource for PgPoolSource {
         schema: Option<&str>,
         table: &str,
         opts: CountOpts,
-    ) -> Result<i64, DbError> {
+    ) -> Result<RowCount, DbError> {
         let mut tx = self.bounded_tx(opts.timeout_secs).await?;
         let schema = self.resolve_schema_in_tx(&mut tx, schema).await?;
         let found = self
@@ -932,7 +923,8 @@ impl DbSource for PgPoolSource {
             quote_ident(&schema),
             quote_ident(&found.name)
         );
-        let count = fetch_count(&mut tx, sql, values, found.name.as_str()).await?;
+        let compares = !filter.is_empty();
+        let count = fetch_count(&mut tx, sql, values, found.name.as_str(), compares).await?;
         tx.commit().await?;
         Ok(count)
     }
@@ -942,13 +934,14 @@ impl DbSource for PgPoolSource {
         schema: Option<&str>,
         spec: &JoinSpec,
         opts: CountOpts,
-    ) -> Result<i64, DbError> {
+    ) -> Result<RowCount, DbError> {
         let mut tx = self.bounded_tx(opts.timeout_secs).await?;
         let (plan, _) = self
             .join_plan_in_tx(&mut tx, schema, spec, &opts.join_opts())
             .await?;
         let (body, values) = join::build_count(&plan, &DIALECT);
-        let count = fetch_count(&mut tx, format!("select {body}"), values, &spec.table).await?;
+        let sql = format!("select {body}");
+        let count = fetch_count(&mut tx, sql, values, &spec.table, plan.compares()).await?;
         tx.commit().await?;
         Ok(count)
     }
@@ -970,8 +963,15 @@ impl DbSource for PgPoolSource {
         let (body, values) =
             join::build_table_value_counts(&meta, &from, &opts.column, filter, &DIALECT)?;
         let sql = format!("select {body}");
-        let counts =
-            fetch_value_counts(&mut tx, sql, values, found.name.as_str(), &opts.column).await?;
+        let counts = fetch_value_counts(
+            &mut tx,
+            sql,
+            values,
+            found.name.as_str(),
+            &opts.column,
+            !filter.is_empty(),
+        )
+        .await?;
         tx.commit().await?;
         Ok(counts)
     }
@@ -989,7 +989,15 @@ impl DbSource for PgPoolSource {
             .await?;
         let (body, values) = join::build_value_counts(&plan, &DIALECT, column_join, &opts.column)?;
         let sql = format!("select {body}");
-        let counts = fetch_value_counts(&mut tx, sql, values, &spec.table, &opts.column).await?;
+        let counts = fetch_value_counts(
+            &mut tx,
+            sql,
+            values,
+            &spec.table,
+            &opts.column,
+            plan.compares(),
+        )
+        .await?;
         tx.commit().await?;
         Ok(counts)
     }
@@ -1015,7 +1023,7 @@ impl DbSource for PgPoolSource {
             .ok_or_else(|| {
                 DbError::not_allowed(NotAllowedKind::Column, format!("column {column:?}"))
             })?;
-        let data_type = found.ty.data_type().to_string();
+        let data_type = found.data_type().to_string();
         let column = found.name;
 
         // most_common_vals is anyarray; ::text::text[] reads it uniformly, and
@@ -1466,156 +1474,100 @@ mod tests {
             ("money", Other),
             ("interval", Other),
         ] {
-            assert_eq!(
-                column_class(data_type, "", "", false),
-                expected,
-                "{data_type}"
-            );
+            assert_eq!(column_class(data_type, "", false), expected, "{data_type}");
         }
         assert_eq!(
-            column_class("USER-DEFINED", "public", "mood", true),
-            Enum("public.mood".into())
+            column_class("USER-DEFINED", "mood", true),
+            ColumnClass::Enum
         );
-        assert_eq!(
-            column_class("USER-DEFINED", "public", "citext", false),
-            Text
-        );
-        assert_eq!(
-            column_class("USER-DEFINED", "public", "geometry", false),
-            Other
-        );
+        assert_eq!(column_class("USER-DEFINED", "citext", false), Text);
+        assert_eq!(column_class("USER-DEFINED", "geometry", false), Other);
     }
 
     use super::*;
 
-    fn pg_type(kind: &str, name: &str, schema: &str) -> PgType {
-        PgType {
-            kind: kind.into(),
-            name: name.into(),
-            schema: schema.into(),
-        }
-    }
-
-    /// A non-array column of type `name`, ordered and usable unless changed.
-    fn column_type(kind: &str, name: &str, schema: &str, sql_name: &str) -> ColumnType {
-        ColumnType {
-            base: pg_type(kind, name, schema),
+    /// A column whose type is `name`, ordered, comparable and usable unless changed.
+    fn column_of(kind: &str, name: &str, schema: &str, sql_name: &str) -> PgColumn {
+        PgColumn {
+            name: "c".into(),
+            base_kind: kind.into(),
+            base_name: name.into(),
+            base_schema: schema.into(),
             is_array: false,
             sql_name: sql_name.into(),
-            element: pg_type(kind, name, schema),
+            element_kind: kind.into(),
             element_ordered: true,
+            has_equality: true,
+            has_like: false,
             usable: true,
-        }
-    }
-
-    fn array_of(element: PgType, base_name: &str) -> ColumnType {
-        ColumnType {
-            base: pg_type("b", base_name, &element.schema),
-            is_array: true,
-            sql_name: format!("{}[]", element.name),
-            element,
-            element_ordered: true,
-            usable: true,
+            type_name: sql_name.into(),
+            comment: None,
+            collation: None,
         }
     }
 
     #[test]
     fn data_type_spells_information_schema_columns() {
-        let int = column_type("b", "int4", "pg_catalog", "integer");
+        let int = column_of("b", "int4", "pg_catalog", "integer");
         assert_eq!(int.data_type(), "integer");
-        let tz = column_type("b", "timestamptz", "pg_catalog", "timestamp with time zone");
+        let tz = column_of("b", "timestamptz", "pg_catalog", "timestamp with time zone");
         assert_eq!(tz.data_type(), "timestamp with time zone");
-        let tags = array_of(pg_type("b", "text", "pg_catalog"), "_text");
+        let mut tags = column_of("b", "_text", "pg_catalog", "text[]");
+        tags.is_array = true;
         assert_eq!(tags.data_type(), "ARRAY");
-        let mood = column_type("e", "mood", "public", "mood");
+        let mood = column_of("e", "mood", "public", "mood");
         assert_eq!(mood.data_type(), "USER-DEFINED");
         assert!(mood.is_enum());
-        let citext = column_type("b", "citext", "public", "citext");
+        let citext = column_of("b", "citext", "public", "citext");
         assert_eq!(citext.data_type(), "USER-DEFINED");
         assert!(!citext.is_enum());
     }
 
     #[test]
-    fn which_columns_compare_in_their_own_type() {
-        let pg = "pg_catalog";
-        let cases = [
-            ("enum", column_type("e", "mood", "public", "mood"), true),
-            (
-                "citext",
-                column_type("b", "citext", "public", "citext"),
-                true,
-            ),
-            ("uuid", column_type("b", "uuid", pg, "uuid"), true),
-            (
-                "range",
-                column_type("r", "int4range", pg, "int4range"),
-                true,
-            ),
-            (
-                "multirange",
-                column_type("m", "int4multirange", pg, "int4multirange"),
-                true,
-            ),
-            (
-                "regclass",
-                column_type("b", "regclass", pg, "regclass"),
-                false,
-            ),
-            (
-                "tsvector",
-                column_type("b", "tsvector", pg, "tsvector"),
-                false,
-            ),
-            (
-                "pg_node_tree",
-                column_type("b", "pg_node_tree", pg, "pg_node_tree"),
-                false,
-            ),
-            (
-                "extension base type",
-                column_type("b", "geometry", "public", "geometry"),
-                false,
-            ),
-            (
-                "extension range",
-                column_type("r", "floatrange", "public", "floatrange"),
-                false,
-            ),
-            (
-                "composite",
-                column_type("c", "pair", "public", "pair"),
-                false,
-            ),
-            (
-                "domain over a domain",
-                column_type("d", "email", "public", "email"),
-                false,
-            ),
-            (
-                "array of enum",
-                array_of(pg_type("e", "mood", "public"), "_mood"),
-                true,
-            ),
-            (
-                "array of int",
-                array_of(pg_type("b", "int4", pg), "_int4"),
-                true,
-            ),
-        ];
-        for (label, ty, expected) in cases {
-            assert_eq!(ty.compares_in_own_type(), expected, "{label}");
-        }
-
-        let mut json = column_type("b", "json", pg, "json");
-        json.element_ordered = false;
-        assert!(!json.compares_in_own_type(), "json has no B-tree class");
-
-        let mut hidden = column_type("e", "mood", "private", "mood");
-        hidden.usable = false;
-        assert!(
-            !hidden.compares_in_own_type(),
-            "the role can't name the type"
+    fn what_a_column_compares_with_a_value() {
+        let mut mood = column_of("e", "mood", "public", "mood");
+        mood.has_like = true;
+        let meta = mood.clone().into_meta();
+        assert_eq!(meta.comparison, Comparison::Native);
+        assert_eq!(meta.cast, ValueCast::PgType("\"public\".\"mood\"".into()));
+        assert!(meta.native_like);
+        mood.has_equality = false;
+        assert_eq!(mood.comparison(), Comparison::TextEquality);
+        mood.usable = false;
+        let meta = mood.into_meta();
+        assert_eq!(meta.comparison, Comparison::Text, "the role can't name it");
+        assert!(!meta.native_like);
+        let int = column_of("b", "int4", "pg_catalog", "integer").into_meta();
+        assert_eq!(
+            int.cast,
+            ValueCast::PgNumber("\"pg_catalog\".\"int4\"".into())
         );
+    }
+
+    #[test]
+    fn which_types_order_value_counts_by_themselves() {
+        let pg = "pg_catalog";
+        assert!(column_of("e", "mood", "public", "mood").is_ordered());
+        assert!(column_of("m", "int4multirange", pg, "int4multirange").is_ordered());
+        let mut pairs = column_of("b", "_pair", "public", "pair[]");
+        assert!(pairs.is_ordered());
+        pairs.element_kind = "c".into();
+        assert!(!pairs.is_ordered(), "an array's element type counts");
+        assert!(!column_of("c", "pair", "public", "pair").is_ordered());
+        let mut json = column_of("b", "json", pg, "json");
+        json.element_ordered = false;
+        assert!(!json.is_ordered(), "json has no B-tree class");
+    }
+
+    #[test]
+    fn a_shutdown_is_not_the_requests_fault() {
+        for code in ["57P01", "53200", "40001", "08006", "55P03", "XX002"] {
+            assert!(server_trouble(code), "{code}");
+        }
+        // No operator, a bad value, a program limit, an extension's own error.
+        for code in ["42883", "22P02", "54000", "XX000"] {
+            assert!(!server_trouble(code), "{code}");
+        }
     }
 
     #[test]
@@ -1845,32 +1797,22 @@ mod tests {
 
     fn fixture_column(c: &serde_json::Value) -> ColMeta {
         let s = |k: &str| c[k].as_str().unwrap();
-        ColMeta {
-            name: Ident::for_test(s("name")),
-            type_name: s("type").to_string(),
-            class: column_class(
-                s("data_type"),
-                s("udt_schema"),
-                s("udt_name"),
-                c["is_enum"].as_bool().unwrap(),
-            ),
-            render: Render::Cast,
-            sorts_by_prefix: false,
-            compare: column_compare(
-                s("data_type"),
-                s("udt_schema").to_string(),
-                s("udt_name").to_string(),
-                c["typed"].as_bool().unwrap(),
-            ),
-            collation: c
-                .get("collation")
-                .and_then(|v| v.as_str())
-                .map(String::from),
-            labels: None,
-            key: None,
-            references: None,
-            comment: None,
-        }
+        let fact = |k: &str, absent| c.get(k).map_or(absent, |v| v.as_bool().unwrap());
+        let text = |k: &str| c.get(k).and_then(|v| v.as_str()).map(String::from);
+        let kind = if fact("is_enum", false) { "e" } else { "b" };
+        let column = PgColumn {
+            name: s("name").into(),
+            is_array: s("data_type") == "ARRAY",
+            element_ordered: fact("ordered", true),
+            has_equality: fact("has_equality", true),
+            has_like: fact("has_like", false),
+            usable: fact("usable", true),
+            type_name: s("type").into(),
+            collation: text("collation"),
+            ..column_of(kind, s("udt_name"), s("udt_schema"), s("data_type"))
+        };
+        assert_eq!(column.data_type(), s("data_type"), "{}", s("name"));
+        column.into_meta()
     }
 
     fn fixture_engine() -> super::super::catalog_fixture::Engine {

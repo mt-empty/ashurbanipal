@@ -1,5 +1,5 @@
 import { loadData } from "../bootstrap/reload.js";
-import { $, el } from "../core/dom.js";
+import { $, el, reportError } from "../core/dom.js";
 import {
   clearJoin,
   joinInView,
@@ -16,7 +16,7 @@ import { type Draft, defToDraft, draftToDef, newDraft } from "../lib/join-draft.
 import { printJoin } from "../lib/join-dsl.js";
 import { tokenizeJoinText } from "../lib/join-tokens.js";
 import { mountJoinForm } from "./join-form.js";
-import { deleteSavedJoin, renderSavedChips, savedJoinFor, saveJoin } from "./join-saved.js";
+import { deleteSavedJoin, prepareSaveJoin, renderSavedChips, savedJoinFor } from "./join-saved.js";
 import { draftText, mountJoinSql } from "./join-sql.js";
 import { listedTableNames } from "./table-chips.js";
 import { openTableUnfiltered } from "./view-history.js";
@@ -40,10 +40,9 @@ function startDraft(): Draft {
 let handoff: { text: string; draft: Draft } | null = null;
 const untouched = (): boolean => handoff !== null && sql.text() === handoff.text;
 
-// The one thing wrong with the join as it stands, or "": a pair that cannot be
-// joined (form) or text that does not parse (SQL).
+// Why the SQL text does not parse, or "".
 function problem(): string {
-  if (mode === "form") return form.problem() ?? "";
+  if (mode === "form") return "";
   const result = sql.text().trim() ? sql.parse() : null;
   return result && "error" in result ? `Line ${result.error.line}: ${result.error.message}` : "";
 }
@@ -68,9 +67,12 @@ function coloured(text: string): Node[] {
   });
 }
 
+const showError = (message: string): void => {
+  $("join-error").textContent = message;
+};
 // A message from the server or a failed save stays until the user changes something.
 const clearError = (e: Event): void => {
-  if (!(e.target as HTMLElement).closest("#join-run")) $("join-error").textContent = "";
+  if (!(e.target as HTMLElement).closest("#join-run")) showError("");
 };
 dialog.addEventListener("input", clearError);
 dialog.addEventListener("click", clearError);
@@ -90,6 +92,10 @@ function setMode(next: "form" | "sql"): void {
 
 // The name of the saved join being edited, so a new name renames it.
 let editingSaved: string | undefined;
+// The join last run from here, until the database accepts it. If it fails, the dialog reopens with it.
+let pending: { text: string; name: string; replacing?: string } | undefined;
+
+export const isPendingJoin = (text: string): boolean => pending?.text === text;
 
 // `def` is the join to edit, by default the one in view; `fresh` starts from
 // the table in view instead. `focusName` is the `Save…` chip, which only wants
@@ -101,20 +107,22 @@ export function openJoinDialog(
   if (!scopeSettled()) return;
   // Reopened while its join was loading: the server's answer must not replace what is being typed.
   if (opts.error !== undefined && dialog.open) {
-    $("join-error").textContent = opts.error;
+    showError(opts.error);
     return;
   }
   const def = opts.fresh ? undefined : (opts.def ?? joinInView()?.def);
-  const saved = def ? savedJoinFor(printJoin(def)) : undefined;
-  editingSaved = saved?.name;
-  $<HTMLInputElement>("join-name").value = saved?.name ?? "";
-  $("join-delete").hidden = saved === undefined;
+  const text = def && printJoin(def);
+  const failed = text !== undefined && pending?.text === text ? pending : undefined;
+  const saved = text === undefined ? undefined : savedJoinFor(text)?.name;
+  editingSaved = failed ? failed.replacing : saved;
+  $<HTMLInputElement>("join-name").value = failed?.name ?? saved ?? "";
+  $("join-delete").hidden = editingSaved === undefined;
   form.setDraft(def ? defToDraft(def) : startDraft());
   handoff = null;
   setMode("form");
   $("join-sql-error").textContent = "";
   refresh();
-  $("join-error").textContent = opts.error ?? "";
+  showError(opts.error ?? "");
   if (!dialog.open) dialog.showModal();
   // Past the Form / SQL switch, to the first thing to fill in.
   if (opts.focusName) $("join-name").focus();
@@ -143,30 +151,48 @@ $<HTMLFormElement>("join-foot").onsubmit = (e) => {
   e.preventDefault();
   const result = mode === "sql" ? sql.parse() : draftToDef(form.draft());
   if ("error" in result) {
-    $("join-error").textContent = typeof result.error === "string" ? result.error : problem();
+    showError(typeof result.error === "string" ? result.error : problem());
     return;
   }
   // Saved as the view will print it, so the saved chip matches the view.
   const req = joinRequest(result.def);
+  const { text } = req.view;
   const name = $<HTMLInputElement>("join-name").value.trim();
-  if (name !== "") {
-    const failure = saveJoin(name, req.view.text, editingSaved);
-    if (failure) {
-      $("join-error").textContent = failure;
-      return;
-    }
+  const prepared = name === "" ? undefined : prepareSaveJoin(name, text, editingSaved);
+  if (prepared && "error" in prepared) return showError(prepared.error);
+  let onAccepted: (() => void) | undefined;
+  pending = undefined;
+  // The database already accepted the join on screen; any other is saved once it does.
+  if (viewIsShown() && joinInView()?.text === text) {
+    const failure = prepared?.save() ?? null;
+    if (failure !== null) return showError(failure);
+  } else {
+    const mine = { text, name, replacing: editingSaved };
+    pending = mine;
+    onAccepted = () => {
+      // A slow join can answer after a newer one was run.
+      if (pending === mine) pending = undefined;
+      if (!prepared) return;
+      const failure = prepared.save();
+      refreshSavedChips();
+      if (failure !== null) reportError(failure);
+    };
   }
   committed = true;
   dialog.close();
-  loadData({ next: req });
+  loadData({ next: req, onAccepted });
 };
 // Set by Show result, whose join is already loading when the close event arrives.
 let committed = false;
 // A join from a link or history that the server refused has never been shown;
 // closing its dialog any other way opens its start table instead.
 dialog.addEventListener("close", () => {
-  if (committed) committed = false;
-  else if (joinInView() && !viewIsShown()) {
+  if (committed) {
+    committed = false;
+    return;
+  }
+  pending = undefined;
+  if (joinInView() && !viewIsShown()) {
     // The server may have refused the join for its schema; only a listed one is switched to.
     const start = startOf(state.view);
     if (start?.schema !== undefined && state.schemas.includes(start.schema)) {
@@ -181,6 +207,7 @@ dialog.addEventListener("close", () => {
 // A history step replaces the view the dialog was built on; its own close handling would act on the new one.
 window.addEventListener("popstate", () => {
   if (!dialog.open) return;
+  pending = undefined;
   committed = true;
   dialog.close();
 });

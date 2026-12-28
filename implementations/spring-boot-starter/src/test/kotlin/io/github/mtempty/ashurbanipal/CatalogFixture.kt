@@ -9,11 +9,16 @@ import java.util.HexFormat
 internal object CatalogFixture {
     val mapper = ObjectMapper()
 
-    fun read(name: String): JsonNode {
-        val repoRoot = System.getProperty("ashurbanipal.repoRoot")
-            ?: error("ashurbanipal.repoRoot system property not set (see build.gradle.kts)")
-        return mapper.readTree(File(repoRoot, "spec/fixtures/$name"))
-    }
+    private val folder = File(
+        System.getProperty("ashurbanipal.repoRoot") ?: error("ashurbanipal.repoRoot system property not set (see build.gradle.kts)"),
+        "spec/fixtures",
+    )
+
+    fun read(name: String): JsonNode = mapper.readTree(File(folder, name))
+
+    /** The cases of a fixture file, or of every file in a folder of them. */
+    fun cases(name: String): List<JsonNode> = File(folder, name).walk().filter { it.isFile }.sorted()
+        .flatMap { mapper.readTree(it)["cases"].items() }.toList()
 
     private val catalogs: JsonNode = read("catalogs.json")["catalogs"]
 
@@ -28,37 +33,31 @@ internal object CatalogFixture {
 
     val engines = listOf(
         Engine("postgres", PG_DIALECT, true) { c ->
-            ColMeta(
+            val kind = if (c["is_enum"].asBoolean()) "e" else "b"
+            val column = PgColumn(
                 name = c.text("name"),
-                type = c.text("type"),
-                columnClass = pgColumnClass(c.text("data_type"), c.text("udt_schema"), c.text("udt_name"), c["is_enum"].asBoolean()),
-                compare = pgColumnCompare(c.text("data_type"), c.text("udt_schema"), c.text("udt_name"), c["typed"].asBoolean()),
+                baseKind = kind,
+                baseName = c.text("udt_name"),
+                baseSchema = c.text("udt_schema"),
+                isArray = c.text("data_type") == "ARRAY",
+                sqlName = c.text("data_type"),
+                elementKind = kind,
+                elementOrdered = c.fact("ordered", true),
+                hasEquality = c.fact("has_equality", true),
+                hasLike = c.fact("has_like", false),
+                usable = c.fact("usable", true),
+                typeName = c.text("type"),
+                comment = null,
                 collation = c["collation"]?.asText(),
             )
+            check(column.dataType == c.text("data_type")) { c.text("name") }
+            column.columnMeta()
         },
-        Engine("mysql", MYSQL_DIALECT, true) { c ->
-            ColMeta(
-                name = c.text("name"),
-                type = c.text("column_type"),
-                columnClass = mysqlColumnClass(c.text("data_type"), c.text("column_type")),
-                compare = mysqlTypedCompare(c.text("data_type"), c.text("column_type")),
-                render = mysqlColumnRender(c.text("data_type"), c.text("column_type"), Variant.MYSQL),
-                sortsByPrefix = mysqlSortsByPrefix(c.text("data_type")),
-                collation = c["collation"]?.asText(),
-                labels = mysqlEnumLabels(c.text("data_type"), c.text("column_type"), c["collation"]?.asText()),
-            )
+        Engine("mysql", mysqlDialect(Variant.MYSQL), true) { c ->
+            mysqlColumnMeta(c.text("name"), c.text("data_type"), c.text("column_type"), Variant.MYSQL)
+                .copy(collation = c["collation"]?.asText())
         },
-        Engine("sqlite", SQLITE_DIALECT, false) { c ->
-            val declared = c.text("declared")
-            val columnClass = sqliteColumnClass(declared)
-            ColMeta(
-                name = c.text("name"),
-                type = declared.ifEmpty { "unknown" },
-                columnClass = columnClass,
-                compare = sqliteTypedCompare(columnClass),
-                render = sqliteColumnRender(columnClass),
-            )
-        },
+        Engine("sqlite", SQLITE_DIALECT, false) { c -> sqliteColumnMeta(c.text("name"), c.text("declared")) },
     )
 
     fun catalog(engine: Engine): JsonNode = catalogs[engine.name] ?: error("catalogs.json has no ${engine.name} catalog")
@@ -80,8 +79,21 @@ internal fun JsonNode.items(): List<JsonNode> = (0 until size()).map { get(it) }
 
 internal fun JsonNode.strings(): List<String> = items().map { it.asText() }
 
-/** A fixture's `values`: a string is bound as text, `{"hex": "00ff"}` as those bytes, which stay an object here to compare by content. */
-internal fun JsonNode.fixtureValues(): List<Any> = items().map { if (it.isObject) mapOf("hex" to it.text("hex")) else it.asText() }
+private fun JsonNode.fact(key: String, absent: Boolean): Boolean = this[key]?.asBoolean() ?: absent
+
+/**
+ * A fixture's `values`: a string is bound as text, `{"hex": "00ff"}` as those
+ * bytes, which stay a map here to compare by content, `{"int": "60"}` as an
+ * integer and `{"float": 0.5}` as a double.
+ */
+internal fun JsonNode.fixtureValues(): List<Any> = items().map {
+    when {
+        it.has("hex") -> mapOf("hex" to it.text("hex"))
+        it.has("int") -> it.text("int").toLong()
+        it.has("float") -> it["float"].doubleValue()
+        else -> it.stringValue()
+    }
+}
 
 /** A statement's bound values in the shape of [fixtureValues]. */
 internal fun asFixtureValues(values: List<Any>): List<Any> =

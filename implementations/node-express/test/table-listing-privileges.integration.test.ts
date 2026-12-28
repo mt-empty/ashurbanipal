@@ -2,7 +2,7 @@ import { Pool } from "pg";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { PostgresSource } from "../src/db/postgres.js";
 import type { QueryOpts } from "../src/db/types.js";
-import { FilterError, NotAllowedError } from "../src/errors.js";
+import { NotAllowedError, QueryFailedError } from "../src/errors.js";
 import { describeWithEnv } from "./helpers.js";
 
 // The table listing, the counts and the `table` allow-list all exclude non-selectable tables, and a
@@ -34,6 +34,11 @@ maybeDescribe("table listing privilege gate (live db)", () => {
       `insert into ${SCHEMA}.readable values (1, 'a'), (2, 'b')`,
       `create table ${SCHEMA}.write_only (id int primary key)`,
       `create table ${SCHEMA}.no_grant (id int primary key)`,
+      `create type ${SCHEMA}.mood as enum ('ok', 'sad')`,
+      `revoke usage on type ${SCHEMA}.mood from public`,
+      `create table ${SCHEMA}.moods (id int primary key, mood ${SCHEMA}.mood)`,
+      `insert into ${SCHEMA}.moods values (1, 'ok'), (2, 'sad')`,
+      `grant select on ${SCHEMA}.moods to ${ROLE}`,
       `grant select on ${SCHEMA}.readable to ${ROLE}`,
       `grant insert on ${SCHEMA}.write_only to ${ROLE}`,
       `create view ${SCHEMA}.readable_view as select id from ${SCHEMA}.readable`,
@@ -64,13 +69,14 @@ maybeDescribe("table listing privilege gate (live db)", () => {
   it("listTables and table-counts omit non-selectable tables", async () => {
     const tables = await source.listTables(SCHEMA, TIMEOUT_MS);
     expect(tables).toEqual([
+      { name: "moods", kind: "table" },
       { name: "not_ready_view", kind: "view" },
       { name: "readable", kind: "table" },
       { name: "readable_mv", kind: "materialized_view" },
       { name: "readable_view", kind: "view" },
     ]);
     const counts = await source.tableCounts(SCHEMA, TIMEOUT_MS);
-    expect(counts.map((c) => c.table)).toEqual(["not_ready_view", "readable", "readable_mv", "readable_view"]);
+    expect(counts.map((c) => c.table)).toEqual(["moods", "not_ready_view", "readable", "readable_mv", "readable_view"]);
   });
 
   it("queryTable works on the selectable table, view and materialized view", async () => {
@@ -96,6 +102,19 @@ maybeDescribe("table listing privilege gate (live db)", () => {
     expect(err).toMatchObject({ kind });
   });
 
+  // A cast to the type would fail (42501), and as text `ok` is before `sad`.
+  it("a column whose type the role may not name compares its text", async () => {
+    for (const [op, value] of [
+      ["=", "ok"],
+      ["<", "p"],
+      ["LIKE", "o%"],
+    ] as const) {
+      const filtered = { ...opts, filter: [{ column: "mood", op, value }] };
+      const { rows } = await source.queryTable(SCHEMA, "moods", filtered, TIMEOUT_MS);
+      expect(rows, op).toEqual([{ id: "1", mood: "ok" }]);
+    }
+  });
+
   // Postgres text cannot hold a NUL byte, so this matches no table; it must be NotAllowed, not a
   // driver encoding error (500).
   it("a NUL byte in the table name is rejected as NotAllowed, not a driver error", async () => {
@@ -106,13 +125,14 @@ maybeDescribe("table listing privilege gate (live db)", () => {
   });
 
   // A NUL byte in a filter value is a Postgres-only limit, not a protocol
-  // one (docs/adapter-decisions.md §5.4.2) — still rejected as FilterError,
-  // not a raw 500.
-  it("a NUL byte in a filter value is rejected as FilterError, not a driver error", async () => {
+  // one (docs/adapter-decisions.md §5.4.2).
+  it("a NUL byte in a filter value is Postgres's to refuse", async () => {
     const filterOpts: QueryOpts = {
       ...opts,
       filter: [{ column: "name", op: "=", value: "a\0b" }],
     };
-    await expect(source.queryTable(SCHEMA, "readable", filterOpts, TIMEOUT_MS)).rejects.toBeInstanceOf(FilterError);
+    await expect(source.queryTable(SCHEMA, "readable", filterOpts, TIMEOUT_MS)).rejects.toBeInstanceOf(
+      QueryFailedError,
+    );
   });
 });

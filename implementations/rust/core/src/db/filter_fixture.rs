@@ -1,4 +1,4 @@
-//! Runner over `spec/fixtures/filter-builder-tests.json` (schema:
+//! Runner over the cases in `spec/fixtures/filter-builder/` (schema:
 //! `spec/fixtures/README.md`), shared by each backend's test module.
 
 use serde_json::Value;
@@ -8,7 +8,10 @@ use super::{DbError, NotAllowedDetail};
 use crate::filter;
 use crate::join;
 
-const FIXTURES: &str = include_str!("../../../../../spec/fixtures/filter-builder-tests.json");
+const FOLDER: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../spec/fixtures/filter-builder"
+);
 
 /// `(where clause, values)`, or the rejection's kind. Structural kinds all
 /// fail the parse before any schema access, so they compare as one.
@@ -18,7 +21,7 @@ const STRUCTURAL: &str = "structural";
 
 fn kind(kind: &str) -> String {
     match kind {
-        "unknown_column" | "invalid_value" => kind.to_string(),
+        "unknown_column" => kind.to_string(),
         _ => STRUCTURAL.to_string(),
     }
 }
@@ -36,7 +39,6 @@ fn run_case(engine: &Engine, table: &join::TableMeta, case: &Value) -> Outcome {
     match join::table_where_clause(&conditions, table, engine.dialect, join::PAGE_FIRST_PARAM) {
         Ok(built) => Ok(built),
         Err(DbError::NotAllowed(NotAllowedDetail { kind, .. })) => Err(kind.code().to_string()),
-        Err(DbError::FilterParse(_)) => Err("invalid_value".to_string()),
         Err(other) => panic!("case {}: unexpected error {other:?}", case["name"]),
     }
 }
@@ -50,9 +52,6 @@ fn expected(case: &Value, engine: &str) -> Option<Outcome> {
             case["name"]
         ),
     };
-    if let Some(k) = e.get("error") {
-        return Some(Err(kind(k.as_str().unwrap())));
-    }
     let values = catalog_fixture::bound_values(&e["values"]);
     let clause = match e["where"].as_str().unwrap() {
         "" => String::new(),
@@ -61,15 +60,24 @@ fn expected(case: &Value, engine: &str) -> Option<Outcome> {
     Some(Ok((clause, values)))
 }
 
+/// The cases of every file in the folder, so none is left out.
+fn cases() -> Vec<Value> {
+    let mut cases = Vec::new();
+    for entry in std::fs::read_dir(FOLDER).unwrap() {
+        let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+        let mut file: Value = serde_json::from_str(&text).unwrap();
+        cases.append(file["cases"].as_array_mut().unwrap());
+    }
+    cases
+}
+
 pub(crate) fn run(engine: &Engine) {
-    let file: Value = serde_json::from_str(FIXTURES).unwrap();
     let catalog = catalog_fixture::catalog(engine);
     let tables = catalog_fixture::tables(engine, &catalog);
     let schema = catalog["default_schema"].as_str().unwrap();
-    let cases = file["cases"].as_array().unwrap();
     let mut failures = Vec::new();
     let mut ran = 0;
-    for case in cases {
+    for case in &cases() {
         let name = case["name"].as_str().unwrap();
         let Some(want) = expected(case, engine.name) else {
             continue;

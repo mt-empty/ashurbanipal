@@ -10,10 +10,22 @@ dir = "tools/seed-gen"
 description = "verify every committed seed (.devcontainer/db/init/01-seed.sql, conformance/seed/seed.sql, seed.mysql.sql, seed.sqlite.sql) matches tools/seed-gen's current output"
 run = "tools/check-seed-sync.sh"
 
+["conformance:fixtures-check"]
+description = "verify that spec/fixtures/filter-builder/ has a case for every operator with every kind of value"
+run = "python3 -I tools/check-filter-fixtures.py"
+
 ["conformance:seed-load"]
 description = "load conformance/seed/seed.mysql.sql into the MYSQL_TEST_URL and MARIADB_TEST_URL databases, replacing the seed's tables and each server's `warehouse` and `other_schema` databases"
 confirm = "Replace the seed tables, `warehouse` and `other_schema` on the MYSQL_TEST_URL and MARIADB_TEST_URL servers? Tests running against them can fail."
 run = "tools/load-mysql-seed.sh"
+
+["conformance:record-answers"]
+description = "record how each database itself compares its column types into spec/fixtures/comparison-answers.json, from the seeded DATABASE_URL, MYSQL_TEST_URL and MARIADB_TEST_URL databases and SQLite in memory"
+run = "python3 -I tools/comparison-answers.py record"
+
+["conformance:explore-answers"]
+description = "ask a running viewer random conditions on every column type and print each answer that is not the database's own, e.g. `mise run conformance:explore-answers postgres http://localhost:4000/__ashurbanipal --seed 7`; not in CI"
+run = "python3 -I tools/comparison-answers.py explore"
 
 ["conformance:test"]
 description = "run the conformance kit (spawns the Rust implementation by default; set ASHURBANIPAL_CONFORMANCE_URL to target an external implementation instead)"

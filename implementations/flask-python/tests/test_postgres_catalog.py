@@ -9,77 +9,68 @@ import pytest
 from ashurbanipal.db.postgres import (
     ConstraintRow,
     IndexPart,
-    PgColumnType,
-    PgType,
+    PgColumn,
     key_columns,
     key_part_usable,
     structure_constraints,
     structure_indexes,
     unique_keys,
 )
+from ashurbanipal.join import Compared
 
 PG = "pg_catalog"
 
 
-def _column_type(kind: str, name: str, schema: str, sql_name: str) -> PgColumnType:
-    t = PgType(kind, name, schema)
-    return PgColumnType(base=t, is_array=False, sql_name=sql_name, element=t, element_ordered=True, usable=True)
-
-
-def _array_of(element: PgType, base_name: str) -> PgColumnType:
-    return PgColumnType(
-        base=PgType("b", base_name, element.schema),
-        is_array=True,
-        sql_name=f"{element.name}[]",
-        element=element,
+def _column(kind: str, name: str, schema: str, sql_name: str) -> PgColumn:
+    """A column whose type is `name`: ordered, comparable and usable."""
+    return PgColumn(
+        name="c",
+        base_kind=kind,
+        base_name=name,
+        base_schema=schema,
+        is_array=False,
+        sql_name=sql_name,
+        element_kind=kind,
         element_ordered=True,
+        has_equality=True,
+        has_like=False,
         usable=True,
+        type_name=sql_name,
+        comment=None,
+        collation=None,
     )
 
 
+MOOD = _column("e", "mood", "public", "mood")
+
+
 def test_data_type_spells_information_schema_columns() -> None:
-    assert _column_type("b", "int4", PG, "integer").data_type == "integer"
-    assert _column_type("b", "timestamptz", PG, "timestamp with time zone").data_type == "timestamp with time zone"
-    assert _array_of(PgType("b", "text", PG), "_text").data_type == "ARRAY"
-    mood = _column_type("e", "mood", "public", "mood")
-    assert mood.data_type == "USER-DEFINED"
-    assert mood.is_enum
-    citext = _column_type("b", "citext", "public", "citext")
-    assert citext.data_type == "USER-DEFINED"
-    assert not citext.is_enum
+    assert _column("b", "int4", PG, "integer").data_type == "integer"
+    assert _column("b", "timestamptz", PG, "timestamp with time zone").data_type == "timestamp with time zone"
+    assert dataclasses.replace(_column("b", "_text", PG, "text[]"), is_array=True).data_type == "ARRAY"
+    assert MOOD.data_type == "USER-DEFINED"
 
 
-@pytest.mark.parametrize(
-    ("label", "column_type", "expected"),
-    [
-        ("enum", _column_type("e", "mood", "public", "mood"), True),
-        ("citext", _column_type("b", "citext", "public", "citext"), True),
-        ("uuid", _column_type("b", "uuid", PG, "uuid"), True),
-        ("range", _column_type("r", "int4range", PG, "int4range"), True),
-        ("multirange", _column_type("m", "int4multirange", PG, "int4multirange"), True),
-        ("regclass", _column_type("b", "regclass", PG, "regclass"), False),
-        ("tsvector", _column_type("b", "tsvector", PG, "tsvector"), False),
-        ("pg_node_tree", _column_type("b", "pg_node_tree", PG, "pg_node_tree"), False),
-        ("extension base type", _column_type("b", "geometry", "public", "geometry"), False),
-        ("extension range", _column_type("r", "floatrange", "public", "floatrange"), False),
-        ("composite", _column_type("c", "pair", "public", "pair"), False),
-        ("domain over a domain", _column_type("d", "email", "public", "email"), False),
-        ("array of enum", _array_of(PgType("e", "mood", "public"), "_mood"), True),
-        ("array of int", _array_of(PgType("b", "int4", PG), "_int4"), True),
-        (
-            "json has no B-tree class",
-            dataclasses.replace(_column_type("b", "json", PG, "json"), element_ordered=False),
-            False,
-        ),
-        (
-            "the role can't name the type",
-            dataclasses.replace(_column_type("e", "mood", "private", "mood"), usable=False),
-            False,
-        ),
-    ],
-)
-def test_which_columns_compare_in_their_own_type(label: str, column_type: PgColumnType, expected: bool) -> None:
-    assert column_type.compares_in_own_type() is expected, label
+def test_what_a_column_compares_with_a_value() -> None:
+    mood = dataclasses.replace(MOOD, has_like=True)
+    meta = mood.meta()
+    assert (meta.compared, meta.native_like, meta.cast) == (Compared.ITSELF, True, '"public"."mood"')
+    no_equality = dataclasses.replace(mood, has_equality=False)
+    assert no_equality.meta().compared == Compared.TEXT_FOR_EQUALITY
+    # The role can't name the type in a cast.
+    unusable = dataclasses.replace(no_equality, usable=False).meta()
+    assert (unusable.compared, unusable.native_like) == (Compared.TEXT, False)
+
+
+def test_which_types_order_value_counts_by_themselves() -> None:
+    assert MOOD.is_ordered
+    assert _column("m", "int4multirange", PG, "int4multirange").is_ordered
+    pairs = _column("b", "_pair", "public", "pair[]")
+    assert pairs.is_ordered
+    assert not dataclasses.replace(pairs, element_kind="c").is_ordered, "an array's element type counts"
+    assert not _column("c", "pair", "public", "pair").is_ordered
+    json = _column("b", "json", PG, "json")
+    assert not dataclasses.replace(json, element_ordered=False).is_ordered, "json has no B-tree class"
 
 
 @pytest.mark.parametrize(

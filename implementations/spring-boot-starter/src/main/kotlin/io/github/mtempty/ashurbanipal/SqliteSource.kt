@@ -1,6 +1,8 @@
 package io.github.mtempty.ashurbanipal
 
+import org.springframework.jdbc.CannotGetJdbcConnectionException
 import org.sqlite.ProgressHandler
+import org.sqlite.SQLiteException
 import java.sql.Connection
 import java.sql.ResultSet
 import java.sql.SQLException
@@ -29,6 +31,23 @@ private fun <T> viewMustResolve(table: String, block: () -> T): T = try {
     throw NotAllowedException("not allowed: table $table", NotAllowedKind.NOT_READABLE)
 }
 
+/**
+ * SQLite's own message. The driver writes it as `[SQLITE_ERROR] SQL error or
+ * missing database (no such column: x)`; null for an error the driver raised.
+ */
+private fun reported(e: SQLException): String? =
+    (e as? SQLiteException)?.let { it.message?.removePrefix("${it.resultCode} (")?.removeSuffix(")") }
+
+/** `SQLITE_BUSY`, `LOCKED`, `NOMEM`, `IOERR`, `CORRUPT`, `FULL` and `NOTADB`, as primary codes. */
+internal fun sqliteServerTrouble(code: Int): Boolean = code in setOf(5, 6, 7, 10, 11, 13, 26)
+
+/** Runs a data, count or value-counts SELECT. With a filter or a join in it ([compares]), SQLite's error is its answer to the request. */
+private fun <T> scan(conn: Connection, sql: String, values: List<Any>, compares: Boolean, mapper: (ResultSet) -> T): List<T> = try {
+    query(conn, sql, values, mapper)
+} catch (e: SQLException) {
+    throw queryError(e, reported(e), refused = compares && !sqliteServerTrouble(e.errorCode)) ?: e
+}
+
 private fun <T> query(conn: Connection, sql: String, params: List<Any?> = emptyList(), mapper: (ResultSet) -> T): List<T> {
     conn.prepareStatement(sql).use { ps ->
         bindParams(ps, params)
@@ -48,10 +67,12 @@ internal val SQLITE_DIALECT = JoinDialect(
     render = { c, render ->
         if (render == CellRender.HEX) "CASE WHEN $c IS NOT NULL THEN '\\x' || lower(hex($c)) END" else "CAST($c AS TEXT)"
     },
-    castParam = { ph, target -> "CAST($ph AS $target)" },
+    value = { col, v, binds ->
+        binds.add((v as? FilterLiteral.Text)?.takeIf { col.render == CellRender.HEX }?.let { hexBytes(it.text) } ?: sqliteValue(v))
+    },
     ilike = "like",
     likeEscape = " ESCAPE '\\'",
-    valueCounts = { group, _, _, value, fromWhere ->
+    valueCounts = { group, _, value, fromWhere ->
         "$value as v, n, group_count, total from (select $group as k, count(*) as n, " +
             "count(*) over () as group_count, sum(count(*)) over () as total " +
             "$fromWhere group by $group order by count(*) desc, $group is null, $group limit $VALUE_COUNTS_LIMIT) g " +
@@ -60,33 +81,47 @@ internal val SQLITE_DIALECT = JoinDialect(
     // SQLite does not enforce a declared JSON type and json_extract raises on a
     // cell that is not JSON, hence json_valid. json_extract returns 1/0 for
     // booleans and an INTEGER for a number, hence the json_type branch and the CAST.
-    jsonPath = { expr, path ->
+    jsonText = { expr, path, binds ->
         val p = jsonPathString(path)
-        ("CAST(CASE WHEN json_valid($expr) THEN CASE json_type($expr, ?) " +
+        "CAST(CASE WHEN json_valid($expr) THEN CASE json_type($expr, ${binds.add(p)}) " +
             "WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' " +
-            "ELSE json_extract($expr, ?) END END AS TEXT)") to listOf(p, p)
+            "ELSE json_extract($expr, ${binds.add(p)}) END END AS TEXT)"
     },
+    // json_extract reads a JSON null as NULL by itself.
+    jsonValue = { expr, path, binds ->
+        "CASE WHEN json_valid($expr) THEN json_extract($expr, ${binds.add(jsonPathString(path))}) END" to ""
+    },
+    jsonLiteral = { v, binds -> binds.add(sqliteValue(v)) },
 )
 
 /**
- * The typed filter comparison for a column class (`spec/protocol.md` §5.4.2).
- * A stored value need not match its declared type, so only a binary column's
- * values are checked; bound bare, any other column's affinity compares a value
- * that reads as a number numerically and anything else as text.
+ * A value as SQLite reads it unquoted, or quoted text; the column's affinity
+ * converts it. A whole number is an integer, since a TEXT column reads the double
+ * 123 as `123.0`.
  */
-internal fun sqliteTypedCompare(columnClass: ColumnClass): TypedCompare? = when (columnClass) {
-    ColumnClass.NUMBER -> TypedCompare(form = null, boolWords = true, infWords = true)
-    ColumnClass.BOOLEAN -> TypedCompare(form = null, boolWords = true)
-    ColumnClass.FLOAT -> TypedCompare(form = null, infWords = true)
-    ColumnClass.TEMPORAL, ColumnClass.TIME -> TypedCompare(form = null)
-    ColumnClass.BINARY -> TypedCompare(ValueForm.HEX, bindsBytes = true)
-    else -> null
+private fun sqliteValue(v: FilterLiteral): Any = when (v) {
+    is FilterLiteral.Bool -> if (v.value) 1L else 0L
+    is FilterLiteral.Number -> v.text.toLongOrNull() ?: v.text.toDouble()
+    is FilterLiteral.Text -> v.text
 }
 
-internal fun sqliteColumnRender(columnClass: ColumnClass): CellRender =
+/** A column with everything its declared type decides. */
+internal fun sqliteColumnMeta(name: String, declared: String, strict: Boolean = false): ColMeta {
+    val columnClass = sqliteColumnClass(declared, strict)
+    return ColMeta(
+        name = name,
+        // A declared type can be empty (""); a stable label beats emitting "".
+        type = declared.ifEmpty { "unknown" },
+        columnClass = columnClass,
+        render = sqliteColumnRender(columnClass),
+        comparison = if (columnClass == ColumnClass.UNTYPED) Comparison.QUOTED_TEXT_EQUALITY else Comparison.NATIVE,
+    )
+}
+
+private fun sqliteColumnRender(columnClass: ColumnClass): CellRender =
     if (columnClass == ColumnClass.BINARY) CellRender.HEX else CellRender.CAST
 
-/** Recognised names first, then SQLite's own affinity rules (`docs/adapter-decisions.md` §5.11). */
+/** Recognised names first, then SQLite's own affinity rules (`docs/adapter-decisions/sqlite.md` §5.11). */
 internal fun sqliteColumnClass(declared: String, strict: Boolean = false): ColumnClass {
     val upper = declared.trim().uppercase()
     // An ANY column of a STRICT table has no affinity, so it is untyped.
@@ -114,7 +149,12 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
 
     /** Clears the progress handler before pool reuse so it cannot abort the next query. */
     internal fun <T> bounded(timeoutSecs: Int, block: (Connection) -> T): T {
-        dataSource.connection.use { conn ->
+        val connection = try {
+            dataSource.connection
+        } catch (e: SQLException) {
+            throw CannotGetJdbcConnectionException("could not open the SQLite database", e)
+        }
+        connection.use { conn ->
             // A pooled connection (e.g. HikariCP) hands back a proxy that
             // fails ProgressHandler's own `instanceof SQLiteConnection`
             // check — unwrap to the raw driver connection just for
@@ -131,6 +171,8 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
             )
             try {
                 return block(conn)
+            } catch (e: SQLException) {
+                throw queryError(e, reported(e)) ?: e
             } finally {
                 ProgressHandler.clearHandler(sqliteConn)
             }
@@ -179,17 +221,7 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
         }
         val (pk, fkColumns) = keyMetadataOn(conn, table)
         val columns = declaredColumns.map { (col, declared) ->
-            val columnClass = sqliteColumnClass(declared, strict)
-            ColMeta(
-                name = col,
-                // A declared type can be empty (""); a stable label beats emitting "".
-                type = declared.ifEmpty { "unknown" },
-                columnClass = columnClass,
-                compare = sqliteTypedCompare(columnClass),
-                render = sqliteColumnRender(columnClass),
-                key = columnKey(col, pk, fkColumns),
-                references = fkColumns[col],
-            )
+            sqliteColumnMeta(col, declared, strict).copy(key = columnKey(col, pk, fkColumns), references = fkColumns[col])
         }
         return TableMeta(table, columns, orderKeys = tieBreakKeys(columns, uniqueKeys(conn, table)))
     }
@@ -287,28 +319,29 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
         return planJoin(spec, names.map { metas.getValue(it) }, opts)
     }
 
-    override fun countTable(schema: String?, table: String, filter: List<FilterItem>?): Long {
+    override fun countTable(schema: String?, table: String, filter: List<FilterItem>?): RowCount {
         checkSchema(schema)
         return bounded(queryTimeoutSecs) { conn ->
             val realTable = requireTableOn(conn, table)
             val meta = tableMeta(conn, realTable)
             val whereClause = filter?.let { tableWhereClause(it, meta, SQLITE_DIALECT) } ?: WhereClause("", emptyList())
             // Identifiers are catalog-validated as in queryTable; every value is a bound parameter.
-            query(conn, "select count(*) from ${quoteIdent(realTable)}${whereClause.sql}", whereClause.values) { rs ->
-                rs.getLong(1)
-            }.single()
+            scanCount(conn, "select count(*) from ${quoteIdent(realTable)}${whereClause.sql}", whereClause.values, !filter.isNullOrEmpty())
         }
     }
 
-    override fun countJoin(schema: String?, spec: JoinSpec, filter: List<FilterItem>?): Long {
+    override fun countJoin(schema: String?, spec: JoinSpec, filter: List<FilterItem>?): RowCount {
         checkSchema(schema)
         return bounded(queryTimeoutSecs) { conn ->
             val plan = planJoinOn(conn, spec, JoinOpts.forCount(filter))
             // Built from catalog names and generated aliases only.
             val (body, values) = buildJoinCount(plan, SQLITE_DIALECT)
-            query(conn, "select $body", values) { rs -> rs.getLong(1) }.single()
+            scanCount(conn, "select $body", values, plan.compares)
         }
     }
+
+    private fun scanCount(conn: Connection, sql: String, values: List<Any>, compares: Boolean): RowCount =
+        RowCount(scan(conn, sql, values, compares) { rs -> rs.getLong(1) }.single())
 
     override fun valueCounts(schema: String?, table: String, column: String, filter: List<FilterItem>?): ValueCounts {
         checkSchema(schema)
@@ -317,7 +350,7 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
             val meta = tableMeta(conn, realTable)
             // Identifiers are catalog-validated as in queryTable; every value is a bound parameter.
             val (body, values) = buildTableValueCounts(meta, quoteIdent(realTable), column, filter, SQLITE_DIALECT)
-            valueCountsOf(query(conn, "select $body", values) { rs -> valueCountRow(rs) })
+            valueCountsOf(scan(conn, "select $body", values, !filter.isNullOrEmpty(), ::valueCountRow))
         }
     }
 
@@ -333,7 +366,7 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
             val plan = planJoinOn(conn, spec, JoinOpts.forCount(filter))
             // Built from catalog names and generated aliases only.
             val (body, values) = buildJoinValueCounts(plan, SQLITE_DIALECT, columnJoin, column)
-            valueCountsOf(query(conn, "select $body", values) { rs -> valueCountRow(rs) })
+            valueCountsOf(scan(conn, "select $body", values, plan.compares, ::valueCountRow))
         }
     }
 
@@ -347,8 +380,8 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
             // The statement is built from catalog names and generated aliases
             // only; every value is a bound parameter.
             val (body, values) = buildJoinSelect(plan, SQLITE_DIALECT)
-            val bindArgs: List<Any?> = values + (opts.limit + 1) + opts.offset
-            val rows = query(conn, "select $body", bindArgs) { rs ->
+            val bindArgs: List<Any> = values + (opts.limit + 1) + opts.offset
+            val rows = scan(conn, "select $body", bindArgs, plan.compares) { rs ->
                 List(plan.labels.size) { i -> readCell(rs, i + 1) }
             }
             plan.joinData(rows, opts.limit, ONLY_SCHEMA)
@@ -368,7 +401,7 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
             // The statement is built from catalog names and generated aliases
             // only; every value is a bound parameter.
             val (body, values) = buildJoinSelect(plan, SQLITE_DIALECT)
-            val rows = query(conn, "select $body", values + opts.limit + opts.offset) { rs -> rowToJson(rs, columns) }
+            val rows = scan(conn, "select $body", values + opts.limit + opts.offset, plan.compares) { rs -> rowToJson(rs, columns) }
 
             // No reltuples-equivalent estimate to read; -1 is the documented
             // "no estimate" sentinel (spec/protocol.md §5.4.4), not a second

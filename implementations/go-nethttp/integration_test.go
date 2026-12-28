@@ -78,7 +78,7 @@ func TestListsExactlySeededTablesInAlphabeticalOrder(t *testing.T) {
 	}
 	expected := []string{
 		"_conformance_meta:table", "active_users:view", "audit_log:table", "builtin_types:table",
-		"events:table", "feature_flags:table", "inventory_counts:table", "inventory_locations:table", "json_docs:table",
+		"comparable_types:table", "events:table", "feature_flags:table", "inventory_counts:table", "inventory_locations:table", "json_docs:table",
 		"order_extra:table", "order_totals_by_status:materialized_view", "orders:table", "page_hits:table",
 		"payments:table", "products:table", "reviews:table", "saved_reports:table", "sessions:table",
 		"support_tickets:table", "typed_samples:table", "users:table",
@@ -334,8 +334,8 @@ func TestNulByteInFilterValueIsRejectedWith400(t *testing.T) {
 		t.Errorf("got status %d, want 400", resp.StatusCode)
 	}
 	body, _ := io.ReadAll(resp.Body)
-	if !strings.Contains(string(body), "value invalid for this backend: ") || strings.Contains(string(body), "SQLSTATE") {
-		t.Errorf("detail should carry only the primary message: %s", body)
+	if !strings.Contains(string(body), `"code":"query_failed"`) || !strings.Contains(string(body), "invalid byte sequence") || strings.Contains(string(body), "SQLSTATE") {
+		t.Errorf("want query_failed with only the primary message: %s", body)
 	}
 }
 

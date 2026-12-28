@@ -6,35 +6,29 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import re
 import sqlite3
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
+from typing import Any
 
-from ..filter import PathStep
+from ..filter import FilterLiteral, Number, PathStep, hex_bytes
 from ..join import (
-    BINARY,
-    BOOLEAN,
-    FLOAT,
-    JSON,
-    NUMBER,
-    TEMPORAL,
-    TEXT,
-    TIME,
-    UNTYPED,
-    UUID,
     VALUE_COUNTS_LIMIT,
+    Bind,
+    BoundValue,
     CellRender,
     ColMeta,
     ColumnClass,
     ColumnRender,
+    Compared,
     Dialect,
     JoinData,
     JoinOpts,
     JoinPlan,
     JoinSpec,
     TableMeta,
-    TypedCompare,
     UniqueKey,
     build_count,
     build_select,
@@ -57,6 +51,7 @@ from . import (
     ConstraintPk,
     ConstraintUnique,
     CountOpts,
+    DatabaseError,
     DbSource,
     Engine,
     ForeignKey,
@@ -66,6 +61,7 @@ from . import (
     NotAllowedKind,
     QueryOpts,
     ReferencedBy,
+    RowCount,
     SchemaListing,
     Structure,
     TableData,
@@ -77,7 +73,7 @@ from . import (
     concat_columns,
     group_foreign_key_rows,
     merge_runs,
-    one_row,
+    query_refusal,
     quote_ident,
     same_name,
     wrap_driver_errors,
@@ -145,17 +141,40 @@ def _check_schema(schema: str | None) -> None:
         raise NotAllowed(f"schema {schema!r}", kind=NotAllowedKind.SCHEMA)
 
 
-def _json_path(expr: str, path: tuple[PathStep, ...], ph: str) -> tuple[str, list[str]]:
+def _value(col: ColMeta, value: FilterLiteral, bind: Bind) -> str:
+    """Binds a value for a comparison with `col` itself; the column's affinity converts it."""
+    if isinstance(value, str):
+        data = hex_bytes(value) if col.render is CellRender.HEX else None
+        return bind(value if data is None else data)
+    return _number(value, bind)
+
+
+def _number(value: FilterLiteral, bind: Bind) -> str:
+    """Binds a number, or a boolean as 1 or 0. A whole number is bound as an
+    integer, since a TEXT column reads the float 123 as `123.0`."""
+    if isinstance(value, bool):
+        return bind(int(value))
+    assert isinstance(value, Number)
+    whole = value.int64()
+    return bind(float(value.digits) if whole is None else whole)
+
+
+def _json_text(expr: str, path: tuple[PathStep, ...], bind: Bind) -> str:
     """SQLite does not enforce a declared JSON type and json_extract raises
     on a cell that is not JSON, hence json_valid. json_extract returns 1/0 for
     booleans and an INTEGER for a number, hence the json_type branch and the CAST."""
     p = json_path_string(path)
-    sql = (
-        f"CAST(CASE WHEN json_valid({expr}) THEN CASE json_type({expr}, {ph}) "
+    return (
+        f"CAST(CASE WHEN json_valid({expr}) THEN CASE json_type({expr}, {bind(p)}) "
         f"WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' "
-        f"ELSE json_extract({expr}, {ph}) END END AS TEXT)"
+        f"ELSE json_extract({expr}, {bind(p)}) END END AS TEXT)"
     )
-    return sql, [p, p]
+
+
+def _json_value(expr: str, path: tuple[PathStep, ...], bind: Bind) -> tuple[str, str]:
+    """json_extract reads a JSON null as NULL by itself."""
+    p = json_path_string(path)
+    return f"CASE WHEN json_valid({expr}) THEN json_extract({expr}, {bind(p)}) END", ""
 
 
 def _render(column: str, render: ColumnRender) -> str:
@@ -165,19 +184,17 @@ def _render(column: str, render: ColumnRender) -> str:
     return f"CAST({column} AS TEXT)"
 
 
-def column_render(cls: ColumnClass) -> CellRender:
-    return CellRender.HEX if cls == BINARY else CellRender.CAST
-
-
 _JOIN_DIALECT = Dialect(
     quote=quote_ident,
     render=_render,
-    cast_param=lambda ph, target: f"CAST({ph} AS {target})",
+    value=_value,
     placeholder="?",
     ilike="like",
     like_escape=" ESCAPE '\\'",
-    json_path=_json_path,
-    value_counts=lambda group, _text_tie, _sort_tie, value, from_where: (
+    json_text=_json_text,
+    json_value=_json_value,
+    json_literal=_number,
+    value_counts=lambda group, _tie, value, from_where: (
         f"{value} as v, n, group_count, total from (select {group} as k, count(*) as n, "
         f"count(*) over () as group_count, sum(count(*)) over () as total "
         f"{from_where} group by {group} order by count(*) desc, {group} is null, {group} "
@@ -186,53 +203,72 @@ _JOIN_DIALECT = Dialect(
 )
 
 
-def typed_compare(cls: ColumnClass) -> TypedCompare | None:
-    """The typed filter comparison for a column class (`spec/protocol.md`
-    §5.4.2). A stored value need not match its declared type, so only a binary
-    column's values are checked; bound bare, any other column's affinity
-    compares a value that reads as a number numerically and anything else as
-    text."""
-    if cls == NUMBER:
-        return TypedCompare(None, bool_words=True, inf_words=True)
-    if cls == BOOLEAN:
-        return TypedCompare(None, bool_words=True)
-    if cls == FLOAT:
-        return TypedCompare(None, inf_words=True)
-    if cls == BINARY:
-        return TypedCompare("hex", binds_bytes=True)
-    return TypedCompare(None) if cls in (TEMPORAL, TIME) else None
-
-
 def column_class(declared: str, strict: bool = False) -> ColumnClass:
     """Recognised names first, then SQLite's own affinity rules
-    (`docs/adapter-decisions.md` §5.11). An `ANY` column of a `STRICT` table
+    (`docs/adapter-decisions/sqlite.md` §5.11). An `ANY` column of a `STRICT` table
     has no affinity, so it is untyped.
     """
     upper = declared.strip().upper()
     if not upper or (strict and upper == "ANY"):
-        return UNTYPED
+        return ColumnClass.UNTYPED
     base = upper.split("(")[0].strip()
     if base == "UUID":
-        return UUID
+        return ColumnClass.UUID
     if base in ("BOOLEAN", "BOOL"):
-        return BOOLEAN
+        return ColumnClass.BOOLEAN
     if base in ("DATE", "DATETIME") or base.startswith("TIMESTAMP"):
-        return TEMPORAL
+        return ColumnClass.TEMPORAL
     if base == "TIME":
-        return TIME
+        return ColumnClass.TIME
     if base in ("JSON", "JSONB"):
-        return JSON
+        return ColumnClass.JSON
     if base in ("BINARY", "VARBINARY"):
-        return BINARY
+        return ColumnClass.BINARY
     if "INT" in upper:
-        return NUMBER
+        return ColumnClass.NUMBER
     if "CHAR" in upper or "CLOB" in upper or "TEXT" in upper:
-        return TEXT
+        return ColumnClass.TEXT
     if "BLOB" in upper:
-        return BINARY
+        return ColumnClass.BINARY
     if "REAL" in upper or "FLOA" in upper or "DOUB" in upper:
-        return FLOAT
-    return NUMBER
+        return ColumnClass.FLOAT
+    return ColumnClass.NUMBER
+
+
+def typed_column(name: str, declared: str, strict: bool = False) -> ColMeta:
+    """A column with everything its declared type decides."""
+    cls = column_class(declared, strict)
+    return ColMeta(
+        name=name,
+        # A declared type can be empty (""); a stable label beats emitting "".
+        type_name=declared or "unknown",
+        column_class=cls,
+        compared=Compared.TEXT_FOR_QUOTED_EQUALITY if cls == ColumnClass.UNTYPED else Compared.ITSELF,
+        render=CellRender.HEX if cls == ColumnClass.BINARY else CellRender.CAST,
+    )
+
+
+# SQLITE_BUSY, LOCKED, NOMEM, IOERR, CORRUPT, FULL and NOTADB.
+_TROUBLE_CODES = frozenset({5, 6, 7, 10, 11, 13, 26})
+
+
+def server_trouble(code: int) -> bool:
+    """Whether SQLite failed for a reason no request causes; the low byte of an
+    extended code is its primary one."""
+    return code & 0xFF in _TROUBLE_CODES
+
+
+def _read(cur: sqlite3.Cursor, sql: str, params: Sequence[BoundValue], compares: bool) -> list[tuple[Any, ...]]:
+    """Runs the query that reads rows, a count or value counts, and names its
+    failure (`spec/protocol.md` §2)."""
+    try:
+        cur.execute(sql, params)
+        return cur.fetchall()
+    except sqlite3.Error as exc:
+        code = getattr(exc, "sqlite_errorcode", 0)
+        if compares and (refusal := query_refusal(exc, server_trouble(code))) is not None:
+            raise refusal from exc
+        raise
 
 
 @contextlib.contextmanager
@@ -302,7 +338,10 @@ class SqliteSource(DbSource):
 
     def _connect(self) -> sqlite3.Connection:
         # uri=True lets a host pass `file:app.db?mode=ro`; a plain path is unchanged.
-        conn = sqlite3.connect(self._path, uri=True)
+        try:
+            conn = sqlite3.connect(self._path, uri=True)
+        except sqlite3.Error as exc:
+            raise DatabaseError(str(exc)) from exc
         conn.text_factory = _lenient_text_factory
         return conn
 
@@ -350,13 +389,8 @@ class SqliteSource(DbSource):
             declared_columns = cur.fetchall()
         pk_columns, fk_columns = self._key_metadata(cur, table)
         columns = [
-            ColMeta(
-                name=col,
-                # A declared type can be empty (""); a stable label beats emitting "".
-                type_name=declared or "unknown",
-                column_class=(cls := column_class(declared or "", strict)),
-                compare=typed_compare(cls),
-                render=column_render(cls),
+            dataclasses.replace(
+                typed_column(col, declared or "", strict),
                 key=column_key(col, pk_columns, fk_columns),
                 references=fk_columns.get(col),
             )
@@ -458,12 +492,10 @@ class SqliteSource(DbSource):
 
             # The statement is built from catalog names and generated aliases
             # only; every value is a bound parameter.
-            body, filter_values = build_select(plan, _JOIN_DIALECT)
-            sql = f"select {body}"
-
+            body, values = build_select(plan, _JOIN_DIALECT)
             with _bound(conn, opts.timeout_secs):
-                cur.execute(sql, (*filter_values, opts.limit, opts.offset))
-                sqlite_rows = cur.fetchall()
+                params = (*values, opts.limit, opts.offset)
+                sqlite_rows = _read(cur, f"select {body}", params, plan.compares)
 
             rows = [
                 {
@@ -498,7 +530,7 @@ class SqliteSource(DbSource):
         return plan_join(spec, [metas[n] for n in names], opts)
 
     @wrap_driver_errors(sqlite3.Error)
-    def count_table(self, schema: str | None, table: str, opts: CountOpts) -> int:
+    def count_table(self, schema: str | None, table: str, opts: CountOpts) -> RowCount:
         _check_schema(schema)
         with self._cursor(opts.timeout_secs) as cur:
             if table not in self._allowed_tables(cur):
@@ -506,19 +538,18 @@ class SqliteSource(DbSource):
             meta = self._table_meta(cur, table)
             where_clause, values = table_where_clause(opts.filter or [], meta, _JOIN_DIALECT)
             # Identifiers are catalog-validated as in query_table; every value is a bound parameter.
-            cur.execute(f"select count(*) from {quote_ident(table)}{where_clause}", tuple(values))
-            return int(one_row(cur)[0])
+            sql = f"select count(*) from {quote_ident(table)}{where_clause}"
+            return RowCount(_read(cur, sql, values, bool(opts.filter))[0][0])
 
     @wrap_driver_errors(sqlite3.Error)
-    def count_join(self, schema: str | None, spec: JoinSpec, opts: CountOpts) -> int:
+    def count_join(self, schema: str | None, spec: JoinSpec, opts: CountOpts) -> RowCount:
         _check_schema(schema)
         with self._cursor(opts.timeout_secs) as cur:
             join_opts = JoinOpts.for_count(opts.timeout_secs, opts.filter)
             plan = self._plan_join(cur, spec, join_opts)
             # Built from catalog names and generated aliases only.
             body, values = build_count(plan, _JOIN_DIALECT)
-            cur.execute(f"select {body}", tuple(values))
-            return int(one_row(cur)[0])
+            return RowCount(_read(cur, f"select {body}", values, plan.compares)[0][0])
 
     @wrap_driver_errors(sqlite3.Error)
     def value_counts(self, schema: str | None, table: str, opts: ValueCountsOpts) -> ValueCounts:
@@ -531,8 +562,7 @@ class SqliteSource(DbSource):
             body, values = build_table_value_counts(
                 meta, quote_ident(table), opts.column, opts.filter or [], _JOIN_DIALECT
             )
-            cur.execute(f"select {body}", tuple(values))
-            return ValueCounts.from_rows(cur.fetchall(), lambda v: v)
+            return ValueCounts.from_rows(_read(cur, f"select {body}", values, bool(opts.filter)), lambda v: v)
 
     @wrap_driver_errors(sqlite3.Error)
     def value_counts_join(
@@ -544,8 +574,7 @@ class SqliteSource(DbSource):
             plan = self._plan_join(cur, spec, join_opts)
             # Built from catalog names and generated aliases only.
             body, values = build_value_counts(plan, _JOIN_DIALECT, column_join, opts.column)
-            cur.execute(f"select {body}", tuple(values))
-            return ValueCounts.from_rows(cur.fetchall(), lambda v: v)
+            return ValueCounts.from_rows(_read(cur, f"select {body}", values, plan.compares), lambda v: v)
 
     @wrap_driver_errors(sqlite3.Error)
     def query_join(self, schema: str | None, spec: JoinSpec, opts: JoinOpts) -> JoinData:
@@ -558,8 +587,9 @@ class SqliteSource(DbSource):
             # The statement is built from catalog names and generated
             # aliases only; every value is a bound parameter.
             body, values = build_select(plan, _JOIN_DIALECT)
-            cur.execute(f"select {body}", (*values, opts.limit + 1, opts.offset))
-            rows, has_more = plan.rows_from(cur.fetchall(), opts.limit, lambda v: None if v is None else str(v))
+            params = (*values, opts.limit + 1, opts.offset)
+            sqlite_rows = _read(cur, f"select {body}", params, plan.compares)
+            rows, has_more = plan.rows_from(sqlite_rows, opts.limit, lambda v: None if v is None else str(v))
         return JoinData(columns=plan.column_infos(ONLY_SCHEMA), rows=rows, has_more=has_more)
 
     @wrap_driver_errors(sqlite3.Error)

@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { dropScopeSchema, joinLabel, labelSchemas, toWire } from "../src/lib/join-def.ts";
 import type { JoinCatalog } from "../src/lib/join-dsl.ts";
 import { parseJoin, printJoin } from "../src/lib/join-dsl.ts";
-import { compareMismatch, findForeignKey, joinMismatch, pairNote, unjoinableReason } from "../src/lib/join-types.ts";
+import { findForeignKey } from "../src/lib/join-types.ts";
 import { near, schemaRef, tableIn } from "../src/lib/table-ref.ts";
 
 const inPublic = (table: string) => tableIn(schemaRef("primary", "public"), table);
@@ -58,7 +58,7 @@ test("toWire merges tables into joins and omits columns for all columns", () => 
     toWire(parsed.def, () => []),
     {
       table: "orders",
-      joins: [{ type: "left", table: "users", on: [{ left: { join: 0, column: "user_id" }, right: "id" }] }],
+      joins: [{ type: "left", table: "users", on: [{ left: { join: 0, column: "user_id" }, op: "=", right: "id" }] }],
     },
   );
 });
@@ -87,95 +87,7 @@ test("toWire expands alias.* items that leave a table out of the select list", (
   assert.ok(wire.columns.every((c) => c.join !== 2));
 });
 
-test("join pair checks follow the server's class, and the enum_type for enums", () => {
-  const uuid = { type: "uuid", class: "uuid" as const };
-  const int = { type: "integer", class: "number" as const };
-  const big = { type: "bigint", class: "number" as const };
-  const text = { type: "text", class: "text" as const };
-  const status = { type: "order_status", class: "enum" as const, enum_type: "public.order_status" };
-  const ticket = { type: "ticket_status", class: "enum" as const, enum_type: "public.ticket_status" };
-  // A domain over order_status shows its own name but is the same enum underneath.
-  const open = { type: "open_status", class: "enum" as const, enum_type: "public.order_status" };
-  const jsonb = { type: "jsonb", class: "json" as const };
-  assert.equal(joinMismatch(uuid, uuid), null);
-  assert.equal(joinMismatch(int, big), null);
-  assert.equal(joinMismatch(status, status), null);
-  assert.equal(joinMismatch(open, status), null);
-  assert.equal(joinMismatch(status, uuid)?.note, "order_status ≠ uuid");
-  assert.equal(joinMismatch(status, uuid)?.message, "enum cannot be joined to uuid. Pick columns of the same kind.");
-  assert.equal(joinMismatch(status, ticket)?.note, "order_status ≠ ticket_status");
-  assert.equal(
-    joinMismatch(status, ticket)?.message,
-    "order_status cannot be joined to ticket_status: they are different enumerated types.",
-  );
-  assert.equal(joinMismatch(status, text)?.note, "order_status ≠ text");
-  // Two text columns pair unless both report a collation and they differ.
-  const ci = { type: "varchar(20)", class: "text" as const, collation: "utf8mb4_0900_ai_ci" };
-  const bin = { type: "varchar(20)", class: "text" as const, collation: "utf8mb4_bin" };
-  assert.equal(joinMismatch(ci, ci), null);
-  assert.equal(joinMismatch(ci, text), null);
-  assert.equal(joinMismatch(ci, bin)?.note, "different collations");
-  assert.equal(
-    joinMismatch(ci, bin)?.message,
-    "varchar(20) and varchar(20) use different text collations (utf8mb4_0900_ai_ci and utf8mb4_bin).",
-  );
-  assert.equal(joinMismatch(jsonb, text)?.note, "jsonb: not joinable");
-  assert.equal(joinMismatch(text, jsonb)?.message, "jsonb columns cannot be joined. Pick another column.");
-  assert.equal(unjoinableReason({ type: "double precision", class: "float" }), "double precision: not joinable");
-  assert.equal(unjoinableReason(uuid), null);
-  assert.equal(
-    unjoinableReason({ type: "set('pending','completed','cancelled')", class: "other" }),
-    "set('pending','complete…: not joinable",
-  );
-  // Two MySQL ENUMs of one label list under different collations clash like text does.
-  const enumCi = {
-    type: "enum('a','b')",
-    class: "enum" as const,
-    enum_type: "enum('a','b')",
-    collation: "latin1_swedish_ci",
-  };
-  const enumUtf = { ...enumCi, collation: "utf8mb4_0900_ai_ci" };
-  assert.equal(joinMismatch(enumCi, enumUtf)?.note, "different collations");
-  assert.equal(joinMismatch(enumCi, enumCi), null);
-});
-
-test("a filter compares columns of one class, and floats with numbers (spec/protocol.md §5.4.2)", () => {
-  const int = { type: "integer", class: "number" as const };
-  const real = { type: "real", class: "float" as const };
-  const double = { type: "double precision", class: "float" as const };
-  const ts = { type: "timestamp", class: "temporal" as const };
-  const text = { type: "text", class: "text" as const };
-  const jsonb = { type: "jsonb", class: "json" as const };
-  const status = { type: "order_status", class: "enum" as const, enum_type: "public.order_status" };
-  const ticket = { type: "ticket_status", class: "enum" as const, enum_type: "public.ticket_status" };
-  assert.equal(compareMismatch(ts, ts), null);
-  assert.equal(compareMismatch(int, real), null);
-  assert.equal(compareMismatch(double, int), null);
-  assert.equal(compareMismatch(real, double), null);
-  assert.equal(compareMismatch(status, status), null);
-  assert.equal(compareMismatch(int, text), "integer ≠ text");
-  assert.equal(compareMismatch(text, real), "text ≠ real");
-  assert.equal(compareMismatch(status, ticket), "order_status ≠ ticket_status");
-  assert.equal(compareMismatch(jsonb, jsonb), "jsonb ≠ jsonb");
-  const ci = { type: "varchar(20)", class: "text" as const, collation: "utf8mb4_0900_ai_ci" };
-  const bin = { ...ci, collation: "utf8mb4_bin" };
-  assert.equal(compareMismatch(ci, bin), "different collations");
-  assert.equal(compareMismatch(ci, text), null);
-});
-
-test("a pair check supplied by the page rejects a mismatched pair at its second column", () => {
-  const text = "FROM orders o JOIN users u ON u.id = o.status";
-  const check = (a: { column: string }, b: { column: string }) =>
-    a.column === "id" && b.column === "status" ? "enum cannot be joined to uuid." : null;
-  const result = parseJoin(text, { pairCheck: check });
-  assert.ok("error" in result);
-  assert.equal(result.error.code, "type-mismatch");
-  assert.equal(result.error.message, "enum cannot be joined to uuid.");
-  assert.equal(text.slice(result.error.index), "o.status");
-  assert.ok("def" in parseJoin(text));
-});
-
-test("a foreign key is found in either direction and greyed notes follow the other side", () => {
+test("a foreign key is found in either direction", () => {
   const orders = [
     {
       name: "user_id",
@@ -196,9 +108,6 @@ test("a foreign key is found in either direction and greyed notes follow the oth
     leftColumn: "id",
     rightColumn: "user_id",
   });
-  assert.equal(pairNote({ type: "jsonb", class: "json" }, undefined), "jsonb: not joinable");
-  assert.equal(pairNote({ type: "text", class: "text" }, users[0]), "text ≠ uuid");
-  assert.equal(pairNote(users[0], users[0]), null);
 });
 
 test("a foreign key into another schema matches that schema's table, not a same-named one", () => {
@@ -254,7 +163,7 @@ test("toWire sends each table's own schema only where the text names one", () =>
     {
       table: "shipments",
       schema: "warehouse",
-      joins: [{ type: "left", table: "orders", on: [{ left: { join: 0, column: "order_id" }, right: "id" }] }],
+      joins: [{ type: "left", table: "orders", on: [{ left: { join: 0, column: "order_id" }, op: "=", right: "id" }] }],
     },
   );
 });
@@ -273,20 +182,6 @@ test("two same-named tables from two schemas are named in the clash message", ()
   assert.ok("error" in parsed);
   assert.equal(parsed.error.code, "duplicate-name");
   assert.match(parsed.error.message, /warehouse\.users and public\.users/);
-});
-
-test("a pair check is told each side's schema", () => {
-  const seen: unknown[] = [];
-  parseJoin("FROM warehouse.shipments s JOIN orders o ON s.order_id = o.id", {
-    pairCheck: (a, b) => {
-      seen.push(a, b);
-      return null;
-    },
-  });
-  assert.deepEqual(seen, [
-    { schema: "warehouse", table: "shipments", column: "order_id" },
-    { table: "orders", column: "id" },
-  ]);
 });
 
 test("a join that spans schemas labels every table with its schema; one within the scope labels none", () => {

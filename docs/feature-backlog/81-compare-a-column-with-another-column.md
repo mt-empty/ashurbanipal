@@ -112,7 +112,7 @@ as `column` (Rust: `Ident::from_catalog`). No new text reaches SQL.
   rule. `spec/filter-dsl.md`'s test table and
   `spec/fixtures/parser-tests.json` have column cases, and the parser
   passes them.
-- `spec/fixtures/filter-builder-tests.json` and `join-builder-tests.json`
+- `spec/fixtures/filter-builder/` and `join-builder-tests.json`
   have cases on every engine.
 - Conformance on every engine: `support_tickets` `resolved_at < created_at`
   returns the rows the same SQL returns; a class mismatch (`age > email`)

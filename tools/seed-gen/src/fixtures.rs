@@ -8,7 +8,8 @@ use crate::value::{Rows, V};
 
 const TYPED_SAMPLES_NOTE: &str =
     "Edge values of every type a filter compares in its own type: each\n\
-     cell's text must filter back to its row (spec/protocol.md §5.4.2).";
+     cell's text must filter back to its row, where the engine can read it\n\
+     (spec/protocol.md §5.4.2).";
 
 pub fn typed_samples_table(d: &Dialect) -> Table {
     let cols: &[(&str, &str)] = match d.engine {
@@ -54,8 +55,9 @@ pub fn typed_samples_table(d: &Dialect) -> Table {
     let note = match d.engine {
         Engine::Sqlite => {
             "Edge values of every type a filter compares in its own type: each\n\
-             cell's text must filter back to its row (spec/protocol.md §5.4.2). REAL\n\
-             values keep to 15 significant digits: SQLite before 3.52 renders no more\n\
+             cell's text must filter back to its row, where SQLite can read it\n\
+             (spec/protocol.md §5.4.2). REAL values keep to 15 significant digits:\n\
+             SQLite before 3.52 renders no more\n\
              (docs/adapter-decisions.md §5.4.2). 1e999 is an infinity, rendered Inf."
         }
         Engine::Postgres | Engine::Mysql => TYPED_SAMPLES_NOTE,
@@ -234,6 +236,268 @@ insert into {q}binary_refs{q} values\n\
     )
 }
 
+/// The columns of `comparable_types` after its `id`: name, type, and the values
+/// of its filled rows. Many hold a 1 or a 10, or text that reads as one, so
+/// an answer shows how the engine converts. Text columns name their collation, since each server
+/// version has its own default.
+type Comparable = (&'static str, &'static str, [&'static str; 3]);
+
+const MYSQL_COMPARABLE: &[Comparable] = &[
+    ("tinyint_v", "tinyint", ["1", "2", "10"]),
+    ("boolean_v", "boolean", ["false", "true", "true"]),
+    ("int_v", "int", ["1", "2", "10"]),
+    ("bigint_v", "bigint", ["1", "9007199254740993", "-7"]),
+    (
+        "unsigned_v",
+        "bigint unsigned",
+        ["1", "18446744073709551615", "10"],
+    ),
+    ("decimal_v", "decimal(10,2)", ["1.00", "2.50", "10.00"]),
+    ("float_v", "float", ["1", "0.1", "1.5"]),
+    ("double_v", "double", ["1", "0.1", "1.5"]),
+    ("bit_v", "bit(8)", ["b'1'", "b'10'", "b'1010'"]),
+    (
+        "char_v",
+        "char(4) character set utf8mb4 collate utf8mb4_unicode_ci",
+        ["'1'", "'b'", "'10'"],
+    ),
+    (
+        "varchar_v",
+        "varchar(20) character set utf8mb4 collate utf8mb4_unicode_ci",
+        ["'1'", "'B'", "' 1'"],
+    ),
+    (
+        "binary_text_v",
+        "varchar(20) character set utf8mb4 collate utf8mb4_bin",
+        ["'01'", "'b'", "'B'"],
+    ),
+    (
+        "general_text_v",
+        "varchar(20) character set utf8mb4 collate utf8mb4_general_ci",
+        ["'1abc'", "'b'", "'10'"],
+    ),
+    (
+        "latin_v",
+        "varchar(20) character set latin1 collate latin1_swedish_ci",
+        ["'1'", "'b'", "'10'"],
+    ),
+    (
+        "text_v",
+        "text character set utf8mb4 collate utf8mb4_unicode_ci",
+        ["'2016-01-01'", "'b'", "'10'"],
+    ),
+    (
+        "fixed_bytes_v",
+        "binary(2)",
+        ["X'3100'", "X'62ff'", "X'3130'"],
+    ),
+    (
+        "varbinary_v",
+        "varbinary(20)",
+        ["X'31'", "X'62'", "X'3130'"],
+    ),
+    ("blob_v", "blob", ["X'31'", "X'ff'", "X'3130'"]),
+    (
+        "enum_v",
+        "enum('b','1','10') character set utf8mb4 collate utf8mb4_unicode_ci",
+        ["'b'", "'1'", "'10'"],
+    ),
+    (
+        "set_v",
+        "set('1','b') character set utf8mb4 collate utf8mb4_unicode_ci",
+        ["'1'", "'1,b'", "''"],
+    ),
+    (
+        "date_v",
+        "date",
+        ["'2016-01-01'", "'2016-01-02'", "'1999-12-31'"],
+    ),
+    (
+        "datetime_v",
+        "datetime",
+        [
+            "'2016-01-01 00:00:00'",
+            "'2016-01-01 10:30:00'",
+            "'1999-12-31 23:59:59'",
+        ],
+    ),
+    (
+        "timestamp_v",
+        "timestamp null",
+        [
+            "'2016-01-01 00:00:00'",
+            "'2016-01-02 00:00:00'",
+            "'1999-12-31 23:59:59'",
+        ],
+    ),
+    (
+        "time_v",
+        "time",
+        ["'00:00:01'", "'10:30:00'", "'-01:00:00'"],
+    ),
+    ("year_v", "year", ["2016", "2017", "1999"]),
+    ("json_v", "json", ["'1'", "'{\"a\": 1, \"b\": 2}'", "'10'"]),
+    (
+        "json_reordered_v",
+        "json",
+        ["'1.0'", "'{\"b\": 2, \"a\": 1}'", "'0.5'"],
+    ),
+    (
+        "point_v",
+        "point",
+        [
+            "ST_GeomFromText('POINT(1 1)')",
+            "ST_GeomFromText('POINT(2 2)')",
+            "ST_GeomFromText('POINT(1 2)')",
+        ],
+    ),
+];
+
+/// `dialect::POSTGRES` creates the types named `comparable_*`.
+const POSTGRES_COMPARABLE: &[Comparable] = &[
+    ("smallint_v", "smallint", ["1", "2", "10"]),
+    ("int_v", "integer", ["1", "2", "10"]),
+    ("bigint_v", "bigint", ["1", "9007199254740993", "-7"]),
+    ("numeric_v", "numeric(10,2)", ["1.00", "2.50", "10"]),
+    ("real_v", "real", ["1", "0.1", "1.5"]),
+    ("double_v", "double precision", ["1", "0.1", "'NaN'"]),
+    ("money_v", "money", ["'1'", "'2.50'", "'10'"]),
+    ("boolean_v", "boolean", ["false", "true", "true"]),
+    ("char_v", "char(4)", ["'1'", "'b'", "'10'"]),
+    ("varchar_v", "varchar(20)", ["'1'", "'B'", "' 1'"]),
+    ("text_v", "text", ["'2016-01-01'", "'b'", "'10'"]),
+    ("c_text_v", "text collate \"C\"", ["'01'", "'b'", "'B'"]),
+    ("bytes_v", "bytea", ["'\\x31'", "'\\xff'", "'\\x3130'"]),
+    ("enum_v", "comparable_label", ["'b'", "'1'", "'10'"]),
+    (
+        "date_v",
+        "date",
+        ["'2016-01-01'", "'2016-01-02'", "'infinity'"],
+    ),
+    (
+        "timestamp_v",
+        "timestamp",
+        [
+            "'2016-01-01'",
+            "'2016-01-01 10:30'",
+            "'1999-12-31 23:59:59'",
+        ],
+    ),
+    (
+        "timestamptz_v",
+        "timestamptz",
+        [
+            "'2016-01-01 00:00+00'",
+            "'2016-01-02 00:00+00'",
+            "'1999-12-31 23:59:59+00'",
+        ],
+    ),
+    ("time_v", "time", ["'00:00:01'", "'10:30'", "'23:59:59.5'"]),
+    ("interval_v", "interval", ["'1 day'", "'24:00:00'", "'1'"]),
+    (
+        "uuid_v",
+        "uuid",
+        [
+            "'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'",
+            "'00000000-0000-0000-0000-000000000001'",
+            "'ffffffff-ffff-ffff-ffff-ffffffffffff'",
+        ],
+    ),
+    ("json_v", "json", ["'1'", "'{\"a\": 1, \"b\": 2}'", "'10'"]),
+    (
+        "jsonb_v",
+        "jsonb",
+        ["'1.0'", "'{\"b\": 2, \"a\": 1}'", "'\"b\"'"],
+    ),
+    ("int_array_v", "integer[]", ["'{1}'", "'{1,2}'", "'{10}'"]),
+    ("range_v", "int4range", ["'[1,2)'", "'[1,10)'", "'empty'"]),
+    ("bit_v", "bit(4)", ["'0001'", "'0010'", "'1010'"]),
+    ("inet_v", "inet", ["'10.0.0.1'", "'10.0.0.1/8'", "'::1'"]),
+    (
+        "composite_v",
+        "comparable_pair",
+        ["'(1,b)'", "'(2,a)'", "'(10,)'"],
+    ),
+    ("domain_v", "comparable_amount", ["1.00", "2.50", "10"]),
+    (
+        "nested_domain_v",
+        "comparable_price",
+        ["1.00", "2.50", "10"],
+    ),
+    (
+        "nested_enum_v",
+        "comparable_nested_label",
+        ["'b'", "'1'", "'10'"],
+    ),
+    (
+        "nested_array_v",
+        "comparable_nested_list",
+        ["'{1}'", "'{1,2}'", "'{10}'"],
+    ),
+    (
+        "domain_array_v",
+        "comparable_amount[]",
+        ["'{1.0}'", "'{1,2}'", "'{10}'"],
+    ),
+];
+
+const SQLITE_COMPARABLE: &[Comparable] = &[
+    ("integer_v", "INTEGER", ["1", "9007199254740993", "10"]),
+    ("decimal_v", "DECIMAL(10,2)", ["1.00", "2.5", "'b'"]),
+    ("real_v", "REAL", ["1", "0.1", "1.5"]),
+    ("boolean_v", "BOOLEAN", ["0", "1", "1"]),
+    ("text_v", "TEXT", ["'1'", "'b'", "'10'"]),
+    ("varchar_v", "VARCHAR(20)", ["'01'", "'B'", "' 1'"]),
+    ("nocase_v", "TEXT COLLATE NOCASE", ["'1'", "'B'", "'b'"]),
+    (
+        "uuid_v",
+        "UUID",
+        ["'1'", "'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'", "'10'"],
+    ),
+    (
+        "date_v",
+        "DATE",
+        ["'2016-01-01'", "'2016-01-02'", "1451606400"],
+    ),
+    (
+        "datetime_v",
+        "DATETIME",
+        [
+            "'2016-01-01 00:00:00'",
+            "'2016-01-02'",
+            "'1999-12-31 23:59:59'",
+        ],
+    ),
+    ("time_v", "TIME", ["'00:00:01'", "'10:30:00'", "'23:59'"]),
+    ("blob_v", "BLOB", ["X'31'", "X'62'", "'b'"]),
+    ("json_v", "JSON", ["'1'", "'{\"a\": 1}'", "'10'"]),
+    ("untyped_v", "", ["1", "'b'", "'1'"]),
+];
+
+/// `comparable_types`, whose last row is all nulls.
+fn comparable_table(types: &'static [Comparable]) -> Table {
+    let mut columns = vec![col("id", Ty::Int).pk()];
+    columns.extend(types.iter().map(|&(name, ty, ..)| col(name, Ty::Raw(ty))));
+    table("comparable_types", columns).note(
+        "A column of each common type, each compared with every other by\n\
+         spec/fixtures/comparison-answers.json.",
+    )
+}
+
+/// The rows of [`comparable_table`]; `q` quotes an identifier.
+fn comparable_insert(types: &[Comparable], q: &str) -> String {
+    let filled = (0..3).map(|row| types.iter().map(|t| t.2[row]).collect::<Vec<_>>());
+    let rows: Vec<_> = filled
+        .chain([vec!["null"; types.len()]])
+        .zip(1..)
+        .map(|(values, id)| format!("    ({id}, {})", values.join(", ")))
+        .collect();
+    format!(
+        "insert into {q}comparable_types{q} values\n{};\n\n",
+        rows.join(",\n")
+    )
+}
+
 /// Tables of types only one engine has, and binary keys where the engine has
 /// no built-in text form for bytes.
 pub fn engine_tables(d: &Dialect) -> Vec<Table> {
@@ -270,6 +534,7 @@ pub fn engine_tables(d: &Dialect) -> Vec<Table> {
                 ),
             ];
             tables.extend(binary_tables("binary(16)", "varbinary(32)", "binary(16)"));
+            tables.push(comparable_table(MYSQL_COMPARABLE));
             tables
         }
         Engine::Sqlite => {
@@ -316,15 +581,19 @@ pub fn engine_tables(d: &Dialect) -> Vec<Table> {
              the value must stay readable.",
                 ),
             );
+            tables.push(comparable_table(SQLITE_COMPARABLE));
             tables
         }
         Engine::Postgres => {
             let mut columns = vec![col("id", Ty::Int).pk()];
             columns.extend(BUILTIN_TYPES.map(|(name, ty, _)| col(name, Ty::Raw(ty))));
-            vec![table("builtin_types", columns).note(
-                "A column of every built-in type that accepts input, and `xml[]`: each\n\
-                 cell's text must filter back to its row (spec/protocol.md §5.4.2).",
-            )]
+            vec![
+                table("builtin_types", columns).note(
+                    "A column of every built-in type that accepts input, and `xml[]`: each\n\
+                     cell's text must filter back to its row (spec/protocol.md §5.4.2).",
+                ),
+                comparable_table(POSTGRES_COMPARABLE),
+            ]
         }
     }
 }
@@ -357,6 +626,7 @@ insert into `long_values` values\n\
     \x20   (3, null, null);\n\n"
                 .to_string()
                 + &binary_tables_insert("`")
+                + &comparable_insert(MYSQL_COMPARABLE, "`")
         }
         Engine::Sqlite => {
             "insert into strict_types values\n\
@@ -367,6 +637,7 @@ insert into `long_values` values\n\
     \x20   (5, null);\n\n"
                 .to_string()
                 + &binary_tables_insert("")
+                + &comparable_insert(SQLITE_COMPARABLE, "")
                 + "insert into generated_columns (name, note, position) values\n\
     \x20   ('pear', null, 1),\n\
     \x20   ('fig', 'dried', 2),\n\
@@ -386,6 +657,7 @@ insert into search_docs values\n\
             let values = BUILTIN_TYPES.map(|(_, _, value)| value).join(", ");
             let nulls = ["null"; BUILTIN_TYPES.len()].join(", ");
             format!("insert into builtin_types values\n    (1, {values}),\n    (2, {nulls});\n\n")
+                + &comparable_insert(POSTGRES_COMPARABLE, "")
         }
     }
 }
@@ -424,7 +696,7 @@ pub fn page_hits() -> Rows {
 /// Row 6 never yields a path value. Where a JSON column accepts any text,
 /// it is not JSON at all; elsewhere it is a JSON string.
 pub fn json_docs(d: &Dialect) -> Rows {
-    const DOC1: &str = r#"{"status": "failed", "n": 10, "flag": true, "price": 1.50, "nested": {"k": "V"}, "arr": [{"user id": 42}], "a.b": "dot", "a b": "space", "*": "star", "ü": "umlaut"}"#;
+    const DOC1: &str = r#"{"status": "failed", "n": 10, "flag": true, "price": 1.50, "nested": {"k": "V"}, "arr": [{"user id": 42}], "a.b": "dot", "a b": "space", "*": "star", "ü": "umlaut", "kinds": {"five": 5, "ten": 10, "text": "5", "word": "abc", "yes": true, "no": false, "none": null, "list": [1], "object": {"a": 1}, "price": 1.50, "exponent": 1e2, "big": 12345678901234567890, "tenth": 0.1}}"#;
     let docs: [Option<&str>; 6] = [
         Some(DOC1),
         Some(r#"{"status": "FAILED", "n": 9, "flag": false, "nested": null}"#),

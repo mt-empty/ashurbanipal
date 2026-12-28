@@ -5,15 +5,13 @@
 //! from its live catalog, [`plan`] resolves every name against it, and
 //! [`build_select`] emits SQL from catalog names and generated aliases only.
 
-use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::db::{ColumnInfo, ColumnRef, DbError, Ident, KeyKind, NotAllowedKind};
 use crate::filter::{
-    check_items, check_path, Condition, FilterItem, FilterOp, FilterValue, Logic, PathStep,
-    ValueForm,
+    check_items, FilterItem, FilterLiteral, FilterOp, FilterValue, Logic, PathStep,
 };
 
 pub const MAX_TABLES: usize = 4;
@@ -48,10 +46,43 @@ pub struct ColumnPos {
     pub column: String,
 }
 
+/// How an `on` pair compares its two columns (`spec/protocol.md` §5.11.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum PairOp {
+    #[serde(rename = "=")]
+    Eq,
+    #[serde(rename = "!=")]
+    Ne,
+    #[serde(rename = "<")]
+    Lt,
+    #[serde(rename = "<=")]
+    Le,
+    #[serde(rename = ">")]
+    Gt,
+    #[serde(rename = ">=")]
+    Ge,
+}
+
+impl PairOp {
+    /// The SQL operator that means the same once the two columns trade sides.
+    fn swapped_sql(self) -> &'static str {
+        match self {
+            Self::Eq => "=",
+            Self::Ne => "!=",
+            Self::Lt => ">",
+            Self::Le => ">=",
+            Self::Gt => "<",
+            Self::Ge => "<=",
+        }
+    }
+}
+
+/// One comparison of an `on`: `left op right`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OnPair {
     pub left: ColumnPos,
+    pub op: PairOp,
     pub right: String,
 }
 
@@ -95,7 +126,7 @@ fn err(message: impl Into<String>) -> JoinError {
 }
 
 impl JoinSpec {
-    /// Structural validation only; names and types are checked by [`plan`]
+    /// Structural validation only; names are checked by [`plan`]
     /// against the catalog.
     pub fn parse(raw: &str) -> Result<JoinSpec, JoinError> {
         let spec: JoinSpec = serde_json::from_str(raw).map_err(|e| {
@@ -158,10 +189,10 @@ impl JoinSpec {
     }
 }
 
-/// Engine-neutral class of a column type (`spec/protocol.md` §5.4.1,
-/// §5.11.2). Each backend maps its native types onto these; `Float`, `Json`,
-/// `Array` and `Other` cannot be joined.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Engine-neutral class of a column type (`spec/protocol.md` §5.4.1). Each
+/// backend maps its native types onto these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ColumnClass {
     Number,
     Text,
@@ -170,11 +201,9 @@ pub enum ColumnClass {
     Temporal,
     Time,
     Binary,
-    /// Joinable only to an equal value: the enumerated type's identity.
-    Enum(String),
-    /// A SQLite column with no declared type; pairs only with itself.
+    Enum,
+    /// A SQLite column with no declared type.
     Untyped,
-    /// Floating point: not compared exactly.
     Float,
     Json,
     Array,
@@ -182,154 +211,44 @@ pub enum ColumnClass {
     Other,
 }
 
-impl ColumnClass {
-    /// The class name on the wire (`spec/protocol.md` §5.4.1); an enum's
-    /// identity travels separately as `enum_type`.
-    fn wire_name(&self) -> &'static str {
-        match self {
-            ColumnClass::Number => "number",
-            ColumnClass::Text => "text",
-            ColumnClass::Uuid => "uuid",
-            ColumnClass::Boolean => "boolean",
-            ColumnClass::Temporal => "temporal",
-            ColumnClass::Time => "time",
-            ColumnClass::Binary => "binary",
-            ColumnClass::Enum(_) => "enum",
-            ColumnClass::Untyped => "untyped",
-            ColumnClass::Float => "float",
-            ColumnClass::Json => "json",
-            ColumnClass::Array => "array",
-            ColumnClass::Other => "other",
-        }
-    }
-
-    /// The collation to send: only a text column's can clash in a comparison.
-    pub fn wire_collation(&self, collation: Option<&String>) -> Option<String> {
-        collation.filter(|_| *self == ColumnClass::Text).cloned()
-    }
-
-    fn is_joinable(&self) -> bool {
-        !matches!(
-            self,
-            ColumnClass::Float | ColumnClass::Json | ColumnClass::Array | ColumnClass::Other
-        )
-    }
-
-    /// Whether a filter may compare a column of this class with another
-    /// column (`spec/protocol.md` §5.4.2): ordering two floats of one row is
-    /// exact, unlike joining on float equality.
-    fn compares_with(&self, other: &ColumnClass) -> bool {
-        let usable = |c: &ColumnClass| {
-            !matches!(
-                c,
-                ColumnClass::Json | ColumnClass::Array | ColumnClass::Other
-            )
-        };
-        usable(self)
-            && usable(other)
-            && (self == other
-                || matches!(
-                    (self, other),
-                    (ColumnClass::Number, ColumnClass::Float)
-                        | (ColumnClass::Float, ColumnClass::Number)
-                ))
-    }
-
-    /// The enumerated type's identity, which two enum columns must share to join.
-    pub fn enum_type(&self) -> Option<String> {
-        match self {
-            ColumnClass::Enum(id) => Some(id.clone()),
-            _ => None,
-        }
-    }
-
-    /// The class of a typed column, read from its value form so a backend's
-    /// class and typed comparison can't disagree.
-    pub(crate) fn of_form(form: ValueForm) -> Self {
-        match form {
-            ValueForm::MysqlDecimal | ValueForm::PgNumeric => ColumnClass::Number,
-            ValueForm::MysqlFloat | ValueForm::PgFloat => ColumnClass::Float,
-            ValueForm::MysqlDate
-            | ValueForm::MysqlDatetime
-            | ValueForm::PgDate
-            | ValueForm::PgTimestamp
-            | ValueForm::PgTimestampTz => ColumnClass::Temporal,
-            ValueForm::MysqlTime | ValueForm::PgTime | ValueForm::PgTimeTz => ColumnClass::Time,
-            ValueForm::Boolean => ColumnClass::Boolean,
-            ValueForm::Hex => ColumnClass::Binary,
-            ValueForm::MysqlBits => ColumnClass::Other,
-        }
-    }
-}
-
-impl Serialize for ColumnClass {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.wire_name())
-    }
-}
-
 /// A filter value as a statement binds it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum BoundValue {
     Text(String),
-    /// Where [`TypedCompare::binds_bytes`].
     Bytes(Vec<u8>),
+    Int(i64),
+    Float(f64),
 }
 
-/// How a filter compares a column in its own type (`spec/protocol.md`
-/// §5.4.2): the form a value must have, and the engine's cast target for the
-/// bound value, from a hardcoded per-engine table or, on Postgres, the
-/// column's catalog type quoted as identifiers (`None` binds it bare).
+/// What a filter compares with a value (`spec/protocol.md` §5.4.2): the column
+/// itself, so its index serves and the database decides, or its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Comparison {
+    Native,
+    /// `=`, `!=` and `IN` compare the text: the type has no `=`, or none that
+    /// takes the text the grid shows. Every other op is native.
+    TextEquality,
+    /// [`Self::TextEquality`] for a quoted value only (a SQLite column with no
+    /// declared type, where `'1'` never equals the integer 1).
+    QuotedTextEquality,
+    /// Every op compares the text: the role may not name the type in a cast.
+    Text,
+}
+
+/// What a value compared with the column itself is converted to, as
+/// [`Dialect::value`] reads it. Never request text.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TypedCompare {
-    /// `None` skips the value check: SQLite does not enforce column types
-    /// (only its hex values are checked), and a Postgres type outside the
-    /// hardcoded table reads the value itself.
-    pub form: Option<ValueForm>,
-    pub cast: Option<Cow<'static, str>>,
-    /// The target for a whole number that fits 64 bits, so an integer
-    /// column keeps its index (Postgres compares `int = numeric` by
-    /// converting the column).
-    pub int_cast: Option<&'static str>,
-    /// The column also takes `true` and `false`, bound as `1` and `0`.
-    pub bool_words: bool,
-    /// The column renders an infinity as `Inf` or `-Inf`, which SQLite does
-    /// not read as a number, so those are bound as `1e999` and `-1e999`.
-    pub inf_words: bool,
-    /// A [`ValueForm::Hex`] value is decoded and bound as its bytes, so the
-    /// column's index serves it; Postgres decodes its own.
-    pub binds_bytes: bool,
-}
-
-impl TypedCompare {
-    /// The value as bound: `true` and `false` become `1` and `0` where
-    /// [`Self::bool_words`], and `Inf` and `-Inf` become `1e999` and
-    /// `-1e999` where [`Self::inf_words`].
-    pub fn bound<'v>(&self, value: &'v str) -> &'v str {
-        match (crate::filter::bool_word(value), value) {
-            (Some(n), _) if self.bool_words => n,
-            (_, "Inf") if self.inf_words => "1e999",
-            (_, "-Inf") if self.inf_words => "-1e999",
-            _ => value,
-        }
-    }
-
-    /// The cast target for one bound value.
-    pub fn cast_for(&self, value: &str) -> Option<&str> {
-        match self.int_cast {
-            Some(target) if value.parse::<i64>().is_ok() => Some(target),
-            _ => self.cast.as_deref(),
-        }
-    }
-
-    /// MySQL's `NO_ZERO_DATE` mode rejects a zero-date literal (error 1525),
-    /// so a condition naming one compares the column's text instead.
-    pub fn names_zero_date(&self, values: &[String]) -> bool {
-        matches!(
-            self.form,
-            Some(ValueForm::MysqlDate | ValueForm::MysqlDatetime)
-        ) && values.iter().any(|v| v.starts_with("0000-00-00"))
-    }
+pub enum ValueCast {
+    /// Bound as it was typed.
+    AsTyped,
+    /// The Postgres type of this quoted name.
+    PgType(String),
+    /// The same, but a number is `int8` or `numeric`, whichever holds it.
+    PgNumber(String),
+    /// MySQL/MariaDB `FLOAT`: a number is a `FLOAT` too, since 0.1 is not one.
+    MysqlFloat,
+    /// MySQL `JSON`: anything but a number is a document.
+    MysqlJson,
 }
 
 /// How a column is read as text (`spec/protocol.md` §5.4.3); each dialect
@@ -388,44 +307,6 @@ fn sort_expr(d: &Dialect, expr: String, col: &ColMeta) -> String {
     }
 }
 
-/// The values a column can hold, as its catalog lists them (MySQL `ENUM`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Labels {
-    pub labels: Vec<String>,
-    /// The column's collation ignores case.
-    pub fold_case: bool,
-}
-
-impl Labels {
-    pub fn admits(&self, v: &str) -> bool {
-        if self.fold_case {
-            let v = v.to_lowercase();
-            self.labels.iter().any(|l| l.to_lowercase() == v)
-        } else {
-            self.labels.iter().any(|l| l == v)
-        }
-    }
-
-    /// Leaves out `''`, MySQL's value for an invalid one, which no one means to type.
-    pub fn describe(&self) -> String {
-        const SHOWN: usize = 10;
-        let named: Vec<&String> = self.labels.iter().filter(|l| !l.is_empty()).collect();
-        let mut out = String::from("one of ");
-        for (i, l) in named.iter().take(SHOWN).enumerate() {
-            if i > 0 {
-                out.push_str(", ");
-            }
-            out.push('\'');
-            out.push_str(&l.replace('\'', "''"));
-            out.push('\'');
-        }
-        if named.len() > SHOWN {
-            out.push_str(", …");
-        }
-        out
-    }
-}
-
 /// One column as the live catalog reports it.
 #[derive(Debug, Clone)]
 pub struct ColMeta {
@@ -433,12 +314,16 @@ pub struct ColMeta {
     pub type_name: String,
     pub class: ColumnClass,
     pub render: Render,
-    /// `None`: filters compare the column's text cast.
-    pub compare: Option<TypedCompare>,
-    /// Set where two text collations can clash (`spec/protocol.md` §5.4.1).
+    pub comparison: Comparison,
+    /// `LIKE` and `ILIKE` match the column itself rather than its text.
+    pub native_like: bool,
+    pub cast: ValueCast,
+    /// `IN` is written as an `=` for each value.
+    pub splits_lists: bool,
+    /// Value counts break ties by the text, since the type has no order.
+    pub text_ties: bool,
+    /// The column's collation, where the catalog reports one of its own.
     pub collation: Option<String>,
-    /// The only values a comparison may name, where the catalog lists them.
-    pub labels: Option<Labels>,
     pub key: Option<KeyKind>,
     pub references: Option<ColumnRef>,
     pub comment: Option<String>,
@@ -447,13 +332,51 @@ pub struct ColMeta {
     pub sorts_by_prefix: bool,
 }
 
+impl ColMeta {
+    /// A column the database compares, reads and sorts with no help; a backend
+    /// overrides what its type needs.
+    pub fn new(name: Ident, type_name: impl Into<String>, class: ColumnClass) -> Self {
+        ColMeta {
+            name,
+            type_name: type_name.into(),
+            class,
+            render: Render::Cast,
+            comparison: Comparison::Native,
+            native_like: false,
+            cast: ValueCast::AsTyped,
+            splits_lists: false,
+            text_ties: false,
+            collation: None,
+            key: None,
+            references: None,
+            comment: None,
+            sorts_by_prefix: false,
+        }
+    }
+
+    /// Whether `op` tests the column itself against `items`, not its text.
+    fn compares_natively(&self, op: FilterOp, items: &[FilterLiteral]) -> bool {
+        let equality = matches!(op, FilterOp::Eq | FilterOp::Ne | FilterOp::In);
+        match op {
+            FilterOp::IsNull | FilterOp::IsNotNull => true,
+            FilterOp::Like | FilterOp::Ilike => self.native_like,
+            _ => match self.comparison {
+                Comparison::Native => true,
+                Comparison::TextEquality => !equality,
+                Comparison::QuotedTextEquality => {
+                    !(equality && items.iter().any(|v| matches!(v, FilterLiteral::Text(_))))
+                }
+                Comparison::Text => false,
+            },
+        }
+    }
+}
+
 impl From<ColMeta> for ColumnInfo {
     fn from(c: ColMeta) -> Self {
         ColumnInfo {
             name: c.name.into_string(),
             type_name: c.type_name,
-            enum_type: c.class.enum_type(),
-            collation: c.class.wire_collation(c.collation.as_ref()),
             class: c.class,
             key: c.key,
             references: c.references,
@@ -591,10 +514,6 @@ pub struct JoinColumnInfo {
     pub column: String,
     pub class: ColumnClass,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub enum_type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub collation: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<KeyKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub references: Option<ColumnRef>,
@@ -607,6 +526,8 @@ pub struct JoinData {
     pub columns: Vec<JoinColumnInfo>,
     pub rows: Vec<serde_json::Map<String, serde_json::Value>>,
     pub has_more: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warnings: Option<crate::db::Warnings>,
 }
 
 /// Request options other than the `join` object itself.
@@ -633,13 +554,22 @@ struct ResolvedCondition {
     rhs: Option<(usize, usize)>,
 }
 
+/// An `on` pair as column indexes: `left` in the table at position `left_pos`,
+/// `right` in the joined table.
+struct ResolvedPair {
+    left_pos: usize,
+    left: usize,
+    op: PairOp,
+    right: usize,
+}
+
 /// A request resolved against the catalog. Everything that reaches SQL text
 /// in [`build_select`] comes from `tables`, never from the request.
 pub struct Plan {
     pub tables: Vec<TableMeta>,
     kinds: Vec<JoinType>,
-    /// Per join entry: `(left position, left column, right column)` triples.
-    ons: Vec<Vec<(usize, usize, usize)>>,
+    /// Per join entry, its `on` pairs.
+    ons: Vec<Vec<ResolvedPair>>,
     /// `(position, column index)` per returned column.
     selection: Vec<(usize, usize)>,
     labels: Vec<String>,
@@ -651,6 +581,11 @@ pub struct Plan {
 impl Plan {
     pub fn labels(&self) -> &[String] {
         &self.labels
+    }
+
+    /// Whether the request has a comparison the database could refuse: a join or a filter.
+    pub fn compares(&self) -> bool {
+        !self.kinds.is_empty() || !self.filter.is_empty()
     }
 
     /// The table route's columns, for a plan from [`plan_table`].
@@ -684,9 +619,7 @@ impl Plan {
                         .filter(|s| Some(*s) != request_schema)
                         .map(str::to_string),
                     column: c.name.as_str().to_string(),
-                    class: c.class.clone(),
-                    enum_type: c.class.enum_type(),
-                    collation: c.class.wire_collation(c.collation.as_ref()),
+                    class: c.class,
                     key: c.key,
                     references: c.references.clone(),
                     comment: c.comment.clone(),
@@ -740,97 +673,10 @@ pub(crate) fn unknown_join_table(e: DbError) -> DbError {
     }
 }
 
-fn describe(table: &TableMeta, col: &ColMeta) -> String {
-    format!(
-        "{}.{} ({})",
-        table.name.as_str(),
-        col.name.as_str(),
-        col.type_name
-    )
-}
-
-fn unjoinable(position: usize, table: &TableMeta, col: &ColMeta) -> DbError {
-    let why = if col.class == ColumnClass::Float {
-        ": floating-point values are not compared exactly"
-    } else {
-        ""
-    };
-    DbError::BadJoin(format!(
-        "join {position} on: {} cannot be used in a join{why}",
-        describe(table, col)
-    ))
-}
-
-fn check_pair(
-    position: usize,
-    lt: &TableMeta,
-    lc: &ColMeta,
-    rt: &TableMeta,
-    rc: &ColMeta,
-) -> Result<(), DbError> {
-    for (table, col) in [(lt, lc), (rt, rc)] {
-        if !col.class.is_joinable() {
-            return Err(unjoinable(position, table, col));
-        }
-    }
-    let (a, b) = (&lc.class, &rc.class);
-    if a != b {
-        return Err(DbError::BadJoin(format!(
-            "join {position} on: {} cannot be joined to {}",
-            describe(lt, lc),
-            describe(rt, rc)
-        )));
-    }
-    if let Some((x, y)) = collation_clash(lc, rc) {
-        return Err(DbError::BadJoin(format!(
-            "join {position} on: {} and {} use different text collations ({x} and {y})",
-            describe(lt, lc),
-            describe(rt, rc)
-        )));
-    }
-    Ok(())
-}
-
-/// Two columns that both report a collation must report the same one, or the
-/// engine refuses to compare them (`spec/protocol.md` §5.11.2); on MySQL that
-/// includes two `ENUM`s of one label list (error 1267).
-fn collation_clash<'a>(lc: &'a ColMeta, rc: &'a ColMeta) -> Option<(&'a str, &'a str)> {
-    match (&lc.collation, &rc.collation) {
-        (Some(x), Some(y)) if x != y => Some((x, y)),
-        _ => None,
-    }
-}
-
-/// A condition's column and its `value_column` must be comparable
-/// (`spec/protocol.md` §5.4.2).
-fn check_compare(
-    at: &str,
-    lt: &TableMeta,
-    lc: &ColMeta,
-    rt: &TableMeta,
-    rc: &ColMeta,
-) -> Result<(), DbError> {
-    let (left, right) = (describe(lt, lc), describe(rt, rc));
-    if !lc.class.compares_with(&rc.class) {
-        return Err(DbError::FilterParse(format!(
-            "condition {at}: {left} cannot be compared with {right}"
-        )));
-    }
-    if let Some((x, y)) = collation_clash(lc, rc) {
-        return Err(DbError::FilterParse(format!(
-            "condition {at}: {left} and {right} use different text collations ({x} and {y})"
-        )));
-    }
-    Ok(())
-}
-
-/// The table and column index of a condition's `value_column`, checked
-/// against the condition's own column.
+/// The table and column index of a condition's `value_column`.
 fn resolve_operand(
     at: &str,
     tables: &[TableMeta],
-    pos: usize,
-    col: usize,
     operand: &crate::filter::ColumnOperand,
 ) -> Result<(usize, usize), DbError> {
     let rpos = operand.join.unwrap_or(0);
@@ -839,10 +685,7 @@ fn resolve_operand(
             "condition {at}: value_column join position {rpos} is not in the join"
         ))
     })?;
-    let rc = column_index(rt, &operand.column)?;
-    let lt = &tables[pos];
-    check_compare(at, lt, &lt.columns[col], rt, &rt.columns[rc])?;
-    Ok((rpos, rc))
+    Ok((rpos, column_index(rt, &operand.column)?))
 }
 
 /// Unique labels: a column keeps its own name when that is unique among the
@@ -887,17 +730,12 @@ pub fn plan(spec: &JoinSpec, tables: Vec<TableMeta>, opts: &JoinOpts) -> Result<
         let position = i + 1;
         let mut resolved = Vec::new();
         for pair in &entry.on {
-            let left_table = &tables[pair.left.join];
-            let lc = join_column_index(left_table, &pair.left.column)?;
-            let rc = join_column_index(&tables[position], &pair.right)?;
-            check_pair(
-                position,
-                left_table,
-                &left_table.columns[lc],
-                &tables[position],
-                &tables[position].columns[rc],
-            )?;
-            resolved.push((pair.left.join, lc, rc));
+            resolved.push(ResolvedPair {
+                left_pos: pair.left.join,
+                left: join_column_index(&tables[pair.left.join], &pair.left.column)?,
+                op: pair.op,
+                right: join_column_index(&tables[position], &pair.right)?,
+            });
         }
         ons.push(resolved);
     }
@@ -935,12 +773,10 @@ pub fn plan(spec: &JoinSpec, tables: Vec<TableMeta>, opts: &JoinOpts) -> Result<
             ))
         })?;
         let col = column_index(table, &c.column)?;
-        check_path_column(at, &table.columns[col], c.path.as_deref())?;
-        check_typed_values(&table.columns[col], c)?;
         let rhs = c
             .value_column
             .as_ref()
-            .map(|v| resolve_operand(at, &tables, pos, col, v))
+            .map(|v| resolve_operand(at, &tables, v))
             .transpose()?;
         Ok::<_, DbError>(ResolvedCondition {
             logic: c.logic,
@@ -1000,22 +836,24 @@ pub fn plan_table(table: TableMeta, opts: &crate::db::QueryOpts) -> Result<Plan,
 }
 
 /// Each table's tie-break key as `(position, column)`, in position order. A
-/// key whose every column an `on` pair binds, at the same type and collation,
+/// key whose every column an `=` pair binds, at the same type and collation,
 /// to a table already fixed by earlier keys is left out: it cannot change the
 /// order (`spec/protocol.md` §5.11.3).
-fn join_order_keys(
-    tables: &[TableMeta],
-    ons: &[Vec<(usize, usize, usize)>],
-) -> Vec<(usize, usize)> {
+fn join_order_keys(tables: &[TableMeta], ons: &[Vec<ResolvedPair>]) -> Vec<(usize, usize)> {
     let mut fixed = Vec::with_capacity(tables.len());
     let mut keys = Vec::new();
     for (p, t) in tables.iter().enumerate() {
         let bound = p > 0
             && !t.order_keys.is_empty()
             && t.order_keys.iter().all(|&k| {
-                ons[p - 1].iter().any(|&(lp, lc, rc)| {
-                    let (l, r) = (&tables[lp].columns[lc], &t.columns[rc]);
-                    rc == k && fixed[lp] && l.type_name == r.type_name && l.collation == r.collation
+                ons[p - 1].iter().any(|pair| {
+                    let l = &tables[pair.left_pos].columns[pair.left];
+                    let r = &t.columns[pair.right];
+                    pair.op == PairOp::Eq
+                        && pair.right == k
+                        && fixed[pair.left_pos]
+                        && l.type_name == r.type_name
+                        && l.collation == r.collation
                 })
             });
         if !bound {
@@ -1031,26 +869,23 @@ pub struct Dialect {
     pub quote: fn(&Ident) -> String,
     /// The expression reading a column as text.
     pub render: fn(&str, Render) -> String,
-    /// Converts a bound placeholder to a [`TypedCompare::cast`] target.
-    pub cast_param: fn(&str, &str) -> String,
+    pub value: ValueFn,
     /// `$n` placeholders (Postgres) instead of `?`.
     pub numbered: bool,
     pub ilike: IlikeStyle,
     /// Appended to every `LIKE`, so `\` escapes `%`, `_` and itself
     /// (`spec/protocol.md` §5.4.2): SQLite has no default escape character.
     pub like_escape: &'static str,
-    /// Whether a condition without a typed comparison or a JSON path compares
-    /// the column as stored rather than its text.
-    pub compares_bare: fn(&ColMeta, FilterOp) -> bool,
-    pub json_path: JsonPathFn,
+    pub json_text: JsonTextFn,
+    pub json_value: JsonValueFn,
+    /// Binds a number or a boolean to compare with what [`Self::json_value`] reads.
+    pub json_literal: fn(&FilterLiteral, &mut dyn FnMut(BoundValue) -> String) -> String,
     /// The value-counts statement without its leading `select`
-    /// (`spec/protocol.md` §5.13), given the group expression, the text of
-    /// a column without a [`TypedCompare`] (whose type may have equality
-    /// but no ordering), the expression ties sort by where it is not the
-    /// group ([`ColMeta::sorts_by_prefix`]), the rendering of the subquery's
-    /// group column `g.k`, and the `from … [where …]` it groups. Columns:
-    /// the rendering, its count, the group count and the row total.
-    pub value_counts: fn(&str, Option<&str>, Option<&str>, &str, &str) -> String,
+    /// (`spec/protocol.md` §5.13), given the group expression, what ties sort
+    /// by where that is not the group, the rendering of the subquery's group
+    /// column `g.k`, and the `from … [where …]` it groups. Columns: the
+    /// rendering, its count, the group count and the row total.
+    pub value_counts: fn(&str, Option<&str>, &str, &str) -> String,
     pub page: PageShape,
 }
 
@@ -1068,76 +903,37 @@ pub enum PageShape {
     KeyFirst,
 }
 
+/// Binds a value compared with the column itself, and returns the SQL that
+/// converts it to what the column's type compares with. The value is
+/// converted, never the column, so an index still serves.
+pub type ValueFn = fn(&ColMeta, &FilterLiteral, &mut dyn FnMut(BoundValue) -> String) -> String;
+
 /// Renders the text at a validated `path` inside a JSON column expression;
 /// the callback binds each value it is given and returns its placeholder.
-pub type JsonPathFn = fn(&str, &[PathStep], &mut dyn FnMut(String) -> String) -> String;
+pub type JsonTextFn = fn(&str, &[PathStep], &mut dyn FnMut(String) -> String) -> String;
+
+/// Like [`JsonTextFn`] but for the JSON value itself, as the SQL before and
+/// after a comparison with it: `{before} = 5{after}` is NULL for a JSON `null`.
+pub type JsonValueFn =
+    fn(&str, &[PathStep], &mut dyn FnMut(String) -> String) -> (String, &'static str);
 
 /// `$."key"[0]…` for MySQL and SQLite, bound as one parameter. Safe without
-/// escaping only because [`check_path`] refuses keys with `"`, `\` or a
-/// control character.
+/// escaping only because [`crate::filter::check_path`] refuses keys with `"`, `\` or a
+/// control character. A step that is itself a path (`$`, `$.a[0]`, `$[0]`)
+/// continues this one, and any other key is quoted, `$price` included.
 #[cfg(any(feature = "mysql", feature = "sqlite"))]
 pub(crate) fn json_path_string(path: &[PathStep]) -> String {
     let mut out = String::from("$");
     for step in path {
         match step {
-            PathStep::Key(k) => {
-                out.push_str(".\"");
-                out.push_str(k);
-                out.push('"');
-            }
+            PathStep::Key(k) => match k.strip_prefix('$') {
+                Some(rest) if rest.is_empty() || rest.starts_with(['.', '[']) => out.push_str(rest),
+                _ => out.push_str(&format!(".\"{k}\"")),
+            },
             PathStep::Index(i) => out.push_str(&format!("[{i}]")),
         }
     }
     out
-}
-
-/// A `path` is checked again here for callers that bypass `filter::parse`,
-/// and is valid only on a class `json` column.
-fn check_path_column(at: &str, col: &ColMeta, path: Option<&[PathStep]>) -> Result<(), DbError> {
-    let Some(path) = path else { return Ok(()) };
-    check_path(path).map_err(|e| DbError::FilterParse(format!("condition {at}: {e}")))?;
-    if col.class != ColumnClass::Json {
-        return Err(DbError::FilterParse(format!(
-            "condition {at}: column {:?} is not JSON; only json columns take a path",
-            col.name.as_str()
-        )));
-    }
-    Ok(())
-}
-
-/// The column-typed half of the `spec/protocol.md` §5.4.2 value check.
-fn check_typed_values(col: &ColMeta, c: &Condition) -> Result<(), DbError> {
-    let Some(value) = c.value.as_ref() else {
-        return Ok(());
-    };
-    if c.op.is_pattern() || c.path.is_some() {
-        return Ok(());
-    }
-    let bad = |v: &str, expected: &str| {
-        DbError::FilterParse(format!(
-            "value {v:?} for column {:?} must be {expected}",
-            col.name.as_str()
-        ))
-    };
-    for v in value.items() {
-        if let Some(labels) = col.labels.as_ref().filter(|l| !l.admits(v)) {
-            return Err(bad(v, &labels.describe()));
-        }
-        let Some(compare) = col.compare.as_ref() else {
-            continue;
-        };
-        let Some(form) = compare.form else { continue };
-        let bool_word = compare.bool_words && crate::filter::bool_word(v).is_some();
-        if !(form.accepts(v) || bool_word) {
-            let words = if compare.bool_words {
-                ", or true or false"
-            } else {
-                ""
-            };
-            return Err(bad(v, &format!("{}{words}", form.describe())));
-        }
-    }
-    Ok(())
 }
 
 /// One condition with its column resolved; `expr` is the column as SQL.
@@ -1212,52 +1008,105 @@ fn term_sql(t: &FilterTerm, d: &Dialect, bind: &mut dyn FnMut(BoundValue) -> Str
         return format!("{} {} {rhs}", t.expr, crate::db::op_sql(t.op));
     }
     let items = t.value.map(FilterValue::items).unwrap_or_default();
-    let typed = t
-        .col
-        .compare
-        .as_ref()
-        .filter(|c| t.path.is_none() && !t.op.is_pattern() && !c.names_zero_date(items));
-    let lhs = match (t.path, typed) {
-        (Some(path), _) => (d.json_path)(&t.expr, path, &mut |v| bind(BoundValue::Text(v))),
-        (None, Some(_)) => t.expr.clone(),
-        (None, None) if (d.compares_bare)(t.col, t.op) => t.expr.clone(),
-        (None, None) => (d.render)(&t.expr, t.col.render),
+    if let Some(path) = t.path {
+        return json_term_sql(t, path, items, d, bind);
+    }
+    let native = t.col.compares_natively(t.op, items);
+    let lhs = if native {
+        t.expr.clone()
+    } else {
+        (d.render)(&t.expr, t.col.render)
     };
-    let mut placeholder = |value: &str| {
-        let value = typed.map_or(value, |c| c.bound(value));
-        let bytes = typed
-            .filter(|c| c.binds_bytes)
-            .and_then(|_| crate::filter::hex_bytes(value));
-        let p = bind(bytes.map_or_else(|| BoundValue::Text(value.to_string()), BoundValue::Bytes));
-        match typed.and_then(|c| c.cast_for(value)) {
-            Some(target) => (d.cast_param)(&p, target),
-            None => p,
+    let values: Vec<String> = items
+        .iter()
+        .map(|value| {
+            if native && !t.op.is_pattern() {
+                (d.value)(t.col, value, bind)
+            } else {
+                bind(BoundValue::Text(value.as_text().to_string()))
+            }
+        })
+        .collect();
+    match (t.op, &values[..]) {
+        (FilterOp::Between, [lo, hi]) if native && t.col.class == ColumnClass::Json => {
+            json_between(&format!("{lhs} >= {lo}"), &format!("{lhs} <= {hi}"))
+        }
+        (FilterOp::In, values) if t.col.splits_lists => {
+            let equals = |v| format!("{lhs} = {v}");
+            values.iter().map(equals).collect::<Vec<_>>().join(" OR ")
+        }
+        _ => compare_sql(&lhs, t.op, &values, d),
+    }
+}
+
+/// MySQL has no `BETWEEN` for JSON (warning 1235): it misses rows in the range
+/// or rounds 0.5 up to 1. The two comparisons mean the same on every engine.
+fn json_between(from: &str, to: &str) -> String {
+    format!("{from} AND {to}")
+}
+
+/// A condition on the value at `path`: quoted text compares with its text, a
+/// number or a boolean with the JSON value itself. One comparison takes one
+/// kind, so a list of several kinds becomes one comparison for each.
+fn json_term_sql(
+    t: &FilterTerm,
+    path: &[PathStep],
+    items: &[FilterLiteral],
+    d: &Dialect,
+    bind: &mut dyn FnMut(BoundValue) -> String,
+) -> String {
+    let mut compare = |op: FilterOp, items: &[&FilterLiteral]| {
+        let mut bind_text = |v| bind(BoundValue::Text(v));
+        if matches!(items.first(), None | Some(FilterLiteral::Text(_))) {
+            let lhs = (d.json_text)(&t.expr, path, &mut bind_text);
+            let values: Vec<_> = items
+                .iter()
+                .map(|v| bind_text(v.as_text().into()))
+                .collect();
+            compare_sql(&lhs, op, &values, d)
+        } else {
+            let (before, after) = (d.json_value)(&t.expr, path, &mut bind_text);
+            let values: Vec<_> = items.iter().map(|v| (d.json_literal)(v, bind)).collect();
+            compare_sql(&before, op, &values, d) + after
         }
     };
-    match t.op {
-        FilterOp::IsNull | FilterOp::IsNotNull => {
-            format!("{lhs} {}", crate::db::op_sql(t.op))
+    match (t.op, items) {
+        (FilterOp::Between, [FilterLiteral::Text(_), FilterLiteral::Text(_)]) => {
+            compare(t.op, &[&items[0], &items[1]])
         }
-        FilterOp::In => {
-            let list = items.iter().map(|v| placeholder(v)).collect::<Vec<_>>();
-            format!("{lhs} IN ({})", list.join(", "))
+        (FilterOp::Between, [lo, hi]) => {
+            let (from, to) = (compare(FilterOp::Ge, &[lo]), compare(FilterOp::Le, &[hi]));
+            json_between(&from, &to)
         }
-        FilterOp::Between => {
-            let (lo, hi) = (placeholder(&items[0]), placeholder(&items[1]));
-            format!("{lhs} BETWEEN {lo} AND {hi}")
-        }
-        FilterOp::Ilike => match d.ilike {
-            IlikeStyle::Native => format!("{lhs} ILIKE {}", placeholder(&items[0])),
-            IlikeStyle::Like => {
-                format!("{lhs} LIKE {}{}", placeholder(&items[0]), d.like_escape)
+        (FilterOp::In, _) => {
+            let kind = |v: &FilterLiteral| std::mem::discriminant(v);
+            let mut kinds: Vec<Vec<&FilterLiteral>> = Vec::new();
+            for item in items {
+                match kinds.iter_mut().find(|k| kind(k[0]) == kind(item)) {
+                    Some(k) => k.push(item),
+                    None => kinds.push(vec![item]),
+                }
             }
-            IlikeStyle::LoweredLike => {
-                let p = placeholder(&items[0]);
-                format!("LOWER({lhs}) LIKE LOWER({p}){}", d.like_escape)
-            }
+            let parts: Vec<_> = kinds.iter().map(|k| compare(t.op, k)).collect();
+            parts.join(" OR ")
+        }
+        (op, _) => compare(op, &items.iter().collect::<Vec<_>>()),
+    }
+}
+
+/// `lhs op values`, with the values already bound.
+fn compare_sql(lhs: &str, op: FilterOp, values: &[String], d: &Dialect) -> String {
+    match (op, values) {
+        (FilterOp::In, _) => format!("{lhs} IN ({})", values.join(", ")),
+        (FilterOp::Between, [lo, hi]) => format!("{lhs} BETWEEN {lo} AND {hi}"),
+        (FilterOp::Ilike, [p]) => match d.ilike {
+            IlikeStyle::Native => format!("{lhs} ILIKE {p}"),
+            IlikeStyle::Like => format!("{lhs} LIKE {p}{}", d.like_escape),
+            IlikeStyle::LoweredLike => format!("LOWER({lhs}) LIKE LOWER({p}){}", d.like_escape),
         },
-        FilterOp::Like => format!("{lhs} LIKE {}{}", placeholder(&items[0]), d.like_escape),
-        op => format!("{lhs} {} {}", crate::db::op_sql(op), placeholder(&items[0])),
+        (FilterOp::Like, [p]) => format!("{lhs} LIKE {p}{}", d.like_escape),
+        (op, []) => format!("{lhs} {}", crate::db::op_sql(op)),
+        (op, [v, ..]) => format!("{lhs} {} {v}", crate::db::op_sql(op)),
     }
 }
 
@@ -1276,12 +1125,10 @@ pub(crate) fn table_where_clause(
     let terms = FilterItem::try_map_all(conditions, &mut |at, c| {
         let index = column_index(table, &c.column)?;
         let col = &table.columns[index];
-        check_path_column(at, col, c.path.as_deref())?;
-        check_typed_values(col, c)?;
         let rhs = c
             .value_column
             .as_ref()
-            .map(|v| resolve_operand(at, std::slice::from_ref(table), 0, index, v))
+            .map(|v| resolve_operand(at, std::slice::from_ref(table), v))
             .transpose()?
             .map(|(_, rc)| (d.quote)(&table.columns[rc].name));
         Ok::<_, DbError>(FilterTerm {
@@ -1475,26 +1322,20 @@ pub(crate) fn build_table_value_counts(
 /// column itself, and only the returned groups rendered (`spec/protocol.md`
 /// §5.13.1).
 fn value_counts_sql(d: &Dialect, col: &ColMeta, column: String, from_where: &str) -> String {
-    let text_tie = col
-        .compare
-        .is_none()
-        .then(|| (d.render)(&column, col.render));
     let value = if col.render.orders_by_text() {
         "g.k".to_string()
     } else {
         (d.render)("g.k", col.render)
     };
-    let sort_tie = col
-        .sorts_by_prefix
-        .then(|| sort_expr(d, column.clone(), col));
+    let tie = if col.text_ties {
+        Some((d.render)(&column, col.render))
+    } else if col.sorts_by_prefix {
+        Some(sort_expr(d, column.clone(), col))
+    } else {
+        None
+    };
     let group = order_expr(d, column, col.render);
-    (d.value_counts)(
-        &group,
-        text_tie.as_deref(),
-        sort_tie.as_deref(),
-        &value,
-        from_where,
-    )
+    (d.value_counts)(&group, tie.as_deref(), &value, from_where)
 }
 
 /// Builds the value-counts statement over a join's rows, grouped by
@@ -1541,7 +1382,14 @@ fn from_where(plan: &Plan, d: &Dialect, first_param: usize) -> (String, Vec<Boun
         let on = plan.ons[i]
             .iter()
             // Right column first: SQLite compares with the left operand's collation, which key pruning (join_order_keys) relies on.
-            .map(|&(lp, lc, rc)| format!("{} = {}", alias(position, rc), alias(lp, lc)))
+            .map(|pair| {
+                format!(
+                    "{} {} {}",
+                    alias(position, pair.right),
+                    pair.op.swapped_sql(),
+                    alias(pair.left_pos, pair.left)
+                )
+            })
             .collect::<Vec<_>>()
             .join(" and ");
         sql.push_str(&format!(" {} {} on {on}", kind.sql(), from_item(position)));
@@ -1572,19 +1420,7 @@ mod tests {
     // spec/fixtures/join-builder-tests.json (db::join_fixture).
 
     fn col(name: &str, ty: &str, class: ColumnClass) -> ColMeta {
-        ColMeta {
-            name: Ident::for_test(name),
-            type_name: ty.into(),
-            class,
-            render: Render::Cast,
-            compare: None,
-            collation: None,
-            labels: None,
-            key: None,
-            references: None,
-            comment: None,
-            sorts_by_prefix: false,
-        }
+        ColMeta::new(Ident::for_test(name), ty, class)
     }
 
     fn orders() -> TableMeta {
@@ -1624,37 +1460,7 @@ mod tests {
     }
 
     const JOIN: &str = r#"{"table":"orders","joins":[{"type":"left","table":"users",
-        "on":[{"left":{"join":0,"column":"user_id"},"right":"id"}]}]}"#;
-
-    #[test]
-    fn only_a_text_column_reports_its_collation() {
-        let mut text = col("name", "varchar(20)", ColumnClass::Text);
-        text.collation = Some("utf8mb4_bin".into());
-        let mut doc = col("doc", "json", ColumnClass::Json);
-        doc.collation = Some("utf8mb4_bin".into());
-        assert_eq!(
-            ColumnInfo::from(text).collation.as_deref(),
-            Some("utf8mb4_bin")
-        );
-        assert_eq!(ColumnInfo::from(doc).collation, None);
-    }
-
-    #[test]
-    fn a_float_key_says_why_it_cannot_join() {
-        let mut o = orders();
-        o.columns
-            .push(col("score", "double precision", ColumnClass::Float));
-        let mut spec = JoinSpec::parse(JOIN).unwrap();
-        spec.joins[0].on[0].left.column = "score".into();
-        let Err(DbError::BadJoin(msg)) = plan(&spec, vec![o, users()], &opts()) else {
-            panic!("expected BadJoin");
-        };
-        assert!(
-            msg.contains("orders.score (double precision)")
-                && msg.contains("floating-point values are not compared exactly"),
-            "{msg}"
-        );
-    }
+        "on":[{"left":{"join":0,"column":"user_id"},"op":"=","right":"id"}]}]}"#;
 
     #[test]
     fn a_key_with_an_unusable_part_is_dropped() {
@@ -1689,71 +1495,5 @@ mod tests {
             .collect();
         assert!(schemas.contains(&("orders".into(), None)));
         assert!(schemas.contains(&("users".into(), Some("warehouse".into()))));
-    }
-
-    #[test]
-    fn a_mysql_zero_date_compares_the_columns_text_on_the_table_route() {
-        let dialect = Dialect {
-            quote: crate::db::quote_ident,
-            render: |c, _| format!("{c}::text"),
-            cast_param: |p, t| format!("{p}::{t}"),
-            numbered: true,
-            ilike: IlikeStyle::Native,
-            like_escape: "",
-            compares_bare: |_, _| false,
-            json_path: |_, _, _| unreachable!(),
-            value_counts: |_, _, _, _, _| unreachable!(),
-            page: PageShape::RenderAfterLimit,
-        };
-        let table = TableMeta {
-            schema: None,
-            name: Ident::for_test("t"),
-            columns: vec![ColMeta {
-                compare: Some(TypedCompare {
-                    bool_words: false,
-                    inf_words: false,
-                    binds_bytes: false,
-                    form: Some(ValueForm::MysqlDate),
-                    cast: None,
-                    int_cast: None,
-                }),
-                ..col("d", "date", ColumnClass::Temporal)
-            }],
-            order_keys: Vec::new(),
-        };
-        let cond = |op, value| Condition {
-            logic: None,
-            not: false,
-            column: "d".into(),
-            op,
-            value: Some(value),
-            join: None,
-            path: None,
-            value_column: None,
-        };
-        let list = |v: &[&str]| FilterValue::List(v.iter().map(|s| s.to_string()).collect());
-        for (filter, want) in [
-            (
-                cond(FilterOp::Eq, "2016-02-29".into()),
-                " where (\"d\" = $3)",
-            ),
-            (
-                cond(FilterOp::Eq, "0000-00-00".into()),
-                " where (\"d\"::text = $3)",
-            ),
-            (
-                cond(FilterOp::In, list(&["2016-02-29", "0000-00-00"])),
-                " where (\"d\"::text IN ($3, $4))",
-            ),
-        ] {
-            let (sql, _) = table_where_clause(
-                &[FilterItem::Condition(filter)],
-                &table,
-                &dialect,
-                PAGE_FIRST_PARAM,
-            )
-            .unwrap();
-            assert_eq!(sql, want);
-        }
     }
 }

@@ -4,6 +4,7 @@ import type {
   FilterCondition,
   FilterGroup,
   FilterItem,
+  FilterLiteral,
   FilterOp,
   PathStep,
 } from "../core/types.js";
@@ -23,7 +24,9 @@ const utf8 = new TextEncoder();
 // AND/OR/NOT are always keywords where a value could stand.
 const RESERVED_WORD_RE = /^(AND|OR|NOT)$/i;
 // What a value may be without quotes, as in SQL: a number, true or false.
-const BARE_VALUE_RE = /^(?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|true|false)$/i;
+const NUMBER_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+const BOOLEAN_RE = /^(?:true|false)$/i;
+const isBareValue = (text: string): boolean => NUMBER_RE.test(text) || BOOLEAN_RE.test(text);
 // Operators from other languages, checked before the real ones so `!==` isn't read as `!=`.
 const OPERATOR_TYPOS = [
   ["!==", "!="],
@@ -57,7 +60,7 @@ class FilterDslError extends Error {
 type ColumnRef = { column: string; join?: number; path?: PathStep[] };
 type SimpleCondition = ColumnRef & {
   op: FilterOp;
-  value?: string | string[];
+  value?: FilterLiteral | FilterLiteral[];
   valueColumn?: ColumnOperand;
   not?: boolean;
 };
@@ -331,8 +334,15 @@ function parseConditions(
   // A bare token runs to whitespace, a quote, a comma or a parenthesis; only a
   // number, true or false may stand bare. A bare NULL never matches in SQL, so
   // `nullMessage` points to IS NULL instead.
-  const parseValue = (nullMessage: string): string => {
+  const parseValue = (nullMessage: string): FilterLiteral => {
     if (peek() === "'") return parseQuotedValue();
+    const bare = parseBareValue(nullMessage);
+    return BOOLEAN_RE.test(bare) ? bare.toLowerCase() === "true" : { number: bare };
+  };
+  // A pattern is text however it was typed, so `LIKE 5` is `LIKE '5'`.
+  const parsePattern = (op: "LIKE" | "ILIKE"): string =>
+    peek() === "'" ? parseQuotedValue() : parseBareValue(comparisonNull(op));
+  const parseBareValue = (nullMessage: string): string => {
     const start = pos;
     let c = peek();
     while (c !== null && !isWs(c) && !"'(),".includes(c)) {
@@ -341,7 +351,7 @@ function parseConditions(
     }
     const value = input.slice(start, pos);
     if (value === "") throw err(c === "(" ? "a value can't be in parentheses" : "expected value", start);
-    if (BARE_VALUE_RE.test(value)) return value;
+    if (isBareValue(value)) return value;
     if (RESERVED_WORD_RE.test(value))
       throw err(`bare ${value} is always a keyword here; quote it to use as a value`, start);
     if (/^NULL$/i.test(value)) throw err(nullMessage, start);
@@ -359,7 +369,7 @@ function parseConditions(
     if (c === '"') return true;
     if (c === null || !/^[a-zA-Z_]$/.test(c)) return false;
     const word = /^[A-Za-z_][A-Za-z0-9_]*/.exec(input.slice(pos))?.[0] ?? "";
-    return !BARE_VALUE_RE.test(word) && !RESERVED_WORD_RE.test(word) && !/^NULL$/i.test(word);
+    return !BOOLEAN_RE.test(word) && !RESERVED_WORD_RE.test(word) && !/^NULL$/i.test(word);
   };
   // The right side of a symbol operator: a column, or a value. A name followed by
   // anything but whitespace, `)` or the end (`b-c`) is read as a value, for its message.
@@ -388,15 +398,15 @@ function parseConditions(
   };
   const comparisonNull = (op: FilterOp): string =>
     op === "=" ? "use IS NULL" : op === "!=" ? "use IS NOT NULL" : "NULL never matches; use IS NULL or IS NOT NULL";
-  const parseListItem = (): string => parseValue("NULL cannot be in a list; use IS NULL");
-  const parseBound = (): string => parseValue("NULL cannot be a BETWEEN bound; use IS NULL");
-  const parseList = (): string[] => {
+  const parseListItem = (): FilterLiteral => parseValue("NULL cannot be in a list; use IS NULL");
+  const parseBound = (): FilterLiteral => parseValue("NULL cannot be a BETWEEN bound; use IS NULL");
+  const parseList = (): FilterLiteral[] => {
     skipWsOptional();
     if (peek() !== "(") throw err("expected ( to start the list", pos);
     pos += 1;
     skipWsOptional();
     if (peek() === ")") throw err("empty list", pos);
-    const items: string[] = [];
+    const items: FilterLiteral[] = [];
     for (;;) {
       items.push(parseListItem());
       skipWsOptional();
@@ -458,14 +468,14 @@ function parseConditions(
         const like = consumeKeyword("ILIKE") ? "ILIKE" : consumeKeyword("LIKE") ? "LIKE" : null;
         if (!like) throw err("NOT here must be followed by IN, BETWEEN, LIKE or ILIKE", notStart);
         skipWsOptional();
-        return { ...ref, op: like, value: parseValue(comparisonNull(like)), not: true };
+        return { ...ref, op: like, value: parsePattern(like), not: true };
       }
       pos = afterColumn;
     }
     skipWsOptional();
     const op = parseOperator();
     skipWsOptional();
-    if (op === "LIKE" || op === "ILIKE") return { ...ref, op, value: parseValue(comparisonNull(op)) };
+    if (op === "LIKE" || op === "ILIKE") return { ...ref, op, value: parsePattern(op) };
     const operandStart = pos;
     const operand = parseOperand(op);
     if (operand.valueColumn && ref.path) throw err("a column comparison takes no JSON path", operandStart);
@@ -582,17 +592,16 @@ export function tryParseFilterDsl(input: string, aliases?: readonly string[]): F
 }
 
 // ---- click-to-filter: compose "column op value" into #filter and apply ----
-// Every cell value is fetched as text, and a typed column's text compares
-// equal to its own value, so it can be spliced straight into a clause
-// without reshaping. Of the user's own text, only composeFilter reads one
-// fact: whether it has a top-level OR.
+// Every cell value is fetched as text, and written back by its column's type, so
+// the database reads it as the value it came from. Of the user's own text, only
+// composeFilter reads one fact: whether it has a top-level OR.
 const quoted = (value: string): string => `'${value.replace(/'/g, "''")}'`;
 
-// Bare only for a number or boolean in a column of that class, as SQL writes it; text,
-// dates and the rest take quotes. Without a class the value's shape alone decides.
+// Bare only for a number or boolean in a column of that class, as SQL writes it; everything
+// else takes quotes, text that looks like a number and a value of unknown class included.
 export function quoteFilterValue(value: string, cls?: ColumnClass): string {
-  const bareClass = cls === undefined || cls === "number" || cls === "float" || cls === "boolean";
-  return bareClass && BARE_VALUE_RE.test(value) ? value : quoted(value);
+  const number = (cls === "number" || cls === "float" || cls === "boolean") && NUMBER_RE.test(value);
+  return number || (cls === "boolean" && BOOLEAN_RE.test(value)) ? value : quoted(value);
 }
 
 // `column` is already as the box writes it (columnText, or the join view's
@@ -660,9 +669,16 @@ export function pathStepText(step: PathStep): string | null {
 }
 
 // Both click clauses for a value inside a JSON column; null when pathText can't write the path.
-export function pathClickClauses(column: string, path: readonly PathStep[], raw: string | null): ClickClauses | null {
+// `true` and `false` take quotes: MariaDB and SQLite have no JSON boolean, so bare they match 1 and 0 too.
+export function pathClickClauses(
+  column: string,
+  path: readonly PathStep[],
+  raw: string | null,
+  isNumber: boolean,
+): ClickClauses | null {
   const lhs = pathText(column, path);
-  return lhs === null ? null : { eq: eqClause(lhs, raw), ne: neClause(lhs, raw) };
+  const cls = isNumber ? "number" : "text";
+  return lhs === null ? null : { eq: eqClause(lhs, raw, cls), ne: neClause(lhs, raw, cls) };
 }
 
 // A column name as the box writes it: bare when it reads back as that name on either side of an
@@ -673,9 +689,10 @@ export function columnText(name: string): string {
     : `"${name.replace(/"/g, '""')}"`;
 }
 
-// AND of `column = value` over raw column names: the composite-key drill-in from referenced-by.
-export function filterClauses(pairs: { column: string; value: string }[]): string {
-  return pairs.map((p) => filterClause(columnText(p.column), "=", p.value)).join(" AND ");
+// AND of `column = value` over raw column names, each value of the class it was read from: a
+// composite key's link.
+export function filterClauses(pairs: { column: string; value: string; cls: ColumnClass | undefined }[]): string {
+  return pairs.map((p) => filterClause(columnText(p.column), "=", p.value, p.cls)).join(" AND ");
 }
 
 // Where parseFilterDsl rejects `input`, as a string index; null when it parses.

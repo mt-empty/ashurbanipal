@@ -1,10 +1,12 @@
 import type { ResolvedLimits } from "./config.js";
 import type { DbSource } from "./db/types.js";
 import {
+  databaseMessage,
   FilterError,
   isQueryTimeout,
   NOT_ALLOWED_CODE,
   NotAllowedError,
+  QueryFailedError,
   UngroupableError,
   UnsortableError,
 } from "./errors.js";
@@ -144,12 +146,12 @@ async function route(
     case "/tables/count": {
       const src = source();
       const table = required(query, "table");
-      return json({ count: await src.countTable(schema, table, filterParam(query, parseFilter), timeoutMs) });
+      return json(await src.countTable(schema, table, filterParam(query, parseFilter), timeoutMs));
     }
     case "/tables/join/count": {
       const src = source();
       const spec = parseJoin(required(query, "join"));
-      return json({ count: await src.countJoin(schema, spec, filterParam(query, parseFilterForJoin), timeoutMs) });
+      return json(await src.countJoin(schema, spec, filterParam(query, parseFilterForJoin), timeoutMs));
     }
     case "/tables/value-counts": {
       const src = source();
@@ -279,7 +281,7 @@ function problem(status: number, code: string, title: string): ApiResult {
 }
 
 // Maps an error to its spec/protocol.md §2 problem; anything unrecognised is a database failure
-// (500). Status and code are the contract, `title` wording is not.
+// (500), which stays generic unless the database reported it itself.
 export function errorResult(err: unknown): ApiResult {
   if (err instanceof NotAllowedError) return problem(400, NOT_ALLOWED_CODE[err.kind], err.message);
   if (err instanceof FilterError) return problem(400, "invalid_filter", err.message);
@@ -287,7 +289,8 @@ export function errorResult(err: unknown): ApiResult {
   if (err instanceof BadParamError) return problem(400, "invalid_parameter", err.message);
   if (err instanceof UnsortableError) return problem(400, "unsortable_column", err.message);
   if (err instanceof UngroupableError) return problem(400, "ungroupable_column", err.message);
+  if (err instanceof QueryFailedError) return problem(400, "query_failed", err.message);
   if (isQueryTimeout(err)) return problem(500, "query_timeout", "query timed out");
   console.error("ashurbanipal: database error", err);
-  return problem(500, "database_error", "database error");
+  return problem(500, "database_error", databaseMessage(err) ?? "database error");
 }

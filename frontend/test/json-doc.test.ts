@@ -86,6 +86,9 @@ test("valuesAt counts scalar values as the server compares them", () => {
     { text: "5", count: 1, number: true },
   ]);
   assert.deepEqual(valuesAt(rows, ["prefs"]), []);
+  // Quoted '5' finds the text and the number alike, a bare 5 only the number.
+  const both = [doc('{"n": 5}'), doc('{"n": "5"}')];
+  assert.deepEqual(valuesAt(both, ["n"]), [{ text: "5", count: 2, number: false }]);
 });
 
 test("spanAt covers a member from its key to the end of its value", () => {

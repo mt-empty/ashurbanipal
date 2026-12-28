@@ -81,11 +81,14 @@ def test_a_pooled_connection_goes_back_unchanged() -> None:
         admin.execute(f"create schema {SETTINGS_SCHEMA}")
         admin.execute(
             f"create view {SETTINGS_SCHEMA}.settings as select current_setting('transaction_read_only') as ro, "
-            "current_setting('statement_timeout') as timeout, current_setting('datestyle') as datestyle"
+            "current_setting('statement_timeout') as timeout, current_setting('datestyle') as datestyle, "
+            "current_setting('jit') as jit"
         )
         try:
             with ConnectionPool(DATABASE_URL, min_size=1, max_size=1, open=True) as pool:
                 with pool.connection() as conn:
+                    # Off by default from Postgres 19, so this turns it on for the session.
+                    conn.execute("select set_config('jit', 'on', false)")
                     before = conn.execute("select current_setting('datestyle')").fetchone()
                     text_loader = conn.adapters.get_loader(TEXT_OID, Format.TEXT)
                 page = PgSource(pool).query_table(
@@ -94,12 +97,14 @@ def test_a_pooled_connection_goes_back_unchanged() -> None:
                 assert page.rows[0]["ro"] == "on"
                 assert page.rows[0]["timeout"] == "7s"
                 assert page.rows[0]["datestyle"].startswith("ISO")
+                assert page.rows[0]["jit"] == "off"
                 with pool.connection() as conn:
                     assert conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
                     after = conn.execute(
-                        "select current_setting('transaction_read_only'), current_setting('statement_timeout')"
+                        "select current_setting('transaction_read_only'), current_setting('statement_timeout'), "
+                        "current_setting('jit')"
                     ).fetchone()
-                    assert after == ("off", "0")
+                    assert after == ("off", "0", "on")
                     assert conn.execute("select current_setting('datestyle')").fetchone() == before
                     assert conn.adapters.get_loader(TEXT_OID, Format.TEXT) is text_loader
         finally:

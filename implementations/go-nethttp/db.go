@@ -140,9 +140,7 @@ func newStructure() Structure {
 type ColumnInfo struct {
 	Name       string     `json:"name"`
 	Type       string     `json:"type"`
-	Class      string     `json:"class"`               // the §5.4.1 column class
-	EnumType   string     `json:"enum_type,omitempty"` // the enumerated type's identity; set only for class enum
-	Collation  string     `json:"collation,omitempty"` // the collation where two text columns can clash
+	Class      string     `json:"class"` // the §5.4.1 column class
 	Key        KeyKind    `json:"key,omitempty"`
 	References *ColumnRef `json:"references,omitempty"`
 	Comment    string     `json:"comment,omitempty"`
@@ -178,6 +176,22 @@ type TableData struct {
 	Columns     []ColumnInfo         `json:"columns"`
 	Rows        []map[string]*string `json:"rows"`
 	TotalApprox int64                `json:"total_approx"`
+	Warnings    *Warnings            `json:"warnings,omitempty"`
+}
+
+// Warnings is what MySQL or MariaDB warned about while running a filter or a
+// join (spec/protocol.md §5.4.5).
+type Warnings struct {
+	// First is the first warning, in the database's own words.
+	First string `json:"first"`
+	Count int64  `json:"count"`
+}
+
+// RowCount is the number of rows matching a filter or a join
+// (spec/protocol.md §5.12).
+type RowCount struct {
+	Count    int64     `json:"count"`
+	Warnings *Warnings `json:"warnings,omitempty"`
 }
 
 // CountEntry is one entry of GET /api/table-counts.
@@ -245,10 +259,10 @@ type DbSource interface {
 	QueryJoin(ctx context.Context, schema *string, spec JoinSpec, opts JoinOpts) (JoinData, error)
 	// CountTable is the exact number of rows QueryTable returns across all
 	// pages for filter (spec/protocol.md §5.12.1).
-	CountTable(ctx context.Context, schema *string, table string, filter []Condition) (int64, error)
+	CountTable(ctx context.Context, schema *string, table string, filter []Condition) (RowCount, error)
 	// CountJoin is the exact number of rows QueryJoin returns across all
 	// pages for spec and filter (spec/protocol.md §5.12.2).
-	CountJoin(ctx context.Context, schema *string, spec JoinSpec, filter []Condition) (int64, error)
+	CountJoin(ctx context.Context, schema *string, spec JoinSpec, filter []Condition) (RowCount, error)
 	// ValueCounts groups the rows QueryTable returns across all pages for
 	// filter by column (spec/protocol.md §5.13.1).
 	ValueCounts(ctx context.Context, schema *string, table, column string, filter []Condition) (ValueCounts, error)

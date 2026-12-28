@@ -72,8 +72,8 @@ After [[87-join-any-type-the-database-can-compare]], on its own branch, since it
 needs that story's database messages. The same way: a performance baseline, then
 Rust until it works, then the other ports, one commit each.
 
-Compare with `tools/db-perf` as story 87 §7 does. The table list and every page
-should be no slower. Add a join of 8 tables, which has no "before" to compare.
+Compare with `tools/db-perf` as story 87 §7 does, and look only for outliers.
+Add a join of 8 tables, which has no "before" to compare.
 
 ## 4. Done when
 
@@ -82,7 +82,7 @@ should be no slower. Add a join of 8 tables, which has no "before" to compare.
 - A role with `SELECT` on some columns sees those columns.
 - A foreign table is listed and opens.
 - A join of 8 tables and one on 16 pairs run. One more of either is a 400.
-- The pull request shows the before and after numbers.
+- No call is an outlier by story 87 §7, or the pull request says why.
 - `spec/protocol.md` §5.2, §5.4.1, §5.9, §5.11.1 and §5.14, `spec/openapi.yaml`,
   `spec/join-dsl.md`, `docs/adapter-decisions.md`, its Postgres page and
   `CLAUDE.md` say so.

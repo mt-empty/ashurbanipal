@@ -41,6 +41,6 @@ Decided (2026-12-15), after a review of the alternatives:
 - `spec/filter-dsl.md`'s test table has grouping cases, and the frontend
   parser passes them.
 - Each port's `query_table` and join builder accept the group node, with
-  cases in `spec/fixtures/filter-builder-tests.json`.
+  cases in `spec/fixtures/filter-builder/`.
 - Conformance: a grouped filter returns the same rows as the equivalent
   expanded one.

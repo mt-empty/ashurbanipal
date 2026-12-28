@@ -86,7 +86,8 @@ interpreted as described in RFC 2119.
   `detail` and `instance` MAY be present. Defined `code` values:
   - **400** — client error: `unknown_source`, `unknown_schema`,
     `unknown_table`, `unknown_column`, `invalid_filter`, `invalid_join`
-    (anything wrong with §5.11's `join` value), `invalid_parameter` (e.g.
+    (§5.11's `join` value breaks a rule of this document), `query_failed`
+    (below), `invalid_parameter` (e.g.
     `order` not `asc`/`desc`), `unsortable_column` (a `sort` on a column whose
     type has no ordering, §5.4), `ungroupable_column` (a §5.13 `column`
     whose type has no equality), or `not_readable`
@@ -95,8 +96,20 @@ interpreted as described in RFC 2119.
     definition names something that no longer exists) (see
     `docs/adapter-decisions.md` §5.2/§5.3).
   - **500** — server error: `database_error`, or `query_timeout` (§6).
-    A `database_error` `title` MUST NOT carry the engine's error text or
-    any SQL; implementations SHOULD log that detail server-side instead.
+    Its `title` SHOULD be the database's own message. When no connection
+    could be made, or the driver reports the error itself, the `title` MUST
+    stay generic, since the detail can name the host and user, and SHOULD be
+    logged server-side.
+  - `query_failed` — the database refused a request that has a filter or a
+    join. Every error the database reports for the query that reads its rows,
+    count or value counts MUST be this 400, whatever its error code, except a
+    timeout (`query_timeout`), the errors above that have a code of their own,
+    and a failure no request causes, such as a server that is shutting down,
+    out of memory or disk, or locked, which stays a `database_error`. The
+    `title` MUST hold the database's own message, without its position in the
+    SQL text, which the user did not write. A value that a driver refuses to
+    send, such as text with a NUL byte, is this 400 too, with the driver's
+    message.
 - Every API response (§5.2–§5.14), success or error, MUST carry the
   protocol version header (§7).
 - Every API response (§5.2–§5.14), success or error, MUST carry
@@ -364,25 +377,28 @@ per-engine source is in `spec/openapi.yaml`. A generated column is listed
 like any other. A SQLite virtual table's hidden columns, such as FTS5's
 `rank`, are not.
 
-- `class` — the column's §5.11.2 column class: `number`, `text`, `uuid`,
-  `boolean`, `temporal`, `time`, `binary`, `enum`, `untyped`, `float`,
-  `json`, `array` or `other`. Always present. It is the server's verdict on
-  how the column's values behave, and the same one it checks `on` pairs
-  with; `float`, `json`, `array` and `other` columns cannot be joined. A
-  client reads this rather than guessing from `type`, which names a domain
-  by its own name while `class` follows the type beneath it.
-- `enum_type` — present only when `class` is `enum`: the enumerated type's
-  identity (Postgres `schema.name`, MySQL the column's `enum(…)` definition).
-  Two `enum` columns join only when their `enum_type` values are equal. It is
-  an identifier to compare, never to display: `type` names a domain over an
-  enum by the domain's name, while `enum_type` names the enum beneath it.
-- `collation` — the column's collation, sent where two columns can clash
-  in a comparison and omitted otherwise. MySQL/MariaDB: the catalog's
-  `collation_name` for each column that has one, `ENUM` and `SET` included. Postgres: an explicit column
-  collation (`name`, or `schema.name` outside `pg_catalog`); omitted for the
-  database default, which yields to an explicit collation in a comparison.
-  SQLite: never sent. Two columns join only when the two collations they
-  report, if both report one, are equal (§5.11.2).
+- `class` — the kind of value the column holds. Always present. A client uses
+  it for display and for how a clicked value is written, and reads it rather
+  than guessing from `type`, which names a domain by its own name while
+  `class` follows the type beneath it. It never decides whether a comparison
+  runs (§5.4.2, §5.11.2). The per-engine mapping from native types is in
+  `docs/adapter-decisions.md`.
+
+  | Class      | Types                                                |
+  |------------|------------------------------------------------------|
+  | `number`   | integer and exact decimal types                      |
+  | `float`    | floating-point types                                 |
+  | `text`     | character types                                      |
+  | `uuid`     | `uuid`                                               |
+  | `boolean`  | `boolean`                                            |
+  | `temporal` | `date` and timestamp types, with or without time zone |
+  | `time`     | time-of-day types                                    |
+  | `binary`   | byte-string types                                    |
+  | `enum`     | enumerated types                                     |
+  | `json`     | `json`/`jsonb` and a domain over them                |
+  | `array`    | array types                                          |
+  | `untyped`  | a column with no declared type, or an `ANY` column of a `STRICT` table (SQLite) |
+  | `other`    | any type not named above (`money`, `interval`, `inet`, `xml`, geometric types, extension types, ...) |
 - `key` — `"pk"` or `"fk"`. A column that is simultaneously its own
   table's primary key *and* a foreign key (the 1:1 "detail table" shape,
   e.g. `order_extra.order_id integer primary key references orders(id)`)
@@ -423,12 +439,13 @@ implementation parses filter text. Decoded example:
   {"column": "status", "op": "=", "value": "completed"},
   {"logic": "AND", "not": true, "column": "created_at", "op": ">", "value": "2016-01-01"},
   {"logic": "AND", "column": "deleted_at", "op": "IS NULL"},
-  {"logic": "AND", "column": "id", "op": "IN", "value": ["7", "9", "12"]},
-  {"logic": "AND", "column": "total_cents", "op": "BETWEEN", "value": ["100", "5000"]},
+  {"logic": "AND", "column": "is_gift", "op": "=", "value": true},
+  {"logic": "AND", "column": "id", "op": "IN", "value": [{"number": "7"}, {"number": "9"}]},
+  {"logic": "AND", "column": "total_cents", "op": "BETWEEN", "value": [{"number": "100"}, {"number": "5000"}]},
   {"logic": "AND", "column": "last_login_at", "op": ">", "value_column": {"column": "created_at"}},
   {"logic": "AND", "not": true, "group": [
     {"column": "user_id", "op": "IS NULL"},
-    {"logic": "OR", "column": "discount_pct", "op": ">", "value": "50"}
+    {"logic": "OR", "column": "discount_pct", "op": ">", "value": {"number": "50"}}
   ]}
 ]
 ```
@@ -450,9 +467,16 @@ Structural rules (violations → 400):
 - Every other item is a **condition**, and MUST carry `column` and `op`.
 - `not` is optional and defaults to `false`.
 - `value` MUST be absent for `IS NULL`/`IS NOT NULL`. For `IN` it MUST be
-  an array of 1 to 1000 JSON strings; for `BETWEEN`, an array of exactly
-  two JSON strings, the inclusive lower and upper bound. For every other
-  op it MUST be a JSON string.
+  an array of 1 to 1000 values; for `BETWEEN`, an array of exactly two
+  values, the inclusive lower and upper bound. For `LIKE` and `ILIKE` it MUST
+  be a JSON string, and for every other op one value.
+- A **value** says how the user typed it. Quoted text is a JSON string, `true`
+  and `false` are JSON booleans, and a number is an object with `number` and
+  nothing else: its digits as a JSON string (`{"number": "60"}`), so none is
+  lost. The string MUST be an optional sign, digits with an optional `.`
+  among or beside them, and an optional exponent (`-1.5e3`, `.5`, `+7.`).
+  Any other JSON value, a bare JSON number included → 400. The items of a
+  list MAY differ in kind.
 - `value_column` names a column to compare with in place of a value: an
   object with `column`, a column name as a JSON string, and nothing else
   (§5.11.3 adds `join`). A comparison op (`=`, `!=`, `>`, `<`, `>=`, `<=`)
@@ -492,154 +516,94 @@ Evaluation rules:
   each operator promises still holds — see `docs/adapter-decisions.md`.
 - In a `LIKE`/`ILIKE` pattern, `%` matches any run of characters, `_`
   matches one, and `\` makes the next `%`, `_` or `\` literal, on every
-  engine. A pattern ending in a lone `\` is a 400 `invalid_filter` where
+  engine. A pattern ending in a lone `\` is a 400 `query_failed` where
   the engine rejects it (Postgres) and otherwise matches by the engine's
   own rule, never a 5xx.
-- Each `value` MUST be bound as a query parameter, never concatenated
-  into SQL text.
+- Each `value` MUST go to the driver as a query parameter; a port never
+  concatenates one into SQL text.
 - A `value_column`'s `column` is validated against the real columns exactly
   as `column` is; unknown → 400. The condition compares the two columns of
   the same row in their native types, with no cast and no bound value, so a
-  NULL on either side never matches. The pair MUST be comparable: both of
-  one §5.11.2 class other than `json`, `array` and `other`, with an equal
-  `enum_type` for two enums and the same `collation` for two columns that
-  both report one; or `float` with `float`; or `number` with `float`. Any other pair → 400 `invalid_filter`, whose `title` names both
-  columns and their types. The value checks below do not apply to it.
-- How a value is compared depends on the engine and the column. A
-  comparison op (`=`, `!=`, `>`, `<`, `>=`, `<=`, `IN`, `BETWEEN`) is either
-  typed or bare when the column allows it; `LIKE` and `ILIKE` always
-  compare text.
-  - **Typed** — the column is compared in its own type against the bound
-    value converted to that type in the query, so `10 > 9`, `1.00 = 1`, and
-    an index on the column can serve the condition.
-    - Postgres: a column whose type is ordered and usable. Ordered means
-      an enum; `citext`; a range or multirange in `pg_catalog`; a base type
-      in `pg_catalog` with a default B-tree operator class (its own, or that
-      of a type it is implicitly binary-coercible to, as `varchar` is to
-      `text`), except the `reg*` OID aliases, `tsquery`, `tsvector` and the planner's
-      statistics types; or
-      an array whose element type is one of these. Usable means the role
-      has `USAGE` on the type and its schema. A domain column counts as
-      its base type. The value is cast to that type, named from the
-      catalog with each part quoted (`column OP $n::"pg_catalog"."uuid"`),
-      so an enum orders by its declared labels. `number`, `float`,
-      `temporal` and `time` columns use the conversions in
-      `docs/adapter-decisions.md`.
-    - MySQL/MariaDB and SQLite: a `number`, `float`, `temporal`, `time` or
-      `binary` column, on SQLite a `boolean` column, and on MySQL/MariaDB a
-      `BIT` column, converted as `docs/adapter-decisions.md` records. A
-      `binary` value is decoded and bound as bytes. A `BIT` column compares
-      as a number, so `101` and `00000101` match the same rows.
-  - **Bare** (MySQL/MariaDB) — a `text`-class column (`char`, `varchar`,
-    `*text`), an `ENUM` or a `SET` whose character set is `utf8mb4`, and a
-    MariaDB `UUID` column, are compared as stored, with the value bound
-    unconverted. The engine converts the value itself, and the column's
-    collation decides case, accents and trailing-space padding:
-    comparison ops, `IN`, `BETWEEN` and `LIKE` fold case on a `_ci` column
-    but not on a `_bin` one. `ILIKE` folds case on both. A `UUID` column
-    compares `LIKE` and `ILIKE` as text.
-  - **Text** — the column is cast to text in the query
-    (Postgres: `column::text OP $n`) and compared as a string. This is
-    `LIKE`/`ILIKE` on any column not compared bare, and every op on:
-    - Postgres: every column not typed, such as `json`, `xml`,
-      `jsonpath`, the geometric types, `aclitem`, `cid` and `xid` (no
-      default B-tree class), composite types, a type an extension other
-      than `citext` defines, a domain over a domain, and a type the role
-      cannot use;
-    - MySQL/MariaDB and SQLite: every column neither typed nor bare.
-  - `IS NULL`/`IS NOT NULL` test the column itself on Postgres, so a
-    composite whose fields are all NULL is NULL. On MySQL/MariaDB and
-    SQLite they test a typed or bare column itself and any other column
-    through its text cast.
+  NULL on either side never matches. Any two columns MAY be compared: the
+  database decides whether their types compare, and how (§5.11.2).
+- **The database decides how a value compares.** A comparison op (`=`, `!=`,
+  `>`, `<`, `>=`, `<=`, `IN`, `BETWEEN`) compares the column itself with the
+  value, so `10 > 9`, `1.00 = 1`, a text column's own collation decides case,
+  and an index on the column can serve the condition. The column MUST NOT be
+  cast. The value MAY be: to the column's type, or to whatever makes the
+  database read it as SQL reads the same literal beside that column
+  (`docs/adapter-decisions.md`). An implementation MUST NOT refuse a value for
+  its form or its type. `spec/fixtures/comparison-answers.json` holds each
+  database's own answer for the types of the conformance seeds.
+  - A number, and `true` or `false`, MUST be sent as the engine's own number
+    or boolean, not as text, wherever the engine tells them apart: on
+    MySQL/MariaDB `flag = 'true'` finds the false rows.
+  - A filter's answer MUST NOT depend on the requests before it. A port that
+    reuses prepared statements MUST NOT run one with a number and then with
+    text: MySQL goes on comparing numbers.
+  - A `binary`-class value of the form `\x` and an even number of hex digits
+    in either case is those bytes, and a quoted value of binary digits for a
+    MySQL/MariaDB `BIT` column is that number, padded with zeros or not, so a
+    cell's own text finds its row.
+- **What compares as text**, because the database lacks the comparison:
+  - `=`, `!=` and `IN` on a type with no `=` that takes the text of a cell:
+    on Postgres a type with no visible `=` operator (`json`, `xml`, `point`),
+    an array or composite with a part that has no default B-tree or hash class
+    (`json`, `box`), and a domain over an enum; on MySQL/MariaDB a spatial or
+    vector column. Every other op on such a column goes to the database, which
+    refuses it or not.
+  - `=`, `!=` and `IN` on a SQLite column with no declared type, when any
+    value of the condition is quoted, since `'1'` never equals the integer 1
+    there.
+  - Every op on a Postgres column whose type the role may not name in a cast
+    (no `USAGE` on the type or its schema).
+  - `LIKE` and `ILIKE` on a column whose type has no `LIKE` of its own, and on
+    a `binary` or `BIT` column, whose own `LIKE` would read bytes the cell
+    does not show.
+- `IS NULL`/`IS NOT NULL` test the column itself.
 - A condition with a `path` compares the value found at that path inside
-  its column, which MUST be of class `json` (§5.11.2); any other class →
-  400 `invalid_filter`. Steps are applied in order: a key reads an object
-  member, an index reads an array item.
+  its column. Steps are applied in order: a key reads an object member, an
+  index reads an array item. Any column MAY take a path; the database refuses
+  one it cannot read.
   - The SQL text MUST depend only on the column, the number and kind
-    (key or index) of the steps, and the op. Every key and index reaches
-    the query as a bound parameter, or inside one bound path string built
-    from the validated steps; keys a path string could not hold literally
-    are the ones the structural rule rejects, so no escaping is needed.
+    (key or index) of the steps, the op, and the kind and form (whole,
+    decimal or with an exponent) of its values. Every key
+    and index reaches the query as a bound parameter, or inside one bound path
+    string built from the validated steps; keys a path string could not hold
+    literally are the ones the structural rule rejects, so no escaping is
+    needed.
+  - On an engine with a path language (MySQL/MariaDB, SQLite), a key that is
+    `$`, or starts with `$.` or `$[`, is a path in that language and continues
+    from the steps before it: `["$.a[0]", "b"]` reads `$.a[0]."b"`. Any other
+    key is that member's name, `$price` included. On Postgres every key is a
+    name.
   - A missing key, a JSON `null`, an SQL NULL, a step into the wrong kind
     of value (a key on an array, an index on an object), and, where the
     engine does not enforce JSON (SQLite), a cell that is not valid JSON,
-    all give NULL. `IS NULL` matches each of them.
-  - The value is always compared as text, never typed: a string as its
-    unescaped text, a number as the engine renders it, a boolean as
-    `true` or `false`, an object or array as its JSON text. For a path
-    value, comparison ops and `IN` are case-sensitive on every engine;
-    `LIKE` and `ILIKE` behave as they do on a class `text` column. Where
-    engines render the same number or object differently, the
-    differences are recorded in `docs/adapter-decisions.md`.
-  - An engine that cannot evaluate a path (SQLite built without JSON
-    functions) → 400 `invalid_filter`, never a 5xx.
-- Before binding, every value compared typed on a `number`, `float`,
-  `temporal`, `time`, `boolean` or `binary` column, or a MySQL/MariaDB `BIT`
-  column, MUST match its form below; otherwise → 400 `invalid_filter`,
-  whose `title` names the column and the expected form. On Postgres a value
-  for any other typed column is read by the engine, which rejects one its
-  type cannot read (SQLSTATE `22P02`), and that is reported as below. The
-  check makes engines agree: some would otherwise coerce a bad value
-  silently (`'abc'` as `0`). On SQLite,
-  which does not enforce column types, the check MUST be skipped for every
-  class but `binary`: a stored value need not match its column's declared
-  type, so a cell's own text must still filter back to its row, unless it
-  holds bytes that are not valid UTF-8 (§5.4.3).
-  - `number`: an optional sign, at most 35 digits, then optionally `.`
-    and at most 30 digits (`-12`, `0.5`, `+3.25`). No exponent, `NaN` or
-    infinity.
-  - `float`: the `number` form, optionally followed by an exponent
-    (`1.5e-3`, `2E10`).
-  - `temporal` on a date-only column: `YYYY-MM-DD`. On a timestamp
-    column, that date optionally followed by a space or `T` and a
-    `time` value (`2016-01-01`, `2016-01-01 10:30`,
-    `2016-01-01T10:30:00.5`). The year is 0001–9999 and the date MUST
-    exist (`2016-02-30` → 400).
-  - `time`: `HH:MM`, optionally `:SS`, optionally `.` and 1–6 fraction
-    digits; hours 00–23, minutes and seconds 00–59.
-  - `boolean`: `true` or `false` in any case, or `1` or `0`. Postgres
-    reads other spellings (`yes`, `on`, `t`), and they → 400 all the same,
-    so every engine takes the same values.
-  - `binary`: `\x` followed by an even number of hex digits in either
-    case (`\x00ff`), or by none for an empty value.
-  - MySQL/MariaDB `BIT`: 1 to 64 binary digits, padded with zeros or not
-    (`101`). They are never read as a decimal number: `10` is 2.
-  - A time-zone offset (`Z`, `±HH`, `±HHMM`, `±HH:MM` or `±HH:MM:SS`)
-    MAY end a value with a time part only on a column whose type carries
-    a time zone (Postgres `timestamptz`, `timetz`), and is honored there;
-    such a column renders its values with one, so a cell's own text
-    always filters back to its row. Anywhere else an offset → 400.
-    Without one, the value is read in the connection's session time
-    zone.
-  - Each form also accepts every other value its engine stores and
-    renders for that type, so a cell's own text always filters back to
-    its row. Postgres: any number of digits, `NaN` and `±Infinity` for
-    `number` and `float`; years above 9999, ` BC` dates and `±infinity`
-    for `temporal`; `24:00` for `time`. MySQL/MariaDB: `TIME` hours up
-    to ±838, and the zero date `0000-00-00`. The per-engine forms are in
-    `docs/adapter-decisions.md`.
-  - A Postgres port MUST render and read dates in ISO form for the
-    operation (`DateStyle` ISO), whatever the server's default, so a
-    cell's text has one of these forms.
-- Where an engine reads `TRUE` and `FALSE` as `1` and `0` (a MySQL/MariaDB
-  `tinyint(1)` column, its `BOOLEAN`, or `bit(1)` column; a SQLite `number`
-  or `boolean` column), a value of `true` or `false` in any case compared
-  typed there MUST be bound as `1` or `0`, and the form check accepts it.
-- On MySQL/MariaDB a value compared by a comparison op against an `ENUM`
-  column MUST be one of its labels, matched ignoring case where the
-  column's collation ends in `_ci`, or `''`, which the engine stores for a
-  value no label matched; otherwise → 400 `invalid_filter`, whose `title`
-  names the column and its labels. A Postgres enum reads its own value and
-  rejects one that is not a label (`22P02`, below).
-- An engine error that reports a bad value in a filtered query (SQLSTATE
-  `22P02`, `22003`, `22007`, `22008`, `22021`, `22025` or `22P05`, such as
-  a MySQL cast out of range, or a Postgres `LIKE` pattern ending in `\`)
-  MUST be reported as 400 `invalid_filter`, not
-  a 5xx. Any other error is not the filter's: a division by zero in a
-  view stays a 5xx.
+    all give NULL. `IS NULL` matches each of them, and no comparison does.
+  - A number, `true` or `false` compares with the JSON value itself, so
+    `10 > 9` and `1.50` equals `1.5`. What it finds among text, lists, objects
+    and booleans is the database's answer, and the engines differ:
+    `spec/fixtures/comparison-answers.json` has each one's.
+  - A quoted value compares with the JSON value's text, and so do `LIKE` and
+    `ILIKE`: a string as its unescaped text, a number as the engine renders it,
+    a boolean as `true` or `false`, an object or array as its JSON text. So
+    `'5'` finds both `5` and `"5"`. Comparison ops and `IN` are case-sensitive
+    here on every engine; `LIKE` and `ILIKE` behave as they do on a class
+    `text` column.
+  - An `IN` list or `BETWEEN` whose values differ in kind compares each kind as
+    above: `IN (5, 'a')` is `IN (5) OR IN ('a')`.
+- A Postgres port MUST render and read dates in ISO form for the operation
+  (`DateStyle` ISO), whatever the server's default, so a cell's text reads
+  back.
+- An error the database reports for a filtered request, such as a value its
+  type cannot read or a Postgres `LIKE` pattern ending in `\`, is a 400
+  `query_failed` (§2). A warning is reported with the response (§5.4.5).
 - `IN` matches when the column equals any listed value, compared as
   above. `BETWEEN` matches `lo <= column AND column <= hi`; a lower bound
-  above the upper one is legal and matches nothing.
+  above the upper one is legal and matches nothing. On a class `json` column,
+  and with a number or a boolean at a `path`, it MUST run as those two
+  comparisons, since MySQL has no `BETWEEN` for JSON.
 - `not: true` wraps the condition's mapped fragment in `NOT (...)`; it
   MUST NOT have its own operator table.
 - A group's items are joined as a filter's are and wrapped in parentheses,
@@ -664,7 +628,7 @@ bytes in a row is up to the server. A comparison (§5.4.2) uses the stored
 bytes, so `=` on the shown text need not find the row. A value that cannot be read as text at all
 MUST be the sentinel string `"<undecodable>"`. Neither may fail the request.
 
-A `binary`-class value (§5.11.2) renders as `\x` followed by its bytes in
+A `binary`-class value (§5.4.1) renders as `\x` followed by its bytes in
 lowercase hex, two digits each: `\x00ff61`, or `\x` when it is empty. That
 is Postgres's `hex` output for `bytea`. On MySQL and MariaDB, a value whose
 hex does not fit in `max_allowed_packet` is `"<undecodable>"`.
@@ -718,6 +682,27 @@ wall-clock reading in an unknown zone (per-engine detail in
 - MAY be stale, and MAY be `-1` either when the engine has no estimate yet
   (on Postgres: before the table's first ANALYZE/VACUUM) or when the engine
   maintains no such estimate mechanism at all.
+
+#### 5.4.5 `warnings`
+
+MySQL and MariaDB often run a value they cannot read, and only warn:
+`created_at > 'junk'` finds no row on one and every row on the other. After a
+statement with a filter or a join, a MySQL/MariaDB implementation MUST read
+the database's warnings on the same connection, before any other statement.
+When there are any, §5.4, §5.11 and §5.12 responses carry:
+
+```json
+"warnings": { "first": "Incorrect datetime value: 'junk'", "count": 14006 }
+```
+
+- `first` is the first warning's message, in the database's own words.
+- `count` is how many the statement raised, a JSON integer. The list itself is
+  never sent, since a warning repeats for each row.
+- A warning the request's own `sort` raised counts too, such as MySQL's on
+  ordering a `JSON` column.
+- `warnings` MUST be absent when there are none, and on engines that have no
+  such warnings. §5.13 never carries it: ordering the groups can raise
+  warnings the request did not cause.
 
 ### 5.5 `GET {mount}/api/tables/common-values`
 
@@ -1085,9 +1070,9 @@ server keeps no state about it (§6).
   "table": "orders",
   "joins": [
     { "type": "left", "table": "users",
-      "on": [{ "left": { "join": 0, "column": "user_id" }, "right": "id" }] },
+      "on": [{ "left": { "join": 0, "column": "user_id" }, "op": "=", "right": "id" }] },
     { "type": "left", "table": "order_extra",
-      "on": [{ "left": { "join": 0, "column": "id" }, "right": "order_id" }] }
+      "on": [{ "left": { "join": 0, "column": "id" }, "op": "=", "right": "order_id" }] }
   ],
   "columns": [{ "join": 0, "column": "id" }, { "join": 1, "column": "full_name" }]
 }
@@ -1123,9 +1108,11 @@ Response:
   least one entry in `joins`.
 - `type` is `"inner"` or `"left"`, exactly; anything else → 400. Each
   maps through a fixed table to `INNER JOIN` / `LEFT JOIN`.
-- `on` has 1 to **3** pairs, combined with `AND`. Each pair is `left` (a
-  `{join, column}` of an earlier position) `=` `right` (a column name of
-  this entry's own table). The operator is always equality. A `left.join`
+- `on` has 1 to **3** pairs, combined with `AND`. Each pair compares `left`
+  (a `{join, column}` of an earlier position) with `right` (a column name of
+  this entry's own table) by its `op`, as in `left < right`. `op` MUST be one
+  of `=`, `!=`, `<`, `<=`, `>` and `>=`, mapped through a fixed table; any
+  other value, or none, → 400. A `left.join`
   equal to or greater than this entry's position → 400.
 - `columns` is optional. Absent means every column of every table, in
   position order then column order. If present it MUST be non-empty, each
@@ -1144,37 +1131,16 @@ Response:
 - Implementations MUST NOT refuse a `join` for its length, as §5.4.2's
   `filter`.
 
-#### 5.11.2 Column compatibility
+#### 5.11.2 Comparing columns
 
-Each `on` pair MUST join columns of the same **class**, and that class MUST
-be joinable. The server checks this from the catalog types before running
-the statement; a mismatch or a column that cannot be joined → 400
-`invalid_join` whose `title` names the pair and both types.
+Any two columns MAY be compared, in an `on` pair or by a `value_column`
+(§5.4.2). The statement compares them in their native types, with no cast, and
+the database decides whether that runs and what matches. An implementation
+MUST NOT refuse a pair for its types or collations. A pair the database
+refuses is a 400 `query_failed` with its own message (§2).
 
-| Class      | Types                                                    |
-|------------|----------------------------------------------------------|
-| `number`   | integer and exact decimal types, mutually compatible     |
-| `text`     | character types                                          |
-| `uuid`     | `uuid`                                                   |
-| `boolean`  | `boolean`                                                |
-| `temporal` | `date` and timestamp types, with or without time zone    |
-| `time`     | time-of-day types                                        |
-| `binary`   | byte-string types                                        |
-| `enum`     | an enumerated type; joinable only to a column of the same enumerated type, which §5.4.1 reports as an equal `enum_type` |
-| `untyped`  | a column with no declared type, or an `ANY` column of a `STRICT` table (SQLite); joinable only to another such column |
-| `float`    | floating-point types; **not joinable**, because they are not compared exactly |
-| `json`     | `json`/`jsonb` and a domain over them; **not joinable** |
-| `array`    | array types; **not joinable** |
-| `other`    | any type not named above (`money`, `interval`, `inet`, `xml`, geometric types, extension types, ...); **not joinable** |
-
-Two columns that both report a `collation` (§5.4.1) MUST report the same
-one; otherwise the pair is a 400 `invalid_join` naming it, because the
-engine would refuse the comparison. On MySQL/MariaDB this covers two `ENUM`
-columns of one label list as well as two `text` columns.
-
-The per-engine mapping from native types to classes, and any engine that
-cannot meet this check exactly, is in `docs/adapter-decisions.md`. The `ON`
-comparison uses the columns' native types.
+`spec/fixtures/comparison-answers.json` holds each database's own answer for
+the types of the conformance seeds.
 
 #### 5.11.3 Filter and sort
 
@@ -1186,9 +1152,8 @@ comparison uses the columns' native types.
   MUST match a real column of the table at that position. A `path`
   applies to that column, as §5.4.2. A `value_column` MAY carry `join` by
   the same rules, so a condition can compare columns of two tables.
-- The comparison follows that column's class and the value checks of §5.4.2.
-  Conditions are combined as §5.4.2 specifies, and the conditions of one
-  group MAY name different positions.
+- Conditions compare and combine as §5.4.2 specifies, and the conditions of
+  one group MAY name different positions.
 - On §5.4, a condition or a `value_column` that carries `join`, at any
   depth → 400 `invalid_filter`.
 - `sort` orders by the native type of the column at `sort_join`, as §5.4,
@@ -1199,7 +1164,7 @@ comparison uses the columns' native types.
   `sort` is not repeated. A table with no tie-break key adds nothing, so a
   join that includes one MAY repeat or skip rows across pages.
 - A server MAY leave out a joined table's key when it cannot change the
-  order: every key column is the right side of one of that table's `on`
+  order: every key column is the right side of one of that table's `=`
   pairs, at the same type and collation as its left side, the key is
   unique under that comparison, and that left side's table has a
   tie-break key (whether or not it was itself left out). The order is then
@@ -1208,8 +1173,8 @@ comparison uses the columns' native types.
 #### 5.11.4 Response
 
 - Each `columns` entry carries `name`, `type`, `join`, `table` and
-  `column`, plus the §5.4.1 `class` and the optional §5.4.1 fields `enum_type`,
-  `collation`, `key`, `references`, `comment` as they apply to that column in its own table, and the optional `schema` below. `type` and those fields
+  `column`, plus the §5.4.1 `class` and the optional §5.4.1 fields `key`,
+  `references`, `comment` as they apply to that column in its own table, and the optional `schema` below. `type` and those fields
   MUST equal what §5.4.1 reports for the column. `name` is a **label**
   unique within the response: the column's own name when that is unique
   among the returned columns, otherwise `{column}_{join}`, with a numeric
@@ -1228,6 +1193,7 @@ comparison uses the columns' native types.
 - `has_more` is always present. The server fetches one row beyond the
   effective limit, returns at most the effective limit, and sets `has_more`
   to whether that extra row existed.
+- `warnings` as in §5.4.5.
 - `total_approx` is never present. A join has no cheap count, and §5.4.4's
   figure does not apply. §5.12 is the explicit way to get an exact one.
 
@@ -1270,6 +1236,7 @@ Response:
   clause §5.4 builds. It is exact, never an estimate, and never capped.
 - `count` is a JSON integer. §5.4.3's string rule covers cell values, and
   a count is not one.
+- `warnings` as in §5.4.5.
 - Other §5.4 parameters (`sort`, `order`, `limit`, `offset`) are not part
   of this route. An implementation MAY ignore them.
 
@@ -1345,7 +1312,7 @@ Response:
   the column's own order (as a §5.4 `sort` on the column orders them),
   `null` last. Only the returned groups are rendered: the query groups,
   orders and limits on the column itself and renders `value` after the
-  limit. A column §5.4.2 compares as text on Postgres ties by its text,
+  limit. A Postgres column whose type has no order ties by its text,
   compared byte by byte.
 - `group_count` is the number of groups and `matching_rows` the sum of
   every group's `count`, both over all groups, not only the 25 returned.
@@ -1369,7 +1336,7 @@ Response:
 | `schema`      | no       | As §5.11.                                   |
 | `join`        | yes      | As §5.11.1: the same JSON object, the same validation and the same errors. `columns` is validated but does not change the counts. |
 | `column`      | yes      | A column of the table at position `column_join`, validated against that table's real columns; unknown → 400 `unknown_column`. No equality → 400 `ungroupable_column`. |
-| `column_join` | no       | The table position of `column`, as `sort_join` in §5.11.2. Default 0; not an integer, or not a position in the join → 400 `invalid_parameter`. |
+| `column_join` | no       | The table position of `column`, as `sort_join` in §5.11. Default 0; not an integer, or not a position in the join → 400 `invalid_parameter`. |
 | `filter`      | no       | As §5.11.3, including each condition's `join` position. |
 
 The response has §5.13.1's shape and rules, over the rows §5.11 returns
