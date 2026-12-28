@@ -8,24 +8,42 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedClass
+import org.junit.jupiter.params.provider.EnumSource
 import org.springframework.dao.DataAccessException
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.datasource.DriverManagerDataSource
 import java.net.URI
+import java.net.http.HttpClient
 import java.sql.DriverManager
 import java.sql.SQLException
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.system.measureTimeMillis
 
-/** Runs the shared MySQL/MariaDB cases against available devcontainer services. */
-class MySqlSourceTest {
+/** How a host can reach MySQL or MariaDB: which driver, and whether values are written into the SQL text or bound on the server. */
+enum class MySqlDriver(val scheme: String, val options: String) {
+    CONNECTOR_J("mysql", ""),
+
+    /** The server keeps each statement, and the driver reuses it by its text. */
+    CONNECTOR_J_SERVER_STATEMENTS("mysql", "useServerPrepStmts=true&cachePrepStmts=true"),
+
+    /** The options let MySQL's default caching_sha2_password login work over the local plain connection. */
+    MARIADB("mariadb", "sslMode=disable&allowPublicKeyRetrieval=true"),
+    MARIADB_SERVER_STATEMENTS("mariadb", "sslMode=disable&allowPublicKeyRetrieval=true&useServerPrepStmts=true"),
+}
+
+/** Runs the shared MySQL/MariaDB cases against available devcontainer services, with each driver. */
+@ParameterizedClass
+@EnumSource(MySqlDriver::class)
+class MySqlSourceTest(private val driver: MySqlDriver) {
     companion object {
         private val counter = AtomicLong(0)
     }
 
-    private fun jdbcUrlFor(envVar: String): String {
+    private fun jdbcUrlFor(envVar: String, database: String = ""): String {
         val raw = System.getenv(envVar) ?: error("$envVar must be set to run this test")
         val uri = URI(raw)
-        return "jdbc:mysql://${uri.host}:${uri.port}"
+        return "jdbc:${driver.scheme}://${uri.host}:${uri.port}/$database?${driver.options}"
     }
 
     private fun credentialsFor(envVar: String): Pair<String, String> {
@@ -62,7 +80,7 @@ class MySqlSourceTest {
             val p2 = dbPassword
             dataSource = HikariDataSource(
                 HikariConfig().apply {
-                    jdbcUrl = "$adminUrl/$name"
+                    jdbcUrl = jdbcUrlFor(envVar, name)
                     username = u2
                     password = p2
                     maximumPoolSize = 4
@@ -90,6 +108,10 @@ class MySqlSourceTest {
                     st.execute("insert into order_extra (order_id, gift_message) values (1, 'enjoy!')")
                 }
             }
+        }
+
+        fun execute(vararg statements: String) = dataSource.connection.use { conn ->
+            conn.createStatement().use { st -> statements.forEach(st::execute) }
         }
 
         override fun close() {
@@ -403,7 +425,7 @@ class MySqlSourceTest {
 
     private fun usersOrders() = parseJoin(
         """{"table":"users","joins":[{"type":"left","table":"orders",
-            "on":[{"left":{"join":0,"column":"id"},"right":"user_id"}]}]}""",
+            "on":[{"left":{"join":0,"column":"id"},"op":"=","right":"user_id"}]}]}""",
     )
 
     @Test
@@ -426,23 +448,131 @@ class MySqlSourceTest {
         }
     }
 
+    private fun condition(column: String, op: String, value: Any) = listOf(Condition(column = column, op = op, value = value))
+
+    private fun number(digits: String) = mapOf("number" to digits)
+
     @Test
-    fun `join with differing text collations is a bad join, not a database error`() = forEachReachableInstance { envVar ->
+    fun `clashing text collations fail with the server's own message`() = forEachReachableInstance { envVar ->
         SeededDb(envVar).use { db ->
-            db.dataSource.connection.use { conn ->
-                conn.createStatement().use { st ->
-                    st.execute("create table ca (v varchar(20) collate utf8mb4_bin)")
-                    st.execute("create table cb (v varchar(20) collate utf8mb4_general_ci)")
-                }
-            }
+            db.execute(
+                "create table ca (v varchar(20) collate utf8mb4_unicode_ci)",
+                "create table cb (v varchar(20) collate utf8mb4_general_ci)",
+            )
             val spec = parseJoin(
                 """{"table":"ca","joins":[{"type":"inner","table":"cb",
-                    "on":[{"left":{"join":0,"column":"v"},"right":"v"}]}]}""",
+                    "on":[{"left":{"join":0,"column":"v"},"op":"=","right":"v"}]}]}""",
             )
-            val ex = assertThrows(BadJoinException::class.java) {
+            val ex = assertThrows(QueryFailedException::class.java) {
                 MySqlSource(db.dataSource, 5).queryJoin(null, spec, JoinOpts(10, 0, null, null, false, null))
             }
-            assertTrue(ex.message!!.contains("collation"), "[$envVar] ${ex.message}")
+            assertTrue(ex.message!!.startsWith("Illegal mix of collations"), "[$envVar] ${ex.message}")
         }
+    }
+
+    // MySQL refuses a date it can't read where the driver writes it into the SQL
+    // text, and warns where it is bound. MariaDB always warns.
+    @Test
+    fun `a value the server can't read is refused or warned about in its own words`() = forEachReachableInstance { envVar ->
+        SeededDb(envVar).use { db ->
+            db.execute(
+                "alter table users add column seen datetime, add column doc json",
+                "update users set seen = '2016-01-01', doc = '{}'",
+            )
+            val source = MySqlSource(db.dataSource, 5)
+            val junk = condition("seen", ">", "junk")
+            val onOrders = parseJoin(
+                """{"table":"users","joins":[{"type":"left","table":"orders",
+                    "on":[{"left":{"join":0,"column":"id"},"op":"=","right":"user_id"}]}]}""",
+            )
+            val asked = mapOf<String, () -> Warnings?>(
+                "rows" to { source.queryTable(null, "users", QueryOpts(10, 0, null, false, junk)).warnings },
+                "count" to { source.countTable(null, "users", junk).warnings },
+                "join" to { source.queryJoin(null, onOrders, JoinOpts(10, 0, null, null, false, junk)).warnings },
+                "join count" to { source.countJoin(null, onOrders, junk).warnings },
+            )
+            for ((what, ask) in asked) {
+                val message = try {
+                    ask()?.first
+                } catch (e: QueryFailedException) {
+                    e.message
+                }
+                assertTrue(
+                    message != null && Regex("(Truncated incorrect|Incorrect) datetime value: 'junk'", RegexOption.IGNORE_CASE).matches(message),
+                    "[$envVar] $what: $message",
+                )
+            }
+            assertNull(source.countTable(null, "users", condition("seen", ">", "2015-01-01")).warnings, envVar)
+            if (source.variant() == Variant.MYSQL) {
+                val e = assertThrows(QueryFailedException::class.java) { source.countTable(null, "users", condition("doc", "=", "nope")) }
+                assertTrue(e.message!!.startsWith("Invalid JSON text"), e.message)
+            }
+        }
+    }
+
+    @Test
+    fun `warnings are counted past the end of the server's list, and only for a comparison`() = forEachReachableInstance { envVar ->
+        SeededDb(envVar).use { db ->
+            db.execute("create table words (v varchar(20), doc json)")
+            repeat(11) { db.execute("insert into words values " + List(100) { "('word$it', '{}')" }.joinToString()) }
+            val source = MySqlSource(db.dataSource, 5)
+            val counted = source.countTable(null, "words", condition("v", "=", number("5")))
+            assertEquals(0, counted.count, envVar)
+            assertEquals(1100, counted.warnings?.count, "[$envVar] ${counted.warnings}")
+            assertTrue(counted.warnings!!.first.endsWith("value: 'word0'"), "[$envVar] ${counted.warnings}")
+            // Ordering these raises a warning on MySQL.
+            assertNull(source.queryTable(null, "words", QueryOpts(10, 0, "doc", false, null)).warnings, envVar)
+        }
+    }
+
+    // MySQL goes on comparing numbers once a prepared statement has run with one.
+    @Test
+    fun `a number and the same digits as text do not change each other's answer`() = forEachReachableInstance { envVar ->
+        SeededDb(envVar).use { db ->
+            db.execute(
+                "create table skus (sku varchar(20), f float)",
+                "insert into skus values ('123', 0.1), ('0123', 1), ('123abc', 2)",
+            )
+            val source = MySqlSource(db.dataSource, 5)
+            fun count(column: String, op: String, value: Any) = source.countTable(null, "skus", condition(column, op, value)).count
+            repeat(3) {
+                assertEquals(1, count("sku", "=", "123"), "[$envVar] text, round $it")
+                assertEquals(3, count("sku", "=", number("123")), "[$envVar] number, round $it")
+                assertEquals(1, count("sku", "IN", listOf("123", "9")), "[$envVar] texts, round $it")
+                assertEquals(3, count("sku", "IN", listOf(number("123"), number("9"))), "[$envVar] numbers, round $it")
+            }
+            assertEquals(1, count("f", "=", number("0.1")), "[$envVar] 0.1 as a FLOAT")
+        }
+    }
+
+    @Test
+    fun `dates, times and bytes find their rows however the driver sends them`() = forEachReachableInstance { envVar ->
+        SeededDb(envVar).use { db ->
+            db.execute(
+                "create table typed (d datetime, t time, b varbinary(8), m bit(8))",
+                "insert into typed values ('2016-01-01', '10:30:00', x'00ff61', b'101'), ('2015-01-01', '00:00:01', x'c328', b'111')",
+            )
+            val source = MySqlSource(db.dataSource, 5)
+            for ((column, op, value) in listOf(
+                Triple("d", "=", number("20160101")),
+                Triple("d", "=", "2016-01-01"),
+                Triple("t", "IN", listOf("10:30:00", "23:59:59")),
+                Triple("t", "BETWEEN", listOf("10:00:00", "11:00:00")),
+                Triple("b", "=", "\\xc328"),
+                Triple("b", "IN", listOf("\\x00FF61", "\\xee")),
+                Triple("m", "=", "101"),
+                Triple("m", "=", number("5")),
+            )) {
+                assertEquals(RowCount(1), source.countTable(null, "typed", condition(column, op, value)), "[$envVar] $column $op $value")
+            }
+        }
+    }
+
+    @Test
+    fun `a failed login names no user or host`() = forEachReachableInstance { envVar ->
+        val source = MySqlSource(DriverManagerDataSource(jdbcUrlFor(envVar), "nobody", "wrong"), 5)
+        val e = assertThrows(Exception::class.java) { source.listTables(null) }
+        val controller = AshurbanipalController(AshurbanipalProperties(), emptyMap(), FilterValidator(), HttpClient.newHttpClient())
+        assertEquals("database error", controller.handleUnexpectedError(e).body!!.title, envVar)
     }
 }

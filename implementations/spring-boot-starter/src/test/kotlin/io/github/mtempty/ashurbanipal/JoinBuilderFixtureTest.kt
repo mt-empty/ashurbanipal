@@ -8,7 +8,7 @@ import tools.jackson.databind.JsonNode
 
 /** Consumes `spec/fixtures/join-builder-tests.json` (schema: `spec/fixtures/README.md`) for each engine. */
 class JoinBuilderFixtureTest {
-    private val root: JsonNode = CatalogFixture.read("join-builder-tests.json")
+    private val fixtures = CatalogFixture.cases("join-builder-tests.json")
 
     private data class Outcome(
         val sql: String? = null,
@@ -56,7 +56,7 @@ class JoinBuilderFixtureTest {
     fun joinBuilderFixtures(): List<DynamicTest> = CatalogFixture.engines.flatMap { engine ->
         val catalog = CatalogFixture.catalog(engine)
         val tables = CatalogFixture.tables(engine)
-        val cases = root["cases"].items().mapNotNull { case -> expected(engine, case)?.let { case to it } }
+        val cases = fixtures.mapNotNull { case -> expected(engine, case)?.let { case to it } }
         assertTrue(cases.isNotEmpty(), "no join fixture cases for ${engine.name}")
         cases.map { (case, want) ->
             DynamicTest.dynamicTest("${engine.name}: ${case.text("name")}") {

@@ -46,6 +46,8 @@ class TableListingPrivilegesMysqlTest {
                 st.execute("insert into $MYSQL_PRIV_SCHEMA.readable values (1, 'a'), (2, 'b')")
                 st.execute("create table $MYSQL_PRIV_SCHEMA.write_only (id int primary key)")
                 st.execute("create table $MYSQL_PRIV_SCHEMA.no_grant (id int primary key)")
+                st.execute("create table $MYSQL_PRIV_SCHEMA.hidden_column (id int primary key, secret int)")
+                st.execute("grant select (id), insert (secret) on $MYSQL_PRIV_SCHEMA.hidden_column to '$MYSQL_PRIV_USER'@'%'")
                 st.execute("grant select on $MYSQL_PRIV_SCHEMA.readable to '$MYSQL_PRIV_USER'@'%'")
                 st.execute("grant insert on $MYSQL_PRIV_SCHEMA.write_only to '$MYSQL_PRIV_USER'@'%'")
                 st.execute("create view $MYSQL_PRIV_SCHEMA.readable_view as select id from $MYSQL_PRIV_SCHEMA.readable")
@@ -97,6 +99,12 @@ class TableListingPrivilegesMysqlTest {
                 assertThrows<NotAllowedException>("[$envVar] INSERT-only table must map to NotAllowed, not a 500") {
                     source.queryTable(MYSQL_PRIV_SCHEMA, "write_only", opts)
                 }
+                // The catalog lists the column, since the role may insert into it. MySQL's
+                // message (1143) names the user and host.
+                val denied = assertThrows<NotAllowedException>("[$envVar] a column the role can't read") {
+                    source.queryTable(MYSQL_PRIV_SCHEMA, "hidden_column", opts)
+                }
+                assertEquals(NotAllowedKind.NOT_READABLE to "not allowed: table hidden_column", denied.kind to denied.message)
                 assertThrows<NotAllowedException>("[$envVar] table absent from the allow-list must be rejected") {
                     source.queryTable(MYSQL_PRIV_SCHEMA, "no_grant", opts)
                 }

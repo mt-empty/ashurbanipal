@@ -89,6 +89,9 @@ dependencies {
     // timeout on this driver (docs/adapter-decisions.md §6). compileOnly: a sqlite host already has
     // the driver at runtime.
     compileOnly("org.xerial:sqlite-jdbc:3.55.0.0")
+    // PostgresSource reads Postgres's own message and an error's position from PSQLException.
+    // compileOnly: a Postgres host already has the driver, and no other host loads that class.
+    compileOnly("org.postgresql:postgresql")
 
     // Test-only: a host app's web stack, JDBC driver, and JSON-Kotlin glue
     // to actually boot the starter against a live database.

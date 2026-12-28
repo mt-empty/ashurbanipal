@@ -228,6 +228,15 @@ on a `JSON` column that holds objects or lists (`sorting of non-scalar JSON
 values`) and on long text (`max_sort_length`): a page reports it, since the
 user chose the sort, and value counts do not.
 
+**Spring's drivers.** Connector/J and MariaDB's driver write the values into the
+SQL text unless the host turns on server-side statements. On MariaDB, Connector/J
+always writes them: it prepares no statement that starts with `SET STATEMENT`.
+
+**Accepted gaps (Spring):** with Connector/J's default
+`jdbcCompliantTruncation`, a comparison that raises warning 1264 or 1265 would be
+refused instead of warned about; no recorded condition does. Where
+`max_error_count` is 0, the drivers list no warning, so none is shown.
+
 ### Boolean values in a filter comparison
 
 **Comparison:** `true` and `false` are the integers 1 and 0, as in SQL, on

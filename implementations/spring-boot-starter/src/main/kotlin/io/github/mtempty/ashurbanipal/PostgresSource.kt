@@ -1,92 +1,87 @@
 package io.github.mtempty.ashurbanipal
 
+import org.postgresql.util.PSQLException
 import org.springframework.dao.DataAccessException
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.RowMapper
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
+import java.sql.ResultSet
 import java.sql.SQLException
 import javax.sql.DataSource
 
 internal val PG_DIALECT = JoinDialect(
     quote = ::quoteIdent,
     render = { c, _ -> "$c::text" },
-    castParam = { ph, target -> "$ph::$target" },
+    value = ::pgValue,
     ilike = "native",
     page = PageShape.RENDER_AFTER_LIMIT,
-    // IS [NOT] NULL tests the column itself, so a row type whose fields are all
-    // NULL (text "(,)") is NULL; every other untyped op compares the text.
-    comparesBare = { _, op -> op in OPS_WITHOUT_VALUE },
     // collate "C" makes a text tie byte order, whatever the column's collation.
-    valueCounts = { group, textTie, _, value, fromWhere ->
+    valueCounts = { group, textTie, value, fromWhere ->
         val tie = if (textTie == null) group else "$textTie collate \"C\""
         "$value as v, n, group_count, total from (select $group as k, $tie as t, " +
             "count(*) as n, count(*) over () as group_count, (sum(count(*)) over ())::int8 as total " +
             "$fromWhere group by $group order by count(*) desc, $tie nulls last limit $VALUE_COUNTS_LIMIT) g " +
             "order by n desc, t nulls last"
     },
-    // (col -> ?::text -> ?::int ->> ?::text): one bind per step; the cast picks
-    // the key or index form of the operator, on json and jsonb alike.
-    jsonPath = { expr, path ->
-        val steps = path.mapIndexed { i, s ->
-            val arrow = if (i == path.size - 1) "->>" else "->"
-            " $arrow ?::${if (s is Int) "int" else "text"}"
-        }
-        "($expr${steps.joinToString("")})" to path.map { it.toString() }
+    jsonText = { expr, path, binds -> jsonArrows(expr, path, "->>", binds) },
+    // Read as jsonb whatever the column's type, since json has no comparison.
+    // Only the value found is converted.
+    jsonValue = { expr, path, binds -> "nullif(${jsonArrows(expr, path, "->", binds)}::jsonb, 'null'::jsonb)" to "" },
+    // In a subselect, so Postgres converts the value once: to_jsonb is only
+    // stable, and it would run for every row.
+    jsonLiteral = { v, binds ->
+        "(select to_jsonb(${binds.add(v.text)}::${if (v is FilterLiteral.Bool) "boolean" else "numeric"}))"
     },
 )
 
 /**
- * The typed filter comparison for an `information_schema.columns.data_type`
- * (`spec/protocol.md` §5.4.2); the cast target matches the column's own type
- * so `real` compares as `real`.
+ * A value cast to the type it is compared as: the column's own, and for a number
+ * in an integer or `numeric` column whatever holds it exactly, so `int_col > 1.5`
+ * runs and `int8` still serves the column's index.
  */
-internal fun pgTypedCompare(dataType: String): TypedCompare? = when (dataType) {
-    "smallint", "integer", "bigint" -> TypedCompare(ValueForm.PG_NUMERIC, "numeric", intCast = "int8")
-    "numeric" -> TypedCompare(ValueForm.PG_NUMERIC, "numeric")
-    "real" -> TypedCompare(ValueForm.PG_FLOAT, "real")
-    "double precision" -> TypedCompare(ValueForm.PG_FLOAT, "float8")
-    "date" -> TypedCompare(ValueForm.PG_DATE, "date")
-    "timestamp without time zone" -> TypedCompare(ValueForm.PG_TIMESTAMP, "timestamp")
-    "timestamp with time zone" -> TypedCompare(ValueForm.PG_TIMESTAMP_TZ, "timestamptz")
-    "time without time zone" -> TypedCompare(ValueForm.PG_TIME, "time")
-    "time with time zone" -> TypedCompare(ValueForm.PG_TIME_TZ, "timetz")
-    else -> null
+private fun pgValue(col: ColMeta, value: FilterLiteral, binds: Binds): String {
+    val placeholder = binds.add(value.text)
+    val cast = col.cast as ValueCast.PgType
+    val target = when {
+        !cast.number || value !is FilterLiteral.Number -> cast.name
+        value.text.toLongOrNull() != null -> "int8"
+        else -> "numeric"
+    }
+    return "$placeholder::$target"
 }
 
 /**
- * The filter comparison for a column (`spec/protocol.md` §5.4.2): the hardcoded
- * conversion for a number, float, temporal or time type, else a cast to the
- * column's catalog type where [PgColumnType.comparesInOwnType] holds.
+ * `(col -> ?::text -> ?::int ->> ?::text)`: one bind per step. The cast picks the
+ * key or index form of the operator, on json and jsonb alike.
  */
-internal fun pgColumnCompare(dataType: String, udtSchema: String, udtName: String, typed: Boolean): TypedCompare? =
-    pgTypedCompare(dataType) ?: if (typed) {
-        val form = when (dataType) {
-            "boolean" -> ValueForm.BOOLEAN
-            "bytea" -> ValueForm.HEX
-            else -> null
-        }
-        TypedCompare(form, "${quoteIdent(udtSchema)}.${quoteIdent(udtName)}")
-    } else {
-        null
+private fun jsonArrows(expr: String, path: List<Any>, last: String, binds: Binds): String {
+    val steps = path.mapIndexed { i, step ->
+        val arrow = if (i == path.size - 1) last else "->"
+        " $arrow ${binds.add(step.toString())}::${if (step is Int) "int" else "text"}"
     }
+    return "($expr${steps.joinToString("")})"
+}
 
-/** `spec/protocol.md` §5.11.2; the mapping is in `docs/adapter-decisions.md` §5.11. */
-internal fun pgColumnClass(dataType: String, udtSchema: String, udtName: String, isEnum: Boolean): ColumnClass =
-    typedClass(pgTypedCompare(dataType)) ?: when (dataType) {
-        "character varying", "character", "text" -> ColumnClass.TEXT
-        "uuid" -> ColumnClass.UUID
-        "boolean" -> ColumnClass.BOOLEAN
-        "bytea" -> ColumnClass.BINARY
-        "USER-DEFINED" -> when {
-            isEnum -> ColumnClass.enum("$udtSchema.$udtName")
-            udtName == "citext" -> ColumnClass.TEXT
-            else -> ColumnClass.OTHER
-        }
-        "json", "jsonb" -> ColumnClass.JSON
-        "ARRAY" -> ColumnClass.ARRAY
+/** `spec/protocol.md` §5.4.1; the mapping is in `docs/adapter-decisions.md` §5.11. */
+internal fun pgColumnClass(dataType: String, udtName: String, isEnum: Boolean): ColumnClass = when (dataType) {
+    "smallint", "integer", "bigint", "numeric" -> ColumnClass.NUMBER
+    "real", "double precision" -> ColumnClass.FLOAT
+    "date", "timestamp without time zone", "timestamp with time zone" -> ColumnClass.TEMPORAL
+    "time without time zone", "time with time zone" -> ColumnClass.TIME
+    "character varying", "character", "text" -> ColumnClass.TEXT
+    "uuid" -> ColumnClass.UUID
+    "boolean" -> ColumnClass.BOOLEAN
+    "bytea" -> ColumnClass.BINARY
+    "json", "jsonb" -> ColumnClass.JSON
+    "ARRAY" -> ColumnClass.ARRAY
+    "USER-DEFINED" -> when {
+        isEnum -> ColumnClass.ENUM
+        udtName == "citext" -> ColumnClass.TEXT
         else -> ColumnClass.OTHER
     }
+    else -> ColumnClass.OTHER
+}
 
 /**
  * The relations `/api/tables` lists, and so the allow-list every route checks
@@ -103,27 +98,67 @@ private fun tableKind(relkind: String): TableKind = when (relkind) {
 }
 
 /**
- * Each column of the relation `?` (an OID) the role can see, in table order,
- * as plain catalog facts ([PgColumnType] decides what they mean). Read from
- * `pg_attribute` because `information_schema.columns` leaves out materialized
- * views; the privilege filter is that view's own. The default collation (oid
- * 100) is left out: it yields to an explicit one in a comparison, so it never
- * clashes.
+ * Each column of the relation `?` (an OID) the role can see, in table order, as
+ * a [PgColumn]. `x` is the column's type or a domain's base type, `e` an array's
+ * element type or `x`; `docs/adapter-decisions/postgres.md` §5.4.2 ("What has no
+ * comparison") explains `type_fact`, §5.4.1 the use of `pg_attribute`. Collation
+ * 100 is the database's default.
  */
-private val READABLE_COLUMNS_SQL = """select a.attname::text as name,
+private val READABLE_COLUMNS_SQL = """with own(fact, typ) as (
+  select o.oprname::text, o.oprleft
+    from pg_operator o
+   where o.oprname in ('=', '~~') and (o.oprname = '~~' or o.oprleft = o.oprright)
+     and pg_operator_is_visible(o.oid)
+  union all
+  select am.amname::text, oc.opcintype
+    from pg_opclass oc
+    join pg_am am on am.oid = oc.opcmethod
+   where oc.opcdefault and am.amname in ('btree', 'hash')
+), type_fact(fact, typ) as (
+  select fact, typ from own
+  union all
+  select own.fact, k.castsource
+    from own
+    join pg_cast k on k.casttarget = own.typ
+   where k.castmethod = 'b' and k.castcontext = 'i'
+)
+select a.attname::text as name,
        x.typtype::text as base_kind, x.typname::text as base_name, nx.nspname::text as base_schema,
        x.typelem <> 0 and x.typlen = -1 as is_array,
        format_type(x.oid, null) as sql_name,
-       e.typtype::text as element_kind, e.typname::text as element_name,
-       ne.nspname::text as element_schema,
-       exists (select 1 from pg_opclass oc
-               join pg_am am on am.oid = oc.opcmethod
-               where am.amname = 'btree' and oc.opcdefault and oc.opcintype = e.oid)
-         or exists (select 1 from pg_cast k
-                    join pg_opclass oc on oc.opcintype = k.casttarget and oc.opcdefault
-                    join pg_am am on am.oid = oc.opcmethod and am.amname = 'btree'
-                    where k.castsource = e.oid and k.castmethod = 'b'
-                      and k.castcontext = 'i') as element_ordered,
+       e.typtype::text as element_kind,
+       e.oid in (select typ from type_fact where fact = 'btree') as element_ordered,
+       case when e.typtype = 'c' or e.typarray = x.oid then (
+         with recursive part(typ) as (
+           select x.oid
+           union
+           select inner_type.typ
+             from part
+             join pg_type p on p.oid = part.typ
+             cross join lateral (
+               select p.typbasetype where p.typtype = 'd'
+               union all
+               select i.oid from pg_type i
+                where p.typlen = -1 and i.oid = p.typelem and i.typarray = p.oid
+               union all
+               select m.atttypid from pg_attribute m
+                where p.typtype = 'c' and m.attrelid = p.typrelid
+                  and m.attnum > 0 and not m.attisdropped
+             ) inner_type(typ))
+         select coalesce(bool_and(
+                  p.typtype in ('e', 'r', 'm')
+                  or p.oid in (select typ from type_fact where fact in ('btree', 'hash'))), true)
+           from part
+           join pg_type p on p.oid = part.typ
+          where p.typtype not in ('c', 'd')
+            and not exists (select 1 from pg_type i
+                             where p.typlen = -1 and i.oid = p.typelem and i.typarray = p.oid))
+       when t.typtype = 'd' and x.typtype = 'e' then false
+       else e.typtype in ('e', 'r', 'm')
+            or e.oid in (select typ from type_fact where fact = '=')
+       end as has_equality,
+       x.oid <> 'pg_catalog.bytea'::regtype
+         and x.oid in (select typ from type_fact where fact = '~~') as has_like,
        has_type_privilege(x.oid, 'USAGE')
          and has_schema_privilege(x.typnamespace, 'USAGE') as usable,
        format_type(a.atttypid, a.atttypmod) as type_name,
@@ -136,93 +171,92 @@ private val READABLE_COLUMNS_SQL = """select a.attname::text as name,
 from pg_attribute a
 join pg_class c on c.oid = a.attrelid
 join pg_type t on t.oid = a.atttypid
-join pg_type x on x.oid = case when t.typtype = 'd' then t.typbasetype else t.oid end
+join pg_type x on x.oid = case when t.typtype <> 'd' then t.oid else (
+  with recursive base(typ) as (
+    select t.typbasetype
+    union all
+    select p.typbasetype from base join pg_type p on p.oid = base.typ where p.typtype = 'd')
+  select base.typ from base join pg_type p on p.oid = base.typ where p.typtype <> 'd') end
 join pg_namespace nx on nx.oid = x.typnamespace
 join pg_type e on e.oid = case when x.typelem <> 0 and x.typlen = -1 then x.typelem else x.oid end
-join pg_namespace ne on ne.oid = e.typnamespace
 where a.attrelid = ? and a.attnum > 0 and not a.attisdropped
   and (pg_has_role(c.relowner, 'USAGE')
        or has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))
 order by a.attnum"""
 
-/**
- * A `pg_type` row's kind, name and schema. [kind] is `pg_type.typtype`: `b`
- * base, `d` domain, `e` enum, `r` range, `m` multirange, `c` composite, `p`
- * pseudo.
- */
-internal data class PgType(val kind: String, val name: String, val schema: String) {
-    val inPgCatalog: Boolean get() = schema == "pg_catalog"
-}
-
-/**
- * `pg_catalog` types whose input is not a plain parse, so a bad value raises no
- * class 22 error (docs/adapter-decisions.md, typed comparison).
- */
-private val NO_PLAIN_INPUT = setOf("tsquery", "tsvector", "pg_node_tree", "pg_ndistinct", "pg_dependencies", "pg_mcv_list")
-
-/** A column's type as the catalog reports it, resolved through one domain. */
-internal data class PgColumnType(
-    /** The column's type, or its domain's base type. */
-    val base: PgType,
+/** One row of [READABLE_COLUMNS_SQL]: a readable column and its type. */
+internal data class PgColumn(
+    val name: String,
+    /**
+     * `pg_type.typtype` of the column's type, or of its domain's base type: `b`
+     * base, `e` enum, `r` range, `m` multirange, `c` composite, `p` pseudo.
+     */
+    val baseKind: String,
+    val baseName: String,
+    val baseSchema: String,
     val isArray: Boolean,
     /** `format_type(base, null)`: `integer`, `timestamp with time zone`. */
     val sqlName: String,
-    /** [base], or its element type when [base] is an array. */
-    val element: PgType,
-    /** [element] has a default B-tree class, of its own or of a type it is implicitly binary-coercible to. */
+    /** [baseKind], or the element type's when the type is an array. */
+    val elementKind: String,
+    /** The type, or its element type, has a default B-tree class. */
     val elementOrdered: Boolean,
-    /** The role may name [base] in a cast: `USAGE` on the type and its schema. */
+    /** Postgres can compare two values of the type for equality. */
+    val hasEquality: Boolean,
+    /** The search path has a `LIKE` for the type that reads what the grid shows. */
+    val hasLike: Boolean,
+    /** The role may name the type in a cast: `USAGE` on it and its schema. */
     val usable: Boolean,
+    /** `format_type(type, typmod)`: `character varying(255)`. */
+    val typeName: String,
+    val comment: String?,
+    val collation: String?,
 ) {
     /** `information_schema.columns.data_type`: `ARRAY`, a `pg_catalog` type's SQL name, or `USER-DEFINED`. */
     val dataType: String
         get() = when {
             isArray -> "ARRAY"
-            base.inPgCatalog -> sqlName
+            baseSchema == "pg_catalog" -> sqlName
             else -> "USER-DEFINED"
         }
 
-    val isEnum: Boolean get() = base.kind == "e"
-
-    /**
-     * Whether comparison ops compare the column in its own type
-     * (`spec/protocol.md` §5.4.2): an enum, citext, or a pg_catalog range or
-     * B-tree-ordered base type, an array's element type counting. The reg*
-     * aliases look names up (`docs/adapter-decisions.md`).
-     */
-    fun comparesInOwnType(): Boolean {
-        val e = element
-        val ownType = when {
-            e.kind == "e" -> true
-            e.kind == "b" && e.name == "citext" -> true
-            e.kind == "r" || e.kind == "m" -> e.inPgCatalog
-            e.kind == "b" -> e.inPgCatalog && elementOrdered && !e.name.startsWith("reg") && e.name !in NO_PLAIN_INPUT
-            else -> false
-        }
-        return ownType && usable
+    /** The column without its keys, which its type does not decide. */
+    fun columnMeta(): ColMeta {
+        val columnClass = pgColumnClass(dataType, baseName, baseKind == "e")
+        // An array orders as its element type does.
+        val ordered = elementKind in setOf("e", "r", "m") || (elementKind == "b" && elementOrdered)
+        return ColMeta(
+            name = name,
+            type = typeName,
+            columnClass = columnClass,
+            collation = collation,
+            comment = comment,
+            comparison = when {
+                !usable -> Comparison.TEXT
+                !hasEquality -> Comparison.TEXT_EQUALITY
+                else -> Comparison.NATIVE
+            },
+            nativeLike = usable && hasLike,
+            // A domain's base type, since a cast to the domain would run its checks.
+            cast = ValueCast.PgType("${quoteIdent(baseSchema)}.${quoteIdent(baseName)}", number = columnClass == ColumnClass.NUMBER),
+            textTies = !ordered,
+        )
     }
 }
-
-/** One readable column of a relation; [typeName] is `format_type(type, typmod)`. */
-private data class PgColumn(
-    val name: String,
-    val type: PgColumnType,
-    val typeName: String,
-    val comment: String?,
-    val collation: String?,
-)
 
 private val PG_COLUMN_MAPPER = RowMapper { rs, _ ->
     PgColumn(
         name = rs.getString("name"),
-        type = PgColumnType(
-            base = PgType(rs.getString("base_kind"), rs.getString("base_name"), rs.getString("base_schema")),
-            isArray = rs.getBoolean("is_array"),
-            sqlName = rs.getString("sql_name"),
-            element = PgType(rs.getString("element_kind"), rs.getString("element_name"), rs.getString("element_schema")),
-            elementOrdered = rs.getBoolean("element_ordered"),
-            usable = rs.getBoolean("usable"),
-        ),
+        baseKind = rs.getString("base_kind"),
+        baseName = rs.getString("base_name"),
+        baseSchema = rs.getString("base_schema"),
+        isArray = rs.getBoolean("is_array"),
+        sqlName = rs.getString("sql_name"),
+        elementKind = rs.getString("element_kind"),
+        elementOrdered = rs.getBoolean("element_ordered"),
+        hasEquality = rs.getBoolean("has_equality"),
+        hasLike = rs.getBoolean("has_like"),
+        usable = rs.getBoolean("usable"),
         typeName = rs.getString("type_name"),
         comment = rs.getString("comment"),
         collation = rs.getString("collation"),
@@ -480,6 +514,38 @@ private const val VISIBLE_FOREIGN_KEY_SQL =
     "con.contype = 'f' and con.conparentid = 0 and rc.relkind in ('r', 'p') " +
         "and has_table_privilege(rc.oid, 'SELECT') and has_schema_privilege(rc.relnamespace, 'USAGE')"
 
+/** Postgres's own message, without the detail, hint and position the driver adds to it; null for an error the driver raised. */
+private fun reported(e: SQLException): String? = (e as? PSQLException)?.serverErrorMessage?.message
+
+/**
+ * By SQLSTATE class: connection, transaction rollback, resources, operator
+ * intervention (a shutdown) and system errors; and a lock not available, or
+ * damaged data or a damaged index.
+ */
+internal fun pgServerTrouble(sqlState: String): Boolean =
+    sqlState.take(2) in setOf("08", "40", "53", "57", "58") || sqlState in setOf("55P03", "XX001", "XX002")
+
+private val QUOTED_NAME_OR_PLACEHOLDER = Regex("\"[^\"]*\"|\\?")
+
+/** Whether the error at [position], as Postgres counts it, points right after [clause] in [sql]. */
+internal fun pointsAfter(clause: String, sql: String, position: Int): Boolean {
+    var n = 0
+    // The driver sends each `?` as `$1`, `$2`, …, and Postgres counts characters from 1.
+    val sent = QUOTED_NAME_OR_PLACEHOLDER.replace(sql) { if (it.value == "?") "$${++n}" else it.value }
+    if (position !in 1..sent.codePointCount(0, sent.length)) return false
+    return sent.substring(0, sent.offsetByCodePoints(0, position - 1)).endsWith(clause)
+}
+
+/**
+ * Whether Postgres refused the first term of [clause] for want of an operator
+ * (SQLSTATE 42883). A comparison the type lacks has the same code, so the
+ * error's position in [sql] tells them apart.
+ */
+private fun refusesClause(e: DataAccessException, sql: String, clause: String): Boolean {
+    val error = sqlError(e) as? PSQLException ?: return false
+    return error.sqlState == "42883" && pointsAfter(clause, sql, error.serverErrorMessage?.position ?: 0)
+}
+
 /** Postgres [DbSource]; `statement_timeout` bounds catalog and data operations (`spec/protocol.md` §6). */
 class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
     private val queryTimeoutSecs = effectiveQueryTimeoutSecs(queryTimeoutSecs)
@@ -496,10 +562,17 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
 
     private fun <T> inReadOnlyTransaction(action: () -> T): T =
         transactionTemplate.execute {
-            // Typed filters read values in ISO form, and a cell's text must be one.
-            // One round trip for both settings.
-            jdbcTemplate.execute("set local datestyle = 'ISO'; set local statement_timeout = '${queryTimeoutSecs}s'")
-            action()
+            try {
+                // A filter reads a date in ISO form, and a cell's text must be one.
+                // Compiling the column query would cost more than running it
+                // (docs/adapter-decisions/postgres.md §6). One round trip for all three.
+                jdbcTemplate.execute(
+                    "set local datestyle = 'ISO'; set local statement_timeout = '${queryTimeoutSecs}s'; set local jit = off",
+                )
+                action()
+            } catch (e: DataAccessException) {
+                throw sqlError(e)?.let { queryError(it, reported(it)) } ?: e
+            }
         }
             ?: throw IllegalStateException("read-only transaction did not produce a result")
 
@@ -581,7 +654,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
 
     /** The `data_type` of [column], which must exactly match a readable column of the table [oid]. */
     private fun columnType(oid: Long, column: String): String =
-        jdbcTemplate.query(READABLE_COLUMNS_SQL, PG_COLUMN_MAPPER, oid).firstOrNull { it.name == column }?.type?.dataType
+        jdbcTemplate.query(READABLE_COLUMNS_SQL, PG_COLUMN_MAPPER, oid).firstOrNull { it.name == column }?.dataType
             ?: throw NotAllowedException("not allowed: column $column", NotAllowedKind.COLUMN)
 
     override fun queryTable(schema: String?, table: String, opts: QueryOpts): TableData =
@@ -593,17 +666,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
         val keys = keyFacts(found.oid)
         val (pkColumns, fkColumns) = pgKeyColumns(keys.constraints, schema, found.unkeyedParent)
         val colMetas = columns.map { c ->
-            val t = c.type
-            ColMeta(
-                name = c.name,
-                type = c.typeName,
-                columnClass = pgColumnClass(t.dataType, t.base.schema, t.base.name, t.isEnum),
-                compare = pgColumnCompare(t.dataType, t.base.schema, t.base.name, t.comparesInOwnType()),
-                collation = c.collation,
-                key = columnKey(c.name, pkColumns, fkColumns),
-                references = fkColumns[c.name],
-                comment = c.comment,
-            )
+            c.columnMeta().copy(key = columnKey(c.name, pkColumns, fkColumns), references = fkColumns[c.name])
         }
         return TableMeta(schema = schema, name = table, columns = colMetas, orderKeys = tieBreakKeys(colMetas, pgUniqueKeys(keys.indexes, found.unkeyedParent)))
     }
@@ -628,25 +691,26 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
         return planJoin(spec, tables, opts) to realSchema
     }
 
-    override fun countTable(schema: String?, table: String, filter: List<FilterItem>?): Long = inReadOnlyTransaction {
+    override fun countTable(schema: String?, table: String, filter: List<FilterItem>?): RowCount = inReadOnlyTransaction {
         val realSchema = resolveSchema(schema)
         val meta = tableMeta(realSchema, table, readableTable(realSchema, table))
         val whereClause = filter?.let { tableWhereClause(it, meta, PG_DIALECT) } ?: WhereClause("", emptyList())
         // Identifiers are catalog-validated as in queryTable; every value is a bound parameter.
-        scanCount("select count(*) from ${quoteIdent(realSchema)}.${quoteIdent(table)}${whereClause.sql}", whereClause.values, table)
+        val sql = "select count(*) from ${quoteIdent(realSchema)}.${quoteIdent(table)}${whereClause.sql}"
+        scanCount(sql, whereClause.values, table, !filter.isNullOrEmpty())
     }
 
-    override fun countJoin(schema: String?, spec: JoinSpec, filter: List<FilterItem>?): Long = inReadOnlyTransaction {
+    override fun countJoin(schema: String?, spec: JoinSpec, filter: List<FilterItem>?): RowCount = inReadOnlyTransaction {
         val (plan, _) = planJoinInTransaction(schema, spec, JoinOpts.forCount(filter))
         // Built from catalog names and generated aliases only.
         val (body, values) = buildJoinCount(plan, PG_DIALECT)
-        scanCount("select $body", values, spec.table)
+        scanCount("select $body", values, spec.table, plan.compares)
     }
 
-    private fun scanCount(sql: String, values: List<Any>, table: String): Long = try {
-        jdbcTemplate.queryForObject(sql, Long::class.java, *values.toTypedArray()) ?: 0L
+    private fun scanCount(sql: String, values: List<Any>, table: String, compares: Boolean): RowCount = try {
+        RowCount(jdbcTemplate.queryForObject(sql, Long::class.java, *values.toTypedArray()) ?: 0L)
     } catch (e: DataAccessException) {
-        throw mapSelectError(e, table, null, values.isNotEmpty())
+        throw mapSelectError(e, table, compares)
     }
 
     override fun valueCounts(schema: String?, table: String, column: String, filter: List<FilterItem>?): ValueCounts =
@@ -656,7 +720,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
             // Identifiers are catalog-validated as in queryTable; every value is a bound parameter.
             val from = "${quoteIdent(realSchema)}.${quoteIdent(table)}"
             val (body, values) = buildTableValueCounts(meta, from, column, filter, PG_DIALECT)
-            scanValueCounts("select $body", values, table, column)
+            scanValueCounts("select $body", values, table, column, !filter.isNullOrEmpty())
         }
 
     override fun valueCountsJoin(
@@ -669,16 +733,13 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
         val (plan, _) = planJoinInTransaction(schema, spec, JoinOpts.forCount(filter))
         // Built from catalog names and generated aliases only.
         val (body, values) = buildJoinValueCounts(plan, PG_DIALECT, columnJoin, column)
-        scanValueCounts("select $body", values, spec.table, column)
+        scanValueCounts("select $body", values, spec.table, column, plan.compares)
     }
 
-    private fun scanValueCounts(sql: String, values: List<Any>, table: String, column: String): ValueCounts = try {
+    private fun scanValueCounts(sql: String, values: List<Any>, table: String, column: String, compares: Boolean): ValueCounts = try {
         valueCountsOf(jdbcTemplate.query(sql, RowMapper { rs, _ -> valueCountRow(rs) }, *values.toTypedArray()))
     } catch (e: DataAccessException) {
-        val sqlState = (e.mostSpecificCause as? SQLException)?.sqlState
-        // An undefined function here is the column's type having no equality operator.
-        if (sqlState == "42883") throw UngroupableException(column)
-        throw mapSelectError(e, table, null, values.isNotEmpty())
+        throw if (refusesClause(e, sql, "group by ")) UngroupableException(column) else mapSelectError(e, table, compares)
     }
 
     override fun queryJoin(schema: String?, spec: JoinSpec, opts: JoinOpts): JoinData = inReadOnlyTransaction {
@@ -688,35 +749,36 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
         // only; every value is a bound parameter.
         val (body, values) = buildJoinSelect(plan, PG_DIALECT)
         val bindArgs: List<Any> = values + (opts.limit + 1) + opts.offset
-        val rows = try {
-            jdbcTemplate.query(
-                "select $body",
-                RowMapper { rs, _ -> List(plan.labels.size) { i -> readCell(rs, i + 1) } },
-                *bindArgs.toTypedArray(),
-            )
-        } catch (e: DataAccessException) {
-            throw mapSelectError(e, spec.table, opts.sort, values.isNotEmpty())
+        val rows = scanPage("select $body", bindArgs, spec.table, opts.sort, plan) { rs ->
+            List(plan.labels.size) { i -> readCell(rs, i + 1) }
         }
         plan.joinData(rows, opts.limit, realSchema)
     }
 
-    /** The protocol error for a failed data or join SELECT, or [e] itself when none applies. */
-    private fun mapSelectError(e: DataAccessException, table: String, sort: String?, filtered: Boolean): Exception {
-        val sqlState = (e.mostSpecificCause as? SQLException)?.sqlState
-        return when {
-            // Residual SELECT-denied errors and 55000 are NotAllowed (spec/protocol.md §2,
-            // docs/adapter-decisions.md §5.2/§5.3).
-            sqlState == "42501" || sqlState == "55000" -> NotAllowedException("not allowed: table $table", NotAllowedKind.NOT_READABLE)
-            // A filter value Postgres rejects (a bad-value SQLSTATE: a NUL byte, or a
-            // value a typed comparison's cast refuses) is a 400, never a raw 500
-            // (docs/adapter-decisions.md §5.4.2).
-            sqlState in POSTGRES_BAD_VALUE_SQLSTATES && filtered ->
-                FilterException("value invalid for this backend: ${e.mostSpecificCause.message}")
-            // With a sort, an undefined function is the sort column's type having no
-            // ordering operator (json, xml, geometric types).
-            sqlState == "42883" && sort != null -> UnsortableException(sort)
-            else -> e
-        }
+    /** The page statement's rows. A sort the column's type has no order for (`json`, `xml`, geometric types) is `unsortable_column`. */
+    private fun <T> scanPage(
+        sql: String,
+        bindArgs: List<Any>,
+        table: String,
+        sort: String?,
+        plan: JoinPlan,
+        read: (ResultSet) -> T,
+    ): List<T> = try {
+        jdbcTemplate.query(sql, RowMapper { rs, _ -> read(rs) }, *bindArgs.toTypedArray())
+    } catch (e: DataAccessException) {
+        throw if (sort != null && refusesClause(e, sql, "order by ")) UnsortableException(sort) else mapSelectError(e, table, plan.compares)
+    }
+
+    /**
+     * The protocol error for a failed data, count or value-counts SELECT.
+     * Residual SELECT-denied errors and 55000 are `not_readable`
+     * (docs/adapter-decisions.md §5.2/§5.3).
+     */
+    private fun mapSelectError(e: DataAccessException, table: String, compares: Boolean): Exception {
+        val error = sqlError(e) ?: return e
+        val state = error.sqlState.orEmpty()
+        if (state == "42501" || state == "55000") return NotAllowedException("not allowed: table $table", NotAllowedKind.NOT_READABLE)
+        return queryError(error, reported(error), refused = compares && !pgServerTrouble(state)) ?: e
     }
 
     private fun queryTableInTransaction(schema: String?, table: String, opts: QueryOpts): TableData {
@@ -731,11 +793,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
         // every value is a bound parameter.
         val (body, values) = buildJoinSelect(plan, PG_DIALECT)
         val bindArgs: List<Any> = values + opts.limit + opts.offset
-        val rows = try {
-            jdbcTemplate.query("select $body", RowMapper { rs, _ -> rowToJson(rs, columns) }, *bindArgs.toTypedArray())
-        } catch (e: DataAccessException) {
-            throw mapSelectError(e, table, opts.sort, values.isNotEmpty())
-        }
+        val rows = scanPage("select $body", bindArgs, table, opts.sort, plan) { rs -> rowToJson(rs, columns) }
 
         val totalApprox = jdbcTemplate.queryForObject(
             "select $APPROX_ROWS_SQL from pg_class c " +

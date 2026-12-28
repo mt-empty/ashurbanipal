@@ -23,11 +23,41 @@ internal val VALID_OPS =
 /** Operators that do not take a value (`spec/protocol.md` §5.4.2). */
 internal val OPS_WITHOUT_VALUE = setOf("IS NULL", "IS NOT NULL")
 
-/** LIKE/ILIKE always compare the text cast, whatever the column's class. */
+/** The ops whose value is a pattern, which is always bound as text. */
 internal val PATTERN_OPS = setOf("LIKE", "ILIKE")
 
-/** The ops that may compare with a `value_column`. */
+/** The ops that compare two columns, in an `on` pair or with a `value_column`. */
 internal val COMPARISON_OPS = setOf("=", "!=", ">", "<", ">=", "<=")
+
+/** The ops that test for equality. */
+internal val EQUALITY_OPS = setOf("=", "!=", "IN")
+
+/** One value of a filter, by how the user typed it (`spec/protocol.md` §5.4.2). */
+internal sealed interface FilterLiteral {
+    val text: String
+
+    data class Text(override val text: String) : FilterLiteral
+
+    data class Bool(val value: Boolean) : FilterLiteral {
+        override val text: String get() = value.toString()
+    }
+
+    /** [text] is the digits as typed, matching [NUMBER_RE]. */
+    data class Number(override val text: String) : FilterLiteral
+}
+
+/** An optional sign, digits with an optional `.` among or beside them, and an optional exponent (`spec/protocol.md` §5.4.2). */
+private val NUMBER_RE = Regex("[+-]?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?")
+
+/** The literal a decoded JSON value stands for, or null where it is none. */
+private fun filterLiteral(value: Any?): FilterLiteral? = when (value) {
+    is String -> FilterLiteral.Text(value)
+    is Boolean -> FilterLiteral.Bool(value)
+    is Map<*, *> -> (value["number"] as? String)
+        ?.takeIf { value.size == 1 && NUMBER_RE.matches(it) }
+        ?.let { FilterLiteral.Number(it) }
+    else -> null
+}
 
 /** A column compared with in place of a value (`spec/protocol.md` §5.4.2); [join] only on the join route. */
 internal data class ColumnOperand(val column: String, val join: Int?)
@@ -57,7 +87,7 @@ data class Condition(
     override val not: Boolean = false,
     val column: String,
     val op: String,
-    /** A JSON string for most ops; an array of strings for IN and BETWEEN. */
+    /** A value, or an array of them for IN and BETWEEN, as decoded; [items] reads it. */
     val value: Any? = null,
     /** Table position, accepted only by `parse(raw, allowJoin = true)` (`spec/protocol.md` §5.11.3). */
     val join: Int? = null,
@@ -78,13 +108,12 @@ data class Condition(
         return ColumnOperand(column, join as Int?)
     }
 
-    /** The values the condition binds, in order; call after [checkValueShape]. */
-    fun items(): List<String> = when (value) {
+    /** The checked [value] or values; none without one. */
+    internal fun items(at: String): List<FilterLiteral> = when (value) {
         null -> emptyList()
-        is String -> listOf(value)
-        is List<*> -> value.map { it as String }
-        else -> throw FilterException("value must be a string or an array of strings")
-    }
+        is List<*> -> value
+        else -> listOf(value)
+    }.map { filterLiteral(it) ?: throw FilterException("condition $at: a value must be a string, true, false or {\"number\": \"60\"}") }
 }
 
 /**
@@ -208,146 +237,21 @@ internal fun checkValueShape(condition: Condition, i: String) {
     when {
         op in OPS_WITHOUT_VALUE -> if (value != null) fail("op $op takes no value")
         value == null -> fail("op $op requires a value")
-        op == "IN" || op == "BETWEEN" -> {
-            if (value !is List<*> || value.any { it !is String }) fail("op $op needs an array of strings")
-            if (op == "IN" && value.size !in 1..MAX_IN_ITEMS) fail("op IN needs an array of 1 to $MAX_IN_ITEMS strings")
-            if (op == "BETWEEN" && value.size != 2) fail("op BETWEEN needs an array of two strings, [low, high]")
-        }
-        value !is String -> fail("op $op needs a string value")
+        op == "IN" -> if (value !is List<*> || value.size !in 1..MAX_IN_ITEMS) fail("op IN needs an array of 1 to $MAX_IN_ITEMS values")
+        op == "BETWEEN" -> if (value !is List<*> || value.size != 2) fail("op BETWEEN needs an array of two values, [low, high]")
+        op in PATTERN_OPS -> if (value !is String) fail("op $op needs a string pattern")
+        value is List<*> -> fail("op $op takes one value")
     }
+    condition.items(i)
 }
 
-/**
- * The common form widened to every value its engine stores and renders
- * (`spec/protocol.md` §5.4.2), so a cell's own text always filters back to
- * its row.
- */
-enum class ValueForm(val description: String) {
-    /** At most 35 integer and 30 fraction digits: the `DECIMAL(65,30)` cast's bound. */
-    MYSQL_DECIMAL("a decimal number such as -12 or 0.5"),
-    MYSQL_FLOAT("a number such as 0.5 or 1.5e-3"),
-
-    /** Years 0001-9999, or the zero date `0000-00-00`. */
-    MYSQL_DATE("a date such as 2016-01-31"),
-    MYSQL_DATETIME(TIMESTAMP_DESCRIPTION),
-
-    /** Hours up to ±838. */
-    MYSQL_TIME("a time such as 10:30 or -100:00:00"),
-
-    /** For a `BIT` column. */
-    MYSQL_BITS("1 to 64 binary digits such as 101"),
-
-    /** Any number of digits, `NaN` or `±Infinity`. */
-    PG_NUMERIC("a decimal number such as -12, 0.5 or NaN"),
-    PG_FLOAT("a number such as 0.5, 1.5e-3 or Infinity"),
-
-    /** Years from 0001 with an optional ` BC`, above 9999, or `±infinity`. */
-    PG_DATE("a date such as 2016-01-31, 0044-03-15 BC or infinity"),
-    PG_TIMESTAMP(TIMESTAMP_DESCRIPTION),
-
-    /** May carry a time-zone offset. */
-    PG_TIMESTAMP_TZ("$TIMESTAMP_DESCRIPTION and an offset such as +02:00"),
-
-    /** Hours 00-23, or exactly `24:00`. */
-    PG_TIME("a time such as 10:30 or 10:30:00.5"),
-    PG_TIME_TZ("a time such as 10:30, optionally with an offset such as +02:00"),
-
-    /** `true` or `false` in any case, or `1` or `0`, on every engine. */
-    BOOLEAN("true, false, 1 or 0"),
-
-    /** `\x` and an even number of hex digits, on every engine. */
-    HEX("hex bytes such as \\x00ff"),
-    ;
-
-    fun accepts(v: String): Boolean = when (this) {
-        MYSQL_DECIMAL -> MYSQL_DECIMAL_RE.matches(v)
-        MYSQL_FLOAT -> MYSQL_FLOAT_RE.matches(v)
-        MYSQL_DATE -> mysqlDate(v)
-        MYSQL_DATETIME -> timestampOf(v, ::mysqlDate) { TIME_RE.matches(it) }
-        MYSQL_TIME -> MYSQL_TIME_RE.matchEntire(v)?.let { it.groupValues[1].toInt() <= 838 } ?: false
-        PG_NUMERIC -> PG_SPECIAL_NUMBER_RE.matches(v) || PG_NUMERIC_RE.matches(v)
-        PG_FLOAT -> PG_SPECIAL_NUMBER_RE.matches(v) || PG_FLOAT_RE.matches(v)
-        PG_DATE -> PG_INFINITY_RE.matches(v) || pgDateBc(v) { d, bc -> calendarDate(d, wideYears = true, bc = bc) }
-        PG_TIMESTAMP -> pgTimestamp(v, PG_TIME_RE)
-        PG_TIMESTAMP_TZ -> pgTimestamp(v, PG_TIME_TZ_RE)
-        PG_TIME -> PG_TIME_RE.matches(v)
-        PG_TIME_TZ -> PG_TIME_TZ_RE.matches(v)
-        BOOLEAN -> boolWord(v) != null || v == "1" || v == "0"
-        HEX -> hexBytes(v) != null
-        MYSQL_BITS -> MYSQL_BITS_RE.matches(v)
-    }
-}
-
-/** The bytes of a [ValueForm.HEX] value; null for any other. */
+/** The bytes a binary cell's text (`\x00ff`) stands for; null for any other text. */
 internal fun hexBytes(v: String): ByteArray? =
     if (HEX_RE.matches(v)) HexFormat.of().parseHex(v, 2, v.length) else null
 
-/** `1` or `0` for a value of `true` or `false` in any case. */
-internal fun boolWord(v: String): String? = when {
-    v.equals("true", ignoreCase = true) -> "1"
-    v.equals("false", ignoreCase = true) -> "0"
-    else -> null
-}
-
-private const val TIMESTAMP_DESCRIPTION = "a date such as 2016-01-31, optionally with a time such as 10:30:00"
-private const val CLOCK_TAIL = ":[0-5][0-9](:[0-5][0-9](\\.[0-9]{1,6})?)?"
-private const val PG_CLOCK = "(([01][0-9]|2[0-3])$CLOCK_TAIL|24:00(:00(\\.0{1,6})?)?)"
-private const val TZ_OFFSET = "(Z|[+-][0-9]{2}([0-9]{2}|:[0-9]{2}(:[0-9]{2})?)?)?"
-private val MYSQL_DECIMAL_RE = Regex("[+-]?[0-9]{1,35}(\\.[0-9]{1,30})?")
-private val MYSQL_FLOAT_RE = Regex("[+-]?[0-9]{1,35}(\\.[0-9]{1,30})?([eE][+-]?[0-9]{1,3})?")
-private val MYSQL_BITS_RE = Regex("[01]{1,64}")
-private val MYSQL_TIME_RE = Regex("-?([0-9]{2,3})$CLOCK_TAIL")
-private val PG_NUMERIC_RE = Regex("[+-]?[0-9]+(\\.[0-9]+)?")
-private val PG_FLOAT_RE = Regex("[+-]?[0-9]+(\\.[0-9]+)?([eE][+-]?[0-9]{1,3})?")
-private val PG_SPECIAL_NUMBER_RE = Regex("nan|[+-]?infinity", RegexOption.IGNORE_CASE)
-private val PG_INFINITY_RE = Regex("-?infinity", RegexOption.IGNORE_CASE)
-private val TIME_RE = Regex("([01][0-9]|2[0-3])$CLOCK_TAIL")
-private val PG_TIME_RE = Regex(PG_CLOCK)
-private val PG_TIME_TZ_RE = Regex(PG_CLOCK + TZ_OFFSET)
 private val HEX_RE = Regex("\\\\x([0-9a-fA-F]{2})*")
-private val DATE_RE = Regex("([0-9]{4,7})-([0-9]{2})-([0-9]{2})")
 
-/**
- * A real YYYY-MM-DD date from year 0001; [wideYears] allows up to 7 year
- * digits. A [bc] year counts back from 1 BC, which is a leap year.
- */
-private fun calendarDate(s: String, wideYears: Boolean, bc: Boolean): Boolean {
-    val m = DATE_RE.matchEntire(s) ?: return false
-    val (yText, monthText, dayText) = m.destructured
-    if (!wideYears && yText.length != 4) return false
-    val y = yText.toInt()
-    val month = monthText.toInt()
-    val day = dayText.toInt()
-    if (y < 1 || month !in 1..12) return false
-    val leapYear = if (bc) y - 1 else y
-    val leap = leapYear % 4 == 0 && (leapYear % 100 != 0 || leapYear % 400 == 0)
-    val days = intArrayOf(31, if (leap) 29 else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)[month - 1]
-    return day in 1..days
-}
-
-private fun mysqlDate(s: String): Boolean = s == "0000-00-00" || calendarDate(s, wideYears = false, bc = false)
-
-/** A date accepted by [dateOk], optionally followed by a space or `T` and a time accepted by [timeOk]. */
-private fun timestampOf(v: String, dateOk: (String) -> Boolean, timeOk: (String) -> Boolean): Boolean {
-    val i = v.indexOfFirst { it == ' ' || it == 'T' }
-    return if (i < 0) dateOk(v) else dateOk(v.substring(0, i)) && timeOk(v.substring(i + 1))
-}
-
-/** Calls [f] with [v] minus a trailing ` BC`, and whether it had one. */
-private fun pgDateBc(v: String, f: (String, Boolean) -> Boolean): Boolean =
-    if (v.endsWith(" BC")) f(v.dropLast(3), true) else f(v, false)
-
-private fun pgTimestamp(v: String, time: Regex): Boolean = PG_INFINITY_RE.matches(v) ||
-    pgDateBc(v) { t, bc -> timestampOf(t, { calendarDate(it, wideYears = true, bc = bc) }) { time.matches(it) } }
-
-/** MySQL/MariaDB SQLSTATEs that name a bad value, which in a filtered query is the filter's (`spec/protocol.md` §5.4.2). */
-internal val MYSQL_BAD_VALUE_SQLSTATES = setOf("22003", "22007", "22008", "22021", "22025")
-
-/** The same standard codes plus those Postgres raises; 54000 is an array value with more than 6 dimensions. */
-internal val POSTGRES_BAD_VALUE_SQLSTATES =
-    MYSQL_BAD_VALUE_SQLSTATES + setOf("22000", "22015", "22023", "22P02", "22P05", "54000")
-
-/** Each of [values] is a string, or a `ByteArray` where [TypedCompare.bindsBytes]. */
+/** [values] are in placeholder order, each as its driver binds it: a `String`, `Long`, `Double` or `ByteArray`. */
 data class WhereClause(val sql: String, val values: List<Any>)
 
 /** Validates filter JSON ASTs (`spec/protocol.md` §5.4.2); the frontend parses DSL text (`spec/filter-dsl.md`). */
@@ -411,4 +315,13 @@ internal fun opSqlKeyword(op: String): String = when (op) {
     "IS NULL" -> "IS NULL"
     "IS NOT NULL" -> "IS NOT NULL"
     else -> throw FilterException("invalid op $op")
+}
+
+/** The SQL operator that means the same as the [COMPARISON_OPS] entry [op] once its two columns trade sides. */
+internal fun swappedOp(op: String): String = when (op) {
+    "<" -> ">"
+    "<=" -> ">="
+    ">" -> "<"
+    ">=" -> "<="
+    else -> opSqlKeyword(op)
 }

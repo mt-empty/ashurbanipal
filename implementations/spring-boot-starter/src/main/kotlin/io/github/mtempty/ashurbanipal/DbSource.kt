@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.fasterxml.jackson.annotation.JsonPropertyOrder
 import com.fasterxml.jackson.annotation.JsonValue
+import java.sql.SQLException
 
 /** A source's database engine; `wire` is what `/api/sources` reports (`spec/protocol.md` §5.8). MariaDB is [MYSQL]. */
 enum class Engine(val wire: String) {
@@ -22,12 +23,33 @@ enum class NotAllowedKind(val code: String) {
     TABLE("unknown_table"),
     COLUMN("unknown_column"),
 
-    /** Cleared the allow-list but the connected role can't actually `SELECT` it (Postgres 42501, MySQL/MariaDB residual 1142). */
+    /** Cleared the allow-list but the connected role can't actually `SELECT` it (Postgres 42501, MySQL/MariaDB residual 1142 and 1143). */
     NOT_READABLE("not_readable"),
 }
 
 /** Table/column/schema not in the live allow-list; the controller maps this to 400 (`spec/protocol.md` §6 — no unvalidated identifier ever reaches SQL text). */
 class NotAllowedException(message: String, val kind: NotAllowedKind) : RuntimeException(message)
+
+/** The database refused a filter or a join (`spec/protocol.md` §2); [message] is its own. The controller maps it to 400 `query_failed`. */
+class QueryFailedException(message: String, cause: SQLException) : RuntimeException(message, cause)
+
+/** Any other error the database reported itself; [message] is its own. The controller maps it to 500 `database_error`. */
+class DatabaseErrorException(message: String, cause: SQLException) : RuntimeException(message, cause)
+
+/** The SQL error in [e], however it is wrapped. */
+internal fun sqlError(e: Throwable): SQLException? = generateSequence(e) { it.cause }.firstNotNullOfOrNull { it as? SQLException }
+
+/**
+ * What a failed statement means (`spec/protocol.md` §2), or null for a timeout
+ * and where [reported], the database's own message, is null: a driver's or a
+ * connection's error, whose text can name the host and user. [refused] says the
+ * statement held a filter or a join and the server is not in trouble.
+ */
+internal fun queryError(e: SQLException, reported: String?, refused: Boolean = false): RuntimeException? = when {
+    reported == null || isQueryTimeout(e) -> null
+    refused -> QueryFailedException(reported, e)
+    else -> DatabaseErrorException(reported, e)
+}
 
 /**
  * Escapes an identifier for splicing into SQL text by doubling embedded `"`
@@ -94,12 +116,23 @@ data class ColumnInfo(
     @JsonInclude(JsonInclude.Include.NON_NULL) val key: String? = null,
     @JsonInclude(JsonInclude.Include.NON_NULL) val references: ColumnRef? = null,
     @JsonInclude(JsonInclude.Include.NON_NULL) val comment: String? = null,
-    /** The enumerated type's identity; set only when the class is enum. */
-    @JsonInclude(JsonInclude.Include.NON_NULL) @JsonProperty("enum_type") val enumType: String? = null,
-    /** The collation where two text columns can clash (§5.4.1). */
-    @JsonInclude(JsonInclude.Include.NON_NULL) val collation: String? = null,
 )
-data class TableData(val columns: List<ColumnInfo>, val rows: List<LinkedHashMap<String, String?>>, val totalApprox: Long)
+
+/** What MySQL or MariaDB warned about while running a filter or a join (`spec/protocol.md` §5.4.5). */
+data class Warnings(
+    /** The first warning, in the database's own words. */
+    val first: String,
+    val count: Long,
+)
+data class TableData(
+    val columns: List<ColumnInfo>,
+    val rows: List<LinkedHashMap<String, String?>>,
+    val totalApprox: Long,
+    val warnings: Warnings? = null,
+)
+
+/** The number of rows matching a filter or a join (`spec/protocol.md` §5.12). */
+data class RowCount(val count: Long, @JsonInclude(JsonInclude.Include.NON_NULL) val warnings: Warnings? = null)
 data class CommonValueEntry(val value: String, val freq: Float)
 
 /** One `{from, to}` column pairing of an incoming FK (`spec/protocol.md` §5.9): `from` is the referencing column, `to` the referenced column; a composite FK has more than one. */
@@ -257,10 +290,10 @@ interface DbSource {
     fun queryJoin(schema: String?, spec: JoinSpec, opts: JoinOpts): JoinData
 
     /** The exact number of rows [queryTable] returns across all pages for [filter] (`spec/protocol.md` §5.12.1). */
-    fun countTable(schema: String?, table: String, filter: List<FilterItem>?): Long
+    fun countTable(schema: String?, table: String, filter: List<FilterItem>?): RowCount
 
     /** The exact number of rows [queryJoin] returns across all pages for [spec] and [filter] (`spec/protocol.md` §5.12.2). */
-    fun countJoin(schema: String?, spec: JoinSpec, filter: List<FilterItem>?): Long
+    fun countJoin(schema: String?, spec: JoinSpec, filter: List<FilterItem>?): RowCount
 
     /** The rows [queryTable] returns across all pages for [filter], grouped by [column] (`spec/protocol.md` §5.13.1). */
     fun valueCounts(schema: String?, table: String, column: String, filter: List<FilterItem>?): ValueCounts
@@ -315,6 +348,7 @@ internal fun bindParams(ps: java.sql.PreparedStatement, params: List<Any?>) {
         when (param) {
             is Long -> ps.setLong(i + 1, param)
             is Int -> ps.setInt(i + 1, param)
+            is Double -> ps.setDouble(i + 1, param)
             is String -> ps.setString(i + 1, param)
             is ByteArray -> ps.setBytes(i + 1, param)
             null -> ps.setNull(i + 1, java.sql.Types.NULL)

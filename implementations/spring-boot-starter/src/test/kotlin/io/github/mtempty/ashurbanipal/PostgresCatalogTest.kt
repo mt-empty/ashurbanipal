@@ -6,58 +6,63 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class PostgresCatalogTest {
-    private val pg = "pg_catalog"
-
-    private fun columnType(kind: String, name: String, schema: String, sqlName: String): PgColumnType {
-        val t = PgType(kind, name, schema)
-        return PgColumnType(t, isArray = false, sqlName = sqlName, element = t, elementOrdered = true, usable = true)
-    }
-
-    private fun arrayOf(element: PgType, baseName: String) = PgColumnType(
-        PgType("b", baseName, element.schema),
-        isArray = true,
-        sqlName = "${element.name}[]",
-        element = element,
-        elementOrdered = true,
-        usable = true,
+    /** A column whose type is [name], ordered, comparable and usable unless changed. */
+    private fun columnOf(kind: String, name: String, schema: String, sqlName: String) = PgColumn(
+        name = "c", baseKind = kind, baseName = name, baseSchema = schema, isArray = false, sqlName = sqlName,
+        elementKind = kind, elementOrdered = true, hasEquality = true, hasLike = false, usable = true,
+        typeName = sqlName, comment = null, collation = null,
     )
+
+    private val int4 = columnOf("b", "int4", "pg_catalog", "integer")
+    private val mood = columnOf("e", "mood", "public", "mood")
 
     @Test
     fun `data_type is spelled as information_schema columns spells it`() {
-        assertEquals("integer", columnType("b", "int4", pg, "integer").dataType)
-        assertEquals("timestamp with time zone", columnType("b", "timestamptz", pg, "timestamp with time zone").dataType)
-        assertEquals("ARRAY", arrayOf(PgType("b", "text", pg), "_text").dataType)
-        val mood = columnType("e", "mood", "public", "mood")
+        assertEquals("integer", int4.dataType)
+        assertEquals("ARRAY", columnOf("b", "_text", "pg_catalog", "text[]").copy(isArray = true).dataType)
         assertEquals("USER-DEFINED", mood.dataType)
-        assertTrue(mood.isEnum)
-        val citext = columnType("b", "citext", "public", "citext")
-        assertEquals("USER-DEFINED", citext.dataType)
-        assertFalse(citext.isEnum)
+        assertEquals(ColumnClass.ENUM, mood.columnMeta().columnClass)
+        assertEquals(ColumnClass.TEXT, columnOf("b", "citext", "public", "citext").columnMeta().columnClass)
     }
 
     @Test
-    fun `which columns compare in their own type`() {
-        val cases = listOf(
-            Triple("enum", columnType("e", "mood", "public", "mood"), true),
-            Triple("citext", columnType("b", "citext", "public", "citext"), true),
-            Triple("uuid", columnType("b", "uuid", pg, "uuid"), true),
-            Triple("range", columnType("r", "int4range", pg, "int4range"), true),
-            Triple("multirange", columnType("m", "int4multirange", pg, "int4multirange"), true),
-            Triple("regclass", columnType("b", "regclass", pg, "regclass"), false),
-            Triple("tsvector", columnType("b", "tsvector", pg, "tsvector"), false),
-            Triple("pg_node_tree", columnType("b", "pg_node_tree", pg, "pg_node_tree"), false),
-            Triple("extension base type", columnType("b", "geometry", "public", "geometry"), false),
-            Triple("extension range", columnType("r", "floatrange", "public", "floatrange"), false),
-            Triple("composite", columnType("c", "pair", "public", "pair"), false),
-            Triple("domain over a domain", columnType("d", "email", "public", "email"), false),
-            Triple("array of enum", arrayOf(PgType("e", "mood", "public"), "_mood"), true),
-            Triple("array of int", arrayOf(PgType("b", "int4", pg), "_int4"), true),
-            Triple("json has no B-tree class", columnType("b", "json", pg, "json").copy(elementOrdered = false), false),
-            Triple("the role can't name the type", columnType("e", "mood", "private", "mood").copy(usable = false), false),
-        )
-        for ((label, type, expected) in cases) {
-            assertEquals(expected, type.comparesInOwnType(), label)
-        }
+    fun `what a column compares with a value`() {
+        val own = mood.copy(hasLike = true).columnMeta()
+        assertEquals(Comparison.NATIVE, own.comparison)
+        assertEquals(ValueCast.PgType("\"public\".\"mood\"", number = false), own.cast)
+        assertTrue(own.nativeLike)
+        assertEquals(Comparison.TEXT_EQUALITY, mood.copy(hasEquality = false).columnMeta().comparison)
+        val hidden = mood.copy(hasLike = true, usable = false).columnMeta()
+        assertEquals(Comparison.TEXT, hidden.comparison, "the role can't name it")
+        assertFalse(hidden.nativeLike)
+        assertEquals(ValueCast.PgType("\"pg_catalog\".\"int4\"", number = true), int4.columnMeta().cast)
+    }
+
+    @Test
+    fun `which types break value-count ties by their text`() {
+        assertFalse(mood.columnMeta().textTies)
+        val pairs = columnOf("b", "_pair", "public", "pair[]").copy(isArray = true)
+        assertFalse(pairs.columnMeta().textTies)
+        assertTrue(pairs.copy(elementKind = "c").columnMeta().textTies, "an array's element type counts")
+        val json = columnOf("b", "json", "pg_catalog", "json").copy(elementOrdered = false)
+        assertTrue(json.columnMeta().textTies, "json has no B-tree class")
+    }
+
+    @Test
+    fun `an error's position is counted in the characters Postgres received`() {
+        val sql = "select \"a?\uD83D\uDE00\" from t where x in (${List(10) { "?" }.joinToString()}) order by t.doc"
+        // Each `?` is sent as `$1` to `$10`, and the emoji is one character.
+        val at = sql.indexOf("t.doc") + 1 + 9 * 1 + 2 - 1
+        assertTrue(pointsAfter("order by ", sql, at))
+        assertFalse(pointsAfter("order by ", sql, at + 1))
+        for (outside in listOf(0, 10_000)) assertFalse(pointsAfter("order by ", sql, outside))
+    }
+
+    @Test
+    fun `a shutdown is not the request's fault`() {
+        for (state in listOf("57P01", "53200", "40001", "08006", "55P03", "XX002")) assertTrue(pgServerTrouble(state), state)
+        // No operator, a bad value, a program limit, an extension's own error.
+        for (state in listOf("42883", "22P02", "54000", "XX000")) assertFalse(pgServerTrouble(state), state)
     }
 
     @Test

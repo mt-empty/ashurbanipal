@@ -10,6 +10,7 @@ import java.sql.SQLException
 
 private const val SCHEMA = "ashb_test_spring_read_only_tx"
 private const val ROLE = "ashb_test_spring_read_only_tx_role"
+private const val SETTINGS_SCHEMA = "ashb_test_spring_tx_settings"
 
 private fun sqlStateOf(e: Throwable): String? =
     generateSequence(e) { it.cause }.filterIsInstance<SQLException>().firstOrNull()?.sqlState
@@ -89,6 +90,40 @@ class ReadOnlyTransactionTest {
                         st.execute("drop role if exists $ROLE")
                     }
                 }
+            }
+        }
+    }
+
+    /** They hold in the operation's transaction and are gone once the connection is back in the pool. */
+    @Test
+    fun `the transaction settings stay inside the transaction`() {
+        val names = listOf("statement_timeout", "datestyle", "jit")
+        val settings = "select " + names.joinToString { "current_setting('$it') as $it" }
+        pool("tx-settings", "set datestyle = 'ISO, YMD'; set jit = on").use { ds ->
+            fun sql(vararg statements: String) = ds.connection.use { conn ->
+                conn.createStatement().use { st -> statements.forEach(st::execute) }
+            }
+            fun session() = ds.connection.use { conn ->
+                conn.createStatement().use { st ->
+                    st.executeQuery(settings).use { rs ->
+                        rs.next()
+                        names.map(rs::getString)
+                    }
+                }
+            }
+            sql(
+                "drop schema if exists $SETTINGS_SCHEMA cascade",
+                "create schema $SETTINGS_SCHEMA",
+                "create view $SETTINGS_SCHEMA.settings as $settings",
+            )
+            try {
+                val before = session()
+                val page = PostgresSource(ds, 7).queryTable(SETTINGS_SCHEMA, "settings", QueryOpts(1, 0, null, false, null))
+                assertEquals(listOf("7s", "ISO, YMD", "off"), page.rows.single().values.toList())
+                assertEquals(before, session())
+                assertEquals(listOf("ISO, YMD", "on"), before.drop(1))
+            } finally {
+                sql("drop schema if exists $SETTINGS_SCHEMA cascade")
             }
         }
     }
