@@ -393,6 +393,7 @@ pub enum FilterLiteral {
 }
 
 impl FilterLiteral {
+    /// The value as the user typed it, without quotes.
     pub fn as_text(&self) -> &str {
         match self {
             Self::Text(v) | Self::Number(v) => v,
@@ -408,8 +409,9 @@ impl From<&str> for FilterLiteral {
     }
 }
 
-/// An optional sign, digits with an optional `.` among or beside them, and an
-/// optional exponent: the numbers `spec/filter-dsl.md` §2 reads without quotes.
+/// Whether `v` is a number `spec/filter-dsl.md` §2 reads without quotes: an
+/// optional sign, digits with an optional `.` among or beside them, and an
+/// optional exponent.
 pub fn is_number(v: &str) -> bool {
     fn unsigned(v: &str) -> &str {
         v.strip_prefix(['+', '-']).unwrap_or(v)

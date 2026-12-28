@@ -7,7 +7,7 @@
 //! `spec/fixtures/filter-builder/` (schema:
 //! `spec/fixtures/README.md`) is JSON-encoded into a real `filter` param
 //! exactly as the frontend would send it, and asserted 200 or 400 as the
-//! case expects for the engine under test. The same file drives every
+//! case expects for the engine under test. The same cases drive every
 //! port's unit runner, which also pins each engine's exact WHERE fragment
 //! and bind values; over HTTP only acceptance is observable, so the named
 //! tests below add row-content assertions (against the

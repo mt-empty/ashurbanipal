@@ -11,8 +11,8 @@ spec is right.
     comparison-answers.py explore ENGINE URL [--seed N] [--count N]
         Asks a running viewer random conditions and prints each answer that is not the database's
         own. ENGINE is postgres, mysql, mariadb or sqlite; URL is the viewer's, prefix included.
-        `mysql_values_in_sql` and `mariadb_values_in_sql` are for a viewer whose driver writes the
-        values into the SQL text, which these two answer another way than values that are bound.
+        `mysql_values_in_sql` and `mariadb_values_in_sql` are the same servers, for a viewer whose
+        driver writes the values into the SQL text. They answer some conditions another way then.
 
 The columns are the conformance seed's, `id` left out: Postgres at DATABASE_URL, MySQL at MYSQL_TEST_URL, MariaDB
 at MARIADB_TEST_URL. SQLite is read from seed.sqlite.sql, which `explore`'s viewer must serve too.

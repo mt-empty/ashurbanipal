@@ -114,7 +114,7 @@ export const JOIN_DIALECT: JoinDialect = {
     `(select to_jsonb(${bind(literalText(v))}::${typeof v === "boolean" ? "boolean" : "numeric"}))`,
 };
 
-/** `spec/protocol.md` §5.4.1; the mapping is in `docs/adapter-decisions.md` §5.11. */
+/** The spec/protocol.md §5.4.1 class of a native type; docs/adapter-decisions/postgres.md §5.11 has the mapping. */
 export function pgColumnClass(dataType: string, udtName: string, isEnum: boolean): ColumnClassName {
   switch (dataType) {
     case "smallint":
@@ -652,8 +652,8 @@ export class PostgresSource implements DbSource {
       await client.query("BEGIN READ ONLY").catch((err: unknown) => {
         throw new ConnectionError(err);
       });
-      // One statement, since the PGlite demo pool prepares every query. Typed
-      // filters read values in ISO form, and a cell's text must be one.
+      // One statement, since the PGlite demo pool prepares every query. Dates
+      // render in ISO form, so a cell's text reads back (spec/protocol.md §5.4.2).
       // Compiling the column query would cost more than running it
       // (docs/adapter-decisions/postgres.md §6).
       await client.query(

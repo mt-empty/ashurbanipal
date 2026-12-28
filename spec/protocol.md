@@ -548,9 +548,10 @@ Evaluation rules:
 - **What compares as text**, because the database lacks the comparison:
   - `=`, `!=` and `IN` on a type with no `=` that takes the text of a cell:
     on Postgres a type with no visible `=` operator (`json`, `xml`, `point`),
-    an array or composite with such a part, and a domain over an enum; on
-    MySQL/MariaDB a spatial or vector column. Every other op on such a column
-    goes to the database, which refuses it or not.
+    an array or composite with a part that has no default B-tree or hash class
+    (`json`, `box`), and a domain over an enum; on MySQL/MariaDB a spatial or
+    vector column. Every other op on such a column goes to the database, which
+    refuses it or not.
   - `=`, `!=` and `IN` on a SQLite column with no declared type, when any
     value of the condition is quoted, since `'1'` never equals the integer 1
     there.

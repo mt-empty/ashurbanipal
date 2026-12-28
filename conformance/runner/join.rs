@@ -1091,7 +1091,7 @@ async fn a_refused_comparison_carries_the_databases_message() {
             "doc_json",
             "operator does not exist: json = json",
         ),
-        // MariaDB runs `point < point`, so its answer to a clash of collations is used for both.
+        // MySQL and MariaDB both refuse a clash of collations; only MySQL refuses `point < point`.
         Backend::Mysql => (
             "comparable_types",
             "general_text_v",
@@ -1122,8 +1122,8 @@ async fn a_refused_comparison_carries_the_databases_message() {
     }
 }
 
-/// P5.11-DATABASE-DECIDES: `<` and `>=` split the rows `=` does not decide, with
-/// the operator read from the earlier table to the later one.
+/// P5.11-DATABASE-DECIDES: every pair of rows an operator returns satisfies it,
+/// read from the earlier table to the later one.
 #[tokio::test]
 async fn an_ordering_pair_reads_from_left_to_right() {
     let srv = TestServer::spawn().await;

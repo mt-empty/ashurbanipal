@@ -133,7 +133,7 @@ func mysqlValue(col colMeta, v FilterLiteral, bind func(any) string) string {
 	case number:
 		return mysqlNumber(v.Text, bind)
 	case col.cast == "JSON":
-		// MySQL reads the string {} as a JSON string, and a document is no string.
+		// Without the cast, MySQL reads {} as a JSON string, which never equals a document.
 		return "CAST(" + bind(v.Text) + " AS JSON)"
 	case v.Kind == LiteralBool:
 		return mysqlBool(v, bind)
@@ -273,7 +273,7 @@ func mysqlJSONLiteral(v FilterLiteral, bind func(any) string) string {
 	return mysqlNumber(v.Text, bind)
 }
 
-// mariadbJSONLiteral: MariaDB has none, so true is 1.
+// mariadbJSONLiteral: MariaDB has no JSON boolean, so true is 1.
 func mariadbJSONLiteral(v FilterLiteral, bind func(any) string) string {
 	if v.Kind == LiteralBool {
 		return mysqlBool(v, bind)
@@ -304,7 +304,7 @@ func mysqlColMeta(name, dataType, columnType string, variant mysqlVariant) colMe
 }
 
 // mysqlColumnClass maps information_schema types to spec/protocol.md
-// §5.4.1 classes (docs/adapter-decisions.md §5.11).
+// §5.4.1 classes (docs/adapter-decisions/mysql-mariadb.md §5.11).
 func mysqlColumnClass(dataType string) columnClass {
 	switch strings.ToLower(dataType) {
 	case "tinyint", "smallint", "mediumint", "int", "integer", "bigint", "decimal", "numeric":
@@ -809,9 +809,8 @@ func (c *MySQLSource) scanCount(ctx context.Context, tx *sql.Tx, query string, v
 }
 
 // mysqlWarnings is what the last statement on tx warned about, asked only when
-// it held a comparison from the request. Any other statement run first would
-// clear the list, and so would select @@warning_count. show warnings stops at
-// max_error_count; its count doesn't.
+// it held a comparison from the request. It must run before any other statement,
+// which would clear the list (docs/adapter-decisions/mysql-mariadb.md §5.4.2).
 func mysqlWarnings(ctx context.Context, tx *sql.Tx, compares bool) (*Warnings, error) {
 	if !compares {
 		return nil, nil

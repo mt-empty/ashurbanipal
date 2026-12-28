@@ -205,7 +205,7 @@ _JOIN_DIALECT = Dialect(
 
 def column_class(declared: str, strict: bool = False) -> ColumnClass:
     """Recognised names first, then SQLite's own affinity rules
-    (`docs/adapter-decisions.md` §5.11). An `ANY` column of a `STRICT` table
+    (`docs/adapter-decisions/sqlite.md` §5.11). An `ANY` column of a `STRICT` table
     has no affinity, so it is untyped.
     """
     upper = declared.strip().upper()

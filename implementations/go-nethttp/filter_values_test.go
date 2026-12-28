@@ -23,8 +23,8 @@ func foundBy(source *PostgresSource, schema, table, column, op, value string) (i
 }
 
 // Postgres compares an array or a composite part by part, and fails on the first
-// part type with no =. Such a column compares its text, so a cell's own text still
-// finds its row; every other one compares itself.
+// part type with no default B-tree or hash class. Such a column compares its text,
+// so a cell's own text still finds its row.
 func TestArraysAndCompositesCompareThemselvesOnlyWhereEveryPartCan(t *testing.T) {
 	const schema = "ashb_test_go_part_types"
 	setupSchemaDDL(t, schema, fmt.Sprintf(

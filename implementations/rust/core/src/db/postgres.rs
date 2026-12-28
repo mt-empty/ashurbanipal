@@ -400,7 +400,8 @@ macro_rules! visible_foreign_key_sql {
     };
 }
 
-/// `spec/protocol.md` §5.4.1; the mapping is in `docs/adapter-decisions.md` §5.11.
+/// The `spec/protocol.md` §5.4.1 class of a native type;
+/// `docs/adapter-decisions/postgres.md` §5.11 has the mapping.
 fn column_class(data_type: &str, udt_name: &str, is_enum: bool) -> ColumnClass {
     match data_type {
         "smallint" | "integer" | "bigint" | "numeric" => ColumnClass::Number,
@@ -440,8 +441,8 @@ impl PgPoolSource {
         timeout_secs: u32,
     ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, DbError> {
         // One simple-protocol round trip; any failing statement fails the
-        // begin. Typed filters read values in ISO form, and a cell's text
-        // must be one. Compiling the column query would cost more than running
+        // begin. Dates render in ISO form, so a cell's text reads back
+        // (`spec/protocol.md` §5.4.2). Compiling the column query would cost more than running
         // it (docs/adapter-decisions/postgres.md §6). AssertSqlSafe:
         // interpolates only a u32.
         let tx = self
@@ -558,7 +559,7 @@ impl PgPoolSource {
         })
     }
 
-    /// Each readable column's name and `data_type`, in table order.
+    /// Each readable column with its type's facts, in table order.
     async fn readable_columns_in_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,

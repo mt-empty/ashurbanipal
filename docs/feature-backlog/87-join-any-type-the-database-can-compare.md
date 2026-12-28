@@ -98,8 +98,9 @@ operators, not types.
   `SRID=4326;` prefix, a MySQL zero date, SQLite's `Inf`.
 - **Text comparison only adds what the database lacks:** `=`, `!=` and `IN` on
   a type with no `=` (Postgres `json`, `xml`, `point`, and an array or
-  composite with such a part), and `LIKE` and `ILIKE` on a type that has none. `<` on such a type is refused, as text would say
-  `(10,0)` is less than `(9,0)`.
+  composite with a part that has no default B-tree or hash class), and `LIKE` and
+  `ILIKE` on a type that has none. `<` on such a type is refused, as text would
+  say `(10,0)` is less than `(9,0)`.
   - It covers MySQL and MariaDB spatial and vector columns too: their `=` runs
     but never matches the text the grid shows.
   - It covers a Postgres extension type whose `=` is not on the search path.

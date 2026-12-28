@@ -121,7 +121,7 @@ internal fun sqliteColumnMeta(name: String, declared: String, strict: Boolean = 
 private fun sqliteColumnRender(columnClass: ColumnClass): CellRender =
     if (columnClass == ColumnClass.BINARY) CellRender.HEX else CellRender.CAST
 
-/** Recognised names first, then SQLite's own affinity rules (`docs/adapter-decisions.md` §5.11). */
+/** Recognised names first, then SQLite's own affinity rules (`docs/adapter-decisions/sqlite.md` §5.11). */
 internal fun sqliteColumnClass(declared: String, strict: Boolean = false): ColumnClass {
     val upper = declared.trim().uppercase()
     // An ANY column of a STRICT table has no affinity, so it is untyped.

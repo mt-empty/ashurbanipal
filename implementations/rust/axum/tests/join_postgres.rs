@@ -400,8 +400,8 @@ async fn a_unique_index_in_another_collation_is_no_tie_break_key() {
 }
 
 // Postgres compares an array or a composite part by part, and fails on the first
-// part type with no `=`. Such a column compares its text, so a cell's own text
-// still finds its row; every other one compares itself.
+// part type with no default B-tree or hash class. Such a column compares its
+// text, so a cell's own text still finds its row.
 #[tokio::test]
 async fn arrays_and_composites_compare_themselves_only_where_every_part_can() {
     let s = SCHEMA_PARTS;

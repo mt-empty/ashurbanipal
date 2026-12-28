@@ -114,8 +114,8 @@ class JoinIntegrationTest {
     }
 
     // Postgres compares an array or a composite part by part, and fails on the first
-    // part type with no `=`. Such a column compares its text, so a cell's own text
-    // still finds its row; every other one compares itself.
+    // part type with no default B-tree or hash class. Such a column compares its
+    // text, so a cell's own text still finds its row.
     @Test
     fun `arrays, composites and domains compare themselves only where every part can`() {
         val s = "ashb_test_spring_part_types"

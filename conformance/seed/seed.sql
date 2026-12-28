@@ -240,7 +240,8 @@ create unique index page_hits_a_top on page_hits (hits) where hits > 1000000;
 create unique index page_hits_a_lower_path on page_hits (lower(path), day);
 
 -- Edge values of every type a filter compares in its own type: each
--- cell's text must filter back to its row (spec/protocol.md §5.4.2).
+-- cell's text must filter back to its row, where the engine can read it
+-- (spec/protocol.md §5.4.2).
 create table typed_samples (
     id integer primary key,
     smallint_v smallint,
@@ -347,7 +348,7 @@ create table builtin_types (
     datemultirange_v datemultirange
 );
 
--- A column of every type, each compared with every other by
+-- A column of each common type, each compared with every other by
 -- spec/fixtures/comparison-answers.json.
 create table comparable_types (
     id integer primary key,
@@ -53789,4 +53790,4 @@ create materialized view order_totals_by_status as
     select status, count(*) as order_count, sum(total_cents) as total_cents from orders group by status;
 analyze order_totals_by_status;
 
-insert into _conformance_meta (seed_version, dialect, checksum, generated_at) values ('23', 'postgres', '534d4c777c8447f0', TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '0 minutes');
+insert into _conformance_meta (seed_version, dialect, checksum, generated_at) values ('23', 'postgres', '3dd3c47ce8210daa', TIMESTAMPTZ '2026-07-19 00:00:00+00' - interval '0 minutes');

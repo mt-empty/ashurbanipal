@@ -464,7 +464,7 @@ Several features write clauses against this grammar that the parser then
 reads back: click-to-filter on a grid cell or record-view field, FK cell
 navigation, the referenced-by drill-in, and the common-values dropdown.
 They build text through `quoteFilterValue()`, `filterClause()`,
-`eqClause()`, `filterClauses()`, `pathText()` and `pathEqClause()` in
+`eqClause()`, `filterClauses()`, `pathText()` and `pathClickClauses()` in
 `frontend/src/lib/filter-dsl.ts`,
 which implement §2's quoting notes — a column bare when it is a `name`
 other than `NOT`, double-quoted otherwise; a value bare only when it is a

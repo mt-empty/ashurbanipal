@@ -130,8 +130,8 @@ A new engine version may answer differently. Record it again and read the diff.
 thousands of random conditions on `comparable_types` and prints every answer that
 is not the database's own. Run it after changing how a condition is built, and
 add what it finds to `conditions`. The suite's own random filters
-(`conformance/runner/filter_laws.rs`) need no database: they check one answer of
-the viewer against others.
+(`conformance/runner/filter_laws.rs`) need no recorded answer: they check one
+answer of the viewer against others.
 
 ## `filter-builder/` — backend AST validation + table-route WHERE building, per engine
 

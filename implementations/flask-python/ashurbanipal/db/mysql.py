@@ -156,7 +156,7 @@ def _value(col: ColMeta, value: FilterLiteral, bind: Bind) -> str:
             return bind(value.digits)
         return _number(value, bind)
     if col.cast == "JSON":
-        # MySQL reads the string `{}` as a JSON string, and a document is no string.
+        # Without the cast, MySQL reads `{}` as a JSON string, which never equals a document.
         return f"CAST({bind(literal_text(value))} AS JSON)"
     if isinstance(value, bool):
         return _whole(value, bind)
@@ -430,7 +430,8 @@ _CLASSES = {
 
 
 def column_class(data_type: str) -> ColumnClass:
-    """`spec/protocol.md` §5.4.1; the mapping is in `docs/adapter-decisions.md` §5.11."""
+    """The `spec/protocol.md` §5.4.1 class of a native type; `docs/adapter-decisions/mysql-mariadb.md`
+    §5.11 has the mapping."""
     return _CLASSES.get(data_type.lower(), ColumnClass.OTHER)
 
 
@@ -448,7 +449,8 @@ def typed_column(name: str, data_type: str, column_type: str, mariadb: bool) -> 
         compared=Compared.TEXT_FOR_EQUALITY if by_text else Compared.ITSELF,
         # Stored as characters, so its own LIKE reads what the grid shows.
         native_like=cls in (ColumnClass.TEXT, ColumnClass.ENUM, ColumnClass.JSON) or dt == "set",
-        # 0.1 is no FLOAT, and a document is no string.
+        # What _value casts to: 0.1 is not the FLOAT the grid shows as 0.1, and `{}`
+        # would be a JSON string.
         cast=dt.upper() if dt in ("float", "json") else None,
         # MySQL finds no row for a TIME in a list of bound values.
         splits_lists=cls == ColumnClass.TIME and not mariadb,

@@ -381,11 +381,12 @@ An empty declared type, and `ANY` in a `STRICT` table
 values compare as text (§5.4.2), so a cell's own text finds its row. `ANY` in any
 other table has numeric affinity, so it is `number`.
 
-A column's collation is in no pragma. SQLite resolves a clash silently: the left
-operand's collation wins.
+A column's collation is in no pragma; §5.4.2 (column comparison) has how two of
+them compare.
 
-Types are affinities, not enforced: a pair can hold mismatched values, which
-simply match no rows.
+Types are affinities, not enforced: a pair can hold values of different kinds.
+SQLite puts every number before every text, so `=` finds none of those and `<`
+may find rows.
 
 **SQLite connection.** The whole operation, catalog lookups and select,
 runs on one connection inside the timeout wrapper, as §6 requires of any

@@ -680,11 +680,9 @@ pub(crate) fn quote_ident(ident: &Ident) -> String {
 /// Bounds catalog queries (`spec/protocol.md` §6).
 pub(crate) const CATALOG_TIMEOUT_SECS: u32 = 5;
 
-/// What a failed data query means. With a comparison from the request in it (a
-/// filter or a join), whatever the database reports is its answer to that
-/// request, unless `server_trouble` says the server is shutting down, out of a
-/// resource or locked, which no request causes (`spec/protocol.md` §2). A code
-/// that misses still shows the database's message, only as the request's fault.
+/// What a failed data query means (`spec/protocol.md` §2). Where the request
+/// `compares` (a filter or a join), whatever the database reports is its answer
+/// to that request, unless `server_trouble` says no request causes it.
 pub(crate) fn query_error(
     e: sqlx::Error,
     compares: bool,

@@ -158,7 +158,7 @@ func pgJSONLiteral(v FilterLiteral, bind func(any) string) string {
 }
 
 // pgColumnClass maps information_schema types to spec/protocol.md §5.4.1
-// classes (docs/adapter-decisions.md §5.11).
+// classes (docs/adapter-decisions/postgres.md §5.11).
 func pgColumnClass(dataType, udtName string, isEnum bool) columnClass {
 	switch dataType {
 	case "smallint", "integer", "bigint", "numeric":
@@ -792,8 +792,8 @@ func pgUniqueKeys(parts []pgIndexPart, unkeyedParent bool) []uniqueKey {
 	return groupUniqueKeys(keyParts)
 }
 
-// beginRead opens the read-only transaction every operation runs on. Typed
-// filters read values in ISO form, and a cell's text must be one. Compiling the
+// beginRead opens the read-only transaction every operation runs on. Dates
+// render in ISO form, so a cell's text reads back (spec/protocol.md §5.4.2). Compiling the
 // column query would cost more than running it
 // (docs/adapter-decisions/postgres.md §6). The server
 // timeout still holds if the driver's cancel request on a context deadline

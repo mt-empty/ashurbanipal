@@ -133,10 +133,9 @@ export function databaseMessage(err: unknown): string | undefined {
 }
 
 /**
- * What a failed data query means (spec/protocol.md §2). When it `compares`, for
- * a filter or a join, whatever the database reports is its answer to that
- * request, unless it is trouble on the server's side. A code that misses still
- * shows the database's message, only as the request's fault.
+ * What a failed data query means (spec/protocol.md §2). Where the request
+ * `compares` (a filter or a join), whatever the database reports is its answer
+ * to that request, unless it is trouble on the server's side.
  */
 export function queryError(err: unknown, compares: boolean): unknown {
   const reported = reportedError(err);

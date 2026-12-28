@@ -63,7 +63,7 @@ private fun jsonArrows(expr: String, path: List<Any>, last: String, binds: Binds
     return "($expr${steps.joinToString("")})"
 }
 
-/** `spec/protocol.md` §5.4.1; the mapping is in `docs/adapter-decisions.md` §5.11. */
+/** The `spec/protocol.md` §5.4.1 class of a native type; `docs/adapter-decisions/postgres.md` §5.11 has the mapping. */
 internal fun pgColumnClass(dataType: String, udtName: String, isEnum: Boolean): ColumnClass = when (dataType) {
     "smallint", "integer", "bigint", "numeric" -> ColumnClass.NUMBER
     "real", "double precision" -> ColumnClass.FLOAT
@@ -563,7 +563,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
     private fun <T> inReadOnlyTransaction(action: () -> T): T =
         transactionTemplate.execute {
             try {
-                // A filter reads a date in ISO form, and a cell's text must be one.
+                // Dates render in ISO form, so a cell's text reads back (`spec/protocol.md` §5.4.2).
                 // Compiling the column query would cost more than running it
                 // (docs/adapter-decisions/postgres.md §6). One round trip for all three.
                 jdbcTemplate.execute(

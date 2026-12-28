@@ -310,7 +310,7 @@ function boundLiteral(v: FilterLiteral): BoundValue {
 }
 
 /**
- * Recognised names first, then SQLite's own affinity rules (`docs/adapter-decisions.md` §5.11).
+ * Recognised names first, then SQLite's own affinity rules (`docs/adapter-decisions/sqlite.md` §5.11).
  * An `ANY` column of a `STRICT` table has no affinity, so it is untyped.
  */
 export function sqliteColumnClass(declared: string, strict = false): ColumnClassName {

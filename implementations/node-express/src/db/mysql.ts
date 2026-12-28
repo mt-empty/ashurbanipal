@@ -188,7 +188,7 @@ export const JOIN_DIALECT: JoinDialect = {
       if (col.class === "temporal" && DATE_DIGITS.test(v.number)) return bind(v.number);
       return numberSql(v.number, bind);
     }
-    // MySQL reads the string `{}` as a JSON string, and a document is no string.
+    // Without the cast, MySQL reads `{}` as a JSON string, which never equals a document.
     if (col.cast === "JSON") return `CAST(${bind(literalText(v))} AS JSON)`;
     if (typeof v === "boolean") return `CAST(${bind(v ? 1n : 0n)} AS SIGNED)`;
     if (col.render === "hex") return bind(hexBytes(v) ?? v);
@@ -252,7 +252,7 @@ const MARIADB_JSON_COLUMNS_SQL =
   "where constraint_schema = ? and table_name = ? " +
   "and check_clause = concat('json_valid(`', replace(constraint_name, '`', '``'), '`)')";
 
-/** `spec/protocol.md` §5.4.1; the mapping is in `docs/adapter-decisions.md` §5.11. */
+/** The spec/protocol.md §5.4.1 class of a native type; docs/adapter-decisions/mysql-mariadb.md §5.11 has the mapping. */
 export function mysqlColumnClass(dataType: string): ColumnClassName {
   const dt = dataType.toLowerCase();
   if (BINARY_TYPES.has(dt)) return "binary";

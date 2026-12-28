@@ -124,6 +124,7 @@ data class Warnings(
     val first: String,
     val count: Long,
 )
+
 data class TableData(
     val columns: List<ColumnInfo>,
     val rows: List<LinkedHashMap<String, String?>>,

@@ -239,7 +239,8 @@ create table `page_hits` (
 create unique index `page_hits_path_day` on `page_hits` (`path`, `day`);
 
 -- Edge values of every type a filter compares in its own type: each
--- cell's text must filter back to its row (spec/protocol.md §5.4.2).
+-- cell's text must filter back to its row, where the engine can read it
+-- (spec/protocol.md §5.4.2).
 create table `typed_samples` (
     `id` int primary key,
     `tinyint_v` tinyint,
@@ -299,7 +300,7 @@ create table `binary_refs` (
     constraint `binary_refs_key_id_fkey` foreign key (`key_id`) references `binary_keys`(`id`)
 );
 
--- A column of every type, each compared with every other by
+-- A column of each common type, each compared with every other by
 -- spec/fixtures/comparison-answers.json.
 create table `comparable_types` (
     `id` int primary key,
@@ -53739,4 +53740,4 @@ analyze table `users`, `orders`, `order_extra`, `products`, `events`, `sessions`
 -- /api/tables lists views with their kind (spec §5.2); a view keeps no row estimate.
 create view active_users as select id, email, full_name from users where is_active;
 
-insert into `_conformance_meta` (seed_version, dialect, checksum, generated_at) values ('23', 'mysql', '1d89835901b73193', TIMESTAMP('2026-07-19 00:00:00') - INTERVAL 0 MINUTE);
+insert into `_conformance_meta` (seed_version, dialect, checksum, generated_at) values ('23', 'mysql', '775c6fb9f13c7e25', TIMESTAMP('2026-07-19 00:00:00') - INTERVAL 0 MINUTE);

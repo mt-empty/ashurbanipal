@@ -208,8 +208,9 @@ create unique index page_hits_a_top on page_hits (hits) where hits > 1000000;
 create unique index page_hits_a_lower_path on page_hits (lower(path), day);
 
 -- Edge values of every type a filter compares in its own type: each
--- cell's text must filter back to its row (spec/protocol.md §5.4.2). REAL
--- values keep to 15 significant digits: SQLite before 3.52 renders no more
+-- cell's text must filter back to its row, where SQLite can read it
+-- (spec/protocol.md §5.4.2). REAL values keep to 15 significant digits:
+-- SQLite before 3.52 renders no more
 -- (docs/adapter-decisions.md §5.4.2). 1e999 is an infinity, rendered Inf.
 create table typed_samples (
     id INTEGER primary key not null,
@@ -266,7 +267,7 @@ create table damaged_text (
     note TEXT not null
 );
 
--- A column of every type, each compared with every other by
+-- A column of each common type, each compared with every other by
 -- spec/fixtures/comparison-answers.json.
 create table comparable_types (
     id INTEGER primary key not null,
@@ -53194,4 +53195,4 @@ analyze comparable_types;
 -- /api/tables lists views with their kind (spec §5.2); a view keeps no row estimate.
 create view active_users as select id, email, full_name from users where is_active;
 
-insert into _conformance_meta (seed_version, dialect, checksum, generated_at) values ('23', 'sqlite', '8d51427ebbf907b4', datetime('2026-07-19 00:00:00', '-0 minutes'));
+insert into _conformance_meta (seed_version, dialect, checksum, generated_at) values ('23', 'sqlite', '6d6c8417e5a20711', datetime('2026-07-19 00:00:00', '-0 minutes'));

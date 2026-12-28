@@ -189,7 +189,7 @@ private fun mysqlValue(col: ColMeta, value: FilterLiteral, binds: Binds): String
     }
 }
 
-/** MySQL reads the string `{}` as a JSON string, and a document is no string. */
+/** Without the cast, MySQL reads `{}` as a JSON string, which never equals a document. */
 private fun mysqlJsonDocument(value: FilterLiteral, binds: Binds): String = "CAST(${binds.add(value.text)} AS JSON)"
 
 /**
@@ -256,7 +256,7 @@ internal fun mysqlColumnMeta(name: String, dataType: String, columnType: String,
         type = columnType,
         columnClass = columnClass,
         render = render,
-        // Neither has an `=` that takes the text the grid shows.
+        // A spatial value or a vector has no `=` that takes the text the grid shows.
         comparison = if (render == CellRender.WKT || render.ordersByText) Comparison.TEXT_EQUALITY else Comparison.NATIVE,
         // Stored as characters, so its own LIKE reads what the grid shows, under its collation.
         nativeLike = columnClass in setOf(ColumnClass.TEXT, ColumnClass.ENUM, ColumnClass.JSON) || type == "set",
@@ -312,7 +312,7 @@ private const val MARIADB_JSON_COLUMNS_SQL =
         "where constraint_schema = ? and table_name = ? " +
         "and check_clause = concat('json_valid(`', replace(constraint_name, '`', '``'), '`)')"
 
-/** `spec/protocol.md` §5.4.1; the mapping is in `docs/adapter-decisions.md` §5.11. */
+/** The `spec/protocol.md` §5.4.1 class of a native type; `docs/adapter-decisions/mysql-mariadb.md` §5.11 has the mapping. */
 internal fun mysqlColumnClass(dataType: String): ColumnClass = when (dataType.lowercase()) {
     "tinyint", "smallint", "mediumint", "int", "integer", "bigint", "decimal", "numeric" -> ColumnClass.NUMBER
     "float", "double" -> ColumnClass.FLOAT

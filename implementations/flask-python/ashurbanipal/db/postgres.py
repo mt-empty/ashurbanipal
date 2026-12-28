@@ -636,7 +636,8 @@ _CLASSES = {
 
 
 def column_class(data_type: str, udt_name: str, is_enum: bool) -> ColumnClass:
-    """`spec/protocol.md` §5.4.1; the mapping is in `docs/adapter-decisions.md` §5.11."""
+    """The `spec/protocol.md` §5.4.1 class of a native type; `docs/adapter-decisions/postgres.md`
+    §5.11 has the mapping."""
     if data_type == "USER-DEFINED":
         if is_enum:
             return ColumnClass.ENUM
@@ -670,7 +671,7 @@ class PgSource(DbSource):
         with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
             if lenient_text:
                 cur.adapters.register_loader("text", _LenientTextLoader)
-            # Typed filters read values in ISO form, and a cell's text must be one.
+            # Dates render in ISO form, so a cell's text reads back (`spec/protocol.md` §5.4.2).
             # Compiling the column query would cost more than running it
             # (docs/adapter-decisions/postgres.md §6).
             cur.execute(

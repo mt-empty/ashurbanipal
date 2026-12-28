@@ -154,7 +154,7 @@ func sqliteColMeta(name, declared string, strict bool) colMeta {
 
 // sqliteColumnClass maps a declared type to a spec/protocol.md §5.4.1 class:
 // recognised names first, then SQLite's affinity rules
-// (docs/adapter-decisions.md §5.11).
+// (docs/adapter-decisions/sqlite.md §5.11).
 func sqliteColumnClass(declared string, strict bool) columnClass {
 	upper := strings.ToUpper(strings.TrimSpace(declared))
 	switch base := strings.TrimSpace(strings.SplitN(upper, "(", 2)[0]); {

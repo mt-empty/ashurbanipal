@@ -19,8 +19,8 @@ use crate::filter_dsl::fetch;
 const TABLES: [&str; 2] = ["comparable_types", "json_docs"];
 const LEAVES: usize = 60;
 const FILTERS: usize = 250;
-/// A filter holds at most 10 conditions, in groups at most 3 deep
-/// (`spec/protocol.md` §5.4.2).
+/// The largest random filter, inside the limits of 10 conditions and 3 levels of
+/// groups (`spec/protocol.md` §5.4.2).
 const MOST_CONDITIONS: usize = 7;
 const DEEPEST: usize = 3;
 

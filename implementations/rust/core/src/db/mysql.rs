@@ -122,7 +122,7 @@ fn value(
             bind(text(n))
         }
         (FilterLiteral::Number(n), _) => number(n, bind),
-        // MySQL reads the string `{}` as a JSON string, and a document is no string.
+        // Without the cast, MySQL reads `{}` as a JSON string, which never equals a document.
         (v, ValueCast::MysqlJson) => format!("CAST({} AS JSON)", bind(text(v.as_text()))),
         (FilterLiteral::Bool(b), _) => whole(i64::from(*b), bind),
         (FilterLiteral::Text(v), _) => match col.render {
@@ -175,16 +175,16 @@ fn is_bit_digits(v: &str) -> bool {
     (1..=64).contains(&v.len()) && v.bytes().all(|b| matches!(b, b'0' | b'1'))
 }
 
-/// Only `JSON_EXTRACT` takes a bound path; the `CASE` maps a JSON `null` to
-/// SQL NULL, with `CONVERT` for MariaDB's collation check. Left uncast so the
-/// `utf8mb4_bin` text compares case-sensitively.
+/// The text at a path, left uncast so the `utf8mb4_bin` text compares
+/// case-sensitively.
 fn json_text(column: &str, path: &[PathStep], bind: &mut dyn FnMut(String) -> String) -> String {
     let (guard, value) = json_guarded(column, path, bind);
     format!("{guard} JSON_UNQUOTE({value}) END")
 }
 
 /// The `CASE` that maps a JSON `null` to NULL, up to its `ELSE`, and the value
-/// that follows it.
+/// that follows it. Only `JSON_EXTRACT` takes a bound path; `CONVERT` is for
+/// MariaDB's collation check.
 fn json_guarded(
     column: &str,
     path: &[PathStep],
@@ -221,7 +221,7 @@ fn json_literal(value: &FilterLiteral, bind: &mut dyn FnMut(BoundValue) -> Strin
     }
 }
 
-/// MariaDB has none, so `true` is 1 there, as in SQL.
+/// MariaDB has no JSON boolean, so `true` is 1 there, as in SQL.
 fn mariadb_json_literal(
     value: &FilterLiteral,
     bind: &mut dyn FnMut(BoundValue) -> String,
@@ -345,7 +345,8 @@ const MARIADB_JSON_COLUMNS_SQL: &str = "constraint_name from information_schema.
      where constraint_schema = ? and table_name = ? \
        and check_clause = concat('json_valid(`', replace(constraint_name, '`', '``'), '`)')";
 
-/// `spec/protocol.md` §5.4.1; the mapping is in `docs/adapter-decisions.md` §5.11.
+/// The `spec/protocol.md` §5.4.1 class of a native type;
+/// `docs/adapter-decisions/mysql-mariadb.md` §5.11 has the mapping.
 fn column_class(data_type: &str) -> ColumnClass {
     match data_type.to_ascii_lowercase().as_str() {
         "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint" | "decimal"

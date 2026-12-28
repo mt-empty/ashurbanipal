@@ -674,7 +674,8 @@ def test_a_refused_comparison_is_not_blamed_on_the_sort_or_the_group(source, joi
 
 def test_a_cells_own_text_finds_its_row_whatever_the_type_is_made_of(source) -> None:
     # Postgres compares an array or a composite part by part, and fails on the
-    # first part with no `=`; such a column compares its text.
+    # first part type with no default B-tree or hash class. Such a column
+    # compares its text, so a cell's own text still finds its row.
     schema = "ashb_test_flask_part_types"
     with psycopg.connect(DATABASE_URL, autocommit=True) as conn:
         conn.execute(f"drop schema if exists {schema} cascade; create schema {schema}")

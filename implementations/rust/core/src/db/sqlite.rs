@@ -334,7 +334,7 @@ fn bound(value: &FilterLiteral) -> BoundValue {
 }
 
 /// `spec/protocol.md` §5.4.1: recognised names first, then SQLite's own
-/// affinity rules (`docs/adapter-decisions.md` §5.11). An `ANY` column of a
+/// affinity rules (`docs/adapter-decisions/sqlite.md` §5.11). An `ANY` column of a
 /// `STRICT` table has no affinity, so it is untyped.
 fn column_class(declared: &str, strict: bool) -> ColumnClass {
     let upper = declared.trim().to_ascii_uppercase();

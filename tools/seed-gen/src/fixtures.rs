@@ -8,7 +8,8 @@ use crate::value::{Rows, V};
 
 const TYPED_SAMPLES_NOTE: &str =
     "Edge values of every type a filter compares in its own type: each\n\
-     cell's text must filter back to its row (spec/protocol.md §5.4.2).";
+     cell's text must filter back to its row, where the engine can read it\n\
+     (spec/protocol.md §5.4.2).";
 
 pub fn typed_samples_table(d: &Dialect) -> Table {
     let cols: &[(&str, &str)] = match d.engine {
@@ -54,8 +55,9 @@ pub fn typed_samples_table(d: &Dialect) -> Table {
     let note = match d.engine {
         Engine::Sqlite => {
             "Edge values of every type a filter compares in its own type: each\n\
-             cell's text must filter back to its row (spec/protocol.md §5.4.2). REAL\n\
-             values keep to 15 significant digits: SQLite before 3.52 renders no more\n\
+             cell's text must filter back to its row, where SQLite can read it\n\
+             (spec/protocol.md §5.4.2). REAL values keep to 15 significant digits:\n\
+             SQLite before 3.52 renders no more\n\
              (docs/adapter-decisions.md §5.4.2). 1e999 is an infinity, rendered Inf."
         }
         Engine::Postgres | Engine::Mysql => TYPED_SAMPLES_NOTE,
@@ -236,8 +238,7 @@ insert into {q}binary_refs{q} values\n\
 
 /// The columns of `comparable_types` after its `id`: name, type, and the values
 /// of its filled rows. Many hold a 1 or a 10, or text that reads as one, so
-/// that comparing two of them says how the engine converts, and as text sorts
-/// apart from as a number. Text columns name their collation, since each server
+/// an answer shows how the engine converts. Text columns name their collation, since each server
 /// version has its own default.
 type Comparable = (&'static str, &'static str, [&'static str; 3]);
 
@@ -478,7 +479,7 @@ fn comparable_table(types: &'static [Comparable]) -> Table {
     let mut columns = vec![col("id", Ty::Int).pk()];
     columns.extend(types.iter().map(|&(name, ty, ..)| col(name, Ty::Raw(ty))));
     table("comparable_types", columns).note(
-        "A column of every type, each compared with every other by\n\
+        "A column of each common type, each compared with every other by\n\
          spec/fixtures/comparison-answers.json.",
     )
 }
