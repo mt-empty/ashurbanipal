@@ -207,7 +207,7 @@ func (c *SQLiteSource) tableMeta(ctx context.Context, q queryer, table string) (
 		"select cid, name, type from pragma_table_xinfo(?) where hidden <> 1 order by cid", table)
 	if err != nil {
 		cancel()
-		return tableMeta{}, mapUnresolvedView(err, table)
+		return tableMeta{}, mapUnresolvedView(err)
 	}
 	meta := tableMeta{name: table}
 	for rows.Next() {
@@ -223,7 +223,7 @@ func (c *SQLiteSource) tableMeta(ctx context.Context, q queryer, table string) (
 	if err := rows.Err(); err != nil {
 		rows.Close()
 		cancel()
-		return tableMeta{}, mapUnresolvedView(err, table)
+		return tableMeta{}, mapUnresolvedView(err)
 	}
 	rows.Close()
 	cancel()
@@ -568,17 +568,17 @@ func (c *SQLiteSource) requireTableOn(ctx context.Context, q queryer, table stri
 func (c *SQLiteSource) allowedColumnsOn(ctx context.Context, q queryer, table string) ([]string, error) {
 	columns, err := queryStrings(ctx, q, c.timeout,
 		"select name from pragma_table_xinfo(?) where hidden <> 1 order by cid", table)
-	return columns, mapUnresolvedView(err, table)
+	return columns, mapUnresolvedView(err)
 }
 
 // mapUnresolvedView: reading a listed name's columns fails with a plain
 // SQLITE_ERROR (1) only when it is a view whose definition no longer resolves
 // (a dropped table or column) or a virtual table whose module is not loaded.
 // spec/protocol.md §2 reports both as not_readable.
-func mapUnresolvedView(err error, table string) error {
+func mapUnresolvedView(err error) error {
 	var coded interface{ Code() int }
 	if errors.As(err, &coded) && coded.Code() == 1 {
-		return &NotAllowedError{Kind: NotAllowedNotReadable, What: fmt.Sprintf("table %q", table)}
+		return notReadable(err)
 	}
 	return err
 }
@@ -591,7 +591,7 @@ func (c *SQLiteSource) keyMetadata(ctx context.Context, q queryer, table string)
 	pkRows, err := q.QueryContext(ctx,
 		"select name, pk from pragma_table_info(?)", table)
 	if err != nil {
-		return nil, nil, mapUnresolvedView(err, table)
+		return nil, nil, mapUnresolvedView(err)
 	}
 	pkColumns := map[string]bool{}
 	for pkRows.Next() {
@@ -1021,7 +1021,7 @@ func (c *SQLiteSource) Structure(ctx context.Context, schema *string, table stri
 	pk, err := queryStrings(qctx, conn, c.timeout,
 		`select name from pragma_table_info(?) where pk > 0 order by pk`, table)
 	if err != nil {
-		return Structure{}, mapUnresolvedView(err, table)
+		return Structure{}, mapUnresolvedView(err)
 	}
 	if len(pk) > 0 {
 		out.Constraints.PrimaryKey = &ConstraintPK{Columns: pk}

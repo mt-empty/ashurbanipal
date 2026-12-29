@@ -52,10 +52,10 @@ func TestPgErrorMessageIsThePrimaryMessage(t *testing.T) {
 func TestARefusedValueKeepsOnlyThePrimaryMessage(t *testing.T) {
 	refused := &pgconn.PgError{Severity: "ERROR", Code: "22021", Message: `invalid byte sequence for encoding "UTF8": 0x00`}
 	var failed *QueryFailedError
-	if err := pgQueryError(refused, "users", true); !errors.As(err, &failed) || failed.Message != refused.Message {
+	if err := pgQueryError(refused, true); !errors.As(err, &failed) || failed.Message != refused.Message {
 		t.Errorf("with a filter: %T %v, want a QueryFailedError with Postgres's message", err, err)
 	}
-	if err := pgQueryError(refused, "users", false); err != error(refused) {
+	if err := pgQueryError(refused, false); err != error(refused) {
 		t.Errorf("with no comparison: %v, want the error as it is", err)
 	}
 }
@@ -85,7 +85,7 @@ func TestOnlyTheClausesFirstTermIsBlamedOnIt(t *testing.T) {
 		{"a driver that gives none", sqlStateOnly{code: "42883"}, false},
 		{"another code", &pgconn.PgError{Code: "42804", Position: at(`"doc"`)}, false},
 	} {
-		if got := errors.As(pgPageError(c.err, "t", query, &sort, true), new(*UnsortableError)); got != c.want {
+		if got := errors.As(pgPageError(c.err, query, &sort, true), new(*UnsortableError)); got != c.want {
 			t.Errorf("%s: unsortable = %v, want %v", c.name, got, c.want)
 		}
 	}

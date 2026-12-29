@@ -414,14 +414,29 @@ func (c *MySQLSource) allowedTablesInTx(ctx context.Context, tx queryer, variant
 		 order by cast(table_name as binary)`, schema)
 }
 
+// refusal is the database's refusal of a table with no readable column: every
+// table has a column, so the role lacks the right to any, or it is a view whose
+// definition no longer resolves.
+func (c *MySQLSource) refusal(ctx context.Context, tx queryer, variant mysqlVariant, schema, table string) error {
+	ctx, cancel := c.bounded(ctx)
+	defer cancel()
+	var one int
+	err := tx.QueryRowContext(ctx, timedSelect(variant, c.timeoutSec,
+		"1 from "+quoteIdentMySQL(schema)+"."+quoteIdentMySQL(table)+" limit 1")).Scan(&one)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return mysqlQueryError(err, false)
+	}
+	return &NotReadableError{Message: fmt.Sprintf("table %q lists no columns", table)}
+}
+
 func (c *MySQLSource) allowedColumnsInTx(ctx context.Context, tx queryer, variant mysqlVariant, schema, table string) ([]string, error) {
 	columns, err := c.selectStrings(ctx, tx, variant,
 		`column_name from information_schema.columns
 		 where table_schema = ? and table_name = ?
+		   and find_in_set('select', privileges)
 		 order by ordinal_position`, schema, table)
-	// Every table has a column; see tableMeta.
 	if err == nil && len(columns) == 0 {
-		return nil, &NotAllowedError{Kind: NotAllowedNotReadable, What: fmt.Sprintf("table %q", table)}
+		return nil, c.refusal(ctx, tx, variant, schema, table)
 	}
 	return columns, err
 }
@@ -527,6 +542,7 @@ func (c *MySQLSource) tableMeta(ctx context.Context, tx queryer, variant mysqlVa
 		`column_name, data_type, column_comment, collation_name, column_type
 		 from information_schema.columns
 		 where table_schema = ? and table_name = ?
+		   and find_in_set('select', privileges)
 		 order by ordinal_position`), schema, table)
 	if err != nil {
 		return tableMeta{}, err
@@ -555,23 +571,26 @@ func (c *MySQLSource) tableMeta(ctx context.Context, tx queryer, variant mysqlVa
 		return tableMeta{}, err
 	}
 	rows.Close()
-	// Every table has a column, so none means a view whose definition no
-	// longer resolves, or a table the role holds no column privilege on.
 	if len(meta.columns) == 0 {
-		return tableMeta{}, &NotAllowedError{Kind: NotAllowedNotReadable, What: fmt.Sprintf("table %q", table)}
+		return tableMeta{}, c.refusal(ctx, tx, variant, schema, table)
 	}
 
 	pk, fk, err := c.keyMetadataInTx(ctx, tx, variant, schema, table)
 	if err != nil {
 		return tableMeta{}, err
 	}
-	for i := range meta.columns {
-		col := &meta.columns[i]
-		col.key, col.references = joinKeyOf(col.name, pk, fk)
-	}
 	keys, err := c.uniqueKeys(metaCtx, tx, variant, schema, table)
 	if err != nil {
 		return tableMeta{}, err
+	}
+	// From the index list: key_column_usage hides a key column the role can't
+	// read.
+	if primaryKeyIsPartial(meta.columns, keys) {
+		pk = nil
+	}
+	for i := range meta.columns {
+		col := &meta.columns[i]
+		col.key, col.references = joinKeyOf(col.name, pk, fk)
 	}
 	meta.orderKeys = tieBreakKeys(meta.columns, keys)
 	return meta, nil
@@ -687,7 +706,7 @@ func (c *MySQLSource) CountTable(ctx context.Context, schema *string, table stri
 	// Identifiers are catalog-validated as in QueryTable; every value is a
 	// bound ? parameter.
 	body := fmt.Sprintf("count(*) from %s.%s%s", quoteIdentMySQL(realSchema), quoteIdentMySQL(realTable), whereClause)
-	return c.scanCount(ctx, tx, timedSelect(variant, c.timeoutSec, body), values, realTable, len(filter) > 0)
+	return c.scanCount(ctx, tx, timedSelect(variant, c.timeoutSec, body), values, len(filter) > 0)
 }
 
 // CountJoin serves GET /api/tables/join/count (spec/protocol.md §5.12.2).
@@ -707,7 +726,7 @@ func (c *MySQLSource) CountJoin(ctx context.Context, schema *string, spec JoinSp
 	}
 	// Built from catalog names and generated aliases only.
 	body, values := buildJoinCount(plan, mysqlDialect(variant))
-	return c.scanCount(ctx, tx, timedSelect(variant, c.timeoutSec, body), values, spec.Table, plan.compares())
+	return c.scanCount(ctx, tx, timedSelect(variant, c.timeoutSec, body), values, plan.compares())
 }
 
 // ValueCounts serves GET /api/tables/value-counts (spec/protocol.md §5.13.1).
@@ -744,7 +763,7 @@ func (c *MySQLSource) ValueCounts(ctx context.Context, schema *string, table, co
 	if err != nil {
 		return ValueCounts{}, err
 	}
-	return c.scanValueCounts(ctx, tx, timedSelect(variant, c.timeoutSec, body), values, realTable, len(filter) > 0)
+	return c.scanValueCounts(ctx, tx, timedSelect(variant, c.timeoutSec, body), values, len(filter) > 0)
 }
 
 // ValueCountsJoin serves GET /api/tables/join/value-counts (spec/protocol.md §5.13.2).
@@ -767,22 +786,22 @@ func (c *MySQLSource) ValueCountsJoin(ctx context.Context, schema *string, spec 
 	if err != nil {
 		return ValueCounts{}, err
 	}
-	return c.scanValueCounts(ctx, tx, timedSelect(variant, c.timeoutSec, body), values, spec.Table, plan.compares())
+	return c.scanValueCounts(ctx, tx, timedSelect(variant, c.timeoutSec, body), values, plan.compares())
 }
 
 // scanValueCounts runs a value-counts statement. Its warnings are not reported:
 // ordering the groups raises some that the request did not cause.
-func (c *MySQLSource) scanValueCounts(ctx context.Context, tx *sql.Tx, query string, values []any, table string, compares bool) (ValueCounts, error) {
+func (c *MySQLSource) scanValueCounts(ctx context.Context, tx *sql.Tx, query string, values []any, compares bool) (ValueCounts, error) {
 	queryCtx, cancel := c.bounded(ctx)
 	defer cancel()
 	rows, err := tx.QueryContext(queryCtx, query, values...)
 	if err != nil {
-		return ValueCounts{}, mysqlQueryError(err, table, compares)
+		return ValueCounts{}, mysqlQueryError(err, compares)
 	}
 	defer rows.Close()
 	out, err := scanValueCounts(rows)
 	if err != nil {
-		return ValueCounts{}, mysqlQueryError(err, table, compares)
+		return ValueCounts{}, mysqlQueryError(err, compares)
 	}
 	rows.Close()
 	if err := tx.Commit(); err != nil {
@@ -791,12 +810,12 @@ func (c *MySQLSource) scanValueCounts(ctx context.Context, tx *sql.Tx, query str
 	return out, nil
 }
 
-func (c *MySQLSource) scanCount(ctx context.Context, tx *sql.Tx, query string, values []any, table string, compares bool) (RowCount, error) {
+func (c *MySQLSource) scanCount(ctx context.Context, tx *sql.Tx, query string, values []any, compares bool) (RowCount, error) {
 	queryCtx, cancel := c.bounded(ctx)
 	defer cancel()
 	var n RowCount
 	if err := tx.QueryRowContext(queryCtx, query, values...).Scan(&n.Count); err != nil {
-		return RowCount{}, mysqlQueryError(err, table, compares)
+		return RowCount{}, mysqlQueryError(err, compares)
 	}
 	var err error
 	if n.Warnings, err = mysqlWarnings(queryCtx, tx, compares); err != nil {
@@ -857,12 +876,12 @@ func (c *MySQLSource) QueryJoin(ctx context.Context, schema *string, spec JoinSp
 	defer queryCancel()
 	rows, err := tx.QueryContext(queryCtx, timedSelect(variant, c.timeoutSec, body), args...)
 	if err != nil {
-		return JoinData{}, mysqlQueryError(err, spec.Table, plan.compares())
+		return JoinData{}, mysqlQueryError(err, plan.compares())
 	}
 	defer rows.Close()
 	out, hasMore, err := scanJoinPage(rows, plan.labels, opts.Limit)
 	if err != nil {
-		return JoinData{}, mysqlQueryError(err, spec.Table, plan.compares())
+		return JoinData{}, mysqlQueryError(err, plan.compares())
 	}
 	rows.Close()
 	warnings, err := mysqlWarnings(queryCtx, tx, plan.compares())
@@ -1005,11 +1024,11 @@ func (c *MySQLSource) TableCounts(ctx context.Context, schema *string) ([]CountE
 	return out, tx.Commit()
 }
 
-// mysqlQueryError is queryError, with what MySQL's missing SELECT gate lets
-// through as not_readable (spec/protocol.md §2): a table (1142) or a column
+// mysqlQueryError is queryError, with a refused read as not_readable
+// (spec/protocol.md §2): a table (1142) or a column
 // (1143) the role can't read, and a view that no longer resolves (1356) or whose
 // definer is gone (1449, reported as 1045 to a role without SET_USER_ID).
-func mysqlQueryError(err error, table string, compares bool) error {
+func mysqlQueryError(err error, compares bool) error {
 	var number uint16
 	var myErr *mysql.MySQLError
 	if errors.As(err, &myErr) {
@@ -1017,7 +1036,7 @@ func mysqlQueryError(err error, table string, compares bool) error {
 	}
 	switch number {
 	case 1045, 1142, 1143, 1356, 1449:
-		return &NotAllowedError{Kind: NotAllowedNotReadable, What: fmt.Sprintf("table %q", table)}
+		return notReadable(err)
 	}
 	return queryError(err, compares, mysqlServerTrouble(number))
 }
@@ -1083,13 +1102,13 @@ func (c *MySQLSource) QueryTable(ctx context.Context, schema *string, table stri
 	defer queryCancel()
 	rows, err := tx.QueryContext(queryCtx, query, args...)
 	if err != nil {
-		return TableData{}, mysqlQueryError(err, realTable, plan.compares())
+		return TableData{}, mysqlQueryError(err, plan.compares())
 	}
 	defer rows.Close()
 
 	out, err := scanLabeledRows(rows, columnNames)
 	if err != nil {
-		return TableData{}, mysqlQueryError(err, realTable, plan.compares())
+		return TableData{}, mysqlQueryError(err, plan.compares())
 	}
 	warnings, err := mysqlWarnings(queryCtx, tx, plan.compares())
 	if err != nil {

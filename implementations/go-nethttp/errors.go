@@ -75,9 +75,27 @@ func queryError(err error, compares, serverTrouble bool) error {
 	return &QueryFailedError{Message: message}
 }
 
-// NotAllowedKind identifies which allow-list (or privilege check) rejected
-// a request — maps 1:1 onto spec/protocol.md §2's unknown_source/
-// unknown_schema/unknown_table/unknown_column/not_readable error codes.
+// NotReadableError is the database's own message for a listed table it won't
+// read: the role lacks the right, or the view can't run now
+// (spec/protocol.md §2); 400 not_readable.
+type NotReadableError struct {
+	Message string
+}
+
+func (e *NotReadableError) Error() string { return e.Message }
+
+// notReadable is err as a NotReadableError.
+func notReadable(err error) error {
+	message, ok := databaseMessage(err)
+	if !ok {
+		message = err.Error()
+	}
+	return &NotReadableError{Message: message}
+}
+
+// NotAllowedKind identifies which allow-list rejected a request — maps 1:1
+// onto spec/protocol.md §2's unknown_source/unknown_schema/unknown_table/
+// unknown_column error codes.
 type NotAllowedKind int
 
 const (
@@ -85,9 +103,6 @@ const (
 	NotAllowedSchema
 	NotAllowedTable
 	NotAllowedColumn
-	// NotAllowedNotReadable: cleared the allow-list but the connected role
-	// can't actually SELECT it (Postgres 42501, MySQL/MariaDB residual 1142 or 1143).
-	NotAllowedNotReadable
 )
 
 // Code returns the spec/protocol.md §2 machine-readable error code for this kind.
@@ -101,18 +116,14 @@ func (k NotAllowedKind) Code() string {
 		return "unknown_table"
 	case NotAllowedColumn:
 		return "unknown_column"
-	case NotAllowedNotReadable:
-		return "not_readable"
 	default:
 		panic(fmt.Sprintf("NotAllowedKind.Code called with unhandled kind %d", k))
 	}
 }
 
 // NotAllowedError means a table/column/sort/schema/source name did not
-// match the live schema allow-list, or (Kind == NotAllowedNotReadable)
-// cleared it but the role can't actually SELECT it (spec/protocol.md §6: no
-// unvalidated identifier ever reaches SQL text). The HTTP handler maps this
-// to 400.
+// match the live schema allow-list (spec/protocol.md §6: no unvalidated
+// identifier ever reaches SQL text). The HTTP handler maps this to 400.
 type NotAllowedError struct {
 	Kind NotAllowedKind
 	What string

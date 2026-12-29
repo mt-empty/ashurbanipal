@@ -11,8 +11,8 @@ import (
 
 // Bounds for GET /api/tables/join (spec/protocol.md §5.11.1).
 const (
-	MaxJoinTables = 4
-	MaxJoinPairs  = 3
+	MaxJoinTables = 8
+	MaxJoinPairs  = 16
 )
 
 // BadJoinError is anything wrong with a join value (spec/protocol.md §5.11.1):
@@ -56,7 +56,7 @@ func (e *UngroupableError) Error() string {
 }
 
 // unknownJoinTable reports a table named in the join value as a bad join;
-// not_readable stays as it is.
+// a NotReadableError stays as it is.
 func unknownJoinTable(err error) error {
 	var na *NotAllowedError
 	if errors.As(err, &na) && na.Kind == NotAllowedTable {
@@ -466,6 +466,23 @@ func tieBreakKeys(columns []colMeta, keys []uniqueKey) []int {
 		}
 	}
 	return best
+}
+
+// primaryKeyIsPartial reports whether some column of the primary key is not
+// among columns, the ones the role can read. The rest of the key isn't unique,
+// so none of it may be reported as the key.
+func primaryKeyIsPartial(columns []colMeta, keys []uniqueKey) bool {
+	for _, key := range keys {
+		if !key.primary {
+			continue
+		}
+		for _, name := range key.columns {
+			if !slices.ContainsFunc(columns, func(c colMeta) bool { return c.name == name }) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // keyPart is one key column of a candidate unique key; usable is false when

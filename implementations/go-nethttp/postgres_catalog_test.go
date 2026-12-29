@@ -105,7 +105,7 @@ func pgFK(name, column, schema, table, to string) pgConstraintRow {
 	return pgConstraintRow{
 		kind: "f", name: name, column: ns(column),
 		refSchema: ns(schema), refTable: ns(table), refKind: ns("r"), refColumn: ns(to),
-		refReadable: true, onDelete: "c", onUpdate: "a",
+		refSchemaListed: true, onDelete: "c", onUpdate: "a",
 	}
 }
 
@@ -113,7 +113,7 @@ func pgConstraintFixture() []pgConstraintRow {
 	userCopy := pgFK("lines_user_fkey1", "user_id", "public", "users_p1", "id")
 	userCopy.partitionCopy = true
 	vendor := pgFK("lines_vendor_fkey", "vendor_id", "public", "vendors", "id")
-	vendor.refReadable = false
+	vendor.refSchemaListed = false
 	return []pgConstraintRow{
 		{kind: "c", name: "qty_check", checkExpression: ns("(qty >= 0)"), onDelete: " ", onUpdate: " "},
 		pgFK("lines_order_fkey", "order_id", "public", "orders", "id"),

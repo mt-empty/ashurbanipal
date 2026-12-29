@@ -13,11 +13,8 @@ import (
 	"time"
 )
 
-// MySQL/MariaDB have no has_table_privilege function and no cheap role-aware
-// way to narrow information_schema.tables to SELECT-able tables, so the
-// listing is deliberately NOT gated (an INSERT-only table still shows up).
-// What this pins is the other half: a residual 1142 at the row fetch must
-// surface as NotAllowedError (400), never a raw driver error (500).
+// MySQL and MariaDB list a table the role holds any privilege on, and hide one it
+// holds none on. Opening one it can't read is the server's own refusal.
 
 // limitedDSN rewrites a mysql://root:pw@host/db URL into a go-sql-driver DSN
 // (user:pass@tcp(host)/db) for the throwaway least-privilege user.
@@ -53,6 +50,8 @@ func runMySQLPrivilegeTest(t *testing.T, baseURL string) {
 		fmt.Sprintf("grant select on `%s`.readable to '%s'@'%%'", dbName, user),
 		fmt.Sprintf("grant insert on `%s`.write_only to '%s'@'%%'", dbName, user),
 		fmt.Sprintf("grant select (id), insert (secret) on `%s`.hidden_column to '%s'@'%%'", dbName, user),
+		fmt.Sprintf("create table `%s`.part_key (tenant int, id int, note int, primary key (tenant, id))", dbName),
+		fmt.Sprintf("grant select (tenant, note) on `%s`.part_key to '%s'@'%%'", dbName, user),
 		fmt.Sprintf("create view `%s`.readable_view as select id from `%s`.readable", dbName, dbName),
 		fmt.Sprintf("create view `%s`.no_grant_view as select id from `%s`.readable", dbName, dbName),
 		fmt.Sprintf("grant select on `%s`.readable_view to '%s'@'%%'", dbName, user),
@@ -92,8 +91,6 @@ func runMySQLPrivilegeTest(t *testing.T, baseURL string) {
 		t.Fatalf("listing = %v, want readable_view and not no_grant_view", names)
 	}
 	if !slices.Contains(names, "readable") || !slices.Contains(names, "write_only") {
-		// write_only staying listed is the documented gap — if it ever
-		// disappears, update docs/adapter-decisions.md.
 		t.Fatalf("listing = %v, want readable and write_only present", names)
 	}
 	if slices.Contains(names, "no_grant") {
@@ -106,26 +103,36 @@ func runMySQLPrivilegeTest(t *testing.T, baseURL string) {
 		}
 	}
 
-	if _, err := source.QueryTable(ctx, &dbName, "write_only", QueryOpts{Limit: 10}); !errors.As(err, new(*NotAllowedError)) {
-		t.Fatalf("QueryTable(write_only) = %v, want NotAllowedError", err)
+	var unreadable *NotReadableError
+	if _, err := source.QueryTable(ctx, &dbName, "write_only", QueryOpts{Limit: 10}); !errors.As(err, &unreadable) ||
+		!strings.HasPrefix(unreadable.Message, "SELECT command denied to user") {
+		t.Fatalf("QueryTable(write_only) = %v, want the server's refusal", err)
+	}
+	// The catalog lists hidden_column.secret, which the role may only insert
+	// into. Half of part_key's key is unreadable, so no column is its key.
+	for table, want := range map[string]string{"hidden_column": "id:pk", "part_key": "tenant: note:"} {
+		data, err := source.QueryTable(ctx, &dbName, table, QueryOpts{Limit: 10})
+		if err != nil {
+			t.Fatalf("QueryTable(%s): %v", table, err)
+		}
+		if got := columnKeys(data.Columns); got != want {
+			t.Fatalf("%s columns = %q, want %q", table, got, want)
+		}
 	}
 	if _, err := source.QueryTable(ctx, &dbName, "no_grant", QueryOpts{Limit: 10}); !errors.As(err, new(*NotAllowedError)) {
 		t.Fatalf("QueryTable(no_grant) = %v, want NotAllowedError", err)
 	}
-	// Reading each of these is not_readable: a view that no longer resolves, and a table with a
-	// column the catalog lists but the role can't read, whose own message (1143) names the user.
-	for _, table := range []string{"stale_view", "orphan_view", "hidden_column"} {
+	// Neither view resolves any more.
+	for _, table := range []string{"stale_view", "orphan_view"} {
 		if !slices.Contains(names, table) {
 			t.Fatalf("listing = %v, want %s", names, table)
 		}
-		var notAllowed *NotAllowedError
-		if _, err := source.QueryTable(ctx, &dbName, table, QueryOpts{Limit: 10}); !errors.As(err, &notAllowed) || notAllowed.Kind != NotAllowedNotReadable {
+		if _, err := source.QueryTable(ctx, &dbName, table, QueryOpts{Limit: 10}); !errors.As(err, new(*NotReadableError)) {
 			t.Fatalf("QueryTable(%s) = %v, want not_readable", table, err)
 		}
 	}
 	// stale_view has no catalog columns, so common-values can't blame one.
-	var notAllowed *NotAllowedError
-	if _, err := source.CommonValues(ctx, &dbName, "stale_view", "id"); !errors.As(err, &notAllowed) || notAllowed.Kind != NotAllowedNotReadable {
+	if _, err := source.CommonValues(ctx, &dbName, "stale_view", "id"); !errors.As(err, new(*NotReadableError)) {
 		t.Fatalf("CommonValues(stale_view) = %v, want not_readable", err)
 	}
 }

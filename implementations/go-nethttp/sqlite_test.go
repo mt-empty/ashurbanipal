@@ -628,8 +628,7 @@ func TestSQLiteViewOverADroppedTableIsNotReadable(t *testing.T) {
 	source := NewSQLiteSource(db, 5)
 	ctx := context.Background()
 	notReadable := func(err error) bool {
-		var notAllowed *NotAllowedError
-		return errors.As(err, &notAllowed) && notAllowed.Kind == NotAllowedNotReadable
+		return errors.As(err, new(*NotReadableError))
 	}
 	if _, err := source.QueryTable(ctx, nil, "stale", QueryOpts{Limit: 10}); !notReadable(err) {
 		t.Errorf("QueryTable(stale) = %v, want not_readable", err)

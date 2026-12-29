@@ -120,6 +120,8 @@ func TestForeignKeysListsEachReadableKeyTouchingTheSchemaOnce(t *testing.T) {
 		"events_parent_fkey: events -> events (parent_id=id)",
 		"incoming_event_fkey: " + other + ".incoming -> events (event_id=id)",
 		"outgoing_other_fkey: outgoing -> " + other + ".incoming (other_id=id)",
+		"secret_in_fkey: reads_secret -> secret (secret_id=id)",
+		"secret_out_fkey: secret -> events (event_id=id)",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %q, want %q", got, want)

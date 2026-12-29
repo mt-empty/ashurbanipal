@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -17,9 +19,19 @@ const (
 	tablePrivRole   = "ashb_test_table_privileges_role"
 )
 
-// The table listing, the counts and the `table` allow-list all exclude non-selectable
-// tables, and a residual SELECT denial is NotAllowed (spec/protocol.md §5.2).
-func TestListingAndAllowListExcludeNonSelectableTables(t *testing.T) {
+// columnKeys is each column's name and key: "id:pk note:".
+func columnKeys(columns []ColumnInfo) string {
+	var out []string
+	for _, c := range columns {
+		out = append(out, c.Name+":"+string(c.Key))
+	}
+	return strings.Join(out, " ")
+}
+
+// The table listing, the counts and the `table` allow-list name every table of the
+// schema, whether or not the role can read it, and the database's own refusal is
+// not_readable (spec/protocol.md §5.2).
+func TestListsEveryTableAndShowsTheDatabasesRefusal(t *testing.T) {
 	databaseURL := requireTestEnv(t, "DATABASE_URL")
 
 	setupDB := openForSetup(t, "pgx", databaseURL,
@@ -37,6 +49,14 @@ func TestListingAndAllowListExcludeNonSelectableTables(t *testing.T) {
 		fmt.Sprintf("create table %s.no_grant (id int primary key)", tablePrivSchema),
 		fmt.Sprintf("grant select on %s.readable to %s", tablePrivSchema, tablePrivRole),
 		fmt.Sprintf("grant insert on %s.write_only to %s", tablePrivSchema, tablePrivRole),
+		fmt.Sprintf("create table %s.no_columns ()", tablePrivSchema),
+		fmt.Sprintf("create table %[1]s.partial (id int primary key, name text, secret text, note text, "+
+			"no_grant_id int references %[1]s.no_grant(id))", tablePrivSchema),
+		fmt.Sprintf("insert into %s.partial values (1, 'a', 's', 'n', null)", tablePrivSchema),
+		fmt.Sprintf("create table %s.part_key (tenant int, id int, note text, primary key (tenant, id))", tablePrivSchema),
+		fmt.Sprintf("grant select on %s.no_columns to %s", tablePrivSchema, tablePrivRole),
+		fmt.Sprintf("grant select (name, no_grant_id), insert (note), references (secret) on %s.partial to %s", tablePrivSchema, tablePrivRole),
+		fmt.Sprintf("grant select (tenant, note) on %s.part_key to %s", tablePrivSchema, tablePrivRole),
 		fmt.Sprintf("create view %s.readable_view as select id from %s.readable", tablePrivSchema, tablePrivSchema),
 		fmt.Sprintf("create view %s.no_grant_view as select id from %s.readable", tablePrivSchema, tablePrivSchema),
 		fmt.Sprintf("create materialized view %s.readable_mv as select id from %s.readable", tablePrivSchema, tablePrivSchema),
@@ -77,49 +97,65 @@ func TestListingAndAllowListExcludeNonSelectableTables(t *testing.T) {
 		t.Fatalf("ListTables: %v", err)
 	}
 	want := []TableInfo{
+		{Name: "no_columns", Kind: KindTable},
+		{Name: "no_grant", Kind: KindTable},
+		{Name: "no_grant_view", Kind: KindView},
 		{Name: "not_ready_view", Kind: KindView},
+		{Name: "part_key", Kind: KindTable},
+		{Name: "partial", Kind: KindTable},
 		{Name: "readable", Kind: KindTable},
 		{Name: "readable_mv", Kind: KindMaterializedView},
 		{Name: "readable_view", Kind: KindView},
+		{Name: "unpopulated_mv", Kind: KindMaterializedView},
+		{Name: "write_only", Kind: KindTable},
 	}
 	if fmt.Sprint(tables) != fmt.Sprint(want) {
-		t.Fatalf("ListTables must omit write_only (INSERT only), no_grant and no_grant_view (no privilege) and unpopulated_mv (never refreshed), got %+v", tables)
+		t.Fatalf("ListTables = %+v, want %+v", tables, want)
 	}
 
 	counts, err := source.TableCounts(ctx, &schema)
 	if err != nil {
 		t.Fatalf("TableCounts: %v", err)
 	}
-	if len(counts) != 4 || counts[1].Table != "readable" || counts[2].Table != "readable_mv" || counts[3].Table != "readable_view" {
+	if !slices.EqualFunc(counts, want, func(c CountEntry, t TableInfo) bool { return c.Table == t.Name }) {
 		t.Fatalf("TableCounts must track the same set as ListTables, got %+v", counts)
 	}
 
-	for _, table := range []string{"readable", "readable_view", "readable_mv"} {
+	// partial.note may only be inserted and partial.secret only referenced. Half
+	// of part_key's key is unreadable, so no column is its key.
+	for table, want := range map[string]string{
+		"readable": "id:pk name:", "readable_view": "id:", "readable_mv": "id:", "no_columns": "",
+		"partial": "name: no_grant_id:fk", "part_key": "tenant: note:",
+	} {
 		data, err := source.QueryTable(ctx, &schema, table, opts)
 		if err != nil {
 			t.Fatalf("%s is SELECT-able: %v", table, err)
 		}
-		if len(data.Columns) == 0 {
-			t.Fatalf("%s must report its columns, got none", table)
+		if got := columnKeys(data.Columns); got != want {
+			t.Errorf("%s columns = %q, want %q", table, got, want)
 		}
 	}
 
-	// Outside the allow-list: write_only (INSERT only), no_grant and
-	// no_grant_view (no privilege), unpopulated_mv (never refreshed). A 55000
-	// from not_ready_view at the fetch is not_readable, not a 500.
-	for _, tc := range []struct {
-		table string
-		kind  NotAllowedKind
-	}{
-		{"write_only", NotAllowedTable},
-		{"no_grant", NotAllowedTable},
-		{"no_grant_view", NotAllowedTable},
-		{"unpopulated_mv", NotAllowedTable},
-		{"not_ready_view", NotAllowedNotReadable},
+	// The refusal comes before the filter's column is looked up, so the client
+	// doesn't take the filter for the fault.
+	filter := []Condition{{Column: "id", Op: "IS NULL"}}
+	for table, want := range map[string]string{
+		"write_only":    "permission denied for table write_only",
+		"no_grant":      "permission denied for table no_grant",
+		"no_grant_view": "permission denied for view no_grant_view",
+		"unpopulated_mv": `materialized view "unpopulated_mv" has not been populated. ` +
+			"Use the REFRESH MATERIALIZED VIEW command.",
 	} {
-		var notAllowed *NotAllowedError
-		if _, err := source.QueryTable(ctx, &schema, tc.table, opts); !errors.As(err, &notAllowed) || notAllowed.Kind != tc.kind {
-			t.Errorf("%s: want NotAllowedError of kind %v, got %v", tc.table, tc.kind, err)
+		_, pageErr := source.QueryTable(ctx, &schema, table, opts)
+		_, countErr := source.CountTable(ctx, &schema, table, filter)
+		for route, err := range map[string]error{"page": pageErr, "filtered count": countErr} {
+			var unreadable *NotReadableError
+			if !errors.As(err, &unreadable) || unreadable.Message != want {
+				t.Errorf("%s, %s: got %v, want %q", table, route, err, want)
+			}
 		}
+	}
+	if _, err := source.QueryTable(ctx, &schema, "not_ready_view", opts); !errors.As(err, new(*NotReadableError)) {
+		t.Errorf("not_ready_view: got %v, want not_readable", err)
 	}
 }
