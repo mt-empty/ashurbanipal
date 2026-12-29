@@ -86,9 +86,11 @@ class ForeignKeysTest {
                             "events_parent_fkey: events -> events (parent_id=id)",
                             "incoming_event_fkey: $OTHER.incoming -> events (event_id=id)",
                             "outgoing_other_fkey: outgoing -> $OTHER.incoming (other_id=id)",
+                            "secret_in_fkey: reads_secret -> secret (secret_id=id)",
+                            "secret_out_fkey: secret -> events (event_id=id)",
                         ),
                         keyTexts(PostgresSource(limited, 5), OWN).sorted(),
-                        "no partition copies, no key outside the schema, none to or from an unreadable table",
+                        "no partition copies, no key outside the schema, none from a schema without USAGE",
                     )
                 } finally {
                     st.execute(drop)

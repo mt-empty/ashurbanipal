@@ -278,8 +278,7 @@ internal fun mysqlColumnMeta(name: String, dataType: String, columnType: String,
 private const val LISTED_TABLE_TYPE_SQL = "table_type in ('BASE TABLE', 'SYSTEM VERSIONED', 'VIEW')"
 
 /**
- * Errors that mean the relation can't be read, since MySQL has no SELECT
- * privilege gate: a table (1142) or a column (1143) denied, and a view that no
+ * Errors that mean the relation can't be read: a table (1142) or a column (1143) denied, and a view that no
  * longer resolves (1356) or whose definer is gone (1449, reported as 1045 to a
  * role without SET_USER_ID).
  */
@@ -447,13 +446,27 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
                 variant,
                 queryTimeoutSecs,
                 "column_name from information_schema.columns " +
-                    "where table_schema = ? and table_name = ? " +
+                    "where table_schema = ? and table_name = ? and find_in_set('select', privileges) " +
                     "order by ordinal_position",
             ),
             listOf(schema, table),
         ) { rs -> rs.getString(1) }
-            // Every table has a column; see tableMeta.
-            .ifEmpty { throw NotAllowedException("not allowed: table $table", NotAllowedKind.NOT_READABLE) }
+            .ifEmpty { throw refusal(variant, schema, table) }
+
+    /**
+     * The database's refusal of a table with no readable column: every table has a column, so the
+     * role lacks the right to any, or it is a view whose definition no longer resolves.
+     */
+    private fun refusal(variant: Variant, schema: String, table: String): NotReadableException {
+        val body = "1 from ${quoteIdentMysql(schema)}.${quoteIdentMysql(table)} limit 1"
+        return try {
+            scan(timedSelect(variant, queryTimeoutSecs, body), emptyList(), compares = false, { it.getInt(1) }) { _, _ ->
+                NotReadableException("table $table lists no columns")
+            }
+        } catch (e: NotReadableException) {
+            e
+        }
+    }
 
     private fun requireTable(variant: Variant, schema: String, table: String): String =
         requireExact(allowedTables(variant, schema), table, NotAllowedKind.TABLE)
@@ -580,20 +593,22 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
                 variant,
                 queryTimeoutSecs,
                 "column_name, data_type, column_comment, collation_name, column_type from information_schema.columns " +
-                    "where table_schema = ? and table_name = ? order by ordinal_position",
+                    "where table_schema = ? and table_name = ? and find_in_set('select', privileges) " +
+                    "order by ordinal_position",
             ),
             listOf(schema, table),
         ) { rs -> Col(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5)) }
-        // Every table has a column, so none means a view whose definition no
-        // longer resolves, or a table the role holds no column privilege on.
-        if (columns.isEmpty()) throw NotAllowedException("not allowed: table $table", NotAllowedKind.NOT_READABLE)
+        if (columns.isEmpty()) throw refusal(variant, schema, table)
         val (pkColumns, fkColumns) = keyMetadata(variant, schema, table)
+        // From the index list: key_column_usage hides a key column the role can't read.
+        val uniqueKeys = uniqueKeys(variant, schema, table)
+        val markedPk = if (primaryKeyIsPartial(columns.map { it.name }, uniqueKeys)) emptySet() else pkColumns
         val jsonColumns = mariadbJsonColumns(variant, schema, table)
         val colMetas = columns.map { c ->
             // column_type keeps what data_type drops: tinyint(1), int unsigned, an enum's members.
             val column = mysqlColumnMeta(c.name, c.type, c.columnType, variant).copy(
                 collation = c.collation?.takeIf { it.isNotEmpty() },
-                key = columnKey(c.name, pkColumns, fkColumns),
+                key = columnKey(c.name, markedPk, fkColumns),
                 references = fkColumns[c.name],
                 comment = c.comment?.takeIf { it.isNotEmpty() },
             )
@@ -603,7 +618,7 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
             schema = schema,
             name = table,
             columns = colMetas,
-            orderKeys = tieBreakKeys(colMetas, uniqueKeys(variant, schema, table)),
+            orderKeys = tieBreakKeys(colMetas, uniqueKeys),
         )
     }
 
@@ -650,7 +665,7 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
         val whereClause = filter?.let { tableWhereClause(it, meta, DIALECTS.getValue(variant)) } ?: WhereClause("", emptyList())
         // Identifiers are catalog-validated as in queryTable; every value is a bound parameter.
         val body = "count(*) from ${quoteIdentMysql(realSchema)}.${quoteIdentMysql(realTable)}${whereClause.sql}"
-        scanCount(timedSelect(variant, queryTimeoutSecs, body), whereClause.values, realTable, !filter.isNullOrEmpty())
+        scanCount(timedSelect(variant, queryTimeoutSecs, body), whereClause.values, !filter.isNullOrEmpty())
     }
 
     override fun countJoin(schema: String?, spec: JoinSpec, filter: List<FilterItem>?): RowCount = inReadOnlyTransaction {
@@ -658,11 +673,11 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
         val (plan, _) = planJoinInTransaction(variant, schema, spec, JoinOpts.forCount(filter))
         // Built from catalog names and generated aliases only.
         val (body, values) = buildJoinCount(plan, DIALECTS.getValue(variant))
-        scanCount(timedSelect(variant, queryTimeoutSecs, body), values, spec.table, plan.compares)
+        scanCount(timedSelect(variant, queryTimeoutSecs, body), values, plan.compares)
     }
 
-    private fun scanCount(sql: String, values: List<Any>, table: String, compares: Boolean): RowCount =
-        scan(sql, values, table, compares, { rs -> rs.getLong(1) }) { ps, rows -> RowCount(rows.single(), warningsOf(ps, compares)) }
+    private fun scanCount(sql: String, values: List<Any>, compares: Boolean): RowCount =
+        scan(sql, values, compares, { rs -> rs.getLong(1) }) { ps, rows -> RowCount(rows.single(), warningsOf(ps, compares)) }
 
     override fun valueCounts(schema: String?, table: String, column: String, filter: List<FilterItem>?): ValueCounts =
         inReadOnlyTransaction {
@@ -673,7 +688,7 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
             // Identifiers are catalog-validated as in queryTable; every value is a bound parameter.
             val from = "${quoteIdentMysql(realSchema)}.${quoteIdentMysql(realTable)}"
             val (body, values) = buildTableValueCounts(meta, from, column, filter, DIALECTS.getValue(variant))
-            scanValueCounts(timedSelect(variant, queryTimeoutSecs, body), values, realTable, !filter.isNullOrEmpty())
+            scanValueCounts(timedSelect(variant, queryTimeoutSecs, body), values, !filter.isNullOrEmpty())
         }
 
     override fun valueCountsJoin(
@@ -687,12 +702,12 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
         val (plan, _) = planJoinInTransaction(variant, schema, spec, JoinOpts.forCount(filter))
         // Built from catalog names and generated aliases only.
         val (body, values) = buildJoinValueCounts(plan, DIALECTS.getValue(variant), columnJoin, column)
-        scanValueCounts(timedSelect(variant, queryTimeoutSecs, body), values, spec.table, plan.compares)
+        scanValueCounts(timedSelect(variant, queryTimeoutSecs, body), values, plan.compares)
     }
 
     /** Leaves out the warnings: ordering the groups raises some that the request did not cause. */
-    private fun scanValueCounts(sql: String, values: List<Any>, table: String, compares: Boolean): ValueCounts =
-        scan(sql, values, table, compares, ::valueCountRow) { _, rows -> valueCountsOf(rows) }
+    private fun scanValueCounts(sql: String, values: List<Any>, compares: Boolean): ValueCounts =
+        scan(sql, values, compares, ::valueCountRow) { _, rows -> valueCountsOf(rows) }
 
     override fun queryJoin(schema: String?, spec: JoinSpec, opts: JoinOpts): JoinData = inReadOnlyTransaction {
         val variant = variant()
@@ -703,7 +718,7 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
         val (body, values) = buildJoinSelect(plan, DIALECTS.getValue(variant))
         val bindArgs: List<Any> = values + (opts.limit + 1) + opts.offset
         val read = { rs: ResultSet -> List(plan.labels.size) { i -> readCell(rs, i + 1) } }
-        scan(timedSelect(variant, queryTimeoutSecs, body), bindArgs, spec.table, plan.compares, read) { ps, rows ->
+        scan(timedSelect(variant, queryTimeoutSecs, body), bindArgs, plan.compares, read) { ps, rows ->
             plan.joinData(rows, opts.limit, realSchema, warningsOf(ps, plan.compares))
         }
     }
@@ -712,14 +727,13 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
     private fun <T, R> scan(
         sql: String,
         values: List<Any>,
-        table: String,
         compares: Boolean,
         read: (ResultSet) -> T,
         then: (PreparedStatement, List<T>) -> R,
     ): R = try {
         query(dataSource, sql, values, timeoutSecs = 0, read, then)
     } catch (e: SQLException) {
-        if (e.errorCode in NOT_READABLE_ERRNOS) throw NotAllowedException("not allowed: table $table", NotAllowedKind.NOT_READABLE)
+        if (e.errorCode in NOT_READABLE_ERRNOS) throw NotReadableException(mysqlReported(e) ?: e.message.orEmpty(), e)
         throw queryError(e, mysqlReported(e), refused = compares && !mysqlServerTrouble(e.errorCode)) ?: e
     }
 
@@ -737,7 +751,7 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
         val (body, values) = buildJoinSelect(plan, DIALECTS.getValue(variant))
         val bindArgs: List<Any> = values + opts.limit + opts.offset
         val read = { rs: ResultSet -> rowToJson(rs, columns) }
-        val (rows, warnings) = scan(timedSelect(variant, queryTimeoutSecs, body), bindArgs, realTable, plan.compares, read) { ps, rows ->
+        val (rows, warnings) = scan(timedSelect(variant, queryTimeoutSecs, body), bindArgs, plan.compares, read) { ps, rows ->
             rows to warningsOf(ps, plan.compares)
         }
 

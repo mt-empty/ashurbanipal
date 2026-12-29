@@ -15,12 +15,12 @@ private const val MYSQL_PRIV_USER = "ashb_test_table_privileges_user"
 private const val MYSQL_PRIV_PASSWORD = "ashb_test_pw"
 
 /**
- * MySQL/MariaDB listing is not SELECT-gated (docs/adapter-decisions.md §5.2/§5.3), so error 1142 at
- * the fetch must map to [NotAllowedException], never a 500.
+ * MySQL and MariaDB list a table the role holds any privilege on, and hide one it holds none on.
+ * Opening one it can't read is the server's own refusal.
  */
 class TableListingPrivilegesMysqlTest {
     @Test
-    fun `residual select-denied maps to NotAllowed on every reachable instance`() {
+    fun `a refused read is not_readable on every reachable instance`() {
         var ranAny = false
         for (envVar in listOf("MYSQL_TEST_URL", "MARIADB_TEST_URL")) {
             val raw = requireTestEnv(envVar) ?: continue
@@ -50,6 +50,8 @@ class TableListingPrivilegesMysqlTest {
                 st.execute("grant select (id), insert (secret) on $MYSQL_PRIV_SCHEMA.hidden_column to '$MYSQL_PRIV_USER'@'%'")
                 st.execute("grant select on $MYSQL_PRIV_SCHEMA.readable to '$MYSQL_PRIV_USER'@'%'")
                 st.execute("grant insert on $MYSQL_PRIV_SCHEMA.write_only to '$MYSQL_PRIV_USER'@'%'")
+                st.execute("create table $MYSQL_PRIV_SCHEMA.part_key (tenant int, id int, note int, primary key (tenant, id))")
+                st.execute("grant select (tenant, note) on $MYSQL_PRIV_SCHEMA.part_key to '$MYSQL_PRIV_USER'@'%'")
                 st.execute("create view $MYSQL_PRIV_SCHEMA.readable_view as select id from $MYSQL_PRIV_SCHEMA.readable")
                 st.execute("create view $MYSQL_PRIV_SCHEMA.no_grant_view as select id from $MYSQL_PRIV_SCHEMA.readable")
                 st.execute("grant select on $MYSQL_PRIV_SCHEMA.readable_view to '$MYSQL_PRIV_USER'@'%'")
@@ -88,43 +90,42 @@ class TableListingPrivilegesMysqlTest {
                 )
                 assertTrue("no_grant_view" !in names, "[$envVar] $names")
                 assertTrue("readable" in names, "[$envVar] $names")
-                // Documented gap — if write_only ever stops being listed,
-                // update docs/adapter-decisions.md.
-                assertTrue("write_only" in names, "[$envVar] INSERT-only table still listed: $names")
+                assertTrue("write_only" in names, "[$envVar] INSERT-only table listed: $names")
                 assertTrue("no_grant" !in names, "[$envVar] $names")
 
                 source.queryTable(MYSQL_PRIV_SCHEMA, "readable", opts)
                 source.queryTable(MYSQL_PRIV_SCHEMA, "readable_view", opts)
 
-                assertThrows<NotAllowedException>("[$envVar] INSERT-only table must map to NotAllowed, not a 500") {
+                val denied = assertThrows<NotReadableException>("[$envVar] INSERT-only table") {
                     source.queryTable(MYSQL_PRIV_SCHEMA, "write_only", opts)
                 }
-                // The catalog lists the column, since the role may insert into it. MySQL's
-                // message (1143) names the user and host.
-                val denied = assertThrows<NotAllowedException>("[$envVar] a column the role can't read") {
-                    source.queryTable(MYSQL_PRIV_SCHEMA, "hidden_column", opts)
+                assertTrue(denied.message.orEmpty().startsWith("SELECT command denied to user"), "[$envVar] ${denied.message}")
+                // The catalog lists hidden_column.secret, which the role may only insert into. Half
+                // of part_key's key is unreadable, so no column is its key.
+                for ((table, columns) in listOf(
+                    "hidden_column" to listOf("id" to "pk"),
+                    "part_key" to listOf("tenant" to null, "note" to null),
+                )) {
+                    assertEquals(
+                        columns,
+                        source.queryTable(MYSQL_PRIV_SCHEMA, table, opts).columns.map { it.name to it.key },
+                        "[$envVar] $table",
+                    )
                 }
-                assertEquals(NotAllowedKind.NOT_READABLE to "not allowed: table hidden_column", denied.kind to denied.message)
                 assertThrows<NotAllowedException>("[$envVar] table absent from the allow-list must be rejected") {
                     source.queryTable(MYSQL_PRIV_SCHEMA, "no_grant", opts)
                 }
                 // A view that no longer resolves stays listed; reading it is not_readable, not a 500.
                 for (table in listOf("stale_view", "orphan_view")) {
                     assertTrue(table in names, "[$envVar] $table listed: $names")
-                    assertEquals(
-                        NotAllowedKind.NOT_READABLE,
-                        assertThrows<NotAllowedException>("[$envVar] $table") {
-                            source.queryTable(MYSQL_PRIV_SCHEMA, table, opts)
-                        }.kind,
-                    )
+                    assertThrows<NotReadableException>("[$envVar] $table") {
+                        source.queryTable(MYSQL_PRIV_SCHEMA, table, opts)
+                    }
                 }
                 // stale_view has no catalog columns, so common-values can't blame one.
-                assertEquals(
-                    NotAllowedKind.NOT_READABLE,
-                    assertThrows<NotAllowedException>("[$envVar] common values on stale_view") {
-                        source.commonValues(MYSQL_PRIV_SCHEMA, "stale_view", "id")
-                    }.kind,
-                )
+                assertThrows<NotReadableException>("[$envVar] common values on stale_view") {
+                    source.commonValues(MYSQL_PRIV_SCHEMA, "stale_view", "id")
+                }
             }
         } finally {
             DriverManager.getConnection(adminUrl, adminUser, adminPassword).use { conn ->
