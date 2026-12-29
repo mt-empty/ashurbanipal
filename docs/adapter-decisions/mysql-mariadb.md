@@ -158,7 +158,7 @@ engines.
 A bare `DECIMAL` cast is `DECIMAL(10,0)` and rounds `1.75` to `2`, and a fixed
 `DECIMAL(65,30)` cuts a value of over 35 whole digits down without an error.
 
-Five columns need something of their own:
+Six columns need something of their own:
 
 - **`FLOAT`:** a number is `CAST(? AS FLOAT)`, since `0.1` is not the `FLOAT`
   the grid shows as `0.1`. So MySQL refuses a number a `FLOAT` cannot hold
@@ -177,6 +177,14 @@ Five columns need something of their own:
 - **`TIME` (MySQL):** `IN` runs as an `=` for each value, joined by `OR`. MySQL
   finds no row for a list of bound values (`time_col IN (?, ?)`), even cast to
   `TIME`; written in the SQL the same list works, and so it does on MariaDB.
+- **`DATE` (MySQL):** Rust runs `IN` the same way. MySQL 9.7.4 (not 8.4) runs a
+  reused `date_col IN (?, ?)` with the last run's date in place of a value it
+  can't read, so `IN ('junk', 'junk')` finds the rows of the list before it. Go,
+  Node, Flask and Spring by default send each list as a new statement, or in the
+  SQL. Spring does reuse one where the host turns on Connector/J's
+  `useServerPrepStmts` and `cachePrepStmts`, and can find those rows (accepted
+  gap: with values in the SQL, MySQL refuses `date_col = 'junk'` but runs the
+  list, so splitting it would refuse more by default).
 - **`BINARY` types:** `\x00ff` is decoded by the port and bound as bytes, so the
   index serves `=` and `IN`: 2 of 20,000 rows examined, on both engines. Any
   other text is bound as it is.

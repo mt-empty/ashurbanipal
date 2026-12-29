@@ -308,7 +308,9 @@ fn typed_column(name: Ident, data_type: &str, column_type: &str, variant: Varian
         },
         sorts_by_prefix: sorts_by_prefix(data_type),
         // MySQL finds no row for a `TIME` in a list of bound values, cast or not.
-        splits_lists: class == ColumnClass::Time && variant == Variant::MySql,
+        // For a `DATE`, 9.7 keeps the last run's date where it can't read a new one.
+        splits_lists: variant == Variant::MySql
+            && (class == ColumnClass::Time || data_type.eq_ignore_ascii_case("date")),
         ..ColMeta::new(name, column_type, class)
     }
 }
@@ -2420,6 +2422,21 @@ mod tests {
         assert_eq!(column_class("double"), Float);
         assert_eq!(column_class("uuid"), Uuid);
         assert_eq!(column_class("geometry"), Other);
+    }
+
+    #[test]
+    fn mysql_splits_a_list_of_dates_or_times() {
+        let splits = |data_type, variant| {
+            let name = Ident::from_catalog("c".into());
+            typed_column(name, data_type, data_type, variant).splits_lists
+        };
+        for data_type in ["date", "DATE", "time"] {
+            assert!(splits(data_type, Variant::MySql), "{data_type}");
+            assert!(!splits(data_type, Variant::MariaDb), "{data_type}");
+        }
+        for data_type in ["datetime", "timestamp", "year", "varchar"] {
+            assert!(!splits(data_type, Variant::MySql), "{data_type}");
+        }
     }
 
     #[test]
