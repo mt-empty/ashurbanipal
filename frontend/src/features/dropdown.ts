@@ -1,4 +1,4 @@
-import { $, el, isComposing } from "../core/dom.js";
+import { $, el, isComposing, menuLine } from "../core/dom.js";
 import { fuzzyFilter } from "../lib/fuzzy.js";
 import { stepIndex } from "../lib/list-keys.js";
 import { returnFocusOnClose } from "./popover-focus.js";
@@ -15,6 +15,8 @@ export interface DropdownOption {
   // A small badge after the label.
   tag?: { text: string; title: string };
   blocked?: boolean;
+  // A line above the row, parting it from the rows before; a search leaves it out.
+  lineAbove?: boolean;
 }
 
 export interface DropdownOptions {
@@ -29,6 +31,8 @@ export interface DropdownOptions {
   mono?: boolean;
   // A search box above the rows narrows them by fuzzy match as the user types.
   searchable?: boolean;
+  // The menu is as wide as its button or its text, for rows of a character or two.
+  narrow?: boolean;
   onPick: (value: string) => void;
 }
 
@@ -77,7 +81,7 @@ function renderRows(query: string): void {
   const opts = current as DropdownOptions;
   const shown = query.trim() ? fuzzyFilter(query, rows, (o) => o.label) : rows;
   list.replaceChildren(
-    ...shown.map((o) => {
+    ...shown.flatMap((o) => {
       const row = el("button");
       row.type = "button";
       row.className = "dd-row";
@@ -105,7 +109,7 @@ function renderRows(query: string): void {
         closeMenu();
         opts.onPick(o.value);
       };
-      return row;
+      return o.lineAbove && !query.trim() ? [menuLine(), row] : [row];
     }),
   );
   if (shown.length === 0) {
@@ -127,6 +131,7 @@ function open(button: HTMLButtonElement, opts: DropdownOptions): void {
   box.hidden = !opts.searchable;
   box.value = "";
   box.setAttribute("aria-label", `search: ${opts.ariaLabel}`);
+  pop().classList.toggle("narrow", opts.narrow === true);
   rows = optionsOf(opts);
   renderRows("");
   pop().showPopover();

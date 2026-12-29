@@ -274,3 +274,9 @@ should block on.
   long value. Without hover, in a narrow window or beside a disabled line, the
   option is an indented line instead (`features/referenced-by.ts`). *(Derives from: error prevention; user
   control and freedom.)*
+- **R21 — A menu guides by its order, and offers everything.** The database
+  decides what compares, so no column or operator is greyed out or left out.
+  Where two columns are compared, the likely matches for the one already picked
+  come first, above a line: the foreign key, the same type, the same kind of
+  type. The filter lists the operators likely for the column's type first. *(Derives
+  from: recognition rather than recall; user control and freedom.)*

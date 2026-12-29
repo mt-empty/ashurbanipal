@@ -12,7 +12,7 @@ import {
   setTableAt,
 } from "../lib/join-draft.js";
 import { JOIN_MAX_PAIRS, JOIN_MAX_TABLES, PAIR_OPS } from "../lib/join-dsl.js";
-import { findForeignKey, truncateType } from "../lib/join-types.js";
+import { findForeignKey, keyBetween, likelyColumns, type PlacedColumn, truncateType } from "../lib/join-types.js";
 import { distinctRefs, refKey, relatedTables } from "../lib/table-ref.js";
 import { createDropdown, type DropdownOption, lastDropdownLabel, reattachOpenMenu } from "./dropdown.js";
 import { cachedColumns, cachedTablesIn, tableColumns, tablesIn, tablesInFailure } from "./join-catalog.js";
@@ -21,6 +21,29 @@ import { fetchReferencedBy, peekReferencedBy } from "./referenced-by.js";
 // The Form half of the join overlay: edits a Draft in place and tells
 // the dialog when it changed. Menus and buttons re-render the form; typing in an
 // alias box does not, so the caret stays put.
+
+// A column menu longer than this gets a search box.
+const SEARCHABLE_COLUMNS = 10;
+
+type JoinColumn = PlacedColumn & { pos: number };
+
+// A column menu's rows: the likely matches for the pair's `other` column, a line, then the rest.
+function columnOptions(
+  columns: readonly JoinColumn[],
+  other: JoinColumn | undefined,
+  name: (c: JoinColumn) => { value: string; label: string },
+): DropdownOption[] {
+  const { likely, rest } = likelyColumns(columns, other);
+  return [...likely, ...rest].map((c, i) => {
+    const key = other && keyBetween(c, other);
+    return {
+      ...name(c),
+      note: truncateType(c.column.type),
+      tag: key ? { text: "FK", title: key } : undefined,
+      lineAbove: i > 0 && i === likely.length,
+    };
+  });
+}
 
 function textButton(text: string, className: string, label: string, run: () => void): HTMLButtonElement {
   const b = el("button", className, text);
@@ -45,6 +68,8 @@ export function mountJoinForm(root: HTMLElement, onChange: () => void): JoinForm
   const nameAt = (pos: number): string => slot(pos).alias.trim() || tableAt(pos);
   const columnsAt = (pos: number): Column[] => (tableAt(pos) ? (cachedColumns(refAt(pos)) ?? []) : []);
   const columnOf = (pos: number, column: string): Column | undefined => columnsAt(pos).find((c) => c.name === column);
+
+  const placed = (pos: number, column: Column): JoinColumn => ({ pos, table: refAt(pos), name: column.name, column });
 
   const earlierAt = (pos: number): { table: TableRef; columns: Column[] }[] =>
     Array.from({ length: pos }, (_, p) => ({ table: refAt(p), columns: columnsAt(p) }));
@@ -193,14 +218,18 @@ export function mountJoinForm(root: HTMLElement, onChange: () => void): JoinForm
     const which = first ? "" : ` pair ${k + 1}`;
     const rightCol = columnOf(pos, pair.rightColumn);
     const leftCol = columnOf(pair.leftJoin, pair.leftColumn);
-    const leftOptions = Array.from({ length: pos }, (_, p) => p).flatMap((p) =>
-      columnsAt(p).map((c) => ({
-        value: `${p}|${c.name}`,
-        label: `${nameAt(p)}.${c.name}`,
-        note: truncateType(c.type),
-      })),
+    const left = leftCol && placed(pair.leftJoin, leftCol);
+    const right = rightCol && placed(pos, rightCol);
+    const earlier = Array.from({ length: pos }, (_, p) => columnsAt(p).map((c) => placed(p, c))).flat();
+    const leftOptions = columnOptions(earlier, right, (c) => ({
+      value: `${c.pos}|${c.name}`,
+      label: `${nameAt(c.pos)}.${c.name}`,
+    }));
+    const rightOptions = columnOptions(
+      columnsAt(pos).map((c) => placed(pos, c)),
+      left,
+      (c) => ({ value: c.name, label: c.name }),
     );
-    const rightOptions = columnsAt(pos).map((c) => ({ value: c.name, label: c.name, note: truncateType(c.type) }));
     const parts: Node[] = [
       el("span", "j-kw", first ? "on" : "and"),
       createDropdown({
@@ -210,6 +239,7 @@ export function mountJoinForm(root: HTMLElement, onChange: () => void): JoinForm
         display: pair.leftColumn ? `${nameAt(pair.leftJoin)}.${pair.leftColumn}` : undefined,
         placeholder: "choose column",
         mono: true,
+        searchable: leftOptions.length > SEARCHABLE_COLUMNS,
         onPick: (v) => {
           const [p, ...rest] = v.split("|");
           pair.leftJoin = Number(p);
@@ -223,6 +253,7 @@ export function mountJoinForm(root: HTMLElement, onChange: () => void): JoinForm
         value: pair.op,
         placeholder: "=",
         mono: true,
+        narrow: true,
         onPick: (v) => {
           pair.op = v as PairOp;
           changed(true);
@@ -235,6 +266,7 @@ export function mountJoinForm(root: HTMLElement, onChange: () => void): JoinForm
         display: pair.rightColumn ? `${nameAt(pos)}.${pair.rightColumn}` : undefined,
         placeholder: "choose column",
         mono: true,
+        searchable: rightOptions.length > SEARCHABLE_COLUMNS,
         onPick: (v) => {
           pair.rightColumn = v;
           changed(true);

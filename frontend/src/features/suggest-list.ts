@@ -1,4 +1,4 @@
-import { el, isComposing } from "../core/dom.js";
+import { el, isComposing, menuLine } from "../core/dom.js";
 import type { KeyDescription } from "../lib/column-key.js";
 import { keyIcon } from "./column-parts.js";
 
@@ -13,6 +13,8 @@ export interface Suggestion {
   key?: KeyDescription | null;
   // Accepting it goes straight on to the next part, with no space after it (an object key's `->`).
   continues?: boolean;
+  // A line above the row, parting it from the rows before.
+  lineAbove?: boolean;
 }
 
 interface SuggestOptions {
@@ -69,7 +71,7 @@ export function createSuggestList(opts: SuggestOptions): SuggestList {
 
   const render = (): void => {
     list.replaceChildren(
-      ...matches.map((suggestion, i) => {
+      ...matches.flatMap((suggestion, i) => {
         const btn = el("button");
         btn.type = "button";
         const text = [suggestion.label, suggestion.note, suggestion.key?.label, suggestion.tag].filter(Boolean);
@@ -94,12 +96,12 @@ export function createSuggestList(opts: SuggestOptions): SuggestList {
         // popup before its own click handler runs.
         btn.onmousedown = (e) => e.preventDefault();
         btn.onclick = () => accept(i);
-        return btn;
+        return suggestion.lineAbove ? [menuLine(), btn] : [btn];
       }),
     );
     // Arrow-key moves change .active without mouse involvement, so the
     // list has to scroll itself.
-    list.children[index]?.scrollIntoView({ block: "nearest" });
+    list.querySelectorAll("button")[index]?.scrollIntoView({ block: "nearest" });
     if (index >= 0) input.setAttribute("aria-activedescendant", `${idPrefix}-${index}`);
     else input.removeAttribute("aria-activedescendant");
   };

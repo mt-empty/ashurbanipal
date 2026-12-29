@@ -18,6 +18,13 @@ export function el<K extends keyof HTMLElementTagNameMap>(
   return e;
 }
 
+// The line in a menu between its likely rows and the rest.
+export function menuLine(): HTMLElement {
+  const line = el("div", "menu-line");
+  line.setAttribute("role", "presentation");
+  return line;
+}
+
 // Same policy as $, for a selector against a freshly-cloned <template> or a
 // known-present subtree.
 export function qs<T extends Element>(root: ParentNode, selector: string): T {

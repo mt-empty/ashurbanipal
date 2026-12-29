@@ -2,7 +2,7 @@
 // may come next. It never throws and never judges the text — parseFilterDsl
 // (spec/filter-dsl.md) alone decides what is accepted.
 
-import type { FilterOp, PathStep } from "../core/types.js";
+import type { ColumnClass, FilterOp, PathStep } from "../core/types.js";
 
 export type TokenKind = "column" | "arrow" | "key" | "op" | "value" | "keyword" | "space" | "plain";
 
@@ -278,10 +278,10 @@ export function completionAt(text: string): Completion {
 export const FILTER_OPERATORS: readonly FilterOp[] = [
   "=",
   "!=",
-  ">",
   "<",
-  ">=",
   "<=",
+  ">",
+  ">=",
   "LIKE",
   "ILIKE",
   "IN",
@@ -289,10 +289,30 @@ export const FILTER_OPERATORS: readonly FilterOp[] = [
   "IS NULL",
   "IS NOT NULL",
 ];
+const ALL_OPERATORS = [...FILTER_OPERATORS, "NOT IN", "NOT BETWEEN", "NOT LIKE", "NOT ILIKE"];
+
+const startingWith = (first: readonly string[]): readonly string[] => [
+  ...first,
+  ...ALL_OPERATORS.filter((op) => !first.includes(op)),
+];
+const NULLS = ["IS NULL", "IS NOT NULL"];
+const LIKES = ["LIKE", "ILIKE"];
+const NOT_LIKES = ["NOT LIKE", "NOT ILIKE"];
+const TEXT_OPERATORS = startingWith(["=", "!=", ...LIKES, "IN", ...NULLS, ...NOT_LIKES, "NOT IN"]);
+const COMPARISONS = ["=", "!=", "<", "<=", ">", ">="];
+const ORDERED_OPERATORS = startingWith([...COMPARISONS, "BETWEEN", "IN", ...NULLS, "NOT IN", "NOT BETWEEN"]);
+const OTHER_OPERATORS = startingWith(["=", "!=", "IN", "NOT IN", ...NULLS, ...LIKES, ...NOT_LIKES]);
+
+// Every operator the filter takes, the likely ones for a column's class first.
+export function operatorsFor(cls: ColumnClass | undefined): readonly string[] {
+  if (cls === "text") return TEXT_OPERATORS;
+  const ordered = cls === "number" || cls === "float" || cls === "temporal" || cls === "time";
+  return ordered ? ORDERED_OPERATORS : OTHER_OPERATORS;
+}
 
 // The words the grammar accepts next, for the tokens that are keywords.
 export function optionsFor(expect: Expect): readonly string[] {
-  if (expect === "operator") return [...FILTER_OPERATORS, "NOT IN", "NOT BETWEEN", "NOT LIKE", "NOT ILIKE"];
+  if (expect === "operator") return ALL_OPERATORS;
   if (expect === "joiner") return ["AND", "OR"];
   if (expect === "isTail") return ["NULL", "NOT NULL"];
   if (expect === "notTail") return ["IN", "BETWEEN", "LIKE", "ILIKE"];

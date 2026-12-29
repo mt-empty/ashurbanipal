@@ -1,6 +1,6 @@
 # Let the database decide every comparison
 
-> **Status:** OPEN · **Priority:** P2 · **Area:** spec, ports, conformance, frontend, docs, e2e
+> **Status:** DONE · **Area:** spec, ports, conformance, frontend, docs, e2e · **Ref:** implemented 2026-12-28 in PR #520 (comparisons, every port) and `join-builder.spec.ts` (menu order)
 
 The viewer refuses comparisons that the database would run. It keeps its own
 list of types that may be joined, its own list of value forms, and its own
@@ -179,7 +179,14 @@ operators, not types.
 ### 3.5 Guiding the user
 
 - The join form and the filter suggestions list likely matches first: foreign
-  keys, then the same type, then the same class. No column is greyed out.
+  keys, then the same type, then the same class, then a line and the rest. No
+  column is greyed out, and a menu of more than ten columns has a search box.
+- The join form picks the operator in a menu as narrow as its text, in the order
+  `=`, `!=`, `<`, `<=`, `>`, `>=`. The filter uses that order too, and starts
+  with what suits the column: `LIKE` for text, ranges for numbers, dates and
+  times, `IN` and `IS NULL` for the rest. The list still holds every operator.
+  Boards CU, CV and CW, option 1 of each, with CX for the special cases (chosen
+  2026-12-28).
 - The viewer writes no notes of its own about how a value compares. The
   database's warnings do that, and an unknown `ENUM` label just finds nothing.
 - When a join with no `=` pair times out, the message suggests adding one.
@@ -226,9 +233,7 @@ operators, not types.
 - **Swapped sides.** Writing a pair earlier-table first must also flip `<`
   and `>`, in the join text and wherever a port writes `on` as `right = left`.
 - **`enum_type` and `collation`.** Only the type check reads them in the page.
-  Drop them unless the menu order needs them.
-- **The menu order and the join form's final operator control** need a design
-  first.
+  Drop them: the menu order needs only the type and the class.
 
 ## 5. Not in this story
 
@@ -248,7 +253,7 @@ it:
    menu in the join form, and the database's refusals (§3.4).
 2. Typed values, with the click fixes and the database's warnings.
 3. JSON paths.
-4. The menu order and the final operator control, after a design.
+4. The menu order and the operator control (§3.5).
 
 Then the other ports, one commit each: Go, Node, Flask and Spring Boot. They
 share the page and the fixtures, so their checks fail until their own commit.

@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { filterDslErrorAt } from "../src/lib/filter-dsl.ts";
-import { completionAt, endsInUnfinishedWord, nameOf, tokenizeFilterDsl } from "../src/lib/filter-tokens.ts";
+import {
+  completionAt,
+  endsInUnfinishedWord,
+  nameOf,
+  operatorsFor,
+  optionsFor,
+  tokenizeFilterDsl,
+} from "../src/lib/filter-tokens.ts";
 
 interface ParserCase {
   name: string;
@@ -303,4 +310,14 @@ test("nameOf reads a typed column with its quotes taken off, closed or not", () 
   assert.equal(nameOf('"a""b'), 'a"b');
   assert.equal(nameOf('o."un'), "o.un");
   assert.equal(nameOf('"my o"."unit price"'), "my o.unit price");
+});
+
+test("every kind of column is offered the same operators, only in another order", () => {
+  const all = [...optionsFor("operator")].sort();
+  assert.equal(new Set(all).size, 16);
+  for (const cls of ["text", "number", "float", "temporal", "time", "boolean", "json", undefined] as const)
+    assert.deepEqual([...operatorsFor(cls)].sort(), all, String(cls));
+  assert.equal(operatorsFor("text")[2], "LIKE");
+  assert.equal(operatorsFor("temporal")[6], "BETWEEN");
+  assert.equal(operatorsFor("boolean")[2], "IN");
 });

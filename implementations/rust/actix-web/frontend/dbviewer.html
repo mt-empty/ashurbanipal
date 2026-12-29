@@ -1095,7 +1095,7 @@ button.dg-name:focus-visible::after { outline: var(--focus-ring); outline-offset
    z-index decides whether it is over or behind the sticky table header. */
 #filter-suggest { position: absolute; z-index: 1; top: calc(100% + .15rem); left: 0;
           background: canvas; color: inherit; border: 1px solid var(--border-strong);
-          border-radius: 8px; padding: .2rem; max-width: 26rem; max-height: 10rem;
+          border-radius: 8px; padding: .2rem; max-width: 26rem; max-height: 14rem;
           overflow: auto; box-shadow: 0 4px 16px #0004; }
 #filter-suggest button { display: flex; align-items: baseline; width: 100%; box-sizing: border-box; white-space: nowrap;
           background: none; border: none; font: inherit; font-family: var(--font-mono); color: inherit;
@@ -1213,12 +1213,15 @@ thead tr.bands + tr th { top: var(--band-h); }
 .dd.empty { color: var(--text-muted); }
 .dd:hover { background: var(--hover); }
 .dd:focus-visible, .j-alias:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
-#dd-pop { position: fixed; position-anchor: --dd-anchor; position-try-fallbacks: flip-block;
+#dd-pop { position: fixed; position-anchor: --dd-anchor;
+          position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
           inset: auto; top: calc(anchor(bottom) + .25rem); left: anchor(left); margin: 0;
           border: 1px solid var(--border-strong); border-radius: 8px; padding: .2rem; min-width: 14rem;
           width: max-content; max-width: min(26rem, 90vw); max-height: 16rem; overflow: auto;
           box-shadow: 0 4px 16px #0004; font-size: .8125rem; }
+#dd-pop.narrow { min-width: anchor-size(width); }
 #dd-pop-list { display: flex; flex-direction: column; }
+.menu-line { height: 1px; margin: .2rem .5rem; background: var(--border-strong); }
 #dd-pop-search { position: sticky; top: 0; z-index: 1; box-sizing: border-box; width: 100%; margin-bottom: .2rem;
                  padding: .3rem .5rem; border: 1px solid var(--border); border-radius: 6px; font: inherit;
                  font-family: var(--font-mono); background: Canvas; color: inherit; }
@@ -1673,6 +1676,11 @@ function el(tag, className, text) {
   if (className) e.className = className;
   if (text !== void 0) e.textContent = text;
   return e;
+}
+function menuLine() {
+  const line = el("div", "menu-line");
+  line.setAttribute("role", "presentation");
+  return line;
 }
 function qs(root4, selector) {
   const el2 = root4.querySelector(selector);
@@ -4841,10 +4849,10 @@ function completionAt(text) {
 var FILTER_OPERATORS = [
   "=",
   "!=",
-  ">",
   "<",
-  ">=",
   "<=",
+  ">",
+  ">=",
   "LIKE",
   "ILIKE",
   "IN",
@@ -4852,8 +4860,25 @@ var FILTER_OPERATORS = [
   "IS NULL",
   "IS NOT NULL"
 ];
+var ALL_OPERATORS = [...FILTER_OPERATORS, "NOT IN", "NOT BETWEEN", "NOT LIKE", "NOT ILIKE"];
+var startingWith = (first) => [
+  ...first,
+  ...ALL_OPERATORS.filter((op) => !first.includes(op))
+];
+var NULLS = ["IS NULL", "IS NOT NULL"];
+var LIKES = ["LIKE", "ILIKE"];
+var NOT_LIKES = ["NOT LIKE", "NOT ILIKE"];
+var TEXT_OPERATORS = startingWith(["=", "!=", ...LIKES, "IN", ...NULLS, ...NOT_LIKES, "NOT IN"]);
+var COMPARISONS = ["=", "!=", "<", "<=", ">", ">="];
+var ORDERED_OPERATORS = startingWith([...COMPARISONS, "BETWEEN", "IN", ...NULLS, "NOT IN", "NOT BETWEEN"]);
+var OTHER_OPERATORS = startingWith(["=", "!=", "IN", "NOT IN", ...NULLS, ...LIKES, ...NOT_LIKES]);
+function operatorsFor(cls) {
+  if (cls === "text") return TEXT_OPERATORS;
+  const ordered = cls === "number" || cls === "float" || cls === "temporal" || cls === "time";
+  return ordered ? ORDERED_OPERATORS : OTHER_OPERATORS;
+}
 function optionsFor(expect) {
-  if (expect === "operator") return [...FILTER_OPERATORS, "NOT IN", "NOT BETWEEN", "NOT LIKE", "NOT ILIKE"];
+  if (expect === "operator") return ALL_OPERATORS;
   if (expect === "joiner") return ["AND", "OR"];
   if (expect === "isTail") return ["NULL", "NOT NULL"];
   if (expect === "notTail") return ["IN", "BETWEEN", "LIKE", "ILIKE"];
@@ -5208,6 +5233,27 @@ function findForeignKey(earlier, table2, own2) {
   }
   return null;
 }
+function refersToColumn(from, to) {
+  if (from.table === null || to.table === null) return false;
+  return refersTo(from.column, from.table, to.table) && from.column.references?.column === to.name;
+}
+function keyBetween(a, b) {
+  const text = (from, to) => `${from.table?.table}.${from.name} \u2192 ${to.table?.table}.${to.name}`;
+  if (refersToColumn(a, b)) return text(a, b);
+  return refersToColumn(b, a) ? text(b, a) : null;
+}
+var MIXED = ["array", "other"];
+var kindOf = (c) => c.class === "float" ? "number" : c.class;
+function rank(a, b) {
+  if (keyBetween(a, b)) return 0;
+  if (a.column.type === b.column.type) return a.name === b.name ? 1 : 2;
+  return kindOf(a.column) === kindOf(b.column) && !MIXED.includes(a.column.class) ? 3 : null;
+}
+function likelyColumns(columns, other) {
+  const ranked = columns.map((c) => ({ c, at: other ? rank(c, other) : null }));
+  const likely = ranked.filter((r) => r.at !== null).sort((a, b) => a.at - b.at);
+  return { likely: likely.map((r) => r.c), rest: ranked.filter((r) => r.at === null).map((r) => r.c) };
+}
 
 // src/lib/fuzzy.ts
 var BOUNDARY = /[_\-. ]/;
@@ -5313,7 +5359,7 @@ function renderRows(query) {
   const opts = current;
   const shown6 = query.trim() ? fuzzyFilter(query, rows, (o) => o.label) : rows;
   list2.replaceChildren(
-    ...shown6.map((o) => {
+    ...shown6.flatMap((o) => {
       const row3 = el("button");
       row3.type = "button";
       row3.className = "dd-row";
@@ -5341,7 +5387,7 @@ function renderRows(query) {
         closeMenu3();
         opts.onPick(o.value);
       };
-      return row3;
+      return o.lineAbove && !query.trim() ? [menuLine(), row3] : [row3];
     })
   );
   if (shown6.length === 0) {
@@ -5361,6 +5407,7 @@ function open(button2, opts) {
   box2.hidden = !opts.searchable;
   box2.value = "";
   box2.setAttribute("aria-label", `search: ${opts.ariaLabel}`);
+  pop2().classList.toggle("narrow", opts.narrow === true);
   rows = optionsOf(opts);
   renderRows("");
   pop2().showPopover();
@@ -6460,6 +6507,19 @@ function openReferencedByPopover(e, row3, column) {
 }
 
 // src/features/join-form.ts
+var SEARCHABLE_COLUMNS = 10;
+function columnOptions(columns, other, name) {
+  const { likely, rest } = likelyColumns(columns, other);
+  return [...likely, ...rest].map((c, i) => {
+    const key3 = other && keyBetween(c, other);
+    return {
+      ...name(c),
+      note: truncateType(c.column.type),
+      tag: key3 ? { text: "FK", title: key3 } : void 0,
+      lineAbove: i > 0 && i === likely.length
+    };
+  });
+}
 function textButton(text, className, label2, run) {
   const b = el("button", className, text);
   b.type = "button";
@@ -6476,6 +6536,7 @@ function mountJoinForm(root4, onChange) {
   const nameAt = (pos) => slot(pos).alias.trim() || tableAt(pos);
   const columnsAt = (pos) => tableAt(pos) ? cachedColumns(refAt(pos)) ?? [] : [];
   const columnOf = (pos, column) => columnsAt(pos).find((c) => c.name === column);
+  const placed = (pos, column) => ({ pos, table: refAt(pos), name: column.name, column });
   const earlierAt = (pos) => Array.from({ length: pos }, (_, p) => ({ table: refAt(p), columns: columnsAt(p) }));
   function foreignKey(pos) {
     const fk = findForeignKey(earlierAt(pos), refAt(pos), columnsAt(pos));
@@ -6596,14 +6657,18 @@ function mountJoinForm(root4, onChange) {
     const which = first ? "" : ` pair ${k + 1}`;
     const rightCol = columnOf(pos, pair.rightColumn);
     const leftCol = columnOf(pair.leftJoin, pair.leftColumn);
-    const leftOptions = Array.from({ length: pos }, (_, p) => p).flatMap(
-      (p) => columnsAt(p).map((c) => ({
-        value: `${p}|${c.name}`,
-        label: `${nameAt(p)}.${c.name}`,
-        note: truncateType(c.type)
-      }))
+    const left = leftCol && placed(pair.leftJoin, leftCol);
+    const right = rightCol && placed(pos, rightCol);
+    const earlier = Array.from({ length: pos }, (_, p) => columnsAt(p).map((c) => placed(p, c))).flat();
+    const leftOptions = columnOptions(earlier, right, (c) => ({
+      value: `${c.pos}|${c.name}`,
+      label: `${nameAt(c.pos)}.${c.name}`
+    }));
+    const rightOptions = columnOptions(
+      columnsAt(pos).map((c) => placed(pos, c)),
+      left,
+      (c) => ({ value: c.name, label: c.name })
     );
-    const rightOptions = columnsAt(pos).map((c) => ({ value: c.name, label: c.name, note: truncateType(c.type) }));
     const parts = [
       el("span", "j-kw", first ? "on" : "and"),
       createDropdown({
@@ -6613,6 +6678,7 @@ function mountJoinForm(root4, onChange) {
         display: pair.leftColumn ? `${nameAt(pair.leftJoin)}.${pair.leftColumn}` : void 0,
         placeholder: "choose column",
         mono: true,
+        searchable: leftOptions.length > SEARCHABLE_COLUMNS,
         onPick: (v) => {
           const [p, ...rest] = v.split("|");
           pair.leftJoin = Number(p);
@@ -6626,6 +6692,7 @@ function mountJoinForm(root4, onChange) {
         value: pair.op,
         placeholder: "=",
         mono: true,
+        narrow: true,
         onPick: (v) => {
           pair.op = v;
           changed(true);
@@ -6638,6 +6705,7 @@ function mountJoinForm(root4, onChange) {
         display: pair.rightColumn ? `${nameAt(pos)}.${pair.rightColumn}` : void 0,
         placeholder: "choose column",
         mono: true,
+        searchable: rightOptions.length > SEARCHABLE_COLUMNS,
         onPick: (v) => {
           pair.rightColumn = v;
           changed(true);
@@ -7021,7 +7089,7 @@ function createSuggestList(opts) {
   };
   const render9 = () => {
     list2.replaceChildren(
-      ...matches.map((suggestion, i) => {
+      ...matches.flatMap((suggestion, i) => {
         const btn2 = el("button");
         btn2.type = "button";
         const text = [suggestion.label, suggestion.note, suggestion.key?.label, suggestion.tag].filter(Boolean);
@@ -7043,10 +7111,10 @@ function createSuggestList(opts) {
         btn2.setAttribute("aria-selected", String(i === index));
         btn2.onmousedown = (e) => e.preventDefault();
         btn2.onclick = () => accept(i);
-        return btn2;
+        return suggestion.lineAbove ? [menuLine(), btn2] : [btn2];
       })
     );
-    list2.children[index]?.scrollIntoView({ block: "nearest" });
+    list2.querySelectorAll("button")[index]?.scrollIntoView({ block: "nearest" });
     if (index >= 0) input3.setAttribute("aria-activedescendant", `${idPrefix}-${index}`);
     else input3.removeAttribute("aria-activedescendant");
   };
@@ -7824,11 +7892,11 @@ function crossingsLeftOf(level) {
   pieces.sort((a, b) => a.left - b.left || a.rank - b.rank);
   const seen = new Array(pieces.length + 1).fill(0);
   let crossings = 0;
-  pieces.forEach(({ rank }, i) => {
+  pieces.forEach(({ rank: rank2 }, i) => {
     let notBelow = 0;
-    for (let r = rank; r > 0; r -= r & -r) notBelow += seen[r];
+    for (let r = rank2; r > 0; r -= r & -r) notBelow += seen[r];
     crossings += i - notBelow;
-    for (let r = rank; r < seen.length; r += r & -r) seen[r]++;
+    for (let r = rank2; r < seen.length; r += r & -r) seen[r]++;
   });
   return crossings;
 }
@@ -8225,14 +8293,14 @@ function drawDiagram(graph, centre2) {
 function findDiagramTables(tables, query) {
   const wanted = query.trim().toLowerCase();
   if (wanted === "") return [];
-  const rank = (names) => {
+  const rank2 = (names) => {
     if (names.includes(wanted)) return 0;
     return names.some((n) => n.startsWith(wanted)) ? 1 : 2;
   };
   return tables.map(({ schema, table: table2 }, i) => {
     const names = schema === void 0 ? [table2] : [`${schema}.${table2}`, table2];
     return { i, names: names.map((n) => n.toLowerCase()) };
-  }).filter((t) => t.names[0].includes(wanted)).sort((a, b) => rank(a.names) - rank(b.names) || a.i - b.i).map((t) => t.i);
+  }).filter((t) => t.names[0].includes(wanted)).sort((a, b) => rank2(a.names) - rank2(b.names) || a.i - b.i).map((t) => t.i);
 }
 var DIRECTIONS = {
   ArrowLeft: [-1, 0],
@@ -9501,7 +9569,16 @@ function comparableColumns(ctx, left) {
   if (ctx.expect !== "operand" || ctx.partial === "" || ctx.partial.startsWith("'")) return [];
   const typed = nameOf(ctx.partial).toLowerCase();
   const leftKey = columnKey(left);
-  return (getLastPayload()?.columns ?? []).filter((c) => columnKey(c) !== leftKey).filter((c) => [columnKey(c), c.column ?? c.name].some((n) => n.toLowerCase().startsWith(typed))).map((c) => ({ label: columnKey(c), insert: filterColumn(c), note: truncateType(c.type), tag: "column" }));
+  const placed = (c) => ({ table: columnTable(c), name: c.column ?? c.name, column: c });
+  const matches = (getLastPayload()?.columns ?? []).filter((c) => columnKey(c) !== leftKey).filter((c) => [columnKey(c), c.column ?? c.name].some((n) => n.toLowerCase().startsWith(typed))).map(placed);
+  const { likely, rest } = likelyColumns(matches, placed(left));
+  return [...likely, ...rest].map(({ column: c }, i) => ({
+    label: columnKey(c),
+    insert: filterColumn(c),
+    note: truncateType(c.type),
+    tag: "column",
+    lineAbove: i > 0 && i === likely.length
+  }));
 }
 function loadedDocs(column) {
   const col = columnNamed(column);
@@ -9551,7 +9628,8 @@ function updateFilterSuggestions() {
   } else if (ctx.expect === "pathKey") {
     suggestPathKeys(ctx);
   } else if (ctx.expect === "operator") {
-    if (columnNamed(ctx.column)) showFilterSuggestions(ctx, plain(optionsFor("operator")));
+    const col = columnNamed(ctx.column);
+    if (col) showFilterSuggestions(ctx, plain(operatorsFor(col.class)));
   } else if (ctx.expect === "joiner" && ctx.partial !== "") {
     showFilterSuggestions(ctx, plain(optionsFor("joiner")));
   } else if (ctx.expect === "notTail" || ctx.expect === "boundAnd") {

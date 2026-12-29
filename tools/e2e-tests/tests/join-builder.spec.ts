@@ -206,6 +206,69 @@ test("the form offers every column with its type, whatever the other side is", a
   await expect(page.locator(".j-types")).toHaveText("uuid = jsonb");
 });
 
+test("a column menu puts the likely matches for the other column first", async ({ page }) => {
+  await openJoinOverlay(page);
+  await pick(page, "join 1 table", "users");
+  const menu = page.locator("#dd-pop");
+  const items = menu.locator("#dd-pop-list > *");
+  const right = page.getByRole("button", { name: "join 1: column of users" });
+  await right.click();
+  await expect(menu.locator(".dd-row").first()).toHaveAttribute("data-value", "id");
+  await expect(menu.locator(".dd-tag")).toHaveText(["FK"]);
+  await expect(menu.locator(".dd-tag")).toHaveAttribute("title", "orders.user_id → users.id");
+  await expect(items.nth(1)).toHaveClass("menu-line");
+  await page.keyboard.press("Escape");
+  await pick(page, "join 1: column of an earlier table", "0|total_cents");
+  await right.click();
+  // integer first, then the other whole number, then the rest in the table's order.
+  await expect(items.nth(2)).toHaveClass("menu-line");
+  const values = await menu.locator(".dd-row").evaluateAll((rows) => rows.map((r) => (r as HTMLElement).dataset.value));
+  expect(values).toEqual([
+    "login_count",
+    "age",
+    "id",
+    "email",
+    "full_name",
+    "is_active",
+    "metadata",
+    "last_login_at",
+    "created_at",
+  ]);
+  await expect(menu.locator("#dd-pop-search")).toBeHidden();
+});
+
+test("a long column menu can be searched, which leaves the line out", async ({ page }) => {
+  await openJoinOverlay(page);
+  await pick(page, "join 1 table", "builtin_types");
+  await pick(page, "join 1: column of an earlier table", "0|created_at");
+  await page.getByRole("button", { name: "join 1: column of builtin_types" }).click();
+  await expect(page.locator("#dd-pop .dd-row").first()).toHaveAttribute("data-value", "timestamptz_v");
+  await expect(page.locator("#dd-pop .menu-line")).toHaveCount(1);
+  await page.locator("#dd-pop-search").fill("time");
+  await expect(page.locator('#dd-pop .dd-row[data-value="time_v"]')).toBeVisible();
+  await expect(page.locator("#dd-pop .menu-line")).toHaveCount(0);
+});
+
+test("a column menu near the right edge of the window stays inside it", async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 640 });
+  await openJoinOverlay(page);
+  await pick(page, "join 1 table", "builtin_types");
+  await pick(page, "join 1: column of an earlier table", "0|created_at");
+  await page.getByRole("button", { name: "join 1: column of builtin_types" }).click();
+  await expect(page.locator("#dd-pop")).toBeInViewport({ ratio: 1 });
+});
+
+test("the operator menu is only as wide as it needs to be", async ({ page }) => {
+  await openJoinOverlay(page);
+  await pick(page, "join 1 table", "users");
+  await page.getByRole("button", { name: "join 1: operator" }).click();
+  await expect(page.locator("#dd-pop .dd-row")).toHaveText(["=", "!=", "<", "<=", ">", ">="]);
+  expect((await page.locator("#dd-pop").boundingBox())?.width).toBeLessThan(80);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "join 1: column of users" }).click();
+  expect((await page.locator("#dd-pop").boundingBox())?.width).toBeGreaterThan(200);
+});
+
 test("suggestions after JOIN offer a foreign key clause first, then tables with counts", async ({ page }) => {
   await openJoinOverlay(page);
   await writeSql(page, "FROM orders o JOIN ");
