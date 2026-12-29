@@ -82,6 +82,14 @@ export function mountJoinForm(root: HTMLElement, onChange: () => void): JoinForm
   const relatedAt = (pos: number): Map<string, string> =>
     relatedTables(earlierAt(pos).map((e) => ({ ...e, referrers: peekReferencedBy(e.table) })));
 
+  // Tables whose columns could not be read the last time they were asked for.
+  const unread = new Set<string>();
+  const whyNoColumns = (positions: number[]): string => {
+    const named = positions.filter((p) => tableAt(p) !== "").map((p) => refKey(refAt(p)));
+    if (named.length === 0) return "choose a table first";
+    return named.some((key) => unread.has(key)) ? "could not list columns" : "loading…";
+  };
+
   const namedRefs = (): TableRef[] => distinctRefs([draft, ...draft.joins].filter((t) => t.table !== "").map(refFor));
 
   // Columns arrive lazily; a table whose lookup fails shows no columns rather than blocking the form.
@@ -90,8 +98,16 @@ export function mountJoinForm(root: HTMLElement, onChange: () => void): JoinForm
     if (missing.length === 0) return;
     const token = ++loadToken;
     const results = await Promise.allSettled(missing.map(tableColumns));
+    missing.forEach((r, i) => {
+      if (results[i].status === "rejected") unread.add(refKey(r));
+      else unread.delete(refKey(r));
+    });
     // Re-rendering after only failures would ask again, forever.
-    if (token !== loadToken || !results.some((r) => r.status === "fulfilled")) return;
+    if (token !== loadToken) return;
+    if (!results.some((r) => r.status === "fulfilled")) {
+      reattachOpenMenu(root);
+      return;
+    }
     // A foreign key between the new table and an earlier one is suggested, not required.
     draft.joins.forEach((j, i) => {
       const first = j.on[0];
@@ -240,6 +256,7 @@ export function mountJoinForm(root: HTMLElement, onChange: () => void): JoinForm
         placeholder: "choose column",
         mono: true,
         searchable: leftOptions.length > SEARCHABLE_COLUMNS,
+        empty: () => whyNoColumns(Array.from({ length: pos }, (_, p) => p)),
         onPick: (v) => {
           const [p, ...rest] = v.split("|");
           pair.leftJoin = Number(p);
@@ -267,6 +284,7 @@ export function mountJoinForm(root: HTMLElement, onChange: () => void): JoinForm
         placeholder: "choose column",
         mono: true,
         searchable: rightOptions.length > SEARCHABLE_COLUMNS,
+        empty: () => whyNoColumns([pos]),
         onPick: (v) => {
           pair.rightColumn = v;
           changed(true);

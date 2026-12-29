@@ -56,19 +56,21 @@ export function keyBetween(a: PlacedColumn, b: PlacedColumn): string | null {
   return refersToColumn(b, a) ? text(b, a) : null;
 }
 
-// Classes whose types say little about each other, so sharing one is no hint.
-const MIXED: readonly ColumnClass[] = ["array", "other"];
+// Classes whose types say little about each other, so sharing one is no hint. Postgres
+// compares no two enum types.
+const MIXED: readonly ColumnClass[] = ["array", "enum", "other"];
 const kindOf = (c: Column): ColumnClass => (c.class === "float" ? "number" : c.class);
 
 function rank(a: PlacedColumn, b: PlacedColumn): number | null {
   if (keyBetween(a, b)) return 0;
-  if (a.column.type === b.column.type) return a.name === b.name ? 1 : 2;
-  return kindOf(a.column) === kindOf(b.column) && !MIXED.includes(a.column.class) ? 3 : null;
+  const other = a.name === b.name ? 0 : 1;
+  if (a.column.type === b.column.type) return 1 + other;
+  return kindOf(a.column) === kindOf(b.column) && !MIXED.includes(a.column.class) ? 3 + other : null;
 }
 
 // Splits columns into the likely matches for `other`, likeliest first, and the
-// rest in their own order: a foreign key, then the same type (the same name
-// first), then the same kind of type. A guide for a menu, never a check.
+// rest in their own order: a foreign key, then the same type, then the same kind
+// of type, the same name first in each. A guide for a menu, never a check.
 export function likelyColumns<T extends PlacedColumn>(
   columns: readonly T[],
   other: PlacedColumn | undefined,

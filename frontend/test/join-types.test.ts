@@ -49,8 +49,14 @@ test("then the same type, the same name first, then the same kind of type", () =
   ]);
 });
 
-test("types that share only the class `other` or `array` are not likely", () => {
+test("the same name comes first where only the length differs too", () => {
+  const columns = [col("t", "first_name", "varchar(50)", "text"), col("t", "email", "varchar(100)", "text")];
+  assert.deepEqual(split(col("u", "email", "varchar(255)", "text"), columns)[0], ["email", "first_name"]);
+});
+
+test("types that share only the class `other`, `array` or `enum` are not likely", () => {
   const columns = [col("t", "ip", "inet", "other"), col("t", "tags", "text[]", "array")];
+  assert.deepEqual(split(col("u", "status", "order_status", "enum"), [col("t", "s", "payment_status", "enum")])[0], []);
   assert.deepEqual(split(col("u", "cost", "money", "other"), columns)[0], []);
   assert.deepEqual(split(col("u", "ids", "integer[]", "array"), columns)[0], []);
   assert.deepEqual(split(col("u", "host", "inet", "other"), columns)[0], ["ip"]);

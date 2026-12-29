@@ -1,5 +1,14 @@
 import { expect, test } from "./support/fixtures";
-import { gotoApp, SAVED_JOINS_KEY, selectTable, urlParam, waitForIdle } from "./support/helpers";
+import {
+  apiCall,
+  failRequests,
+  gotoApp,
+  holdRequests,
+  SAVED_JOINS_KEY,
+  selectTable,
+  urlParam,
+  waitForIdle,
+} from "./support/helpers";
 import {
   expandTableChips,
   gotoJoin,
@@ -247,6 +256,60 @@ test("a long column menu can be searched, which leaves the line out", async ({ p
   await page.locator("#dd-pop-search").fill("time");
   await expect(page.locator('#dd-pop .dd-row[data-value="time_v"]')).toBeVisible();
   await expect(page.locator("#dd-pop .menu-line")).toHaveCount(0);
+});
+
+test("Enter in a long column menu keeps the column picked before, and Space picks a row", async ({ page }) => {
+  await openJoinOverlay(page);
+  await pick(page, "join 1 table", "builtin_types");
+  await pick(page, "join 1: column of an earlier table", "0|created_at");
+  await pick(page, "join 1: column of builtin_types", "text_v");
+  const button = page.getByRole("button", { name: "join 1: column of builtin_types" });
+  await button.click();
+  await expect(page.locator("#dd-pop-search")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#dd-pop")).toBeHidden();
+  await expect(button).toHaveText("builtin_types.text_v ▾");
+  // Down starts from the picked row, and Space picks the row it is on.
+  await button.click();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.locator('#dd-pop .dd-row[data-value="text_v"]')).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Space");
+  await expect(button).toHaveText("builtin_types.oid_v ▾");
+});
+
+test("a column menu opened while its columns load says so, then takes the keys", async ({ page }) => {
+  await openJoinOverlay(page);
+  const release = await holdRequests(page, apiCall("/tables/data", { table: "builtin_types" }));
+  await pick(page, "join 1 table", "builtin_types");
+  await page.getByRole("button", { name: "join 1: column of builtin_types" }).click();
+  await expect(page.locator("#dd-pop .dd-none")).toHaveText("loading…");
+  release();
+  await expect(page.locator("#dd-pop .dd-row").first()).toBeVisible();
+  await expect(page.locator("#dd-pop-search")).toBeFocused();
+});
+
+test("a column menu says when its table's columns could not be read", async ({ page }) => {
+  await openJoinOverlay(page);
+  await failRequests(page, apiCall("/tables/data", { table: "builtin_types" }));
+  await pick(page, "join 1 table", "builtin_types");
+  await page.getByRole("button", { name: "join 1: column of builtin_types" }).click();
+  await expect(page.locator("#dd-pop .dd-none")).toHaveText("could not list columns");
+});
+
+test("an open menu keeps the focused row when the form behind it is redrawn", async ({ page }) => {
+  await openJoinOverlay(page);
+  const release = await holdRequests(page, apiCall("/tables/data", { table: "users" }));
+  await pick(page, "join 1 table", "users");
+  await page.getByRole("button", { name: "join 1: operator" }).click();
+  await page.keyboard.press("ArrowDown");
+  const second = page.locator('#dd-pop .dd-row[data-value="!="]');
+  await expect(second).toBeFocused();
+  release();
+  await expect(page.locator(".j-types")).toHaveText("uuid = uuid");
+  await expect(second).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: "join 1: operator" })).toHaveText("!= ▾");
 });
 
 test("a column menu near the right edge of the window stays inside it", async ({ page }) => {

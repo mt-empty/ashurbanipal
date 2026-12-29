@@ -1190,9 +1190,10 @@ thead tr.bands + tr th { top: var(--band-h); }
           border: 1px solid var(--border-strong); border-radius: 8px; padding: .2rem; min-width: 14rem;
           width: max-content; max-width: min(26rem, 90vw); max-height: 16rem; overflow: auto;
           box-shadow: 0 4px 16px #0004; font-size: .8125rem; }
+#dd-pop:focus-visible { outline: none; }
 #dd-pop.narrow { min-width: anchor-size(width); }
 #dd-pop-list { display: flex; flex-direction: column; }
-.menu-line { height: 1px; margin: .2rem .5rem; background: var(--border-strong); }
+.menu-line { margin: .2rem .5rem; border-top: 1px solid var(--border-strong); }
 #dd-pop-search { position: sticky; top: 0; z-index: 1; box-sizing: border-box; width: 100%; margin-bottom: .2rem;
                  padding: .3rem .5rem; border: 1px solid var(--border); border-radius: 6px; font: inherit;
                  font-family: var(--font-mono); background: Canvas; color: inherit; }
