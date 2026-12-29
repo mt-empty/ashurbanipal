@@ -2425,6 +2425,21 @@ mod tests {
     }
 
     #[test]
+    fn mysql_splits_a_list_of_dates_or_times() {
+        let splits = |data_type, variant| {
+            let name = Ident::from_catalog("c".into());
+            typed_column(name, data_type, data_type, variant).splits_lists
+        };
+        for data_type in ["date", "DATE", "time"] {
+            assert!(splits(data_type, Variant::MySql), "{data_type}");
+            assert!(!splits(data_type, Variant::MariaDb), "{data_type}");
+        }
+        for data_type in ["datetime", "timestamp", "year", "varchar"] {
+            assert!(!splits(data_type, Variant::MySql), "{data_type}");
+        }
+    }
+
+    #[test]
     fn types_cast_cannot_read_get_their_own_rendering() {
         use Render::*;
         for dt in [
