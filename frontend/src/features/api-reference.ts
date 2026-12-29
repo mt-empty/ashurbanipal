@@ -46,7 +46,7 @@ function buildApiReference() {
         method: "GET",
         path: `${base}/tables`,
         summary:
-          "List the tables, views and materialized views in the resolved schema — also the allow-list for every other endpoint's `table` param. `kind` is `table`, `view` or `materialized_view`; treat an unknown value as `table`. A view has no keys, no row estimate and no structure.",
+          "List the tables, views, materialized views and foreign tables in the resolved schema, whether or not the connected role can read them — also the allow-list for every other endpoint's `table` param. `kind` is `table`, `view` or `materialized_view`; treat an unknown value as `table`. A view has no keys, no row estimate and no structure.",
         params: [
           { name: "source", required: false, notes: "same as GET /schemas" },
           {
@@ -172,7 +172,7 @@ function buildApiReference() {
         method: "GET",
         path: `${base}/tables/join`,
         summary:
-          "Rows of up to 4 tables joined server-side (INNER or LEFT, 1-3 column pairs per join), read-only. Every table and column name is checked against the live catalog. A pair is `left op right`, with `op` one of = != < <= > >=, and may compare any two columns: the database decides whether their types compare. Positions: the start table is 0 and `joins[]` entries are 1..n; a `left` reference may only point at an earlier position. The response has `has_more` and never a total. A column carries `join`, `table` and `column` beside a unique `name` label (never parse the label), plus `schema` when its table is outside the request's schema; its `references.schema` stays relative to that table's own schema. Rows are keyed by label and a LEFT-join miss is null. Anything wrong with `join` itself (shape, an unknown schema, table or column, the size limit) is a 400 with `code: invalid_join`; a comparison the database refuses is a 400 with `code: query_failed` and the database's own message as `title`; a bad `filter`, `sort` or `order` keeps its usual code. A join that runs over the query timeout is a 500 with `code: query_timeout`.",
+          "Rows of up to 8 tables joined server-side (INNER or LEFT, 1-16 column pairs per join), read-only. Every table and column name is checked against the live catalog. A pair is `left op right`, with `op` one of = != < <= > >=, and may compare any two columns: the database decides whether their types compare. Positions: the start table is 0 and `joins[]` entries are 1..n; a `left` reference may only point at an earlier position. The response has `has_more` and never a total. A column carries `join`, `table` and `column` beside a unique `name` label (never parse the label), plus `schema` when its table is outside the request's schema; its `references.schema` stays relative to that table's own schema. Rows are keyed by label and a LEFT-join miss is null. Anything wrong with `join` itself (shape, an unknown schema, table or column, the size limit) is a 400 with `code: invalid_join`; a comparison the database refuses is a 400 with `code: query_failed` and the database's own message as `title`; a bad `filter`, `sort` or `order` keeps its usual code. A join that runs over the query timeout is a 500 with `code: query_timeout`.",
         params: [
           { name: "source", required: false, notes: "same as GET /schemas" },
           {

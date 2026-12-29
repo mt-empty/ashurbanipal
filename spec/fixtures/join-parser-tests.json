@@ -1162,6 +1162,294 @@
       "canonical": "SELECT *\nFROM orders\nINNER JOIN users ON orders.user_id = users.id AND orders.created_at <= users.created_at AND orders.total_cents <= users.age"
     },
     {
+      "name": "V29",
+      "input": "FROM orders o JOIN users u ON o.user_id = u.id JOIN users u2 ON u2.id = o.user_id JOIN users u3 ON u3.id = o.user_id JOIN users u4 ON u4.id = o.user_id JOIN users u5 ON u5.id = o.user_id JOIN users u6 ON u6.id = o.user_id JOIN users u7 ON u7.id = o.user_id",
+      "expect": {
+        "tables": [
+          {
+            "table": "orders",
+            "alias": "o"
+          },
+          {
+            "table": "users",
+            "alias": "u"
+          },
+          {
+            "table": "users",
+            "alias": "u2"
+          },
+          {
+            "table": "users",
+            "alias": "u3"
+          },
+          {
+            "table": "users",
+            "alias": "u4"
+          },
+          {
+            "table": "users",
+            "alias": "u5"
+          },
+          {
+            "table": "users",
+            "alias": "u6"
+          },
+          {
+            "table": "users",
+            "alias": "u7"
+          }
+        ],
+        "joins": [
+          {
+            "type": "inner",
+            "on": [
+              {
+                "left": {
+                  "join": 0,
+                  "column": "user_id"
+                },
+                "op": "=",
+                "right": "id"
+              }
+            ]
+          },
+          {
+            "type": "inner",
+            "on": [
+              {
+                "left": {
+                  "join": 0,
+                  "column": "user_id"
+                },
+                "op": "=",
+                "right": "id"
+              }
+            ]
+          },
+          {
+            "type": "inner",
+            "on": [
+              {
+                "left": {
+                  "join": 0,
+                  "column": "user_id"
+                },
+                "op": "=",
+                "right": "id"
+              }
+            ]
+          },
+          {
+            "type": "inner",
+            "on": [
+              {
+                "left": {
+                  "join": 0,
+                  "column": "user_id"
+                },
+                "op": "=",
+                "right": "id"
+              }
+            ]
+          },
+          {
+            "type": "inner",
+            "on": [
+              {
+                "left": {
+                  "join": 0,
+                  "column": "user_id"
+                },
+                "op": "=",
+                "right": "id"
+              }
+            ]
+          },
+          {
+            "type": "inner",
+            "on": [
+              {
+                "left": {
+                  "join": 0,
+                  "column": "user_id"
+                },
+                "op": "=",
+                "right": "id"
+              }
+            ]
+          },
+          {
+            "type": "inner",
+            "on": [
+              {
+                "left": {
+                  "join": 0,
+                  "column": "user_id"
+                },
+                "op": "=",
+                "right": "id"
+              }
+            ]
+          }
+        ],
+        "columns": null
+      },
+      "canonical": "SELECT *\nFROM orders o\nINNER JOIN users u ON o.user_id = u.id\nINNER JOIN users u2 ON o.user_id = u2.id\nINNER JOIN users u3 ON o.user_id = u3.id\nINNER JOIN users u4 ON o.user_id = u4.id\nINNER JOIN users u5 ON o.user_id = u5.id\nINNER JOIN users u6 ON o.user_id = u6.id\nINNER JOIN users u7 ON o.user_id = u7.id"
+    },
+    {
+      "name": "V30",
+      "input": "FROM orders o JOIN users u ON o.user_id = u.id AND o.created_at = u.created_at AND o.user_id = u.id AND o.created_at = u.created_at AND o.user_id = u.id AND o.created_at = u.created_at AND o.user_id = u.id AND o.created_at = u.created_at AND o.user_id = u.id AND o.created_at = u.created_at AND o.user_id = u.id AND o.created_at = u.created_at AND o.user_id = u.id AND o.created_at = u.created_at AND o.user_id = u.id AND o.created_at = u.created_at",
+      "expect": {
+        "tables": [
+          {
+            "table": "orders",
+            "alias": "o"
+          },
+          {
+            "table": "users",
+            "alias": "u"
+          }
+        ],
+        "joins": [
+          {
+            "type": "inner",
+            "on": [
+              {
+                "left": {
+                  "join": 0,
+                  "column": "user_id"
+                },
+                "op": "=",
+                "right": "id"
+              },
+              {
+                "left": {
+                  "join": 0,
+                  "column": "created_at"
+                },
+                "op": "=",
+                "right": "created_at"
+              },
+              {
+                "left": {
+                  "join": 0,
+                  "column": "user_id"
+                },
+                "op": "=",
+                "right": "id"
+              },
+              {
+                "left": {
+                  "join": 0,
+                  "column": "created_at"
+                },
+                "op": "=",
+                "right": "created_at"
+              },
+              {
+                "left": {
+                  "join": 0,
+                  "column": "user_id"
+                },
+                "op": "=",
+                "right": "id"
+              },
+              {
+                "left": {
+                  "join": 0,
+                  "column": "created_at"
+                },
+                "op": "=",
+                "right": "created_at"
+              },
+              {
+                "left": {
+                  "join": 0,
+                  "column": "user_id"
+                },
+                "op": "=",
+                "right": "id"
+              },
+              {
+                "left": {
+                  "join": 0,
+                  "column": "created_at"
+                },
+                "op": "=",
+                "right": "created_at"
+              },
+              {
+                "left": {
+                  "join": 0,
+                  "column": "user_id"
+                },
+                "op": "=",
+                "right": "id"
+              },
+              {
+                "left": {
+                  "join": 0,
+                  "column": "created_at"
+                },
+                "op": "=",
+                "right": "created_at"
+              },
+              {
+                "left": {
+                  "join": 0,
+                  "column": "user_id"
+                },
+                "op": "=",
+                "right": "id"
+              },
+              {
+                "left": {
+                  "join": 0,
+                  "column": "created_at"
+                },
+                "op": "=",
+                "right": "created_at"
+              },
+              {
+                "left": {
+                  "join": 0,
+                  "column": "user_id"
+                },
+                "op": "=",
+                "right": "id"
+              },
+              {
+                "left": {
+                  "join": 0,
+                  "column": "created_at"
+                },
+                "op": "=",
+                "right": "created_at"
+              },
+              {
+                "left": {
+                  "join": 0,
+                  "column": "user_id"
+                },
+                "op": "=",
+                "right": "id"
+              },
+              {
+                "left": {
+                  "join": 0,
+                  "column": "created_at"
+                },
+                "op": "=",
+                "right": "created_at"
+              }
+            ]
+          }
+        ],
+        "columns": null
+      },
+      "canonical": "SELECT *\nFROM orders o\nINNER JOIN users u ON o.user_id = u.id AND o.created_at = u.created_at AND o.user_id = u.id AND o.created_at = u.created_at AND o.user_id = u.id AND o.created_at = u.created_at AND o.user_id = u.id AND o.created_at = u.created_at AND o.user_id = u.id AND o.created_at = u.created_at AND o.user_id = u.id AND o.created_at = u.created_at AND o.user_id = u.id AND o.created_at = u.created_at AND o.user_id = u.id AND o.created_at = u.created_at"
+    },
+    {
       "name": "R1",
       "input": "  \n ",
       "expect_error": {
@@ -1415,20 +1703,20 @@
     },
     {
       "name": "R26",
-      "input": "FROM orders o JOIN users u ON o.user_id = u.id JOIN order_extra x ON x.order_id = o.id JOIN events e ON e.user_id = u.id JOIN users u2 ON u2.id = e.user_id",
+      "input": "FROM orders o JOIN users u ON o.user_id = u.id JOIN users u2 ON u2.id = o.user_id JOIN users u3 ON u3.id = o.user_id JOIN users u4 ON u4.id = o.user_id JOIN users u5 ON u5.id = o.user_id JOIN users u6 ON u6.id = o.user_id JOIN users u7 ON u7.id = o.user_id JOIN users u8 ON u8.id = o.user_id",
       "expect_error": {
         "code": "too-many-tables",
         "line": 1,
-        "column": 122
+        "column": 258
       }
     },
     {
       "name": "R27",
-      "input": "FROM orders o JOIN users u ON o.id = u.id AND o.user_id = u.id AND o.created_at = u.created_at AND o.status = u.email",
+      "input": "FROM orders o JOIN users u ON o.user_id = u.id AND o.created_at = u.created_at AND o.user_id = u.id AND o.created_at = u.created_at AND o.user_id = u.id AND o.created_at = u.created_at AND o.user_id = u.id AND o.created_at = u.created_at AND o.user_id = u.id AND o.created_at = u.created_at AND o.user_id = u.id AND o.created_at = u.created_at AND o.user_id = u.id AND o.created_at = u.created_at AND o.user_id = u.id AND o.created_at = u.created_at AND o.status = u.email",
       "expect_error": {
         "code": "too-many-pairs",
         "line": 1,
-        "column": 96
+        "column": 451
       }
     },
     {
@@ -1692,12 +1980,12 @@
     },
     {
       "name": "A7",
-      "input": "FROM a JOIN b ON a.x = b.x JOIN c ON c.x = b.x JOIN d ON d.x = c.x JOIN e ON e.x = d.x",
+      "input": "FROM a JOIN b ON b.x = a.x JOIN c ON c.x = b.x JOIN d ON d.x = c.x JOIN e ON e.x = d.x JOIN f ON f.x = e.x JOIN g ON g.x = f.x JOIN h ON h.x = g.x JOIN i ON i.x = h.x",
       "no_catalog": true,
       "expect_error": {
         "code": "too-many-tables",
         "line": 1,
-        "column": 68
+        "column": 148
       }
     },
     {

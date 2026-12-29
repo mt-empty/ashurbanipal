@@ -98,8 +98,8 @@ Notes:
   text. The parser rewrites it to the wire's `left` (earlier table), `op` and
   `right` (this table's column). When the text has them the other way round,
   the operator turns with them: `u.age < o.total` becomes `o.total > u.age`.
-- **Limits.** At most 4 tables and 3 pairs per `ON`, matching
-  `spec/protocol.md` §5.11.1. The parser rejects a 5th table or a 4th pair
+- **Limits.** At most 8 tables and 16 pairs per `ON`, matching
+  `spec/protocol.md` §5.11.1. The parser rejects a 9th table or a 17th pair
   rather than emit an object the server would refuse.
 - **Catalog.** The parser may be given the tables and columns the page
   already holds: the scope's schema for unqualified names, and a map from
@@ -207,6 +207,8 @@ named only; `other_schema`, with no tables loaded) unless marked
 | V26 | `… ON users.age < orders.total_cents` | sides swapped, so the operator turns: same def as V25 |
 | V27 | `… ON orders.user_id <> users.id` | `<>` is `!=` |
 | V28 | `… ON orders.user_id=users.id AND orders.created_at<=users.created_at AND users.age>=orders.total_cents` | no spaces around the operators; the third pair turns |
+| V29 | eight tables, seven joins | the most tables a join takes |
+| V30 | sixteen pairs in one `ON` | the most pairs an `ON` takes |
 
 ### Rejected
 
@@ -237,8 +239,8 @@ named only; `other_schema`, with no tables loaded) unless marked
 | R23 | `FROM orders JOIN users ON … ; SELECT 1` | `multiple-statements` |
 | R24 | `FROM orders JOIN orders ON orders.id = orders.user_id` | `duplicate-name` |
 | R25 | `FROM orders o JOIN users o ON o.id = o.user_id` | `duplicate-name` |
-| R26 | five tables | `too-many-tables` |
-| R27 | four pairs in one `ON` | `too-many-pairs` |
+| R26 | nine tables | `too-many-tables` |
+| R27 | seventeen pairs in one `ON` | `too-many-pairs` |
 | R28 | `… ON users.id = users.email` (both sides the joined table) | `bad-pair` |
 | R29 | `… JOIN events ON orders.id = users.id` (neither side is the joined table) | `bad-pair` |
 | R30 | `… ON user_id = id` (no alias) | `bad-pair` |
@@ -269,7 +271,7 @@ named only; `other_schema`, with no tables loaded) unless marked
 | A4 | `FROM "x; DROP TABLE users" a JOIN b ON a.i = b.j` *(no catalog)* | parses; the table name is `x; DROP TABLE users`, which the server then rejects as `invalid_join` |
 | A5 | `FROM ｏｒｄｅｒｓ …` (fullwidth) | `bad-identifier`, not `[A-Za-z0-9_]` |
 | A6 | a NUL byte in a bare name | `bad-identifier` |
-| A7 | `FROM a JOIN b ON a.x = b.x JOIN c … JOIN d … JOIN e …` | `too-many-tables`, no recursion (the parser is iterative) |
+| A7 | `FROM a JOIN b ON b.x = a.x JOIN c … JOIN i …` | `too-many-tables`, no recursion (the parser is iterative) |
 | A8 | `FROM "x; DROP SCHEMA public".t a JOIN b ON a.i = b.j` *(no catalog)* | parses; the schema name is data, which the server rejects as `invalid_join` |
 
 A4 and A8 are the reminder that this grammar is half the defense: the server

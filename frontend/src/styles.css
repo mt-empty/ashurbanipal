@@ -1109,6 +1109,14 @@ button.dg-name:focus-visible::after { outline: var(--focus-ring); outline-offset
   --band-2-fg: light-dark(#2f6b6b, #86bcbc);
   --band-3: light-dark(#e6ecf5, #252d3d);
   --band-3-fg: light-dark(#3b5a8a, #9db8e0);
+  --band-4: light-dark(#f6ebdc, #3a2f20);
+  --band-4-fg: light-dark(#7d5a24, #d6b684);
+  --band-5: light-dark(#f7e6ea, #3f2830);
+  --band-5-fg: light-dark(#8f4a60, #e0a3b4);
+  --band-6: light-dark(#ebf0dc, #2c331f);
+  --band-6-fg: light-dark(#596a2c, #b3c585);
+  --band-7: light-dark(#f7e7de, #402b22);
+  --band-7-fg: light-dark(#8c4e33, #e0ab91);
 }
 :where(#data-table) thead { --band-h: 1.75rem; }
 thead tr.bands th { height: var(--band-h); box-sizing: border-box; cursor: default; padding: 0 0 .25rem 0;
@@ -1122,6 +1130,10 @@ thead tr.bands th.row-actions { padding: 0; }
 tr.bands th[data-band="1"] .band-pill, .cols-group[data-band="1"] .cols-pill { background: var(--band-1); color: var(--band-1-fg); }
 tr.bands th[data-band="2"] .band-pill, .cols-group[data-band="2"] .cols-pill { background: var(--band-2); color: var(--band-2-fg); }
 tr.bands th[data-band="3"] .band-pill, .cols-group[data-band="3"] .cols-pill { background: var(--band-3); color: var(--band-3-fg); }
+tr.bands th[data-band="4"] .band-pill, .cols-group[data-band="4"] .cols-pill { background: var(--band-4); color: var(--band-4-fg); }
+tr.bands th[data-band="5"] .band-pill, .cols-group[data-band="5"] .cols-pill { background: var(--band-5); color: var(--band-5-fg); }
+tr.bands th[data-band="6"] .band-pill, .cols-group[data-band="6"] .cols-pill { background: var(--band-6); color: var(--band-6-fg); }
+tr.bands th[data-band="7"] .band-pill, .cols-group[data-band="7"] .cols-pill { background: var(--band-7); color: var(--band-7-fg); }
 thead tr.bands + tr th { top: var(--band-h); }
 #join-notice { display: flex; gap: .75rem; align-items: center; margin: .5rem 0; padding: .6rem .9rem;
                border-radius: 8px; background: color-mix(in srgb, var(--danger) 12%, transparent); }

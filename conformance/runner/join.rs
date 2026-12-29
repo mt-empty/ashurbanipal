@@ -903,6 +903,32 @@ async fn unknown_and_malicious_names_are_rejected() {
     }
 }
 
+/// P5.11-JOIN-STRUCTURE: 8 tables and 16 pairs are the most a join takes, and
+/// both at once run.
+#[tokio::test]
+async fn a_join_at_both_limits_runs() {
+    let srv = TestServer::spawn().await;
+    let pair = json!({"left": {"join": 0, "column": "id"}, "op": "=", "right": "id"});
+    let entry = json!({"type": "left", "table": "orders", "on": vec![pair; 16]});
+    let join = json!({
+        "table": "orders",
+        "joins": vec![entry; 7],
+        "columns": [{"join": 0, "column": "id"}, {"join": 7, "column": "id"}],
+    });
+    let resp = get_join(&srv, &join, &[("limit", "3".to_string())]).await;
+    assert_status(&resp, 200, "a join of 8 tables on 16 pairs each");
+    let body: Value = resp.json().await.unwrap();
+    let rows = body["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    for row in rows {
+        assert_exact(
+            row["id_7"].clone(),
+            row["id_0"].clone(),
+            "the 8th table's row is the first's",
+        );
+    }
+}
+
 /// P5.11-JOIN-STRUCTURE: positions, pair count, pair operator, join type.
 #[tokio::test]
 async fn invalid_join_structures_are_rejected() {
@@ -913,8 +939,8 @@ async fn invalid_join_structures_are_rejected() {
     forward["joins"][0]["on"][0]["left"]["join"] = json!(1);
     let mut later = orders_extra("left");
     later["joins"][0]["on"][0]["left"]["join"] = json!(2);
-    let mut four_pairs = orders_extra("left");
-    four_pairs["joins"][0]["on"] = json!([pair, pair, pair, pair]);
+    let mut seventeen_pairs = orders_extra("left");
+    seventeen_pairs["joins"][0]["on"] = json!(vec![pair; 17]);
     let mut no_pairs = orders_extra("left");
     no_pairs["joins"][0]["on"] = json!([]);
     let mut right_type = orders_extra("left");
@@ -935,13 +961,13 @@ async fn invalid_join_structures_are_rejected() {
     let mut bad_column_join = orders_extra("left");
     bad_column_join["columns"] = json!([{"join": 5, "column": "id"}]);
     let entry = orders_extra("left")["joins"][0].clone();
-    let mut five_tables = orders_extra("left");
-    five_tables["joins"] = json!([entry, entry, entry, entry]);
+    let mut nine_tables = orders_extra("left");
+    nine_tables["joins"] = json!(vec![entry; 8]);
 
     let cases = [
         ("on.left refers to its own position", forward),
         ("on.left refers to a later position", later),
-        ("4 pairs", four_pairs),
+        ("17 pairs", seventeen_pairs),
         ("no pairs", no_pairs),
         ("type right", right_type),
         ("type LEFT is not lowercase", upper_type),
@@ -951,7 +977,7 @@ async fn invalid_join_structures_are_rejected() {
         ("empty columns", empty_columns),
         ("duplicate columns", dup_columns),
         ("columns position out of range", bad_column_join),
-        ("5 tables", five_tables),
+        ("9 tables", nine_tables),
     ];
     for (what, join) in cases {
         let resp = get_join(&srv, &join, &[]).await;

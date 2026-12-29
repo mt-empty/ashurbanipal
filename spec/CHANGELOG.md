@@ -355,3 +355,19 @@ a step that is `$`, or starts with `$.` or `$[`, is a path in the engine's own
 language, where it was a key's name. Changing what a filter finds is not
 additive, so this lands under §7's alpha exception, with every port, the
 conformance runner and the bundled UI changing together.
+
+A server no longer decides what the role may see (§5.2). `/api/tables` lists
+every table of the schema, also one the role can't read, a materialized view
+that was never refreshed, and a Postgres foreign table. Opening one the database
+refuses is a 400 `not_readable`, whose `title` is now the database's own message
+(§2). `columns` (§5.4.1) holds only the columns the role can read, where one it
+could only write to failed the whole page. `references`, §5.9 and §5.14 name a
+table the role can't read, but still none in a schema §5.7 leaves out. Listing
+more tables is not additive, so this lands under §7's alpha exception, with every
+port, the conformance runner and the bundled UI changing together.
+
+A join (§5.11.1) takes up to 8 tables and 16 pairs per `on`, where it took 4 and
+3. A request that was a 400 now runs, so v1 stands.
+
+On Postgres, every read ends with a rollback (§6). No response changes, so v1
+stands.

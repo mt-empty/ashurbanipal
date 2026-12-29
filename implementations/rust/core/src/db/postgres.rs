@@ -19,8 +19,8 @@ use crate::join::{
     ValueCast,
 };
 
-/// A table `readable_table_oid_in_tx` found, named as the catalog spells it.
-struct ReadableTable {
+/// A table `listed_table_in_tx` found, named as the catalog spells it.
+struct ListedTable {
     oid: i32,
     name: Ident,
     /// An inheritance parent that is not partitioned: Postgres doesn't enforce
@@ -142,12 +142,11 @@ macro_rules! approx_rows_sql {
 }
 
 /// The relations `/api/tables` lists, and so the allow-list every route checks
-/// (`spec/protocol.md` §5.2): base and partitioned tables, views and populated
-/// materialized views. Reading a materialized view created `with no data` fails until it is
-/// refreshed.
+/// (`spec/protocol.md` §5.2): base, partitioned and foreign tables, views and
+/// materialized views, whether or not the role can read them.
 macro_rules! listed_relkind_sql {
     () => {
-        "c.relkind in ('r', 'p', 'v', 'm') and (c.relkind <> 'm' or c.relispopulated)"
+        "c.relkind in ('r', 'p', 'v', 'm', 'f')"
     };
 }
 
@@ -159,7 +158,7 @@ fn table_kind(relkind: &str) -> TableKind {
     }
 }
 
-/// Each column of the relation `$1` (an OID) the role can see, in table order, as
+/// Each column of the relation `$1` (an OID) the role can read, in table order, as
 /// a [`PgColumn`]. `x` is the column's type or a domain's base type, `e` an array's
 /// element type or `x`; `docs/adapter-decisions/postgres.md` §5.4.2 ("What has no
 /// comparison") explains `type_fact`, §5.4.1 the use of `pg_attribute`. Collation
@@ -241,8 +240,7 @@ join pg_type x on x.oid = case when t.typtype <> 'd' then t.oid else (
 join pg_namespace nx on nx.oid = x.typnamespace
 join pg_type e on e.oid = case when x.typelem <> 0 and x.typlen = -1 then x.typelem else x.oid end
 where a.attrelid = $1 and a.attnum > 0 and not a.attisdropped
-  and (pg_has_role(c.relowner, 'USAGE')
-       or has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))
+  and has_column_privilege(c.oid, a.attnum, 'SELECT')
 order by a.attnum";
 
 /// One row of [`READABLE_COLUMNS_SQL`]: a readable column and its type.
@@ -360,17 +358,11 @@ macro_rules! unkeyed_parent_sql {
     };
 }
 
-/// True when the role can read the `pg_class` row aliased `rel`: `SELECT` on the
-/// table and `USAGE` on its schema.
-macro_rules! readable_rel_sql {
+/// True when the schema of the `pg_class` row aliased `rel` is one §5.7 lists,
+/// so a link to the table never leads out of the schema list.
+macro_rules! listed_schema_sql {
     ($rel:literal) => {
-        concat!(
-            "has_table_privilege(",
-            $rel,
-            ".oid, 'SELECT') and has_schema_privilege(",
-            $rel,
-            ".relnamespace, 'USAGE')"
-        )
+        concat!("has_schema_privilege(", $rel, ".relnamespace, 'USAGE')")
     };
 }
 
@@ -395,7 +387,7 @@ macro_rules! visible_foreign_key_sql {
     () => {
         concat!(
             "con.contype = 'f' and con.conparentid = 0 and rc.relkind in ('r', 'p') and ",
-            readable_rel_sql!("rc")
+            listed_schema_sql!("rc")
         )
     };
 }
@@ -517,17 +509,17 @@ impl PgPoolSource {
         Ident::find_in(schemas, &resolved, NotAllowedKind::Schema).cloned()
     }
 
-    /// Resolves `table` to its OID iff `list_tables` would list it as readable
-    /// in `schema` — the single existence-and-privilege check every
-    /// table-scoped operation needs before touching request-supplied SQL.
-    /// Shares `list_tables`' `listed_relkind_sql!` predicate, so the gate and
-    /// the listing stay in lockstep (`docs/adapter-decisions.md` §5.2/§5.3).
-    async fn readable_table_oid_in_tx(
+    /// Resolves `table` to its OID iff `list_tables` lists it in `schema`: the
+    /// check every table-scoped operation needs before touching
+    /// request-supplied SQL. Shares `list_tables`' `listed_relkind_sql!`
+    /// predicate, so the gate and the listing stay in lockstep
+    /// (`docs/adapter-decisions.md` §5.2/§5.3).
+    async fn listed_table_in_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         schema: &str,
         table: &str,
-    ) -> Result<ReadableTable, DbError> {
+    ) -> Result<ListedTable, DbError> {
         // Postgres text can never hold a NUL byte, so no real relname could
         // ever match one; short-circuit before it reaches the driver, which
         // otherwise throws its own encoding error ahead of `fetch_optional`
@@ -545,48 +537,67 @@ impl PgPoolSource {
              join pg_namespace n on n.oid = c.relnamespace \
              where n.nspname = $1 and c.relname = $2 and ",
             listed_relkind_sql!(),
-            " and has_table_privilege(c.oid, 'SELECT')"
         ))
         .bind(schema)
         .bind(table)
         .fetch_optional(&mut **tx)
         .await?
         .ok_or_else(|| DbError::not_allowed(NotAllowedKind::Table, format!("table {table:?}")))?;
-        Ok(ReadableTable {
+        Ok(ListedTable {
             oid,
             name: Ident::from_catalog(name),
             unkeyed_parent,
         })
     }
 
-    /// Each readable column with its type's facts, in table order.
+    /// Each readable column with its type's facts, in table order. With none to
+    /// return, a query on the table gets the database's own refusal; a table
+    /// that really has no columns passes it.
     async fn readable_columns_in_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        table: i32,
+        schema: &Ident,
+        table: &ListedTable,
     ) -> Result<Vec<PgColumn>, DbError> {
-        Ok(sqlx::query_as(READABLE_COLUMNS_SQL)
-            .bind(table)
+        let columns: Vec<PgColumn> = sqlx::query_as(READABLE_COLUMNS_SQL)
+            .bind(table.oid)
             .fetch_all(&mut **tx)
-            .await?)
+            .await?;
+        if columns.is_empty() {
+            // AssertSqlSafe: catalog names only.
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "select 1 from {}.{} limit 1",
+                quote_ident(schema),
+                quote_ident(&table.name)
+            )))
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| data_query_error(e, false))?;
+        }
+        Ok(columns)
     }
 
     async fn table_meta_in_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         schema: &Ident,
-        table: &ReadableTable,
+        table: &ListedTable,
     ) -> Result<TableMeta, DbError> {
-        let columns = self.readable_columns_in_tx(tx, table.oid).await?;
+        let columns = self.readable_columns_in_tx(tx, schema, table).await?;
         let keys = key_facts_in_tx(tx, table.oid).await?;
         let (pk_columns, fk_columns) =
             key_columns(&keys.constraints, schema.as_str(), table.unkeyed_parent);
         let unique_keys = unique_keys(&keys.indexes, table.unkeyed_parent);
+        let partial_pk =
+            join::primary_key_is_partial(&unique_keys, |k| columns.iter().any(|c| c.name == k));
         let columns: Vec<ColMeta> = columns
             .into_iter()
             .map(|c| {
-                let (key, references) =
-                    column_key(&c.name, pk_columns.contains(&c.name), &fk_columns);
+                let (key, references) = column_key(
+                    &c.name,
+                    !partial_pk && pk_columns.contains(&c.name),
+                    &fk_columns,
+                );
                 ColMeta {
                     key,
                     references,
@@ -608,7 +619,6 @@ async fn fetch_count(
     tx: &mut Transaction<'_, Postgres>,
     sql: String,
     values: Vec<BoundValue>,
-    table: &str,
     compares: bool,
 ) -> Result<RowCount, DbError> {
     // AssertSqlSafe: callers build sql from catalog-validated identifiers,
@@ -621,7 +631,7 @@ async fn fetch_count(
         .fetch_one(&mut **tx)
         .await
         .map(RowCount::from)
-        .map_err(|e| data_query_error(e, table, compares))
+        .map_err(|e| data_query_error(e, compares))
 }
 
 /// Runs a value-counts statement on `tx`, binding `values` in order.
@@ -629,7 +639,6 @@ async fn fetch_value_counts(
     tx: &mut Transaction<'_, Postgres>,
     sql: String,
     values: Vec<BoundValue>,
-    table: &str,
     column: &str,
     compares: bool,
 ) -> Result<ValueCounts, DbError> {
@@ -643,7 +652,7 @@ async fn fetch_value_counts(
         if refuses_clause(&e, &sql, "group by ") {
             DbError::Ungroupable(column.to_string())
         } else {
-            data_query_error(e, table, compares)
+            data_query_error(e, compares)
         }
     })?;
     ValueCounts::from_rows(&rows)
@@ -671,27 +680,27 @@ fn refuses_clause(e: &sqlx::Error, sql: &str, clause: &str) -> bool {
 
 /// [`data_query_error`] for a page: a sort the column's type has no order for
 /// (`json`, `xml`, geometric types) is `unsortable_column`.
-fn page_error(
-    e: sqlx::Error,
-    table: &str,
-    sql: &str,
-    sort: Option<&str>,
-    compares: bool,
-) -> DbError {
+fn page_error(e: sqlx::Error, sql: &str, sort: Option<&str>, compares: bool) -> DbError {
     match sort {
         Some(column) if refuses_clause(&e, sql, "order by ") => {
             DbError::Unsortable(column.to_string())
         }
-        _ => data_query_error(e, table, compares),
+        _ => data_query_error(e, compares),
     }
 }
 
 /// [`query_error`], with SELECT denied (42501) and SQLSTATE 55000 as
 /// `not_readable` (`docs/adapter-decisions.md` §5.2/§5.3).
-fn data_query_error(e: sqlx::Error, table: &str, compares: bool) -> DbError {
+fn data_query_error(e: sqlx::Error, compares: bool) -> DbError {
     if let sqlx::Error::Database(db) = &e {
         if matches!(db.code().as_deref(), Some("42501" | "55000")) {
-            return DbError::not_allowed(NotAllowedKind::NotReadable, format!("table {table:?}"));
+            let hint = db
+                .try_downcast_ref::<PgDatabaseError>()
+                .and_then(PgDatabaseError::hint);
+            return DbError::NotReadable(match hint {
+                Some(hint) => format!("{}. {hint}", db.message()),
+                None => db.message().to_string(),
+            });
         }
     }
     query_error(e, compares, |db| {
@@ -728,7 +737,7 @@ impl PgPoolSource {
                 Entry::Occupied(e) => e.into_mut(),
                 Entry::Vacant(e) => {
                     let found = self
-                        .readable_table_oid_in_tx(tx, in_schema.as_str(), name)
+                        .listed_table_in_tx(tx, in_schema.as_str(), name)
                         .await
                         .map_err(join::unknown_join_table)?;
                     e.insert(
@@ -752,7 +761,7 @@ impl DbSource for PgPoolSource {
         let mut tx = self.bounded_tx(CATALOG_TIMEOUT_SECS).await?;
         let schemas = self.list_schemas_in_tx(&mut tx).await?;
         let default = self.default_schema_in_tx(&mut tx).await?;
-        tx.commit().await?;
+        tx.rollback().await?;
         Ok(SchemaListing::new(
             schemas.into_iter().map(Ident::into_string).collect(),
             default,
@@ -762,22 +771,18 @@ impl DbSource for PgPoolSource {
     async fn list_tables(&self, schema: Option<&str>) -> Result<Vec<TableInfo>, DbError> {
         let mut tx = self.bounded_tx(CATALOG_TIMEOUT_SECS).await?;
         let schema = self.resolve_schema_in_tx(&mut tx, schema).await?;
-        // `has_table_privilege` keeps this listing equal to the gate
-        // `readable_table_oid_in_tx` enforces — a table the role can't
-        // SELECT is never offered as a row it would then have to reject.
         let rows = sqlx::query_as::<_, (String, String, Option<String>)>(concat!(
             "select c.relname::text, c.relkind::text, obj_description(c.oid, 'pg_class') \
              from pg_class c \
              join pg_namespace n on n.oid = c.relnamespace \
              where n.nspname = $1 and ",
             listed_relkind_sql!(),
-            " and has_table_privilege(c.oid, 'SELECT') \
-             order by c.relname"
+            " order by c.relname"
         ))
         .bind(schema.as_str())
         .fetch_all(&mut *tx)
         .await?;
-        tx.commit().await?;
+        tx.rollback().await?;
         Ok(rows
             .into_iter()
             .map(|(name, relkind, comment)| TableInfo {
@@ -791,8 +796,6 @@ impl DbSource for PgPoolSource {
     async fn table_counts(&self, schema: Option<&str>) -> Result<Vec<(String, i64)>, DbError> {
         let mut tx = self.bounded_tx(CATALOG_TIMEOUT_SECS).await?;
         let schema = self.resolve_schema_in_tx(&mut tx, schema).await?;
-        // Same `has_table_privilege` filter as `list_tables`, so the count
-        // column never names a table the table list won't show.
         let rows = sqlx::query_as::<_, (String, i64)>(concat!(
             "select c.relname::text, ",
             approx_rows_sql!(),
@@ -800,13 +803,12 @@ impl DbSource for PgPoolSource {
              join pg_namespace n on n.oid = c.relnamespace \
              where n.nspname = $1 and ",
             listed_relkind_sql!(),
-            " and has_table_privilege(c.oid, 'SELECT') \
-             order by c.relname"
+            " order by c.relname"
         ))
         .bind(schema.as_str())
         .fetch_all(&mut *tx)
         .await?;
-        tx.commit().await?;
+        tx.rollback().await?;
         Ok(rows)
     }
 
@@ -819,7 +821,7 @@ impl DbSource for PgPoolSource {
         let mut tx = self.bounded_tx(opts.timeout_secs).await?;
         let schema = self.resolve_schema_in_tx(&mut tx, schema).await?;
         let found = self
-            .readable_table_oid_in_tx(&mut tx, schema.as_str(), table)
+            .listed_table_in_tx(&mut tx, schema.as_str(), table)
             .await?;
 
         // The join route's lookup, so both routes report the same columns; its
@@ -840,7 +842,7 @@ impl DbSource for PgPoolSource {
         }
         let pg_rows = query.fetch_all(&mut *tx).await.map_err(|e| {
             let sort = opts.sort.as_deref();
-            page_error(e, found.name.as_str(), &sql, sort, plan.compares())
+            page_error(e, &sql, sort, plan.compares())
         })?;
         let total_approx = sqlx::query_scalar::<_, i64>(concat!(
             "select ",
@@ -850,7 +852,7 @@ impl DbSource for PgPoolSource {
         .bind(found.oid)
         .fetch_one(&mut *tx)
         .await?;
-        tx.commit().await?;
+        tx.rollback().await?;
 
         let rows = pg_rows
             .iter()
@@ -885,9 +887,9 @@ impl DbSource for PgPoolSource {
         }
         let mut pg_rows = query.fetch_all(&mut *tx).await.map_err(|e| {
             let sort = opts.sort.as_deref();
-            page_error(e, &spec.table, &sql, sort, plan.compares())
+            page_error(e, &sql, sort, plan.compares())
         })?;
-        tx.commit().await?;
+        tx.rollback().await?;
 
         let has_more = pg_rows.len() > opts.limit as usize;
         pg_rows.truncate(opts.limit as usize);
@@ -912,7 +914,7 @@ impl DbSource for PgPoolSource {
         let mut tx = self.bounded_tx(opts.timeout_secs).await?;
         let schema = self.resolve_schema_in_tx(&mut tx, schema).await?;
         let found = self
-            .readable_table_oid_in_tx(&mut tx, schema.as_str(), table)
+            .listed_table_in_tx(&mut tx, schema.as_str(), table)
             .await?;
         let meta = self.table_meta_in_tx(&mut tx, &schema, &found).await?;
         let filter = opts.filter.as_deref().unwrap_or_default();
@@ -924,8 +926,8 @@ impl DbSource for PgPoolSource {
             quote_ident(&found.name)
         );
         let compares = !filter.is_empty();
-        let count = fetch_count(&mut tx, sql, values, found.name.as_str(), compares).await?;
-        tx.commit().await?;
+        let count = fetch_count(&mut tx, sql, values, compares).await?;
+        tx.rollback().await?;
         Ok(count)
     }
 
@@ -941,8 +943,8 @@ impl DbSource for PgPoolSource {
             .await?;
         let (body, values) = join::build_count(&plan, &DIALECT);
         let sql = format!("select {body}");
-        let count = fetch_count(&mut tx, sql, values, &spec.table, plan.compares()).await?;
-        tx.commit().await?;
+        let count = fetch_count(&mut tx, sql, values, plan.compares()).await?;
+        tx.rollback().await?;
         Ok(count)
     }
 
@@ -955,7 +957,7 @@ impl DbSource for PgPoolSource {
         let mut tx = self.bounded_tx(opts.timeout_secs).await?;
         let schema = self.resolve_schema_in_tx(&mut tx, schema).await?;
         let found = self
-            .readable_table_oid_in_tx(&mut tx, schema.as_str(), table)
+            .listed_table_in_tx(&mut tx, schema.as_str(), table)
             .await?;
         let meta = self.table_meta_in_tx(&mut tx, &schema, &found).await?;
         let from = format!("{}.{}", quote_ident(&schema), quote_ident(&found.name));
@@ -963,16 +965,9 @@ impl DbSource for PgPoolSource {
         let (body, values) =
             join::build_table_value_counts(&meta, &from, &opts.column, filter, &DIALECT)?;
         let sql = format!("select {body}");
-        let counts = fetch_value_counts(
-            &mut tx,
-            sql,
-            values,
-            found.name.as_str(),
-            &opts.column,
-            !filter.is_empty(),
-        )
-        .await?;
-        tx.commit().await?;
+        let counts =
+            fetch_value_counts(&mut tx, sql, values, &opts.column, !filter.is_empty()).await?;
+        tx.rollback().await?;
         Ok(counts)
     }
 
@@ -989,16 +984,9 @@ impl DbSource for PgPoolSource {
             .await?;
         let (body, values) = join::build_value_counts(&plan, &DIALECT, column_join, &opts.column)?;
         let sql = format!("select {body}");
-        let counts = fetch_value_counts(
-            &mut tx,
-            sql,
-            values,
-            &spec.table,
-            &opts.column,
-            plan.compares(),
-        )
-        .await?;
-        tx.commit().await?;
+        let counts =
+            fetch_value_counts(&mut tx, sql, values, &opts.column, plan.compares()).await?;
+        tx.rollback().await?;
         Ok(counts)
     }
 
@@ -1010,13 +998,11 @@ impl DbSource for PgPoolSource {
     ) -> Result<Vec<(String, f32)>, DbError> {
         let mut tx = self.bounded_tx(CATALOG_TIMEOUT_SECS).await?;
         let schema = self.resolve_schema_in_tx(&mut tx, schema).await?;
-        let oid = self
-            .readable_table_oid_in_tx(&mut tx, schema.as_str(), table)
-            .await?
-            .oid;
-        let table = table.to_string();
+        let listed = self
+            .listed_table_in_tx(&mut tx, schema.as_str(), table)
+            .await?;
         let found = self
-            .readable_columns_in_tx(&mut tx, oid)
+            .readable_columns_in_tx(&mut tx, &schema, &listed)
             .await?
             .into_iter()
             .find(|c| c.name == column)
@@ -1038,12 +1024,12 @@ impl DbSource for PgPoolSource {
             " order by t.freq desc"
         ))
         .bind(schema.as_str())
-        .bind(&table)
+        .bind(table)
         .bind(&column)
-        .bind(oid)
+        .bind(listed.oid)
         .fetch_all(&mut *tx)
         .await?;
-        tx.commit().await?;
+        tx.rollback().await?;
         // boolean's array-literal text form is "t"/"f", not "true"/"false" —
         // normalize to match row_to_json's rendering.
         let rows = if data_type == "boolean" {
@@ -1076,13 +1062,13 @@ impl DbSource for PgPoolSource {
         // here instead of a silent `[]` from the confrelid join finding
         // zero rows (spec/protocol.md §5.2/§5.9).
         let target_oid = self
-            .readable_table_oid_in_tx(&mut tx, schema.as_str(), table)
+            .listed_table_in_tx(&mut tx, schema.as_str(), table)
             .await?
             .oid;
 
         // `pg_catalog`, not `information_schema`: the reverse (`confrelid`)
         // filter over the standard-SQL views runs 20–40x slower on a large
-        // catalog (`docs/adapter-decisions.md` §5.9). The read gate works
+        // catalog (`docs/adapter-decisions.md` §5.9). The schema gate works
         // across schemas, so cross-schema referrers are reported and gated
         // without a separate allow-list pass.
         let rows = sqlx::query_as::<_, (String, String, String, String, String)>(concat!(
@@ -1096,7 +1082,7 @@ impl DbSource for PgPoolSource {
         .bind(target_oid)
         .fetch_all(&mut *tx)
         .await?;
-        tx.commit().await?;
+        tx.rollback().await?;
 
         Ok(group_referenced_by(rows.into_iter().map(
             |(ref_schema, ref_table, constraint, from, to)| ReferencedBy {
@@ -1111,8 +1097,8 @@ impl DbSource for PgPoolSource {
     async fn foreign_keys(&self, schema: Option<&str>) -> Result<Vec<ForeignKey>, DbError> {
         let mut tx = self.bounded_tx(CATALOG_TIMEOUT_SECS).await?;
         let schema = self.resolve_schema_in_tx(&mut tx, schema).await?;
-        // Both ends pass `list_tables`' read gate, so the diagram never shows a
-        // table the role can't open. `schema_keys` comes first: filtering on the
+        // Both ends are in a schema §5.7 lists, so the diagram never leads out
+        // of that list. `schema_keys` comes first: filtering on the
         // schema name after the joins checks privileges on every table in the
         // database.
         type Row = (String, String, String, String, String, String, String);
@@ -1136,13 +1122,13 @@ impl DbSource for PgPoolSource {
                  where ",
             visible_foreign_key_sql!(),
             " and ",
-            readable_rel_sql!("tc"),
+            listed_schema_sql!("tc"),
             " order by rn.nspname, rc.relname, con.conname, k.n"
         ))
         .bind(schema.as_str())
         .fetch_all(&mut *tx)
         .await?;
-        tx.commit().await?;
+        tx.rollback().await?;
 
         let other = |name: String| (name != schema.as_str()).then_some(name);
         Ok(group_foreign_keys(rows.into_iter().map(
@@ -1163,11 +1149,11 @@ impl DbSource for PgPoolSource {
         let mut tx = self.bounded_tx(CATALOG_TIMEOUT_SECS).await?;
         let schema = self.resolve_schema_in_tx(&mut tx, schema).await?;
         let table_oid = self
-            .readable_table_oid_in_tx(&mut tx, schema.as_str(), table)
+            .listed_table_in_tx(&mut tx, schema.as_str(), table)
             .await?
             .oid;
         let keys = key_facts_in_tx(&mut tx, table_oid).await?;
-        tx.commit().await?;
+        tx.rollback().await?;
         Ok(Structure {
             indexes: structure_indexes(&keys.indexes),
             constraints: structure_constraints(&keys.constraints, schema.as_str()),
@@ -1183,8 +1169,7 @@ const CONSTRAINT_ROWS_SQL: &str = "\
 select con.contype::text as kind, con.conname::text as name, a.attname::text as column,
        rn.nspname::text as ref_schema, rc.relname::text as ref_table,
        rc.relkind::text as ref_kind, ra.attname::text as ref_column,
-       coalesce(has_schema_privilege(rc.relnamespace, 'USAGE')
-                and has_table_privilege(rc.oid, 'SELECT'), false) as ref_readable,
+       coalesce(has_schema_privilege(rc.relnamespace, 'USAGE'), false) as ref_schema_listed,
        exists (select 1 from pg_constraint par
                where par.oid = con.conparentid and par.conrelid = con.conrelid) as partition_copy,
        con.confdeltype::text as on_delete, con.confupdtype::text as on_update,
@@ -1213,8 +1198,8 @@ struct ConstraintRow {
     ref_table: Option<String>,
     ref_kind: Option<String>,
     ref_column: Option<String>,
-    /// The role has `USAGE` on the referenced schema and `SELECT` on its table.
-    ref_readable: bool,
+    /// The role has `USAGE` on the referenced schema, so §5.7 lists it.
+    ref_schema_listed: bool,
     /// A copy Postgres makes on this table for each partition of a referenced
     /// partitioned table; the constraint it copies is on this table too.
     partition_copy: bool,
@@ -1383,7 +1368,7 @@ fn structure_constraints(rows: &[ConstraintRow], schema: &str) -> Constraints {
 }
 
 /// The grid's key markers (`spec/protocol.md` §5.4.1): the primary key's
-/// columns, and each single-column foreign key to a table the role can open.
+/// columns, and each single-column foreign key to a table in a listed schema.
 /// Composite foreign keys are left out.
 fn key_columns(
     rows: &[ConstraintRow],
@@ -1400,7 +1385,7 @@ fn key_columns(
     };
     let mut fk_columns = HashMap::new();
     for (fk, row) in foreign_keys(rows, schema) {
-        let linkable = matches!(row.ref_kind.as_deref(), Some("r" | "p")) && row.ref_readable;
+        let linkable = matches!(row.ref_kind.as_deref(), Some("r" | "p")) && row.ref_schema_listed;
         if let ([pair], true) = (fk.columns.as_slice(), linkable) {
             fk_columns.insert(
                 pair.from.clone(),
@@ -1611,7 +1596,7 @@ mod tests {
             ref_table: Some(table.into()),
             ref_kind: Some("r".into()),
             ref_column: Some(to.into()),
-            ref_readable: true,
+            ref_schema_listed: true,
             on_delete: "c".into(),
             on_update: "a".into(),
             ..con("f", name, Some(column))
@@ -1639,7 +1624,7 @@ mod tests {
             },
             fk("lines_user_fkey", "user_id", "audit", "users", "id"),
             ConstraintRow {
-                ref_readable: false,
+                ref_schema_listed: false,
                 ..fk("lines_vendor_fkey", "vendor_id", "public", "vendors", "id")
             },
             con("p", "lines_pkey", Some("order_id")),
@@ -1700,7 +1685,7 @@ mod tests {
                 ("order_id", "orders", None),
                 ("user_id", "users", Some("audit"))
             ],
-            "no composite, unreadable or partition-copy key"
+            "no composite, unlisted-schema or partition-copy key"
         );
 
         let (pks, _) = key_columns(&constraint_rows(), "public", true);

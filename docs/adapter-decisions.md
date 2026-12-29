@@ -237,10 +237,10 @@ Detail: [Postgres](adapter-decisions/postgres.md#58--source-engine) · [MySQL/Ma
 ## §5.2 / §5.3 — table listing & the `table` allow-list
 
 Protocol property: `GET /api/tables` *is* the allow-list every other
-route validates a `table` param against (§5.2), and SHOULD exclude any
-table the connected role can't `SELECT`; `/api/table-counts` covers the
-same set. Base tables, views and materialized views are listed, each with
-its `kind`.
+route validates a `table` param against (§5.2); `/api/table-counts` covers the
+same set. Tables the role can't read are listed too, and opening one shows the
+database's refusal as `not_readable`. Base tables, views, materialized views and
+foreign tables are listed, each with its `kind`.
 
 Detail: [Postgres](adapter-decisions/postgres.md#52--53--table-listing--the-table-allow-list) · [MySQL/MariaDB](adapter-decisions/mysql-mariadb.md#52--53--table-listing--the-table-allow-list) · [SQLite](adapter-decisions/sqlite.md#52--53--table-listing--the-table-allow-list).
 
@@ -299,8 +299,11 @@ Detail: [Postgres](adapter-decisions/postgres.md#53--54--55--inheritance-parents
 
 ## §5.4.1 — column list
 
-Protocol property: §5.4.1 reports every column the role can read, for each
-table §5.2 lists.
+Protocol property: §5.4.1 reports every column the role can read, and no
+other, for each table §5.2 lists. When there is none, every port's Postgres and
+MySQL/MariaDB source runs `select 1 from t limit 1` to get the database's
+refusal, before it checks a filter or a sort against the missing columns. On
+SQLite the column lookup itself fails with the refusal.
 
 MySQL/MariaDB `information_schema.columns` and SQLite `pragma_table_xinfo`
 cover views as they are. The SQLite one also lists generated columns, and a
@@ -323,12 +326,8 @@ Detail: [Postgres](adapter-decisions/postgres.md#541--forward-fkpk-column-metada
 Protocol property: for a given `table`, the foreign keys elsewhere whose
 *target* is that table — a catalog-only reverse scan of the FK graph
 (§5.4.1 reports the forward direction per column). Composite FKs are
-included, with the column pairing explicit. Entries SHOULD be limited to
-referencing tables the role can read, mirroring §5.2's own listing
-courtesy; an engine with no scalar privilege predicate lists every
-referrer its own catalog shows the role, in any schema. This section is the
-reverse-direction companion to the §5.2 / §5.3 table-listing
-privilege split above, and inherits it.
+included, with the column pairing explicit. Entries are the referencing tables
+§5.2 lists, in any schema §5.7 lists, whether or not the role can read them.
 
 Detail: [Postgres](adapter-decisions/postgres.md#59--incoming-fk-references-apitablesreferenced-by) · [MySQL/MariaDB](adapter-decisions/mysql-mariadb.md#59--incoming-fk-references-apitablesreferenced-by) · [SQLite](adapter-decisions/sqlite.md#59--incoming-fk-references-apitablesreferenced-by).
 
@@ -337,9 +336,8 @@ Detail: [Postgres](adapter-decisions/postgres.md#59--incoming-fk-references-apit
 Protocol property: a table's indexes and whole-object constraints
 (primary key, unique, foreign keys with composite pairing and
 `on_delete`/`on_update`, check). Catalog-only. Unlike §5.9, entries are
-**not** privilege-filtered: a foreign key names its target table whether
-or not the role can `SELECT` it, and no engine has a uniform scalar
-privilege predicate to filter with. A partitioned table reports its own
+not filtered at all: a foreign key names its target table even in a schema the
+role can't use. A partitioned table reports its own
 indexes and constraints, and each partition reports its own, including the
 copies it inherits. Postgres also clones a foreign key *to* a partitioned
 table onto the referencing table once per referenced partition; those
@@ -389,8 +387,8 @@ Detail: [Postgres](adapter-decisions/postgres.md#513--value-counts-apitablesvalu
 ## §5.14 — foreign keys of a schema (`/api/foreign-keys`)
 
 Protocol property: every foreign key with an end in the resolved schema,
-with both ends gated, not only the referencing one (`spec/protocol.md`
-§5.14). It is the [§5.9](#59--incoming-fk-references-apitablesreferenced-by)
+with both ends in a listed schema, not only the referencing one
+(`spec/protocol.md` §5.14). It is the [§5.9](#59--incoming-fk-references-apitablesreferenced-by)
 scan without its one-target filter, so each backend builds both from the
 same joins and the same gate, and §5.9's notes on speed, partitions and
 column pairs hold here. Not §5.10's query: that one is not gated and repeats
@@ -401,7 +399,9 @@ Detail: [Postgres](adapter-decisions/postgres.md#514--foreign-keys-of-a-schema-a
 ## §6 — read-only transactions
 
 Protocol property: on an engine that has one, every operation runs in a
-read-only transaction, so a write fails even when a `SELECT` triggers it.
+read-only transaction, so a write fails even when a `SELECT` triggers it. On
+Postgres it ends with a rollback, which also undoes most writes that reach
+another server through a foreign table.
 
 Detail: [Postgres](adapter-decisions/postgres.md#6--read-only-transactions) · [MySQL/MariaDB](adapter-decisions/mysql-mariadb.md#6--read-only-transactions) · [SQLite](adapter-decisions/sqlite.md#6--read-only-transactions).
 

@@ -259,10 +259,14 @@ demo-deps-stay-dev-dependencies.
   done by each backend in `db/postgres.rs` / `db/sqlite.rs` /
   `db/mysql.rs`; everything else is a bound parameter. The type system
   enforces it: `quote_ident` takes only a `db::Ident`, which only a
-  backend's catalog lookup can build (`Ident::from_catalog`). On Postgres the
-  table allow-list and the table listing are both gated by
-  `has_table_privilege(…, 'SELECT')`, so they stay in lockstep;
-  `docs/adapter-decisions/mysql-mariadb.md` §5.2/§5.3 has how they differ.
+  backend's catalog lookup can build (`Ident::from_catalog`). The table
+  allow-list and the table listing share one predicate per backend (on
+  Postgres `listed_relkind_sql!`), so they stay in lockstep. It asks nothing
+  about privileges: a table the role can't read is listed, and the database
+  refuses it (`docs/adapter-decisions.md` §5.2/§5.3).
+- **Every Postgres operation ends with `tx.rollback()`, never a commit.** A
+  read-only transaction doesn't stop a write that reaches another server
+  through a foreign table (`docs/adapter-decisions/postgres.md` §6).
 - **Multi-schema queries pin one connection per operation.** `schema: None`
   resolves to the connection's default schema; an explicit value is
   allow-list-checked the same way. That resolution happens once, as the

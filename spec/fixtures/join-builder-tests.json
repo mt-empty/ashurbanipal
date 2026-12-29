@@ -100,6 +100,10 @@
           {"type": "inner", "table": "orders", "on": [{"left": {"join": 0, "column": "id"}, "op": "=", "right": "id"}]},
           {"type": "inner", "table": "orders", "on": [{"left": {"join": 0, "column": "id"}, "op": "=", "right": "id"}]},
           {"type": "inner", "table": "orders", "on": [{"left": {"join": 0, "column": "id"}, "op": "=", "right": "id"}]},
+          {"type": "inner", "table": "orders", "on": [{"left": {"join": 0, "column": "id"}, "op": "=", "right": "id"}]},
+          {"type": "inner", "table": "orders", "on": [{"left": {"join": 0, "column": "id"}, "op": "=", "right": "id"}]},
+          {"type": "inner", "table": "orders", "on": [{"left": {"join": 0, "column": "id"}, "op": "=", "right": "id"}]},
+          {"type": "inner", "table": "orders", "on": [{"left": {"join": 0, "column": "id"}, "op": "=", "right": "id"}]},
           {"type": "inner", "table": "orders", "on": [{"left": {"join": 0, "column": "id"}, "op": "=", "right": "id"}]}
         ]
       },
@@ -115,6 +119,19 @@
             "type": "inner",
             "table": "page_hits",
             "on": [
+              {"left": {"join": 0, "column": "path"}, "op": "=", "right": "path"},
+              {"left": {"join": 0, "column": "path"}, "op": "=", "right": "path"},
+              {"left": {"join": 0, "column": "path"}, "op": "=", "right": "path"},
+              {"left": {"join": 0, "column": "path"}, "op": "=", "right": "path"},
+              {"left": {"join": 0, "column": "path"}, "op": "=", "right": "path"},
+              {"left": {"join": 0, "column": "path"}, "op": "=", "right": "path"},
+              {"left": {"join": 0, "column": "path"}, "op": "=", "right": "path"},
+              {"left": {"join": 0, "column": "path"}, "op": "=", "right": "path"},
+              {"left": {"join": 0, "column": "path"}, "op": "=", "right": "path"},
+              {"left": {"join": 0, "column": "path"}, "op": "=", "right": "path"},
+              {"left": {"join": 0, "column": "path"}, "op": "=", "right": "path"},
+              {"left": {"join": 0, "column": "path"}, "op": "=", "right": "path"},
+              {"left": {"join": 0, "column": "path"}, "op": "=", "right": "path"},
               {"left": {"join": 0, "column": "path"}, "op": "=", "right": "path"},
               {"left": {"join": 0, "column": "path"}, "op": "=", "right": "path"},
               {"left": {"join": 0, "column": "path"}, "op": "=", "right": "path"},
@@ -456,6 +473,102 @@
           "sql": "CAST(t0.\"id\" AS TEXT) as c0, CAST(t1.\"email\" AS TEXT) as c1, CAST(t2.\"gift_message\" AS TEXT) as c2 from \"orders\" t0 left join \"users\" t1 on t1.\"id\" = t0.\"user_id\" left join \"order_extra\" t2 on t2.\"order_id\" = t0.\"id\" order by t0.\"id\" asc limit ? offset ?",
           "values": [],
           "labels": ["id", "email", "gift_message"]
+        }
+      }
+    },
+    {
+      "name": "eight-tables-sixteen-pairs",
+      "join": {
+        "table": "page_hits",
+        "joins": [
+          {
+            "type": "left",
+            "table": "page_hits",
+            "on": [
+              {"left": {"join": 0, "column": "path"}, "op": "=", "right": "path"},
+              {"left": {"join": 0, "column": "day"}, "op": "=", "right": "day"},
+              {"left": {"join": 0, "column": "path"}, "op": "=", "right": "path"},
+              {"left": {"join": 0, "column": "day"}, "op": "=", "right": "day"},
+              {"left": {"join": 0, "column": "path"}, "op": "=", "right": "path"},
+              {"left": {"join": 0, "column": "day"}, "op": "=", "right": "day"},
+              {"left": {"join": 0, "column": "path"}, "op": "=", "right": "path"},
+              {"left": {"join": 0, "column": "day"}, "op": "=", "right": "day"},
+              {"left": {"join": 0, "column": "path"}, "op": "=", "right": "path"},
+              {"left": {"join": 0, "column": "day"}, "op": "=", "right": "day"},
+              {"left": {"join": 0, "column": "path"}, "op": "=", "right": "path"},
+              {"left": {"join": 0, "column": "day"}, "op": "=", "right": "day"},
+              {"left": {"join": 0, "column": "path"}, "op": "=", "right": "path"},
+              {"left": {"join": 0, "column": "day"}, "op": "=", "right": "day"},
+              {"left": {"join": 0, "column": "path"}, "op": "=", "right": "path"},
+              {"left": {"join": 0, "column": "day"}, "op": "=", "right": "day"}
+            ]
+          },
+          {
+            "type": "left",
+            "table": "page_hits",
+            "on": [
+              {"left": {"join": 0, "column": "path"}, "op": "=", "right": "path"},
+              {"left": {"join": 0, "column": "day"}, "op": "=", "right": "day"}
+            ]
+          },
+          {
+            "type": "left",
+            "table": "page_hits",
+            "on": [
+              {"left": {"join": 0, "column": "path"}, "op": "=", "right": "path"},
+              {"left": {"join": 0, "column": "day"}, "op": "=", "right": "day"}
+            ]
+          },
+          {
+            "type": "left",
+            "table": "page_hits",
+            "on": [
+              {"left": {"join": 0, "column": "path"}, "op": "=", "right": "path"},
+              {"left": {"join": 0, "column": "day"}, "op": "=", "right": "day"}
+            ]
+          },
+          {
+            "type": "left",
+            "table": "page_hits",
+            "on": [
+              {"left": {"join": 0, "column": "path"}, "op": "=", "right": "path"},
+              {"left": {"join": 0, "column": "day"}, "op": "=", "right": "day"}
+            ]
+          },
+          {
+            "type": "left",
+            "table": "page_hits",
+            "on": [
+              {"left": {"join": 0, "column": "path"}, "op": "=", "right": "path"},
+              {"left": {"join": 0, "column": "day"}, "op": "=", "right": "day"}
+            ]
+          },
+          {
+            "type": "left",
+            "table": "page_hits",
+            "on": [
+              {"left": {"join": 0, "column": "path"}, "op": "=", "right": "path"},
+              {"left": {"join": 0, "column": "day"}, "op": "=", "right": "day"}
+            ]
+          }
+        ],
+        "columns": [{"join": 0, "column": "path"}]
+      },
+      "expect": {
+        "postgres": {
+          "sql": "s.c0::text as c0 from (select t0.\"path\" as c0, t0.\"path\" as k0, t0.\"day\" as k1 from \"public\".\"page_hits\" t0 left join \"public\".\"page_hits\" t1 on t1.\"path\" = t0.\"path\" and t1.\"day\" = t0.\"day\" and t1.\"path\" = t0.\"path\" and t1.\"day\" = t0.\"day\" and t1.\"path\" = t0.\"path\" and t1.\"day\" = t0.\"day\" and t1.\"path\" = t0.\"path\" and t1.\"day\" = t0.\"day\" and t1.\"path\" = t0.\"path\" and t1.\"day\" = t0.\"day\" and t1.\"path\" = t0.\"path\" and t1.\"day\" = t0.\"day\" and t1.\"path\" = t0.\"path\" and t1.\"day\" = t0.\"day\" and t1.\"path\" = t0.\"path\" and t1.\"day\" = t0.\"day\" left join \"public\".\"page_hits\" t2 on t2.\"path\" = t0.\"path\" and t2.\"day\" = t0.\"day\" left join \"public\".\"page_hits\" t3 on t3.\"path\" = t0.\"path\" and t3.\"day\" = t0.\"day\" left join \"public\".\"page_hits\" t4 on t4.\"path\" = t0.\"path\" and t4.\"day\" = t0.\"day\" left join \"public\".\"page_hits\" t5 on t5.\"path\" = t0.\"path\" and t5.\"day\" = t0.\"day\" left join \"public\".\"page_hits\" t6 on t6.\"path\" = t0.\"path\" and t6.\"day\" = t0.\"day\" left join \"public\".\"page_hits\" t7 on t7.\"path\" = t0.\"path\" and t7.\"day\" = t0.\"day\" order by t0.\"path\" asc, t0.\"day\" asc limit $1 offset $2) s order by s.k0 asc, s.k1 asc",
+          "values": [],
+          "labels": ["path"]
+        },
+        "mysql": {
+          "sql": "CAST(t0.`path` AS CHAR) as c0 from (select t0.`path` as r0_0, t0.`day` as r0_1, t0.`path` as k0, t0.`day` as k1 from `ashurbanipal`.`page_hits` t0 left join `ashurbanipal`.`page_hits` t1 on t1.`path` = t0.`path` and t1.`day` = t0.`day` and t1.`path` = t0.`path` and t1.`day` = t0.`day` and t1.`path` = t0.`path` and t1.`day` = t0.`day` and t1.`path` = t0.`path` and t1.`day` = t0.`day` and t1.`path` = t0.`path` and t1.`day` = t0.`day` and t1.`path` = t0.`path` and t1.`day` = t0.`day` and t1.`path` = t0.`path` and t1.`day` = t0.`day` and t1.`path` = t0.`path` and t1.`day` = t0.`day` left join `ashurbanipal`.`page_hits` t2 on t2.`path` = t0.`path` and t2.`day` = t0.`day` left join `ashurbanipal`.`page_hits` t3 on t3.`path` = t0.`path` and t3.`day` = t0.`day` left join `ashurbanipal`.`page_hits` t4 on t4.`path` = t0.`path` and t4.`day` = t0.`day` left join `ashurbanipal`.`page_hits` t5 on t5.`path` = t0.`path` and t5.`day` = t0.`day` left join `ashurbanipal`.`page_hits` t6 on t6.`path` = t0.`path` and t6.`day` = t0.`day` left join `ashurbanipal`.`page_hits` t7 on t7.`path` = t0.`path` and t7.`day` = t0.`day` order by t0.`path` asc, t0.`day` asc limit ? offset ?) s left join `ashurbanipal`.`page_hits` t0 on t0.`path` = s.r0_0 and t0.`day` = s.r0_1 order by s.k0 asc, s.k1 asc",
+          "values": [],
+          "labels": ["path"]
+        },
+        "sqlite": {
+          "sql": "CAST(t0.\"path\" AS TEXT) as c0 from \"page_hits\" t0 left join \"page_hits\" t1 on t1.\"path\" = t0.\"path\" and t1.\"day\" = t0.\"day\" and t1.\"path\" = t0.\"path\" and t1.\"day\" = t0.\"day\" and t1.\"path\" = t0.\"path\" and t1.\"day\" = t0.\"day\" and t1.\"path\" = t0.\"path\" and t1.\"day\" = t0.\"day\" and t1.\"path\" = t0.\"path\" and t1.\"day\" = t0.\"day\" and t1.\"path\" = t0.\"path\" and t1.\"day\" = t0.\"day\" and t1.\"path\" = t0.\"path\" and t1.\"day\" = t0.\"day\" and t1.\"path\" = t0.\"path\" and t1.\"day\" = t0.\"day\" left join \"page_hits\" t2 on t2.\"path\" = t0.\"path\" and t2.\"day\" = t0.\"day\" left join \"page_hits\" t3 on t3.\"path\" = t0.\"path\" and t3.\"day\" = t0.\"day\" left join \"page_hits\" t4 on t4.\"path\" = t0.\"path\" and t4.\"day\" = t0.\"day\" left join \"page_hits\" t5 on t5.\"path\" = t0.\"path\" and t5.\"day\" = t0.\"day\" left join \"page_hits\" t6 on t6.\"path\" = t0.\"path\" and t6.\"day\" = t0.\"day\" left join \"page_hits\" t7 on t7.\"path\" = t0.\"path\" and t7.\"day\" = t0.\"day\" order by t0.\"path\" asc, t0.\"day\" asc limit ? offset ?",
+          "values": [],
+          "labels": ["path"]
         }
       }
     },

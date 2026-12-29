@@ -21,11 +21,9 @@ import {
   scopeSettled,
   setSort,
   shownRequest,
-  startRef,
   startTable,
   state,
   tableDataPath,
-  tableLabelOf,
   tableNameInView,
   type ViewRequest,
   viewIsShown,
@@ -97,14 +95,6 @@ let slowTimer: ReturnType<typeof setTimeout> | undefined;
 function setSlow(slow: boolean): void {
   tableEl.toggleAttribute("data-slow", slow);
   setLoadingBar(slow);
-}
-
-// A listed table the role can't read (docs/adapter-decisions.md §5.2/§5.3) gets a plain-language
-// message instead of the server's implementation-defined title.
-function plainError(e: unknown, view: View): unknown {
-  return e instanceof ApiError && e.code === "not_readable"
-    ? new Error(`you don't have access to ${tableLabelOf(startRef(view))}`)
-    : e;
 }
 
 async function joinPath(def: JoinDef, params: URLSearchParams): Promise<string> {
@@ -195,14 +185,13 @@ function viewTitle(view: View | null): string | null {
 }
 
 // A switch failed while the grid still shows another view, so the message
-// names the one it could not open; the access message already does.
+// names the one it could not open.
 function failedLoadError(e: unknown, view: View, next: ViewRequest | undefined): unknown {
   const ast = (next ?? currentRequest())?.ast ?? [];
   const older = olderServerMessage(e, ast) ?? operandTextHint(e, ast);
   if (older) return new Error(older);
-  const plain = plainError(e, view);
   const switching = (next !== undefined && viewKey(next.view) !== viewKey(state.view)) || gridIsStale();
-  if (!switching || plain !== e) return plain;
+  if (!switching) return e;
   return new Error(`Couldn't open ${viewTitle(view)}: ${e instanceof Error ? e.message : String(e)}`);
 }
 
@@ -285,7 +274,7 @@ async function runLoad({
     syncFilterApplied(shownRequest());
     syncValueCounts(shownRequest());
     if (auto) {
-      noteTickFailed(plainError(e, view));
+      noteTickFailed(e);
       return;
     }
     // A restored sort or a URL-restored filter can each name a column that no

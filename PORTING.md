@@ -449,10 +449,12 @@ added to the registry.
    right when they differ. The conformance kit catches *behavioral* drift
    but does not make this step optional.
 8. **Every operation runs in a read-only transaction** on Postgres and
-   MySQL/MariaDB (`spec/protocol.md` §6). HTTP can't observe it: a `SELECT`
-   on a listed table writes only through a function that a view or an RLS
-   policy calls. Verify
-   with a port test that a write inside the operation's transaction fails
+   MySQL/MariaDB (`spec/protocol.md` §6), which on Postgres ends with a
+   rollback, never a commit. HTTP can't observe it: a `SELECT` on a listed
+   table writes only through a function that a view, an RLS policy or a
+   foreign table's remote side calls. Verify with port tests that a write
+   inside the operation's transaction fails, and that reading a
+   `postgres_fdw` table whose remote view writes leaves no row behind
    (§6 read-only transactions on each engine's page of
    `docs/adapter-decisions.md` has the mechanisms and error codes).
 

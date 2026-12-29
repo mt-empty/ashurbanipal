@@ -1,18 +1,9 @@
-//! MySQL/MariaDB analog of `table_listing_privileges.rs`.
-//!
-//! Neither engine has a `has_table_privilege` function, and every
-//! `information_schema`-based privilege view is either role-blind or needs
-//! privileges an embedded least-privilege role won't have (see
-//! `docs/adapter-decisions.md` §5.2/§5.3). So the listing is *not* gated
-//! here — an `INSERT`-only table still appears in `/api/tables`, exactly as
-//! `information_schema.tables` reports it. What this test pins is the other
-//! half: the residual `ER_TABLEACCESS_DENIED_ERROR` (1142) at the row
-//! fetch must surface as `NotAllowed` (→ 400), never a raw driver 500.
+//! MySQL/MariaDB analog of `table_listing_privileges.rs`. The catalog lists a
+//! table the role holds any privilege on, and hides one it holds none on.
 //!
 //! Requires `MYSQL_TEST_URL` / `MARIADB_TEST_URL` (see
 //! `.devcontainer/docker-compose.yml`); CI runs it via `mise run rust:backends`.
 
-use ashurbanipal::NotAllowedKind;
 use ashurbanipal_axum::{DbError, DbSource, MySqlSource, QueryOpts, TableKind};
 use sqlx::mysql::MySqlPoolOptions;
 use sqlx::Executor;
@@ -56,6 +47,8 @@ async fn setup(admin_url: &str) {
         format!("create table {SCHEMA}.no_grant (id int primary key)"),
         format!("create table {SCHEMA}.hidden_column (id int primary key, secret int)"),
         format!("grant select on {SCHEMA}.readable to '{USER}'@'%'"),
+        format!("create table {SCHEMA}.part_key (tenant int, id int, note int, primary key (tenant, id))"),
+        format!("grant select (tenant, note) on {SCHEMA}.part_key to '{USER}'@'%'"),
         format!("grant insert on {SCHEMA}.write_only to '{USER}'@'%'"),
         format!("grant select (id), insert (secret) on {SCHEMA}.hidden_column to '{USER}'@'%'"),
         format!("create view {SCHEMA}.readable_view as select id from {SCHEMA}.readable"),
@@ -119,14 +112,9 @@ async fn run(admin_url: &str) {
         !names.contains(&"no_grant_view".to_string()),
         "a view the role has zero privilege on is not catalog-visible"
     );
-    // Documented gap: information_schema.tables lists a table the role holds
-    // *any* privilege on, and there's no cheap role-aware way to narrow it
-    // to SELECT — so write_only is still offered. Clicking it is what the
-    // 1142 mapping below makes safe. If this ever flips, update
-    // docs/adapter-decisions.md.
     assert!(
         names.contains(&"write_only".to_string()),
-        "MySQL cannot yet gate the listing on SELECT privilege"
+        "a table the role can't read is listed"
     );
     assert!(
         !names.contains(&"no_grant".to_string()),
@@ -140,23 +128,34 @@ async fn run(admin_url: &str) {
             .unwrap_or_else(|e| panic!("the SELECT-able {table} queries fine: {e:?}"));
     }
 
-    assert!(
-        matches!(
-            source.query_table(Some(SCHEMA), "write_only", opts()).await,
-            Err(DbError::NotAllowed(_))
-        ),
-        "an INSERT-only table must come back as NotAllowed, not a raw permission-denied 500"
-    );
-
-    // The catalog lists the column, since the role may insert into it. MySQL's
-    // message (1143) names the user and host.
     let denied = source
-        .query_table(Some(SCHEMA), "hidden_column", opts())
+        .query_table(Some(SCHEMA), "write_only", opts())
         .await
-        .expect_err("a column the role can't read");
+        .expect_err("a table the role may only insert into");
     let (status, code, title) = denied.problem();
     assert_eq!((status, code), (400, "not_readable"), "{title}");
-    assert!(!title.contains(USER), "{title}");
+    assert!(
+        title.starts_with("SELECT command denied to user"),
+        "{title}"
+    );
+
+    // The catalog lists `secret` too, since the role may insert into it.
+    let page = source
+        .query_table(Some(SCHEMA), "hidden_column", opts())
+        .await
+        .expect("a table the role can read in part");
+    let columns: Vec<&str> = page.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(columns, ["id"]);
+
+    let page = source
+        .query_table(Some(SCHEMA), "part_key", opts())
+        .await
+        .expect("a table with half its key readable");
+    assert_eq!(page.columns[0].name, "tenant");
+    assert_eq!(
+        page.columns[0].key, None,
+        "half a key is not unique, so it is no key"
+    );
 
     assert!(
         matches!(
@@ -170,7 +169,7 @@ async fn run(admin_url: &str) {
         assert!(
             matches!(
                 source.query_table(Some(SCHEMA), table, opts()).await,
-                Err(DbError::NotAllowed(d)) if d.kind == NotAllowedKind::NotReadable
+                Err(DbError::NotReadable(_))
             ),
             "{table} no longer resolves, which must be not_readable, not a 500"
         );
@@ -179,7 +178,7 @@ async fn run(admin_url: &str) {
     assert!(
         matches!(
             source.common_values(Some(SCHEMA), "stale_view", "id").await,
-            Err(DbError::NotAllowed(d)) if d.kind == NotAllowedKind::NotReadable
+            Err(DbError::NotReadable(_))
         ),
         "common-values on a view with no columns must be not_readable"
     );

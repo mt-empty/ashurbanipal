@@ -84,17 +84,17 @@ test("the start table can be changed in the form, and the pair follows it", asyn
 
 test("the form shows the table limit and lets a join be removed", async ({ page }) => {
   await openJoinOverlay(page);
-  await pick(page, "join 1 table", "users");
-  await page.getByRole("button", { name: "add a table to the join" }).click();
-  await pick(page, "join 2 table", "order_extra");
-  await page.getByRole("button", { name: "add a table to the join" }).click();
-  await pick(page, "join 3 table", "payments");
   const add = page.getByRole("button", { name: "add a table to the join" });
+  const tables = ["users", "order_extra", "payments", "events", "orders", "products", "users"];
+  for (const [i, table] of tables.entries()) {
+    if (i > 0) await add.click();
+    await pick(page, `join ${i + 1} table`, table);
+  }
   await expect(add).toBeDisabled();
-  await expect(page.locator(".j-add")).toContainText("Joins are limited to 4 tables. Remove one to add another.");
+  await expect(page.locator(".j-add")).toContainText("Joins are limited to 8 tables. Remove one to add another.");
   await page.getByRole("button", { name: "remove join 1" }).click();
   await expect(add).toBeEnabled();
-  await expect(page.locator(".j-row")).toHaveCount(2);
+  await expect(page.locator(".j-row")).toHaveCount(6);
   await expect(page.getByRole("button", { name: "join 1 table" })).toHaveText("order_extra ▾");
 });
 
