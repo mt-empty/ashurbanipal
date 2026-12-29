@@ -73,6 +73,7 @@ from . import (
     concat_columns,
     group_foreign_key_rows,
     merge_runs,
+    not_readable,
     query_refusal,
     quote_ident,
     same_name,
@@ -83,7 +84,7 @@ _WHERE = re.compile(r"where[\s(]", re.IGNORECASE)
 
 
 @contextlib.contextmanager
-def _view_must_resolve(table: str) -> Iterator[None]:
+def _view_must_resolve() -> Iterator[None]:
     """Reading a listed name's columns fails with a plain SQLITE_ERROR only when
     it is a view whose definition no longer resolves (a dropped table or column)
     or a virtual table whose module is not loaded. spec/protocol.md §2 reports
@@ -93,7 +94,7 @@ def _view_must_resolve(table: str) -> Iterator[None]:
     except sqlite3.OperationalError as exc:
         if exc.sqlite_errorcode != sqlite3.SQLITE_ERROR:
             raise
-        raise NotAllowed(f"table {table!r}", kind=NotAllowedKind.NOT_READABLE) from exc
+        raise not_readable(exc) from exc
 
 
 def partial_index_predicate(sql: str) -> str | None:
@@ -371,7 +372,7 @@ class SqliteSource(DbSource):
     def _allowed_columns(self, cur: sqlite3.Cursor, table: str) -> list[str]:
         """Every column a query can name. `hidden` is 1 for a virtual table's internal
         column, such as FTS5's `rank`, and 2 or 3 for a generated one."""
-        with _view_must_resolve(table):
+        with _view_must_resolve():
             cur.execute("select cid, name from pragma_table_xinfo(?) where hidden <> 1 order by cid", (table,))
         return [row[1] for row in cur.fetchall()]
 
@@ -382,7 +383,7 @@ class SqliteSource(DbSource):
 
     def _table_meta(self, cur: sqlite3.Cursor, table: str) -> TableMeta:
         strict = self._is_strict(cur, table)
-        with _view_must_resolve(table):
+        with _view_must_resolve():
             cur.execute(
                 "select cid, name, type from pragma_table_xinfo(?) where hidden <> 1 order by cid", (table,)
             )
@@ -422,7 +423,7 @@ class SqliteSource(DbSource):
         )
 
     def _key_metadata(self, cur: sqlite3.Cursor, table: str) -> tuple[list[str], dict[str, ColumnRef]]:
-        with _view_must_resolve(table):
+        with _view_must_resolve():
             cur.execute("select cid, name, pk from pragma_table_info(?) order by cid", (table,))
         pk_columns = [name for _, name, pk in cur.fetchall() if pk > 0]
 
@@ -679,7 +680,7 @@ class SqliteSource(DbSource):
                 if idx.name in unique_origin:
                     out.constraints.unique.append(ConstraintUnique(name=idx.name, columns=list(idx.columns)))
 
-            with _view_must_resolve(table):
+            with _view_must_resolve():
                 cur.execute("select name from pragma_table_info(?) where pk > 0 order by pk", (table,))
             pk = [row[0] for row in cur.fetchall()]
             if pk:

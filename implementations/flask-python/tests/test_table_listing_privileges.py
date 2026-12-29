@@ -1,7 +1,6 @@
-"""Table listing / allow-list privilege gate against seeded Postgres.
-
-Non-selectable tables are excluded and residual SELECT denial maps to NotAllowed
-(`spec/protocol.md` §5.2).
+"""The table listing, the counts and the `table` allow-list name every table of the
+schema, whether or not the role can read it, and the database's own refusal is
+not_readable (`spec/protocol.md` §5.2).
 """
 
 from __future__ import annotations
@@ -12,7 +11,7 @@ from _env import require_env
 from psycopg.conninfo import make_conninfo
 from psycopg_pool import ConnectionPool
 
-from ashurbanipal.db import NotAllowed, NotAllowedKind, QueryOpts, TableKind
+from ashurbanipal.db import CountOpts, NotReadable, QueryOpts, TableKind
 from ashurbanipal.db.postgres import PgSource
 from ashurbanipal.filter import Comparison
 
@@ -29,8 +28,7 @@ ROLE = "ashb_test_table_privileges_role"
 
 @pytest.fixture
 def limited_source():
-    """A PgSource whose sessions run as ROLE — USAGE on SCHEMA, SELECT on
-    only one of its three tables, one of its two views and its materialized view."""
+    """A PgSource whose sessions run as ROLE, with USAGE on SCHEMA and few rights in it."""
     with psycopg.connect(DATABASE_URL, autocommit=True) as admin, admin.cursor() as cur:
         cur.execute(f"drop schema if exists {SCHEMA}, {HIDDEN_SCHEMA} cascade")
         cur.execute(f"drop role if exists {ROLE}")
@@ -50,6 +48,18 @@ def limited_source():
         cur.execute(f"create table {SCHEMA}.no_grant (id int primary key)")
         cur.execute(f"grant select on {SCHEMA}.readable to {ROLE}")
         cur.execute(f"grant insert on {SCHEMA}.write_only to {ROLE}")
+        cur.execute(f"create table {SCHEMA}.no_columns ()")
+        cur.execute(
+            f"create table {SCHEMA}.partial (id int primary key, name text, secret text, note text, "
+            f"no_grant_id int references {SCHEMA}.no_grant(id))"
+        )
+        cur.execute(f"insert into {SCHEMA}.partial values (1, 'a', 's', 'n', null)")
+        cur.execute(f"create table {SCHEMA}.part_key (tenant int, id int, note text, primary key (tenant, id))")
+        cur.execute(f"grant select on {SCHEMA}.no_columns to {ROLE}")
+        cur.execute(
+            f"grant select (name, no_grant_id), insert (note), references (secret) on {SCHEMA}.partial to {ROLE}"
+        )
+        cur.execute(f"grant select (tenant, note) on {SCHEMA}.part_key to {ROLE}")
         cur.execute(f"create view {SCHEMA}.readable_view as select id from {SCHEMA}.readable")
         cur.execute(f"create view {SCHEMA}.no_grant_view as select id from {SCHEMA}.readable")
         cur.execute(f"create materialized view {SCHEMA}.readable_mv as select id from {SCHEMA}.readable")
@@ -79,21 +89,25 @@ def _opts() -> QueryOpts:
     return QueryOpts(limit=10, offset=0, timeout_secs=5)
 
 
-def test_list_tables_and_counts_omit_non_selectable(limited_source) -> None:
-    assert [(t.name, t.kind) for t in limited_source.list_tables(SCHEMA)] == [
-        ("hidden_type", TableKind.TABLE),
-        ("not_ready_view", TableKind.VIEW),
-        ("readable", TableKind.TABLE),
-        ("readable_mv", TableKind.MATERIALIZED_VIEW),
-        ("readable_view", TableKind.VIEW),
-    ]
-    assert [row[0] for row in limited_source.table_counts(SCHEMA)] == [
-        "hidden_type",
-        "not_ready_view",
-        "readable",
-        "readable_mv",
-        "readable_view",
-    ]
+LISTED = [
+    ("hidden_type", TableKind.TABLE),
+    ("no_columns", TableKind.TABLE),
+    ("no_grant", TableKind.TABLE),
+    ("no_grant_view", TableKind.VIEW),
+    ("not_ready_view", TableKind.VIEW),
+    ("part_key", TableKind.TABLE),
+    ("partial", TableKind.TABLE),
+    ("readable", TableKind.TABLE),
+    ("readable_mv", TableKind.MATERIALIZED_VIEW),
+    ("readable_view", TableKind.VIEW),
+    ("unpopulated_mv", TableKind.MATERIALIZED_VIEW),
+    ("write_only", TableKind.TABLE),
+]
+
+
+def test_list_tables_and_counts_name_every_table(limited_source) -> None:
+    assert [(t.name, t.kind) for t in limited_source.list_tables(SCHEMA)] == LISTED
+    assert [row[0] for row in limited_source.table_counts(SCHEMA)] == [name for name, _ in LISTED]
 
 
 @pytest.mark.parametrize("table", ["readable", "readable_view", "readable_mv"])
@@ -112,20 +126,48 @@ def test_a_type_the_role_cannot_name_compares_as_text(limited_source) -> None:
         assert [r["id"] for r in data.rows] == found, op
 
 
-# Outside the allow-list: write_only (INSERT only), no_grant and no_grant_view
-# (no privilege), unpopulated_mv (never refreshed). A 55000 from not_ready_view
-# at the fetch is not_readable, not a 500.
 @pytest.mark.parametrize(
-    ("table", "kind"),
+    ("table", "message"),
     [
-        ("write_only", NotAllowedKind.TABLE),
-        ("no_grant", NotAllowedKind.TABLE),
-        ("no_grant_view", NotAllowedKind.TABLE),
-        ("unpopulated_mv", NotAllowedKind.TABLE),
-        ("not_ready_view", NotAllowedKind.NOT_READABLE),
+        ("write_only", "permission denied for table write_only"),
+        ("no_grant", "permission denied for table no_grant"),
+        ("no_grant_view", "permission denied for view no_grant_view"),
+        (
+            "unpopulated_mv",
+            'materialized view "unpopulated_mv" has not been populated. '
+            "Use the REFRESH MATERIALIZED VIEW command.",
+        ),
     ],
 )
-def test_unreadable_relation_rejected_as_not_allowed(limited_source, table: str, kind: NotAllowedKind) -> None:
-    with pytest.raises(NotAllowed) as exc:
+def test_an_unreadable_relation_is_refused_with_the_databases_message(
+    limited_source, table: str, message: str
+) -> None:
+    with pytest.raises(NotReadable) as exc:
         limited_source.query_table(SCHEMA, table, _opts())
-    assert exc.value.kind == kind
+    assert str(exc.value) == message
+    # The refusal comes before the filter's column is looked up, so the client
+    # doesn't take the filter for the fault.
+    filtered = CountOpts(timeout_secs=5, filter=[Comparison(column="id", op="=", value="1")])
+    with pytest.raises(NotReadable) as exc:
+        limited_source.count_table(SCHEMA, table, filtered)
+    assert str(exc.value) == message
+
+
+def test_a_view_that_is_not_ready_is_not_readable(limited_source) -> None:
+    with pytest.raises(NotReadable):
+        limited_source.query_table(SCHEMA, "not_ready_view", _opts())
+
+
+# partial.note may only be inserted and partial.secret only referenced. Half of
+# part_key's key is unreadable, so no column is its key.
+@pytest.mark.parametrize(
+    ("table", "columns"),
+    [
+        ("partial", [("name", None), ("no_grant_id", "fk")]),
+        ("part_key", [("tenant", None), ("note", None)]),
+        ("no_columns", []),
+    ],
+)
+def test_only_readable_columns_are_reported(limited_source, table: str, columns: list) -> None:
+    data = limited_source.query_table(SCHEMA, table, _opts())
+    assert [(c.name, c.key) for c in data.columns] == columns

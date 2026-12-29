@@ -40,6 +40,7 @@ from ..join import (
     group_unique_keys,
     plan_join,
     plan_table,
+    primary_key_is_partial,
     table_schemas,
     table_where_clause,
     tie_break_keys,
@@ -79,6 +80,7 @@ from . import (
     concat_columns,
     group_foreign_key_rows,
     merge_runs,
+    not_readable,
     one_row,
     other_schema,
     pick_schema,
@@ -161,7 +163,6 @@ def _read(
     cur: psycopg.Cursor,
     sql: str,
     params: Sequence[BoundValue],
-    table: str,
     compares: bool,
     *,
     sort: str | None = None,
@@ -173,9 +174,7 @@ def _read(
         cur.execute(sql, params)
         return cur.fetchall()
     except (psycopg.errors.InsufficientPrivilege, psycopg.errors.ObjectNotInPrerequisiteState) as exc:
-        # The allow-list already rejects tables the role can't SELECT; this is the
-        # residual edge, as is 55000 (docs/adapter-decisions.md §5.2/§5.3).
-        raise NotAllowed(f"table {table!r}", kind=NotAllowedKind.NOT_READABLE) from exc
+        raise not_readable(exc) from exc
     except UnicodeEncodeError as exc:
         raise unencodable(exc) from exc
     except psycopg.Error as exc:
@@ -223,10 +222,9 @@ _JOIN_DIALECT = Dialect(
 )
 
 # The relations GET /api/tables lists, and so the allow-list every route checks
-# (spec/protocol.md §5.2): base and partitioned tables, views and populated
-# materialized views.
-# Reading a materialized view created `with no data` fails until it is refreshed.
-_LISTED_RELKIND_SQL = "c.relkind in ('r', 'p', 'v', 'm') and (c.relkind <> 'm' or c.relispopulated)"
+# (spec/protocol.md §5.2): base, partitioned and foreign tables, views and
+# materialized views, whether or not the role can read them.
+_LISTED_RELKIND_SQL = "c.relkind in ('r', 'p', 'v', 'm', 'f')"
 
 
 def _table_kind(relkind: str) -> TableKind:
@@ -237,7 +235,7 @@ def _table_kind(relkind: str) -> TableKind:
     return TableKind.TABLE
 
 
-# Each column of the relation %s (an OID) the role can see, in table order, as a
+# Each column of the relation %s (an OID) the role can read, in table order, as a
 # PgColumn. `x` is the column's type or a domain's base type, `e` an array's
 # element type or `x`; docs/adapter-decisions/postgres.md §5.4.2 ("What has no
 # comparison") explains type_fact, §5.4.1 the use of pg_attribute. Collation 100
@@ -318,8 +316,7 @@ join pg_type x on x.oid = case when t.typtype <> 'd' then t.oid else (
 join pg_namespace nx on nx.oid = x.typnamespace
 join pg_type e on e.oid = case when x.typelem <> 0 and x.typlen = -1 then x.typelem else x.oid end
 where a.attrelid = %s and a.attnum > 0 and not a.attisdropped
-  and (pg_has_role(c.relowner, 'USAGE')
-       or has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))
+  and has_column_privilege(c.oid, a.attnum, 'SELECT')
 order by a.attnum"""
 
 
@@ -374,8 +371,14 @@ class PgColumn:
         )
 
 
-def _readable_columns(cur: psycopg.Cursor, oid: int) -> list[PgColumn]:
-    return _fetch_as(cur, PgColumn, _READABLE_COLUMNS_SQL, (oid,))
+def _readable_columns(cur: psycopg.Cursor, schema: str, table: str, oid: int) -> list[PgColumn]:
+    """Each readable column of the table `oid`. With none to return, a query on
+    the table gets the database's own refusal; a table that really has no columns
+    passes it."""
+    columns = _fetch_as(cur, PgColumn, _READABLE_COLUMNS_SQL, (oid,))
+    if not columns:
+        _read(cur, f"select 1 from {_quote_ident(schema)}.{_quote_ident(table)} limit 1", (), compares=False)
+    return columns
 
 
 def key_part_usable(primary: bool, partial: bool, is_column: bool, not_null: bool, own_collation: bool) -> bool:
@@ -393,10 +396,10 @@ join lateral unnest(con.conkey, con.confkey) with ordinality as k(from_attnum, t
 join pg_attribute fa on fa.attrelid = con.conrelid and fa.attnum = k.from_attnum
 join pg_attribute ta on ta.attrelid = con.confrelid and ta.attnum = k.to_attnum"""
 
-# Each foreign key of a table the role can read, once: conparentid = 0 leaves
+# Each foreign key of a table in a listed schema, once: conparentid = 0 leaves
 # out the copy Postgres makes for every partition.
 _VISIBLE_FOREIGN_KEY_SQL = """con.contype = 'f' and con.conparentid = 0 and rc.relkind in ('r', 'p')
-  and has_table_privilege(rc.oid, 'SELECT') and has_schema_privilege(rc.relnamespace, 'USAGE')"""
+  and has_schema_privilege(rc.relnamespace, 'USAGE')"""
 
 # Each primary key, unique, foreign key and check constraint of the table %s:
 # one row per key column, paired with the referenced column for a foreign key,
@@ -405,8 +408,7 @@ _VISIBLE_FOREIGN_KEY_SQL = """con.contype = 'f' and con.conparentid = 0 and rc.r
 _CONSTRAINT_ROWS_SQL = """select con.contype::text as kind, con.conname::text as name, a.attname::text as column,
        rn.nspname::text as ref_schema, rc.relname::text as ref_table,
        rc.relkind::text as ref_kind, ra.attname::text as ref_column,
-       coalesce(has_schema_privilege(rc.relnamespace, 'USAGE')
-                and has_table_privilege(rc.oid, 'SELECT'), false) as ref_readable,
+       coalesce(has_schema_privilege(rc.relnamespace, 'USAGE'), false) as ref_schema_listed,
        exists (select 1 from pg_constraint par
                where par.oid = con.conparentid and par.conrelid = con.conrelid) as partition_copy,
        con.confdeltype::text as on_delete, con.confupdtype::text as on_update,
@@ -435,8 +437,8 @@ class ConstraintRow:
     ref_table: str | None = None
     ref_kind: str | None = None
     ref_column: str | None = None
-    # The role has USAGE on the referenced schema and SELECT on its table.
-    ref_readable: bool = False
+    # The role has USAGE on the referenced schema, so §5.7 lists it.
+    ref_schema_listed: bool = False
     # A copy Postgres makes on this table for each partition of a referenced
     # partitioned table; the constraint it copies is on this table too.
     partition_copy: bool = False
@@ -573,7 +575,7 @@ def key_columns(
         pk_columns = {r.column for r in rows if r.kind == "p" and r.column is not None}
     fk_columns: dict[str, ColumnRef] = {}
     for fk, row in _foreign_keys(rows, schema):
-        linkable = row.ref_kind in ("r", "p") and row.ref_readable
+        linkable = row.ref_kind in ("r", "p") and row.ref_schema_listed
         if len(fk.columns) != 1 or not linkable:
             continue
         pair = fk.columns[0]
@@ -667,8 +669,10 @@ class PgSource(DbSource):
     def _cursor(self, timeout_secs: float, *, lenient_text: bool = False) -> Iterator[psycopg.Cursor]:
         """One read-only transaction whose statements are bounded by `timeout_secs`
         (`spec/protocol.md` §6). Its settings are transaction-local and its text
-        loader cursor-local, so a pooled connection goes back unchanged."""
-        with self._pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+        loader cursor-local, so a pooled connection goes back unchanged. It ends
+        with a rollback, since a commit would keep a row that a foreign table wrote
+        on another server (docs/adapter-decisions/postgres.md §6)."""
+        with self._pool.connection() as conn, conn.transaction(force_rollback=True), conn.cursor() as cur:
             if lenient_text:
                 cur.adapters.register_loader("text", _LenientTextLoader)
             # Dates render in ISO form, so a cell's text reads back (`spec/protocol.md` §5.4.2).
@@ -706,15 +710,15 @@ class PgSource(DbSource):
         """`_resolve_schema` against a schema list already fetched in this transaction."""
         return pick_schema(schemas, requested, lambda: self._default_schema(cur))
 
-    def _readable_table_oid(self, cur: psycopg.Cursor, schema: str, table: str) -> int:
-        return self._readable_table(cur, schema, table).oid
+    def _listed_table_oid(self, cur: psycopg.Cursor, schema: str, table: str) -> int:
+        return self._listed_table(cur, schema, table).oid
 
-    def _readable_table(self, cur: psycopg.Cursor, schema: str, table: str) -> _PgTable:
-        # Resolves table to its OID iff list_tables would list it as readable
-        # in schema — the single existence-and-privilege check every
-        # table-scoped operation needs before touching request-supplied
-        # SQL. Shares list_tables' _LISTED_RELKIND_SQL, so the gate and the
-        # listing stay in lockstep (docs/adapter-decisions.md §5.2/§5.3).
+    def _listed_table(self, cur: psycopg.Cursor, schema: str, table: str) -> _PgTable:
+        # Resolves table to its OID iff list_tables lists it in schema: the
+        # check every table-scoped operation needs before touching
+        # request-supplied SQL. Shares list_tables' _LISTED_RELKIND_SQL, so the
+        # gate and the listing stay in lockstep (docs/adapter-decisions.md
+        # §5.2/§5.3).
         #
         # Postgres text can never hold a NUL byte, so no real relname could
         # ever match one; short-circuit before it reaches the driver, which
@@ -728,8 +732,7 @@ class PgSource(DbSource):
             "                      where inh.inhparent = c.oid and parent.relkind <> 'p') "
             "from pg_class c "
             "join pg_namespace n on n.oid = c.relnamespace "
-            f"where n.nspname = %s and c.relname = %s and {_LISTED_RELKIND_SQL} "
-            "  and has_table_privilege(c.oid, 'SELECT')",
+            f"where n.nspname = %s and c.relname = %s and {_LISTED_RELKIND_SQL}",
             (schema, table),
         )
         row = cur.fetchone()
@@ -737,9 +740,9 @@ class PgSource(DbSource):
             raise NotAllowed(f"table {table!r}", kind=NotAllowedKind.TABLE)
         return _PgTable(oid=row[0], unkeyed_parent=row[1])
 
-    def _column_type(self, cur: psycopg.Cursor, oid: int, column: str) -> str:
+    def _column_type(self, cur: psycopg.Cursor, schema: str, table: str, oid: int, column: str) -> str:
         """The data_type of `column`, which must exactly match a readable column of the table `oid`."""
-        for col in _readable_columns(cur, oid):
+        for col in _readable_columns(cur, schema, table, oid):
             if col.name == column:
                 return col.data_type
         raise NotAllowed(f"column {column!r}", kind=NotAllowedKind.COLUMN)
@@ -758,7 +761,6 @@ class PgSource(DbSource):
                 "from pg_class c "
                 "join pg_namespace n on n.oid = c.relnamespace "
                 f"where n.nspname = %s and {_LISTED_RELKIND_SQL} "
-                "  and has_table_privilege(c.oid, 'SELECT') "
                 "order by c.relname",
                 (resolved,),
             )
@@ -776,7 +778,6 @@ class PgSource(DbSource):
                 "from pg_class c "
                 "join pg_namespace n on n.oid = c.relnamespace "
                 f"where n.nspname = %s and {_LISTED_RELKIND_SQL} "
-                "  and has_table_privilege(c.oid, 'SELECT') "
                 "order by c.relname",
                 (resolved,),
             )
@@ -786,7 +787,7 @@ class PgSource(DbSource):
     def query_table(self, schema: str | None, table: str, opts: QueryOpts) -> TableData:
         with self._cursor(opts.timeout_secs, lenient_text=True) as cur:
             resolved_schema = self._resolve_schema(cur, schema)
-            found = self._readable_table(cur, resolved_schema, table)
+            found = self._listed_table(cur, resolved_schema, table)
 
             # The join route's lookup, so both routes report the same columns; its
             # names are the live catalog's, so they also serve as the allow-list.
@@ -797,7 +798,7 @@ class PgSource(DbSource):
             # only; every value is a bound parameter.
             body, values = build_select(plan, _JOIN_DIALECT)
             params = (*values, opts.limit, opts.offset)
-            pg_rows = _read(cur, f"select {body}", params, table, plan.compares, sort=opts.sort)
+            pg_rows = _read(cur, f"select {body}", params, plan.compares, sort=opts.sort)
             rows = [
                 {
                     col.name: (None if value is None else str(value))
@@ -817,10 +818,13 @@ class PgSource(DbSource):
             return TableData(columns=columns, rows=rows, total_approx=total_approx)
 
     def _table_meta(self, cur: psycopg.Cursor, schema: str, table: str, found: _PgTable) -> TableMeta:
-        """Column metadata of a table already cleared by `_readable_table`."""
-        readable = _readable_columns(cur, found.oid)
+        """Column metadata of a table already found by `_listed_table`."""
+        readable = _readable_columns(cur, schema, table, found.oid)
         keys = _key_facts(cur, found.oid)
         pk_columns, fk_columns = key_columns(keys.constraints, schema, found.unkeyed_parent)
+        unique = unique_keys(keys.indexes, found.unkeyed_parent)
+        if primary_key_is_partial([c.name for c in readable], unique):
+            pk_columns = set()
         columns = [
             dataclasses.replace(
                 c.meta(), key=column_key(c.name, pk_columns, fk_columns), references=fk_columns.get(c.name)
@@ -831,7 +835,7 @@ class PgSource(DbSource):
             schema=schema,
             name=table,
             columns=columns,
-            order_keys=tie_break_keys(columns, unique_keys(keys.indexes, found.unkeyed_parent)),
+            order_keys=tie_break_keys(columns, unique),
         )
 
     def _plan_join(
@@ -846,7 +850,7 @@ class PgSource(DbSource):
         for key in zip(schemas, (name for _, name in refs), strict=True):
             if key not in metas:
                 try:
-                    found = self._readable_table(cur, *key)
+                    found = self._listed_table(cur, *key)
                     metas[key] = self._table_meta(cur, *key, found)
                 except NotAllowed as e:
                     raise unknown_join_table(e, key[1]) from None
@@ -857,12 +861,12 @@ class PgSource(DbSource):
     def count_table(self, schema: str | None, table: str, opts: CountOpts) -> RowCount:
         with self._cursor(opts.timeout_secs, lenient_text=True) as cur:
             resolved_schema = self._resolve_schema(cur, schema)
-            found = self._readable_table(cur, resolved_schema, table)
+            found = self._listed_table(cur, resolved_schema, table)
             meta = self._table_meta(cur, resolved_schema, table, found)
             where_clause, values = table_where_clause(opts.filter or [], meta, _JOIN_DIALECT)
             # Identifiers are catalog-validated as in query_table; every value is a bound parameter.
             sql = f"select count(*) from {_quote_ident(resolved_schema)}.{_quote_ident(table)}{where_clause}"
-            return RowCount(_read(cur, sql, values, table, bool(opts.filter))[0][0])
+            return RowCount(_read(cur, sql, values, bool(opts.filter))[0][0])
 
     @wrap_driver_errors(psycopg.Error)
     def count_join(self, schema: str | None, spec: JoinSpec, opts: CountOpts) -> RowCount:
@@ -873,18 +877,18 @@ class PgSource(DbSource):
             plan = self._plan_join(cur, listed, resolved_schema, spec, join_opts)
             # Built from catalog names and generated aliases only.
             body, values = build_count(plan, _JOIN_DIALECT)
-            return RowCount(_read(cur, f"select {body}", values, spec.table, plan.compares)[0][0])
+            return RowCount(_read(cur, f"select {body}", values, plan.compares)[0][0])
 
     @wrap_driver_errors(psycopg.Error)
     def value_counts(self, schema: str | None, table: str, opts: ValueCountsOpts) -> ValueCounts:
         with self._cursor(opts.timeout_secs, lenient_text=True) as cur:
             resolved_schema = self._resolve_schema(cur, schema)
-            found = self._readable_table(cur, resolved_schema, table)
+            found = self._listed_table(cur, resolved_schema, table)
             meta = self._table_meta(cur, resolved_schema, table, found)
             # Identifiers are catalog-validated as in query_table; every value is a bound parameter.
             from_ = f"{_quote_ident(resolved_schema)}.{_quote_ident(table)}"
             body, values = build_table_value_counts(meta, from_, opts.column, opts.filter or [], _JOIN_DIALECT)
-            rows = _read(cur, f"select {body}", values, table, bool(opts.filter), group=opts.column)
+            rows = _read(cur, f"select {body}", values, bool(opts.filter), group=opts.column)
             return ValueCounts.from_rows(rows, lambda v: v)
 
     @wrap_driver_errors(psycopg.Error)
@@ -898,7 +902,7 @@ class PgSource(DbSource):
             plan = self._plan_join(cur, listed, resolved_schema, spec, join_opts)
             # Built from catalog names and generated aliases only.
             body, values = build_value_counts(plan, _JOIN_DIALECT, column_join, opts.column)
-            rows = _read(cur, f"select {body}", values, spec.table, plan.compares, group=opts.column)
+            rows = _read(cur, f"select {body}", values, plan.compares, group=opts.column)
             return ValueCounts.from_rows(rows, lambda v: v)
 
     @wrap_driver_errors(psycopg.Error)
@@ -912,7 +916,7 @@ class PgSource(DbSource):
             # aliases only; every value is a bound parameter.
             body, values = build_select(plan, _JOIN_DIALECT)
             params = (*values, opts.limit + 1, opts.offset)
-            pg_rows = _read(cur, f"select {body}", params, spec.table, plan.compares, sort=opts.sort)
+            pg_rows = _read(cur, f"select {body}", params, plan.compares, sort=opts.sort)
             rows, has_more = plan.rows_from(pg_rows, opts.limit, lambda v: None if v is None else str(v))
             return JoinData(columns=plan.column_infos(resolved_schema), rows=rows, has_more=has_more)
 
@@ -920,8 +924,8 @@ class PgSource(DbSource):
     def common_values(self, schema: str | None, table: str, column: str) -> list[tuple[str, float]]:
         with self._cursor(CATALOG_TIMEOUT_SECS) as cur:
             resolved_schema = self._resolve_schema(cur, schema)
-            oid = self._readable_table_oid(cur, resolved_schema, table)
-            data_type = self._column_type(cur, oid, column)
+            oid = self._listed_table_oid(cur, resolved_schema, table)
+            data_type = self._column_type(cur, resolved_schema, table, oid, column)
 
             # most_common_vals is anyarray; ::text::text[] reads it
             # uniformly, and NULL (no ANALYZE stats yet) unnests to zero rows.
@@ -948,12 +952,12 @@ class PgSource(DbSource):
     def referenced_by(self, schema: str | None, table: str) -> list[ReferencedBy]:
         with self._cursor(CATALOG_TIMEOUT_SECS) as cur:
             resolved_schema = self._resolve_schema(cur, schema)
-            target_oid = self._readable_table_oid(cur, resolved_schema, table)
+            target_oid = self._listed_table_oid(cur, resolved_schema, table)
 
             # pg_catalog, not information_schema: the reverse (confrelid)
             # filter over the standard-SQL views runs 20-40x slower on a
             # large catalog (docs/adapter-decisions.md §5.9).
-            # has_table_privilege is the per-referrer read gate and works
+            # has_schema_privilege is the per-referrer gate and works
             # across schemas, so cross-schema referrers are reported and
             # gated without a separate allow-list pass.
             cur.execute(
@@ -981,8 +985,8 @@ class PgSource(DbSource):
     def foreign_keys(self, schema: str | None) -> list[ForeignKey]:
         with self._cursor(CATALOG_TIMEOUT_SECS) as cur:
             resolved_schema = self._resolve_schema(cur, schema)
-            # Both ends pass list_tables' read gate, so the diagram never
-            # shows a table the role can't open. schema_keys comes first:
+            # Both ends are in a schema §5.7 lists, so the diagram never leads
+            # out of that list. schema_keys comes first:
             # filtering on the schema name after the joins checks privileges
             # on every table in the database.
             cur.execute(
@@ -1002,7 +1006,7 @@ class PgSource(DbSource):
                 "join pg_class tc on tc.oid = con.confrelid "
                 "join pg_namespace tn on tn.oid = tc.relnamespace "
                 f"where {_VISIBLE_FOREIGN_KEY_SQL} "
-                "  and has_table_privilege(tc.oid, 'SELECT') and has_schema_privilege(tc.relnamespace, 'USAGE') "
+                "  and has_schema_privilege(tc.relnamespace, 'USAGE') "
                 "order by rn.nspname, rc.relname, con.conname, k.n",
                 (resolved_schema, resolved_schema),
             )
@@ -1025,7 +1029,7 @@ class PgSource(DbSource):
     def structure(self, schema: str | None, table: str) -> Structure:
         with self._cursor(CATALOG_TIMEOUT_SECS) as cur:
             resolved_schema = self._resolve_schema(cur, schema)
-            oid = self._readable_table_oid(cur, resolved_schema, table)
+            oid = self._listed_table_oid(cur, resolved_schema, table)
             keys = _key_facts(cur, oid)
         out = Structure()
         out.indexes = structure_indexes(keys.indexes)

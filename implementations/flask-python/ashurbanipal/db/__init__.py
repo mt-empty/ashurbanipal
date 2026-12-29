@@ -280,27 +280,28 @@ class DbError(Exception):
 
 
 class NotAllowedKind(StrEnum):
-    """Which allow-list (or privilege check) rejected a request — maps 1:1
-    onto spec/protocol.md §2's unknown_source/unknown_schema/unknown_table/
-    unknown_column/not_readable error codes.
+    """Which allow-list rejected a request — maps 1:1 onto spec/protocol.md
+    §2's unknown_source/unknown_schema/unknown_table/unknown_column error codes.
     """
 
     SOURCE = "unknown_source"
     SCHEMA = "unknown_schema"
     TABLE = "unknown_table"
     COLUMN = "unknown_column"
-    # Cleared the allow-list but the connected role can't actually SELECT
-    # it (Postgres InsufficientPrivilege, MySQL/MariaDB residual 1142).
-    NOT_READABLE = "not_readable"
 
 
 class NotAllowed(DbError):
-    """A table/column/schema/source name failed the live allow-list check
-    (or, NOT_READABLE, cleared it but isn't actually readable)."""
+    """A table/column/schema/source name failed the live allow-list check."""
 
     def __init__(self, message: str, kind: NotAllowedKind):
         super().__init__(message)
         self.kind = kind
+
+
+class NotReadable(DbError):
+    """The database's own message for a listed table it won't read: the role lacks
+    the right, or the view can't run now (spec/protocol.md §2). Maps to 400
+    not_readable."""
 
 
 def no_default_schema() -> NotAllowed:
@@ -393,6 +394,13 @@ def _server_message(exc: BaseException) -> str | None:
         case (int(number), str(message)) if number > 0 and not 2000 <= number < 3000:
             return message
     return None
+
+
+def not_readable(exc: BaseException) -> NotReadable:
+    """A refused read, with the hint Postgres may send."""
+    message = _server_message(exc) or str(exc)
+    hint = getattr(getattr(exc, "diag", None), "message_hint", None)
+    return NotReadable(f"{message}. {hint}" if hint else message)
 
 
 def unencodable(exc: UnicodeEncodeError) -> QueryFailed:

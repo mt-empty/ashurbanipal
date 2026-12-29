@@ -100,7 +100,7 @@ def _fk(name: str, column: str, schema: str, table: str, to: str, **extra: objec
         "ref_table": table,
         "ref_kind": "r",
         "ref_column": to,
-        "ref_readable": True,
+        "ref_schema_listed": True,
         "on_delete": "c",
         "on_update": "a",
     }
@@ -115,7 +115,7 @@ CONSTRAINT_ROWS = [
     _fk("lines_stock_fkey", "sku", "public", "stock", "sku"),
     _fk("lines_user_fkey1", "user_id", "public", "users_p1", "id", partition_copy=True),
     _fk("lines_user_fkey", "user_id", "audit", "users", "id"),
-    _fk("lines_vendor_fkey", "vendor_id", "public", "vendors", "id", ref_readable=False),
+    _fk("lines_vendor_fkey", "vendor_id", "public", "vendors", "id", ref_schema_listed=False),
     ConstraintRow("p", "lines_pkey", "order_id"),
     ConstraintRow("p", "lines_pkey", "line"),
     ConstraintRow("u", "lines_sku_key", "sku"),

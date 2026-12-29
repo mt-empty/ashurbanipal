@@ -31,6 +31,7 @@ from .db import (
     ForeignKey,
     NotAllowed,
     NotAllowedKind,
+    NotReadable,
     QueryFailed,
     QueryOpts,
     QueryTimeout,
@@ -453,6 +454,8 @@ def problem_for(err: DbError) -> tuple[int, str, str]:
     """`(HTTP status, spec/protocol.md §2 code, title)` for a backend or filter error."""
     if isinstance(err, NotAllowed):
         return 400, err.kind.value, f"not allowed: {err}"
+    if isinstance(err, NotReadable):
+        return 400, "not_readable", str(err)
     if isinstance(err, FilterParseError):
         return 400, "invalid_filter", f"invalid filter: {err}"
     if isinstance(err, BadJoin):

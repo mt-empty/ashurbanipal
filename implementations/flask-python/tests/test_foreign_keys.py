@@ -90,6 +90,8 @@ def test_postgres_lists_each_readable_key_touching_the_schema_once():
                     "events_parent_fkey: events -> events (parent_id=id)",
                     f"incoming_event_fkey: {OTHER}.incoming -> events (event_id=id)",
                     f"outgoing_other_fkey: outgoing -> {OTHER}.incoming (other_id=id)",
+                    "secret_in_fkey: reads_secret -> secret (secret_id=id)",
+                    "secret_out_fkey: secret -> events (event_id=id)",
                 ]
         finally:
             admin.execute(drop)

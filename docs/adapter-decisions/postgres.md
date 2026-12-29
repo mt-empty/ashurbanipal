@@ -92,7 +92,7 @@ is well-formed (spec/protocol.md §5.4.2 puts no restriction on `value`'s
 content), so it isn't a server fault either: 400, not a raw 500.
 
 Each port's table gate (`listed_table_in_tx` / `listedTableOID` /
-`listedTableOid` / `_readable_table_oid`) handles the identifier-side case
+`listedTableOid` / `_listed_table_oid`) handles the identifier-side case
 of the same limit.
 
 ### Typed comparison
