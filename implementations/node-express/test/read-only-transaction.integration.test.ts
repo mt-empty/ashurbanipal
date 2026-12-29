@@ -13,9 +13,9 @@ const opts: QueryOpts = { limit: 10, offset: 0, descending: false, filter: [] };
 const SCHEMA = "ashb_test_node_read_only_tx";
 const ROLE = "ashb_test_node_read_only_tx_role";
 
-// A row-level security policy that calls a writing function is the one way a
-// plain SELECT on a listed table can write. RLS does not apply to a
-// superuser, so the source's sessions start as an ordinary role.
+// A SELECT can write through a row-level security policy or a view that calls
+// a writing function. RLS does not apply to a superuser, so the source's
+// sessions start as an ordinary role.
 describeWithEnv("DATABASE_URL")("read-only transaction — postgres (live db)", () => {
   let adminPool: Pool;
   let rolePool: Pool;
@@ -40,6 +40,8 @@ describeWithEnv("DATABASE_URL")("read-only transaction — postgres (live db)", 
       `alter table ${SCHEMA}.watched enable row level security`,
       `create policy log_every_read on ${SCHEMA}.watched for select to ${ROLE} using (${SCHEMA}.log_read())`,
       `grant select on ${SCHEMA}.watched to ${ROLE}`,
+      `create view ${SCHEMA}.watching as select ${SCHEMA}.log_read() as logged`,
+      `grant select on ${SCHEMA}.watching to ${ROLE}`,
       `create view ${SCHEMA}.settings as select current_setting('statement_timeout') as statement_timeout,
          current_setting('datestyle') as datestyle, current_setting('jit') as jit`,
     ]) {
@@ -57,9 +59,9 @@ describeWithEnv("DATABASE_URL")("read-only transaction — postgres (live db)", 
     }
   });
 
-  it("a select that would write fails and writes nothing", async () => {
+  it.each(["watched", "watching"])("a select that would write fails and writes nothing: %s", async (table) => {
     const source = new PostgresSource(rolePool);
-    await expect(source.queryTable(SCHEMA, "watched", opts, TIMEOUT_MS)).rejects.toMatchObject({ code: "25006" });
+    await expect(source.queryTable(SCHEMA, table, opts, TIMEOUT_MS)).rejects.toMatchObject({ code: "25006" });
     const { rows } = await adminPool.query<{ n: string }>(`select count(*) as n from ${SCHEMA}.audit`);
     expect(rows[0].n).toBe("0");
   });
@@ -80,8 +82,8 @@ describeWithEnv("DATABASE_URL")("read-only transaction — postgres (live db)", 
   });
 });
 
-// A SELECT on a MySQL base table cannot write, so this opens the source's own
-// operation transaction and tries an INSERT in it.
+// Tries an INSERT in the source's own operation transaction, which needs no
+// view or function that writes.
 type WithTx = <T>(timeoutMs: number, fn: (conn: PoolConnection) => Promise<T>) => Promise<T>;
 
 function runMySqlSuite(label: string, envVar: "MYSQL_TEST_URL" | "MARIADB_TEST_URL"): void {

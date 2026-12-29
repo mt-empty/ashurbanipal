@@ -160,8 +160,8 @@ class MySqlSourceTest(private val driver: MySqlDriver) {
     }
 
     /**
-     * A SELECT on a MySQL base table cannot write, so this tries an INSERT in
-     * the operation transaction (`spec/protocol.md` §6). It connects through
+     * Tries an INSERT in the operation transaction (`spec/protocol.md` §6),
+     * which needs no view or function that writes. It connects through
      * MariaDB Connector/J with readOnlyPropagatesToServer=false: then
      * setReadOnly sends nothing and refuses nothing, so only the source's own
      * statement can block the write.

@@ -17,9 +17,9 @@ private fun sqlStateOf(e: Throwable): String? =
 
 /**
  * Every operation runs in a read-only transaction (`spec/protocol.md` §6). A
- * row-level security policy that calls a writing function is the one way a
- * plain SELECT on a listed table can write; RLS does not apply to a superuser,
- * so the source's sessions `set role` to an ordinary role.
+ * SELECT can write through a row-level security policy or a view that calls a
+ * writing function; RLS does not apply to a superuser, so the source's
+ * sessions `set role` to an ordinary role.
  */
 class ReadOnlyTransactionTest {
     private fun pool(name: String, initSql: String? = null): HikariDataSource {
@@ -66,14 +66,18 @@ class ReadOnlyTransactionTest {
                             "using ($SCHEMA.log_read())",
                     )
                     st.execute("grant select on $SCHEMA.watched to $ROLE")
+                    st.execute("create view $SCHEMA.watching as select $SCHEMA.log_read() as logged")
+                    st.execute("grant select on $SCHEMA.watching to $ROLE")
                 }
             }
             try {
                 pool("read-only-tx-role", "set role $ROLE").use { roleDs ->
                     val source = PostgresSource(roleDs, 5)
                     val opts = QueryOpts(limit = 10, offset = 0, sort = null, descending = false, filter = null)
-                    val e = assertThrows<Exception> { source.queryTable(SCHEMA, "watched", opts) }
-                    assertEquals("25006", sqlStateOf(e), e.toString())
+                    for (table in listOf("watched", "watching")) {
+                        val e = assertThrows<Exception> { source.queryTable(SCHEMA, table, opts) }
+                        assertEquals("25006", sqlStateOf(e), "$table: $e")
+                    }
                 }
                 admin.connection.use { conn ->
                     conn.createStatement().use { st ->

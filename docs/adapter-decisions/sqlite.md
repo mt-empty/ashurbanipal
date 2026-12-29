@@ -367,9 +367,10 @@ KEY` is the rowid alias and has no index entry. `method` is always `btree`.
 ## §5.11 — table join (`/api/tables/join`)
 
 **Mechanism:** The declared type, matched case-insensitively. Recognised names
-first: `uuid` → `uuid`; `boolean`, `bool` → `boolean`; `date`, `datetime`,
-`timestamp` → `temporal`; `time` → `time`; `json`, `jsonb` → `json`; `binary`,
-`varbinary` → `binary`, which the rules below would make `number`.
+first: `uuid` → `uuid`; `boolean`, `bool` → `boolean`; `date`, `datetime` and
+any type that starts with `timestamp` → `temporal`; `time` → `time`; `json`,
+`jsonb` → `json`; `binary`, `varbinary` → `binary`, which the rules below
+would make `number`.
 
 Then SQLite's own affinity rules: contains `INT` → `number`; contains `CHAR`,
 `CLOB` or `TEXT` → `text`; contains `BLOB` → `binary`; contains `REAL`, `FLOA`

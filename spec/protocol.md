@@ -1429,8 +1429,8 @@ These hold across all routes:
   end an operation's transaction (the timeout setting below, say). On an
   engine that has one (Postgres, MySQL/MariaDB), every query that reads a
   table or the catalog MUST run in a read-only transaction, so a write
-  fails even when a `SELECT` triggers it (a row-level security policy that
-  calls a writing function, say). SQLite has none
+  fails even when a `SELECT` triggers it (a view or a row-level security
+  policy that calls a writing function, say). SQLite has none
   (`docs/adapter-decisions.md`).
 - **Every database query MUST be bounded by a timeout** (configuration;
   reference default 5 s) — catalog and metadata queries included, not

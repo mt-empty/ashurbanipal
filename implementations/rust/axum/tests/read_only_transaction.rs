@@ -1,8 +1,8 @@
 //! Every operation runs in a read-only transaction (spec/protocol.md §6).
-//! A row-level security policy that calls a writing function is the one way
-//! a plain `SELECT` on a listed table can write, so reading such a table must
-//! fail and leave nothing written. RLS does not apply to a superuser, so the
-//! source's sessions `set role` to an ordinary role in `after_connect`.
+//! A `SELECT` can write through a row-level security policy or a view that
+//! calls a writing function, so reading either must fail and leave nothing
+//! written. RLS does not apply to a superuser, so the source's sessions
+//! `set role` to an ordinary role in `after_connect`.
 
 use ashurbanipal_axum::{DbError, DbSource, PgPoolSource, QueryOpts};
 use sqlx::postgres::PgPoolOptions;
@@ -22,7 +22,7 @@ async fn setup(database_url: &str) -> (PgPool, PgCleanup) {
         .await
         .expect("connect for setup");
     // The role may insert into `audit`, so only the read-only transaction
-    // can stop the policy's write.
+    // can stop the write.
     pool.execute(sqlx::AssertSqlSafe(format!(
         "drop schema if exists {SCHEMA} cascade; \
          drop role if exists {ROLE}; \
@@ -40,7 +40,9 @@ async fn setup(database_url: &str) -> (PgPool, PgCleanup) {
          alter table {SCHEMA}.watched enable row level security; \
          create policy log_every_read on {SCHEMA}.watched for select to {ROLE} \
            using ({SCHEMA}.log_read()); \
-         grant select on {SCHEMA}.watched to {ROLE};"
+         grant select on {SCHEMA}.watched to {ROLE}; \
+         create view {SCHEMA}.watching as select {SCHEMA}.log_read() as logged; \
+         grant select on {SCHEMA}.watching to {ROLE};"
     )))
     .await
     .expect("setup schema/role");
@@ -67,25 +69,21 @@ async fn a_select_that_would_write_fails_and_writes_nothing() {
         .expect("connect role pool");
     let source = PgPoolSource::new(pool);
 
-    let result = source
-        .query_table(
-            Some(SCHEMA),
-            "watched",
-            QueryOpts {
-                limit: 10,
-                offset: 0,
-                sort: None,
-                descending: false,
-                timeout_secs: 5,
-                filter: None,
-            },
-        )
-        .await;
-    match result {
-        Err(DbError::Sqlx(sqlx::Error::Database(e))) => {
-            assert_eq!(e.code().as_deref(), Some("25006"), "{e}");
+    for table in ["watched", "watching"] {
+        let opts = QueryOpts {
+            limit: 10,
+            offset: 0,
+            sort: None,
+            descending: false,
+            timeout_secs: 5,
+            filter: None,
+        };
+        match source.query_table(Some(SCHEMA), table, opts).await {
+            Err(DbError::Sqlx(sqlx::Error::Database(e))) => {
+                assert_eq!(e.code().as_deref(), Some("25006"), "{table}: {e}");
+            }
+            other => panic!("{table}: expected a read-only transaction error, got {other:?}"),
         }
-        other => panic!("expected a read-only transaction error, got {other:?}"),
     }
 
     let written: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(

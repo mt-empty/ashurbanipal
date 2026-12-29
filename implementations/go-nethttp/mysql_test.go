@@ -131,8 +131,8 @@ func stripScheme(url string) string {
 	return userpass + "@tcp(" + host + ")/"
 }
 
-// A SELECT on a MySQL base table cannot write, so this tries an INSERT in the
-// transaction every operation runs on (spec/protocol.md §6).
+// Tries an INSERT in the transaction every operation runs on
+// (spec/protocol.md §6), which needs no view or function that writes.
 func TestMySQLOperationTransactionIsReadOnly(t *testing.T) {
 	runReadOnlyTxCheck(t, testURL(t))
 }

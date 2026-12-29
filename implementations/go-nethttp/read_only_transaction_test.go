@@ -18,9 +18,9 @@ const (
 )
 
 // Every operation runs in a read-only transaction (spec/protocol.md §6). A
-// row-level security policy that calls a writing function is the one way a
-// plain SELECT on a listed table can write; RLS does not apply to a
-// superuser, so the source's sessions `set role` to an ordinary role.
+// SELECT can write through a row-level security policy or a view that calls a
+// writing function; RLS does not apply to a superuser, so the source's
+// sessions `set role` to an ordinary role.
 func TestASelectThatWouldWriteFailsAndWritesNothing(t *testing.T) {
 	databaseURL := requireTestEnv(t, "DATABASE_URL")
 
@@ -44,6 +44,8 @@ func TestASelectThatWouldWriteFailsAndWritesNothing(t *testing.T) {
 		fmt.Sprintf("alter table %s.watched enable row level security", s),
 		fmt.Sprintf("create policy log_every_read on %[1]s.watched for select to %[2]s using (%[1]s.log_read())", s, r),
 		fmt.Sprintf("grant select on %s.watched to %s", s, r),
+		fmt.Sprintf("create view %[1]s.watching as select %[1]s.log_read() as logged", s),
+		fmt.Sprintf("grant select on %s.watching to %s", s, r),
 	} {
 		if _, err := setupDB.Exec(stmt); err != nil {
 			t.Fatalf("setup exec %q: %v", stmt, err)
@@ -67,10 +69,12 @@ func TestASelectThatWouldWriteFailsAndWritesNothing(t *testing.T) {
 	defer db.Close()
 
 	schema := s
-	_, err = NewPostgresSource(db, 5).QueryTable(context.Background(), &schema, "watched", QueryOpts{Limit: 10})
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "25006" {
-		t.Fatalf("expected a read-only transaction error (25006), got %v", err)
+	for _, table := range []string{"watched", "watching"} {
+		_, err = NewPostgresSource(db, 5).QueryTable(context.Background(), &schema, table, QueryOpts{Limit: 10})
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "25006" {
+			t.Fatalf("%s: expected a read-only transaction error (25006), got %v", table, err)
+		}
 	}
 
 	var written int
@@ -78,6 +82,6 @@ func TestASelectThatWouldWriteFailsAndWritesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	if written != 0 {
-		t.Fatalf("the policy wrote %d rows", written)
+		t.Fatalf("reading wrote %d rows", written)
 	}
 }

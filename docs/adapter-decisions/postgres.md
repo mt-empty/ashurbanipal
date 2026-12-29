@@ -572,10 +572,11 @@ Postgres allows only ordinary and partitioned tables there.
 `read_only`); Go `TxOptions{ReadOnly: true}`; Spring `isReadOnly` plus
 `enforceReadOnly`.
 
-A blocked write is SQLSTATE `25006`, an ordinary 500 `database_error`. The API
-lists only base tables, so the one reachable trigger is a row-level security
-policy that calls a writing function; each port's test reads such a table as a
-non-superuser role (RLS does not apply to a superuser).
+A blocked write is SQLSTATE `25006`, reported like any other error: a 500
+`database_error`, or a 400 `query_failed` where the request has a filter or a
+join. A row-level security policy or a view that calls a writing function can
+cause one; each port's test reads both as a non-superuser role (RLS does not
+apply to a superuser).
 
 ## §6 — query timeouts
 

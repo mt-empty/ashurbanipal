@@ -1,8 +1,8 @@
 """Every operation runs in a read-only transaction (`spec/protocol.md` §6).
 
-A row-level security policy that calls a writing function is the one way a
-plain SELECT on a listed table can write. RLS does not apply to a superuser,
-so the source's sessions start as an ordinary role.
+A SELECT can write through a row-level security policy or a view that calls a
+writing function. RLS does not apply to a superuser, so the source's sessions
+start as an ordinary role.
 """
 
 from __future__ import annotations
@@ -51,6 +51,8 @@ def admin_and_role_source():
             f"create policy log_every_read on {SCHEMA}.watched for select to {ROLE} using ({SCHEMA}.log_read())"
         )
         cur.execute(f"grant select on {SCHEMA}.watched to {ROLE}")
+        cur.execute(f"create view {SCHEMA}.watching as select {SCHEMA}.log_read() as logged")
+        cur.execute(f"grant select on {SCHEMA}.watching to {ROLE}")
         role_dsn = make_conninfo(DATABASE_URL, options=f"-c role={ROLE}")
         try:
             with ConnectionPool(role_dsn, min_size=1, max_size=1, open=True) as pool:
@@ -60,10 +62,11 @@ def admin_and_role_source():
             cur.execute(f"drop role if exists {ROLE}")
 
 
-def test_a_select_that_would_write_fails_and_writes_nothing(admin_and_role_source) -> None:
+@pytest.mark.parametrize("table", ["watched", "watching"])
+def test_a_select_that_would_write_fails_and_writes_nothing(admin_and_role_source, table) -> None:
     admin, source = admin_and_role_source
     with pytest.raises(DatabaseError) as exc_info:
-        source.query_table(SCHEMA, "watched", QueryOpts(limit=10, offset=0, timeout_secs=5))
+        source.query_table(SCHEMA, table, QueryOpts(limit=10, offset=0, timeout_secs=5))
     cause = exc_info.value.__cause__
     assert isinstance(cause, psycopg.Error)
     assert cause.sqlstate == "25006"
