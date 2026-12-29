@@ -63,11 +63,13 @@ describeWithEnv("DATABASE_URL")("foreign keys — Postgres (live db)", () => {
         revoke select on ${s}.secret from ${role};`);
 
       const keys = await keyTexts(new PostgresSource(limited), s);
-      expect(keys.sort(), "no partition copies, no key outside the schema, none of an unreadable table").toEqual([
+      expect(keys.sort(), "no partition copies, no key outside the schema, none from a schema without USAGE").toEqual([
         "counts_bin_fkey: counts -> bins (wh_code=wh, bin_code=bin)",
         "events_parent_fkey: events -> events (parent_id=id)",
         `incoming_event_fkey: ${o}.incoming -> events (event_id=id)`,
         `outgoing_other_fkey: outgoing -> ${o}.incoming (other_id=id)`,
+        "secret_in_fkey: reads_secret -> secret (secret_id=id)",
+        "secret_out_fkey: secret -> events (event_id=id)",
       ]);
     } finally {
       await limited.end();

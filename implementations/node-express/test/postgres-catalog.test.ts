@@ -78,7 +78,7 @@ function con(kind: string, name: string, column: string | null): ConstraintRow {
     ref_table: null,
     ref_kind: null,
     ref_column: null,
-    ref_readable: false,
+    ref_schema_listed: false,
     partition_copy: false,
     on_delete: " ",
     on_update: " ",
@@ -93,7 +93,7 @@ function fk(name: string, column: string, schema: string, table: string, to: str
     ref_table: table,
     ref_kind: "r",
     ref_column: to,
-    ref_readable: true,
+    ref_schema_listed: true,
     on_delete: "c",
     on_update: "a",
   };
@@ -106,7 +106,7 @@ const constraintRows: ConstraintRow[] = [
   fk("lines_stock_fkey", "sku", "public", "stock", "sku"),
   { ...fk("lines_user_fkey1", "user_id", "public", "users_p1", "id"), partition_copy: true },
   fk("lines_user_fkey", "user_id", "audit", "users", "id"),
-  { ...fk("lines_vendor_fkey", "vendor_id", "public", "vendors", "id"), ref_readable: false },
+  { ...fk("lines_vendor_fkey", "vendor_id", "public", "vendors", "id"), ref_schema_listed: false },
   con("p", "lines_pkey", "order_id"),
   con("p", "lines_pkey", "line"),
   con("u", "lines_sku_key", "sku"),
@@ -132,7 +132,7 @@ describe("structure constraints", () => {
   it("marks only a single-column key the role can open", () => {
     const { pkColumns, fkColumns } = keyColumns(constraintRows, "public", false);
     expect([...pkColumns]).toEqual(["order_id", "line"]);
-    expect([...fkColumns.entries()].sort(), "no composite, unreadable or partition-copy key").toEqual([
+    expect([...fkColumns.entries()].sort(), "no composite, unlisted-schema or partition-copy key").toEqual([
       ["order_id", { table: "orders", column: "id" }],
       ["user_id", { table: "users", column: "id", schema: "audit" }],
     ]);
