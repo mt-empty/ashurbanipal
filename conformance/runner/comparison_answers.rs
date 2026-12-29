@@ -182,6 +182,31 @@ async fn a_number_and_the_same_text_do_not_change_each_others_answer() {
     }
 }
 
+/// P5.4.2-TYPED-VALUES: a list of dates the database can't read finds no row,
+/// whatever list was asked before it. MySQL 9.7 keeps the dates of a prepared
+/// statement's last run in their place.
+#[tokio::test]
+async fn unreadable_dates_do_not_find_the_rows_of_the_list_before() {
+    let srv = TestServer::spawn().await;
+    let ask = |dates: Value| {
+        let filter = json!([{"column": "date_v", "op": "IN", "value": dates}]);
+        let query = [
+            ("table", "comparable_types".into()),
+            ("filter", filter.to_string()),
+        ];
+        answer(srv.client().get(srv.url("/api/tables/count")).query(&query))
+    };
+    // More rounds than a server's pool has connections. The old dates show up only
+    // where the first list has run before, so it runs on every connection first.
+    for _ in 0..12 {
+        assert_eq!(ask(json!(["2016-01-01", "2016-01-02"])).await, '2');
+    }
+    for round in 0..12 {
+        let found = ask(json!(["junk", "10:30:00"])).await;
+        assert!(matches!(found, '0' | 'x'), "round {round} found {found}");
+    }
+}
+
 /// The count as the fixture writes it: a digit, `x` for a refusal, or `!`.
 async fn answer(request: reqwest::RequestBuilder) -> char {
     let resp = request.send().await.unwrap();

@@ -308,7 +308,9 @@ fn typed_column(name: Ident, data_type: &str, column_type: &str, variant: Varian
         },
         sorts_by_prefix: sorts_by_prefix(data_type),
         // MySQL finds no row for a `TIME` in a list of bound values, cast or not.
-        splits_lists: class == ColumnClass::Time && variant == Variant::MySql,
+        // For a `DATE`, 9.7 keeps the last run's date where it can't read a new one.
+        splits_lists: variant == Variant::MySql
+            && (class == ColumnClass::Time || data_type.eq_ignore_ascii_case("date")),
         ..ColMeta::new(name, column_type, class)
     }
 }
