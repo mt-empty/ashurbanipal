@@ -23,9 +23,17 @@ import {
   pathStepText,
   quoteFilterValue,
 } from "../lib/filter-dsl.js";
-import { type Completion, completionAt, expectsValue, nameOf, optionsFor, stepOf } from "../lib/filter-tokens.js";
+import {
+  type Completion,
+  completionAt,
+  expectsValue,
+  nameOf,
+  operatorsFor,
+  optionsFor,
+  stepOf,
+} from "../lib/filter-tokens.js";
 import { formatCount, plural, shareLabel } from "../lib/format.js";
-import { truncateType } from "../lib/join-types.js";
+import { likelyColumns, type PlacedColumn, truncateType } from "../lib/join-types.js";
 import { type Doc, keysAt, valuesAt } from "../lib/json-doc.js";
 import { stepIndex } from "../lib/list-keys.js";
 import { refKey, tableParams } from "../lib/table-ref.js";
@@ -303,15 +311,24 @@ function showFilterSuggestions(ctx: Completion, all: Suggestion[], heading?: str
 }
 
 // The shown columns a comparison's right side could name, once letters are typed: all but
-// `left`, matched on the label or the bare name.
+// `left`, matched on the label or the bare name, the likely ones first.
 function comparableColumns(ctx: Completion, left: Column): Suggestion[] {
   if (ctx.expect !== "operand" || ctx.partial === "" || ctx.partial.startsWith("'")) return [];
   const typed = nameOf(ctx.partial).toLowerCase();
   const leftKey = columnKey(left);
-  return (getLastPayload()?.columns ?? [])
+  const placed = (c: Column): PlacedColumn => ({ table: columnTable(c), name: c.column ?? c.name, column: c });
+  const matches = (getLastPayload()?.columns ?? [])
     .filter((c) => columnKey(c) !== leftKey)
     .filter((c) => [columnKey(c), c.column ?? c.name].some((n) => n.toLowerCase().startsWith(typed)))
-    .map((c) => ({ label: columnKey(c), insert: filterColumn(c), note: truncateType(c.type), tag: "column" }));
+    .map(placed);
+  const { likely, rest } = likelyColumns(matches, placed(left));
+  return [...likely, ...rest].map(({ column: c }, i) => ({
+    label: columnKey(c),
+    insert: filterColumn(c),
+    note: truncateType(c.type),
+    tag: "column",
+    lineAbove: i > 0 && i === likely.length,
+  }));
 }
 
 // A JSON column's parsed cells on the page, which are all a path suggestion has:
@@ -372,7 +389,8 @@ function updateFilterSuggestions(): void {
   } else if (ctx.expect === "pathKey") {
     suggestPathKeys(ctx);
   } else if (ctx.expect === "operator") {
-    if (columnNamed(ctx.column)) showFilterSuggestions(ctx, plain(optionsFor("operator")));
+    const col = columnNamed(ctx.column);
+    if (col) showFilterSuggestions(ctx, plain(operatorsFor(col.class)));
   } else if (ctx.expect === "joiner" && ctx.partial !== "") {
     showFilterSuggestions(ctx, plain(optionsFor("joiner")));
   } else if (ctx.expect === "notTail" || ctx.expect === "boundAnd") {

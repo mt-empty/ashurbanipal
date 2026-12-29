@@ -1,4 +1,4 @@
-import { $, el, isComposing } from "../core/dom.js";
+import { $, el, isComposing, menuLine } from "../core/dom.js";
 import { fuzzyFilter } from "../lib/fuzzy.js";
 import { stepIndex } from "../lib/list-keys.js";
 import { returnFocusOnClose } from "./popover-focus.js";
@@ -15,6 +15,8 @@ export interface DropdownOption {
   // A small badge after the label.
   tag?: { text: string; title: string };
   blocked?: boolean;
+  // A line above the row, parting it from the rows before; a search leaves it out.
+  lineAbove?: boolean;
 }
 
 export interface DropdownOptions {
@@ -29,6 +31,10 @@ export interface DropdownOptions {
   mono?: boolean;
   // A search box above the rows narrows them by fuzzy match as the user types.
   searchable?: boolean;
+  // Shown in place of the rows when there are none to search.
+  empty?: () => string;
+  // The menu is as wide as its button or its text, for rows of a character or two.
+  narrow?: boolean;
   onPick: (value: string) => void;
 }
 
@@ -62,12 +68,16 @@ export function reattachOpenMenu(root: ParentNode): void {
     closeMenu();
     return;
   }
+  const focused = document.activeElement;
+  const row = focused?.closest<HTMLElement>("#dd-pop .dd-row")?.dataset.value;
   if (anchor) anchor.style.anchorName = "";
   anchor = next;
   current = opts;
   next.style.anchorName = "--dd-anchor";
+  search().hidden = !opts.searchable;
   rows = optionsOf(opts);
   renderRows(search().value);
+  if (focused !== search() || !opts.searchable) focusMenu(row);
 }
 
 const search = (): HTMLInputElement => $<HTMLInputElement>("dd-pop-search");
@@ -77,7 +87,7 @@ function renderRows(query: string): void {
   const opts = current as DropdownOptions;
   const shown = query.trim() ? fuzzyFilter(query, rows, (o) => o.label) : rows;
   list.replaceChildren(
-    ...shown.map((o) => {
+    ...shown.flatMap((o) => {
       const row = el("button");
       row.type = "button";
       row.className = "dd-row";
@@ -105,16 +115,27 @@ function renderRows(query: string): void {
         closeMenu();
         opts.onPick(o.value);
       };
-      return row;
+      return o.lineAbove && !query.trim() ? [menuLine(), row] : [row];
     }),
   );
   if (shown.length === 0) {
-    const none = el("p", "dd-none", `Nothing matches ${query.trim()}.`);
+    const none = el("p", "dd-none", query.trim() ? `Nothing matches ${query.trim()}.` : opts.empty?.());
     list.appendChild(none);
   }
 }
 
 const pickable = (): HTMLElement[] => [...pop().querySelectorAll<HTMLElement>(".dd-row:not(.blocked)")];
+
+// Where the keys start: the best match of a search, else the row picked before.
+const startRow = (): HTMLElement | undefined =>
+  (search().value.trim() ? undefined : pickable().find((r) => r.ariaSelected === "true")) ?? pickable()[0];
+
+// Keeps focus in the open menu, on the row with `value` if it is there. The menu
+// itself takes it while it has no rows, so a form redrawn behind it doesn't.
+function focusMenu(value?: string): void {
+  const row = value === undefined ? undefined : pickable().find((r) => r.dataset.value === value);
+  (row ?? (search().hidden ? (startRow() ?? pop()) : search())).focus();
+}
 
 function open(button: HTMLButtonElement, opts: DropdownOptions): void {
   if (anchor) anchor.style.anchorName = "";
@@ -127,13 +148,12 @@ function open(button: HTMLButtonElement, opts: DropdownOptions): void {
   box.hidden = !opts.searchable;
   box.value = "";
   box.setAttribute("aria-label", `search: ${opts.ariaLabel}`);
+  pop().classList.toggle("narrow", opts.narrow === true);
   rows = optionsOf(opts);
   renderRows("");
   pop().showPopover();
-  const start = list.querySelector<HTMLElement>('[aria-selected="true"]') ?? pickable()[0];
-  start?.scrollIntoView({ block: "nearest" });
-  if (opts.searchable) box.focus();
-  else start?.focus();
+  startRow()?.scrollIntoView({ block: "nearest" });
+  focusMenu();
 }
 
 export function createDropdown(opts: DropdownOptions): HTMLButtonElement {
@@ -158,14 +178,15 @@ search().addEventListener("input", () => {
 search().addEventListener("keydown", (e: KeyboardEvent) => {
   if (e.key !== "Enter" || isComposing(e)) return;
   e.preventDefault();
-  pickable()[0]?.click();
+  startRow()?.click();
 });
 
 // Arrow keys move through the rows, up from the first row back to the search
-// box; typing on a row goes to the search box. The popover itself handles
+// box; typing on a row goes to the search box, but Space picks the row. The popover itself handles
 // Escape and light dismiss.
 pop().addEventListener("keydown", (e: KeyboardEvent) => {
   const box = search();
+  if (e.key === " " && e.target !== box) return;
   if (!box.hidden && e.target !== box && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
     box.focus();
     return;
@@ -175,6 +196,10 @@ pop().addEventListener("keydown", (e: KeyboardEvent) => {
   if (rows.length === 0) return;
   e.preventDefault();
   const at = rows.indexOf(document.activeElement as HTMLElement);
+  if (e.key === "ArrowDown" && at === -1) {
+    startRow()?.focus();
+    return;
+  }
   if (e.key === "ArrowUp" && at === 0 && !box.hidden) {
     box.focus();
     return;

@@ -5,30 +5,36 @@ const suggestions = (page: Page) => page.locator("#filter-suggest-list button");
 // The label alone: a column row also shows its type and key.
 const labels = (page: Page) => page.locator("#filter-suggest-list .sg-label");
 
-test("an operator list follows a column and a space", async ({ page }) => {
+test("an operator list follows a column and a space, the likely ones for its type first", async ({ page }) => {
   await gotoApp(page);
-  await selectTable(page, "orders");
-  await page.locator("#filter").fill("status ");
-  await expect(suggestions(page)).toHaveText([
-    "=",
-    "!=",
-    ">",
-    "<",
-    ">=",
-    "<=",
-    "LIKE",
-    "ILIKE",
-    "IN",
-    "BETWEEN",
-    "IS NULL",
-    "IS NOT NULL",
-    "NOT IN",
-    "NOT BETWEEN",
-    "NOT LIKE",
-    "NOT ILIKE",
-  ]);
-  await page.locator("#filter").fill("status I");
+  await selectTable(page, "users");
+  const firstEight = {
+    email: ["=", "!=", "LIKE", "ILIKE", "IN", "IS NULL", "IS NOT NULL", "NOT LIKE"],
+    created_at: ["=", "!=", "<", "<=", ">", ">=", "BETWEEN", "IN"],
+    is_active: ["=", "!=", "IN", "NOT IN", "IS NULL", "IS NOT NULL", "LIKE", "ILIKE"],
+  };
+  for (const [column, operators] of Object.entries(firstEight)) {
+    await page.locator("#filter").fill(`${column} `);
+    await expect(suggestions(page)).toHaveCount(16);
+    expect((await suggestions(page).allTextContents()).slice(0, 8)).toEqual(operators);
+    // The list shows these without scrolling.
+    await expect(suggestions(page).nth(7)).toBeInViewport({ ratio: 1 });
+  }
+  await page.locator("#filter").fill("email I");
   await expect(suggestions(page)).toHaveText(["ILIKE", "IN", "IS NULL", "IS NOT NULL"]);
+});
+
+test("a compared column's likely matches come first, above a line", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "users");
+  await page.locator("#filter").fill("age > l");
+  await expect(labels(page)).toHaveText(["login_count", "last_login_at"]);
+  await expect(page.locator("#filter-suggest-list > *").nth(1)).toHaveClass("menu-line");
+  // The line is not a row: two steps down reach the second column.
+  await page.locator("#filter").press("ArrowDown");
+  await page.locator("#filter").press("ArrowDown");
+  await page.locator("#filter").press("Enter");
+  await expect(page.locator("#filter")).toHaveValue("age > last_login_at ");
 });
 
 test("accepting a column moves on to its operators", async ({ page }) => {
@@ -185,7 +191,7 @@ test("ArrowUp wraps from the top of the suggestions to the bottom, and ArrowDown
   await selectTable(page, "orders");
   const filter = page.locator("#filter");
   const active = page.locator("#filter-suggest-list button.active");
-  await filter.fill("status ");
+  await filter.fill("total_cents ");
   await expect(suggestions(page)).toHaveCount(16);
 
   await filter.press("ArrowUp");
@@ -197,9 +203,9 @@ test("ArrowUp wraps from the top of the suggestions to the bottom, and ArrowDown
   await filter.press("ArrowUp");
   await filter.press("ArrowUp");
   await filter.press("ArrowUp");
-  await expect(active).toHaveText("NOT IN");
+  await expect(active).toHaveText("LIKE");
   await filter.press("Enter");
-  await expect(filter).toHaveValue(/^status NOT IN/);
+  await expect(filter).toHaveValue(/^total_cents LIKE/);
 });
 
 test("AND and OR are offered once a letter is typed after a finished condition", async ({ page }) => {

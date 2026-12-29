@@ -12,7 +12,7 @@ import {
   setTableAt,
 } from "../lib/join-draft.js";
 import { JOIN_MAX_PAIRS, JOIN_MAX_TABLES, PAIR_OPS } from "../lib/join-dsl.js";
-import { findForeignKey, truncateType } from "../lib/join-types.js";
+import { findForeignKey, keyBetween, likelyColumns, type PlacedColumn, truncateType } from "../lib/join-types.js";
 import { distinctRefs, refKey, relatedTables } from "../lib/table-ref.js";
 import { createDropdown, type DropdownOption, lastDropdownLabel, reattachOpenMenu } from "./dropdown.js";
 import { cachedColumns, cachedTablesIn, tableColumns, tablesIn, tablesInFailure } from "./join-catalog.js";
@@ -21,6 +21,29 @@ import { fetchReferencedBy, peekReferencedBy } from "./referenced-by.js";
 // The Form half of the join overlay: edits a Draft in place and tells
 // the dialog when it changed. Menus and buttons re-render the form; typing in an
 // alias box does not, so the caret stays put.
+
+// A column menu longer than this gets a search box.
+const SEARCHABLE_COLUMNS = 10;
+
+type JoinColumn = PlacedColumn & { pos: number };
+
+// A column menu's rows: the likely matches for the pair's `other` column, a line, then the rest.
+function columnOptions(
+  columns: readonly JoinColumn[],
+  other: JoinColumn | undefined,
+  name: (c: JoinColumn) => { value: string; label: string },
+): DropdownOption[] {
+  const { likely, rest } = likelyColumns(columns, other);
+  return [...likely, ...rest].map((c, i) => {
+    const key = other && keyBetween(c, other);
+    return {
+      ...name(c),
+      note: truncateType(c.column.type),
+      tag: key ? { text: "FK", title: key } : undefined,
+      lineAbove: i > 0 && i === likely.length,
+    };
+  });
+}
 
 function textButton(text: string, className: string, label: string, run: () => void): HTMLButtonElement {
   const b = el("button", className, text);
@@ -46,6 +69,8 @@ export function mountJoinForm(root: HTMLElement, onChange: () => void): JoinForm
   const columnsAt = (pos: number): Column[] => (tableAt(pos) ? (cachedColumns(refAt(pos)) ?? []) : []);
   const columnOf = (pos: number, column: string): Column | undefined => columnsAt(pos).find((c) => c.name === column);
 
+  const placed = (pos: number, column: Column): JoinColumn => ({ pos, table: refAt(pos), name: column.name, column });
+
   const earlierAt = (pos: number): { table: TableRef; columns: Column[] }[] =>
     Array.from({ length: pos }, (_, p) => ({ table: refAt(p), columns: columnsAt(p) }));
 
@@ -57,6 +82,14 @@ export function mountJoinForm(root: HTMLElement, onChange: () => void): JoinForm
   const relatedAt = (pos: number): Map<string, string> =>
     relatedTables(earlierAt(pos).map((e) => ({ ...e, referrers: peekReferencedBy(e.table) })));
 
+  // Tables whose columns could not be read the last time they were asked for.
+  const unread = new Set<string>();
+  const whyNoColumns = (positions: number[]): string => {
+    const named = positions.filter((p) => tableAt(p) !== "").map((p) => refKey(refAt(p)));
+    if (named.length === 0) return "choose a table first";
+    return named.some((key) => unread.has(key)) ? "could not list columns" : "loading…";
+  };
+
   const namedRefs = (): TableRef[] => distinctRefs([draft, ...draft.joins].filter((t) => t.table !== "").map(refFor));
 
   // Columns arrive lazily; a table whose lookup fails shows no columns rather than blocking the form.
@@ -65,8 +98,16 @@ export function mountJoinForm(root: HTMLElement, onChange: () => void): JoinForm
     if (missing.length === 0) return;
     const token = ++loadToken;
     const results = await Promise.allSettled(missing.map(tableColumns));
+    missing.forEach((r, i) => {
+      if (results[i].status === "rejected") unread.add(refKey(r));
+      else unread.delete(refKey(r));
+    });
     // Re-rendering after only failures would ask again, forever.
-    if (token !== loadToken || !results.some((r) => r.status === "fulfilled")) return;
+    if (token !== loadToken) return;
+    if (!results.some((r) => r.status === "fulfilled")) {
+      reattachOpenMenu(root);
+      return;
+    }
     // A foreign key between the new table and an earlier one is suggested, not required.
     draft.joins.forEach((j, i) => {
       const first = j.on[0];
@@ -193,14 +234,18 @@ export function mountJoinForm(root: HTMLElement, onChange: () => void): JoinForm
     const which = first ? "" : ` pair ${k + 1}`;
     const rightCol = columnOf(pos, pair.rightColumn);
     const leftCol = columnOf(pair.leftJoin, pair.leftColumn);
-    const leftOptions = Array.from({ length: pos }, (_, p) => p).flatMap((p) =>
-      columnsAt(p).map((c) => ({
-        value: `${p}|${c.name}`,
-        label: `${nameAt(p)}.${c.name}`,
-        note: truncateType(c.type),
-      })),
+    const left = leftCol && placed(pair.leftJoin, leftCol);
+    const right = rightCol && placed(pos, rightCol);
+    const earlier = Array.from({ length: pos }, (_, p) => columnsAt(p).map((c) => placed(p, c))).flat();
+    const leftOptions = columnOptions(earlier, right, (c) => ({
+      value: `${c.pos}|${c.name}`,
+      label: `${nameAt(c.pos)}.${c.name}`,
+    }));
+    const rightOptions = columnOptions(
+      columnsAt(pos).map((c) => placed(pos, c)),
+      left,
+      (c) => ({ value: c.name, label: c.name }),
     );
-    const rightOptions = columnsAt(pos).map((c) => ({ value: c.name, label: c.name, note: truncateType(c.type) }));
     const parts: Node[] = [
       el("span", "j-kw", first ? "on" : "and"),
       createDropdown({
@@ -210,6 +255,8 @@ export function mountJoinForm(root: HTMLElement, onChange: () => void): JoinForm
         display: pair.leftColumn ? `${nameAt(pair.leftJoin)}.${pair.leftColumn}` : undefined,
         placeholder: "choose column",
         mono: true,
+        searchable: leftOptions.length > SEARCHABLE_COLUMNS,
+        empty: () => whyNoColumns(Array.from({ length: pos }, (_, p) => p)),
         onPick: (v) => {
           const [p, ...rest] = v.split("|");
           pair.leftJoin = Number(p);
@@ -223,6 +270,7 @@ export function mountJoinForm(root: HTMLElement, onChange: () => void): JoinForm
         value: pair.op,
         placeholder: "=",
         mono: true,
+        narrow: true,
         onPick: (v) => {
           pair.op = v as PairOp;
           changed(true);
@@ -235,6 +283,8 @@ export function mountJoinForm(root: HTMLElement, onChange: () => void): JoinForm
         display: pair.rightColumn ? `${nameAt(pos)}.${pair.rightColumn}` : undefined,
         placeholder: "choose column",
         mono: true,
+        searchable: rightOptions.length > SEARCHABLE_COLUMNS,
+        empty: () => whyNoColumns([pos]),
         onPick: (v) => {
           pair.rightColumn = v;
           changed(true);

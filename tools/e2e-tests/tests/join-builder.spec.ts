@@ -1,5 +1,14 @@
 import { expect, test } from "./support/fixtures";
-import { gotoApp, SAVED_JOINS_KEY, selectTable, urlParam, waitForIdle } from "./support/helpers";
+import {
+  apiCall,
+  failRequests,
+  gotoApp,
+  holdRequests,
+  SAVED_JOINS_KEY,
+  selectTable,
+  urlParam,
+  waitForIdle,
+} from "./support/helpers";
 import {
   expandTableChips,
   gotoJoin,
@@ -204,6 +213,123 @@ test("the form offers every column with its type, whatever the other side is", a
   await expect(menu.locator(".dd-row.blocked")).toHaveCount(0);
   await metadata.click();
   await expect(page.locator(".j-types")).toHaveText("uuid = jsonb");
+});
+
+test("a column menu puts the likely matches for the other column first", async ({ page }) => {
+  await openJoinOverlay(page);
+  await pick(page, "join 1 table", "users");
+  const menu = page.locator("#dd-pop");
+  const items = menu.locator("#dd-pop-list > *");
+  const right = page.getByRole("button", { name: "join 1: column of users" });
+  await right.click();
+  await expect(menu.locator(".dd-row").first()).toHaveAttribute("data-value", "id");
+  await expect(menu.locator(".dd-tag")).toHaveText(["FK"]);
+  await expect(menu.locator(".dd-tag")).toHaveAttribute("title", "orders.user_id → users.id");
+  await expect(items.nth(1)).toHaveClass("menu-line");
+  await page.keyboard.press("Escape");
+  await pick(page, "join 1: column of an earlier table", "0|total_cents");
+  await right.click();
+  // integer first, then the other whole number, then the rest in the table's order.
+  await expect(items.nth(2)).toHaveClass("menu-line");
+  const values = await menu.locator(".dd-row").evaluateAll((rows) => rows.map((r) => (r as HTMLElement).dataset.value));
+  expect(values).toEqual([
+    "login_count",
+    "age",
+    "id",
+    "email",
+    "full_name",
+    "is_active",
+    "metadata",
+    "last_login_at",
+    "created_at",
+  ]);
+  await expect(menu.locator("#dd-pop-search")).toBeHidden();
+});
+
+test("a long column menu can be searched, which leaves the line out", async ({ page }) => {
+  await openJoinOverlay(page);
+  await pick(page, "join 1 table", "builtin_types");
+  await pick(page, "join 1: column of an earlier table", "0|created_at");
+  await page.getByRole("button", { name: "join 1: column of builtin_types" }).click();
+  await expect(page.locator("#dd-pop .dd-row").first()).toHaveAttribute("data-value", "timestamptz_v");
+  await expect(page.locator("#dd-pop .menu-line")).toHaveCount(1);
+  await page.locator("#dd-pop-search").fill("time");
+  await expect(page.locator('#dd-pop .dd-row[data-value="time_v"]')).toBeVisible();
+  await expect(page.locator("#dd-pop .menu-line")).toHaveCount(0);
+});
+
+test("Enter in a long column menu keeps the column picked before, and Space picks a row", async ({ page }) => {
+  await openJoinOverlay(page);
+  await pick(page, "join 1 table", "builtin_types");
+  await pick(page, "join 1: column of an earlier table", "0|created_at");
+  await pick(page, "join 1: column of builtin_types", "text_v");
+  const button = page.getByRole("button", { name: "join 1: column of builtin_types" });
+  await button.click();
+  await expect(page.locator("#dd-pop-search")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#dd-pop")).toBeHidden();
+  await expect(button).toHaveText("builtin_types.text_v ▾");
+  // Down starts from the picked row, and Space picks the row it is on.
+  await button.click();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.locator('#dd-pop .dd-row[data-value="text_v"]')).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Space");
+  await expect(button).toHaveText("builtin_types.oid_v ▾");
+});
+
+test("a column menu opened while its columns load says so, then takes the keys", async ({ page }) => {
+  await openJoinOverlay(page);
+  const release = await holdRequests(page, apiCall("/tables/data", { table: "builtin_types" }));
+  await pick(page, "join 1 table", "builtin_types");
+  await page.getByRole("button", { name: "join 1: column of builtin_types" }).click();
+  await expect(page.locator("#dd-pop .dd-none")).toHaveText("loading…");
+  release();
+  await expect(page.locator("#dd-pop .dd-row").first()).toBeVisible();
+  await expect(page.locator("#dd-pop-search")).toBeFocused();
+});
+
+test("a column menu says when its table's columns could not be read", async ({ page }) => {
+  await openJoinOverlay(page);
+  await failRequests(page, apiCall("/tables/data", { table: "builtin_types" }));
+  await pick(page, "join 1 table", "builtin_types");
+  await page.getByRole("button", { name: "join 1: column of builtin_types" }).click();
+  await expect(page.locator("#dd-pop .dd-none")).toHaveText("could not list columns");
+});
+
+test("an open menu keeps the focused row when the form behind it is redrawn", async ({ page }) => {
+  await openJoinOverlay(page);
+  const release = await holdRequests(page, apiCall("/tables/data", { table: "users" }));
+  await pick(page, "join 1 table", "users");
+  await page.getByRole("button", { name: "join 1: operator" }).click();
+  await page.keyboard.press("ArrowDown");
+  const second = page.locator('#dd-pop .dd-row[data-value="!="]');
+  await expect(second).toBeFocused();
+  release();
+  await expect(page.locator(".j-types")).toHaveText("uuid = uuid");
+  await expect(second).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: "join 1: operator" })).toHaveText("!= ▾");
+});
+
+test("a column menu near the right edge of the window stays inside it", async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 640 });
+  await openJoinOverlay(page);
+  await pick(page, "join 1 table", "builtin_types");
+  await pick(page, "join 1: column of an earlier table", "0|created_at");
+  await page.getByRole("button", { name: "join 1: column of builtin_types" }).click();
+  await expect(page.locator("#dd-pop")).toBeInViewport({ ratio: 1 });
+});
+
+test("the operator menu is only as wide as it needs to be", async ({ page }) => {
+  await openJoinOverlay(page);
+  await pick(page, "join 1 table", "users");
+  await page.getByRole("button", { name: "join 1: operator" }).click();
+  await expect(page.locator("#dd-pop .dd-row")).toHaveText(["=", "!=", "<", "<=", ">", ">="]);
+  expect((await page.locator("#dd-pop").boundingBox())?.width).toBeLessThan(80);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "join 1: column of users" }).click();
+  expect((await page.locator("#dd-pop").boundingBox())?.width).toBeGreaterThan(200);
 });
 
 test("suggestions after JOIN offer a foreign key clause first, then tables with counts", async ({ page }) => {
