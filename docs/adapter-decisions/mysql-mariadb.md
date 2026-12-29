@@ -240,10 +240,9 @@ user chose the sort, and value counts do not.
 SQL text unless the host turns on server-side statements. On MariaDB, Connector/J
 always writes them: it prepares no statement that starts with `SET STATEMENT`.
 
-**Accepted gaps (Spring):** with Connector/J's default
+**Accepted gap (Spring):** with Connector/J's default
 `jdbcCompliantTruncation`, a comparison that raises warning 1264 or 1265 would be
-refused instead of warned about; no recorded condition does. Where
-`max_error_count` is 0, the drivers list no warning, so none is shown.
+refused instead of warned about; no recorded condition does.
 
 ### Boolean values in a filter comparison
 
@@ -569,10 +568,6 @@ would stop MySQL using an index on the column.
 
 Groups by the raw column; a `vector` groups by its text, since MySQL 9
 restricts what a vector compares with (accepted gap).
-
-MariaDB's `ST_AsWKT` prints `-0` as `0`, so two points that differ only in that
-sign are two groups with the same `value`, which filters back to both (accepted
-gap, probed; MySQL prints `-0`).
 
 ## §5.14 — foreign keys of a schema (`/api/foreign-keys`)
 

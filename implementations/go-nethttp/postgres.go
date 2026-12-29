@@ -1377,8 +1377,8 @@ func (c *PostgresSource) ReferencedBy(ctx context.Context, schema *string, table
 
 	// pg_catalog, not information_schema: the reverse (confrelid) filter
 	// over the standard-SQL views runs 20-40x slower on a large catalog
-	// (docs/adapter-decisions.md §5.9). has_table_privilege is the
-	// per-referrer read gate and works across schemas, so cross-schema
+	// (docs/adapter-decisions.md §5.9). has_schema_privilege is the
+	// per-referrer gate and works across schemas, so cross-schema
 	// referrers are reported and gated without a separate allow-list pass.
 	rows, err := tx.QueryContext(qctx,
 		`select rn.nspname, rc.relname, con.conname, fa.attname as from_col, ta.attname as to_col

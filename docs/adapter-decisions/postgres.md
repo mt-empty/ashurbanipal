@@ -133,9 +133,8 @@ not. So for those the query follows the parts down, through nested composites,
 arrays and domains. Compared as text such a column reads every row, but no index
 is lost: Postgres builds one on it, then fails when the search reaches the row.
 
-This agrees with Postgres 18 on every type of the `builtin_types` seed, alone,
-in an array, in a composite and nested, but for `int2vector` inside another
-type, which compares as text though it need not.
+This agrees with Postgres 18 on the types of the `builtin_types` seed, alone, in
+an array, in a composite and nested.
 
 Every other op goes to the database: `point < point` is refused, and so is
 `!=` on a type with `=` but no `<>` (`box`, `path`, `cid`). Postgres's own `=`
@@ -161,10 +160,6 @@ Quoted, `"bit"` and `"bpchar"` carry no length, unlike the bare keywords `bit`
 and `char` (length 1), so a longer value is compared whole rather than
 truncated (probed). A bit string's length is part of its value: on a `bit(8)`
 column `= '101'` misses `00000101`, which MySQL and MariaDB match.
-
-A driver that sends the value as `text` reaches a type's own cast from `text`
-where it has one, and any other driver its input function. Only `regclass`
-tells them apart: `'1'` is an OID to one and a table name to the other.
 
 Every operation sets `DateStyle` to ISO, since a server default such as `SQL,
 DMY` renders `31/01/2016`, which reads back as another date or not at all. A

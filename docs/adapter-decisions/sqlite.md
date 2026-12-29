@@ -354,8 +354,7 @@ FK constraints are unnamed, so `name` is synthesized as `fk_<id>` (stable
 within one catalog read, not across schema changes).
 
 `predicate` is the text after the first `WHERE` outside quotes and parentheses
-in the index's `sqlite_master.sql` (a comment containing `where`, or `WHERE`
-with no whitespace before it, is not recognised).
+in the index's `sqlite_master.sql`.
 
 An expression key part has a NULL `pragma_index_xinfo.name` and no recoverable
 text, so it is reported as the placeholder `<expression>` in its position.

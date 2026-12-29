@@ -1,6 +1,6 @@
 # Drop checks other database clients don't make
 
-> **Status:** OPEN · **Priority:** P2 · **Area:** spec, ports, conformance, frontend, docs, e2e
+> **Status:** DONE · **Area:** spec, ports, conformance, frontend, docs, e2e · **Ref:** implemented 2026-12-29 in PR #524
 
 The viewer hides tables and refuses joins that the database would allow.
 [[87-join-any-type-the-database-can-compare]] removed such rules for comparing
@@ -43,6 +43,8 @@ A role with few rights then sees tables that won't open.
 - **`not_readable` stays,** since the page uses it to keep the filter and to stop
   asking for that table, but it shows the database's message. MySQL's names the
   database user and host.
+- **Half a primary key is no key.** When the role can't read every column of it, no
+  column is marked `pk`, since the page takes those columns for the row's identity.
 - **Links to and from such a table show,** as on MySQL and MariaDB, so that a link
   and the list agree.
 - **Schemas stay as they are.** One the role has no `USAGE` on isn't listed, and
@@ -117,13 +119,15 @@ its frame. The header tints, one per table, grow from four to eight.
 user would notice it. Entries that fail this test go.
 
 A review on 2026-12-29 checked the pages against the code and the databases. The
-decisions hold. These entries are the first to weigh, since a user is unlikely to
-meet them:
+decisions hold. These entries go, since a user is unlikely to meet them:
 
 - **Postgres:** `int2vector` inside another type, and `'1'` as a `regclass`.
 - **MySQL and MariaDB:** `-0` in a point's text, and `max_error_count` set to 0.
-- **SQLite:** a table name that is not valid UTF-8, and a comment holding `where`
-  in a partial index.
+- **SQLite:** a comment holding `where` in a partial index.
+
+One entry stays, though a user is as unlikely to meet it: a SQLite table name that
+is not valid UTF-8 makes the whole table list fail in Rust, which nothing else
+would explain.
 
 Keep the mechanism of each clause, and every gap that shows a wrong or missing
 row.
