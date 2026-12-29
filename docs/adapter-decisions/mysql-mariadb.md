@@ -333,7 +333,7 @@ is materially more awkward to apply correctly, and it is not attempted.
 **Identifier case-folding (MySQL).** `spec/protocol.md` §5.4 requires
 `table`/`column`/`schema` matching to be case-sensitive exact. On MySQL
 that holds only when the server runs `lower_case_table_names = 0` (the
-Linux default, and what the `mysql:8` conformance CI image uses); a server
+Linux default, and what the conformance CI image uses); a server
 with `lower_case_table_names = 1` (macOS default, some managed hosts)
 folds table identifiers to lowercase, so `table=Users` would resolve to
 `users`. The conformance suite's `table_data::table_param_match_is_case_sensitive`
@@ -628,10 +628,11 @@ before 3.5.10 sends nothing, so Spring sends its own statement. Spring's
 `enforceReadOnly` sends it with `executeUpdate`, which Connector/J refuses on
 a read-only connection.
 
-A `SELECT` on a base table cannot write here, so each port's test tries an
-`INSERT` in the operation's own transaction (Spring's through MariaDB
-Connector/J with `readOnlyPropagatesToServer=false`). A read-only transaction
-may still write temporary tables on MySQL; the viewer creates none.
+A view that calls a writing function is refused here (error 1792). Each port's
+test tries an `INSERT` in the operation's own transaction (Spring's through
+MariaDB Connector/J with `readOnlyPropagatesToServer=false`). A read-only
+transaction may still write temporary tables on MySQL; the viewer creates
+none.
 
 Rust, Go and Node run the `select version()` fork probe outside the
 transaction; it reads no table. Error 1792

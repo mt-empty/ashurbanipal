@@ -450,7 +450,8 @@ added to the registry.
    but does not make this step optional.
 8. **Every operation runs in a read-only transaction** on Postgres and
    MySQL/MariaDB (`spec/protocol.md` §6). HTTP can't observe it: a `SELECT`
-   on a listed table writes only through an RLS policy or similar. Verify
+   on a listed table writes only through a function that a view or an RLS
+   policy calls. Verify
    with a port test that a write inside the operation's transaction fails
    (§6 read-only transactions on each engine's page of
    `docs/adapter-decisions.md` has the mechanisms and error codes).

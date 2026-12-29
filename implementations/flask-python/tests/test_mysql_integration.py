@@ -122,8 +122,8 @@ def seeded(variant_url):
 
 
 def test_operation_connection_is_in_a_read_only_transaction(seeded) -> None:
-    # A SELECT on a MySQL base table cannot write, so this tries an INSERT on
-    # the connection every operation runs on (`spec/protocol.md` §6).
+    # An INSERT on the connection every operation runs on (`spec/protocol.md` §6)
+    # needs no view or function that writes.
     with (
         seeded.source._operation() as conn,
         conn.cursor() as cur,
