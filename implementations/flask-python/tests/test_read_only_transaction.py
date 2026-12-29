@@ -74,6 +74,20 @@ def test_a_select_that_would_write_fails_and_writes_nothing(admin_and_role_sourc
     assert admin.fetchone() == (0,)
 
 
+@pytest.mark.parametrize("autocommit", [False, True])
+def test_prepared_statements_outlive_an_operation(autocommit: bool) -> None:
+    # Planning the catalog lookups again on each request costs more than running them.
+    with ConnectionPool(
+        DATABASE_URL, min_size=1, max_size=1, open=True, kwargs={"prepare_threshold": 0, "autocommit": autocommit}
+    ) as pool:
+        PgSource(pool).list_tables(None)
+        with pool.connection() as conn:
+            assert conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+            row = conn.execute("select count(*) from pg_prepared_statements", prepare=False).fetchone()
+    assert row is not None
+    assert row[0] > 0
+
+
 SETTINGS_SCHEMA = "ashb_test_flask_tx_settings"
 TEXT_OID = psycopg.adapters.types["text"].oid
 

@@ -561,14 +561,15 @@ cause one; each port's test reads both as a non-superuser role (RLS does not
 apply to a superuser).
 
 Every operation ends with a rollback, not a commit: Go's deferred
-`tx.Rollback()`, Flask's `force_rollback=True`, Spring's `setRollbackOnly()`. A
-read-only transaction does not stop a write on another server. Before Postgres
-19, a `postgres_fdw` foreign table over a remote view that calls a writing
-function writes a row there, read by itself, through a local view or as a
-partition. `postgres_fdw` ends its remote transaction the way the local one ends,
-so the rollback undoes that row. Postgres 19 refuses the write (`25006`). Each
-operation adds one to `pg_stat_database.xact_rollback`, so a host's rollback rate
-rises with use; nothing has failed.
+`tx.Rollback()`, Spring's `setRollbackOnly()`, and in Flask a `rollback` sent
+through `conn.pgconn`, since psycopg's own drops the connection's prepared
+statements. A read-only transaction does not stop a write on another server.
+Before Postgres 19, a `postgres_fdw` foreign table over a remote view that
+calls a writing function writes a row there, read by itself, through a local
+view or as a partition. `postgres_fdw` ends its remote transaction the way the
+local one ends, so the rollback undoes that row. Postgres 19 refuses the write
+(`25006`). Each operation adds one to `pg_stat_database.xact_rollback`, so a
+host's rollback rate rises with use; nothing has failed.
 
 **Accepted gap:** a remote sequence the write used still advances. Another
 wrapper, or a function that opens its own connection (`dblink`), may write

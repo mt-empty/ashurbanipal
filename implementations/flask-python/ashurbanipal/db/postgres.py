@@ -672,7 +672,9 @@ class PgSource(DbSource):
         loader cursor-local, so a pooled connection goes back unchanged. It ends
         with a rollback, since a commit would keep a row that a foreign table wrote
         on another server (docs/adapter-decisions/postgres.md §6)."""
-        with self._pool.connection() as conn, conn.transaction(force_rollback=True), conn.cursor() as cur:
+        with self._pool.connection() as conn, conn.cursor() as cur:
+            if conn.autocommit:
+                cur.execute("begin")
             if lenient_text:
                 cur.adapters.register_loader("text", _LenientTextLoader)
             # Dates render in ISO form, so a cell's text reads back (`spec/protocol.md` §5.4.2).
@@ -685,6 +687,9 @@ class PgSource(DbSource):
                 [f"{int(timeout_secs)}s"],
             )
             yield cur
+            # Not `conn.rollback()`: psycopg then drops its prepared statements, and
+            # Postgres plans the catalog lookups again on every request.
+            conn.pgconn.exec_(b"rollback")
 
     def _list_schemas(self, cur: psycopg.Cursor) -> list[str]:
         cur.execute(
