@@ -115,7 +115,7 @@ class PostgresCatalogTest {
     }
 
     @Test
-    fun `key markers need a single-column key the role can open`() {
+    fun `key markers need a single-column key into a listed schema`() {
         val (pks, fks) = pgKeyColumns(constraintRows, "public", false)
         assertEquals(setOf("order_id", "line"), pks)
         assertEquals(

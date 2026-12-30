@@ -235,8 +235,8 @@ type DbSource interface {
 	// ListSchemas lists the schemas the UI can switch between
 	// (spec/protocol.md §5.7).
 	ListSchemas(ctx context.Context) (SchemaListing, error)
-	// ListTables lists a schema's readable tables and views
-	// (spec/protocol.md §5.2).
+	// ListTables lists a schema's tables and views, whether or not the role
+	// can read them (spec/protocol.md §5.2).
 	ListTables(ctx context.Context, schema *string) ([]TableInfo, error)
 	// TableCounts gives an approximate row count per table, -1 where the
 	// engine has no estimate (spec/protocol.md §5.3).

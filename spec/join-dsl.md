@@ -18,7 +18,7 @@ that names the part.
 [ SELECT columns ] FROM table [alias] { join-clause } [ ; ]
 ```
 
-One start table, one to three join clauses, an optional column list. No
+One start table, one to seven join clauses, an optional column list. No
 `WHERE`, `ORDER BY` or paging: filter and sort stay with the filter bar and
 the header sort (`spec/filter-dsl.md`), and the pager owns `LIMIT`/`OFFSET`.
 

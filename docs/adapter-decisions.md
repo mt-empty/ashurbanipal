@@ -423,6 +423,7 @@ Detail: [Postgres](adapter-decisions/postgres.md#6--query-timeouts) · [MySQL/Ma
 These depend on the port, not the engine:
 
 - [§3 — the viewer's paths, and host routes beside them](adapter-decisions/ports.md#3--the-viewers-paths-and-host-routes-beside-them)
+- [A host's own transaction (Spring Boot)](adapter-decisions/ports.md#a-hosts-own-transaction-spring-boot)
 - [§5.4.2 — request size limits](adapter-decisions/ports.md#542--request-size-limits)
 - [§2 — malformed multipart `Content-Type` (Spring Boot)](adapter-decisions/ports.md#2--malformed-multipart-content-type-spring-boot)
 - [§5.1 — CSP and the inline script](adapter-decisions/ports.md#51--csp-and-the-inline-script)

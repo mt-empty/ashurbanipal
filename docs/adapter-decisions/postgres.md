@@ -410,6 +410,10 @@ SELECT-only role lost every `key` too.
 The gate drops an FK whose target is in a schema §5.7 doesn't list. §5.9 gates
 referrers the same way.
 
+**Accepted gap:** where the role can read part of the target table but not the
+referenced column, the link still shows, and following it is a 400
+`unknown_column`. MySQL and MariaDB do the same.
+
 Postgres clones an FK to a partitioned table onto the referencing table once
 per referenced partition, each clone pointing at a partition; the clone filter
 (`not exists` a parent constraint with the same `conrelid`) drops those, so

@@ -455,6 +455,11 @@ reports `references`, though §5.2 doesn't list that table: `key_column_usage`
 names it, and the lookup doesn't check it against `information_schema.tables`.
 Following the link is a 400 `unknown_table` (§5.4.1's SHOULD).
 
+**Accepted gap (MySQL):** `key_column_usage` hides a foreign key's column the
+role can't read, so a two-column key can look like a key on the column that is
+left. Its link then finds more rows than the key means, here and in §5.9 and
+§5.14.
+
 ## §5.9 — incoming FK references (`/api/tables/referenced-by`)
 
 **Mechanism:** `information_schema.key_column_usage` predicate-flip: `WHERE

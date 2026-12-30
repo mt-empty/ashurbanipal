@@ -2,6 +2,7 @@ package io.github.mtempty.ashurbanipal
 
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.jdbc.datasource.DataSourceUtils
+import org.springframework.transaction.TransactionDefinition
 import org.springframework.transaction.support.TransactionTemplate
 import java.sql.PreparedStatement
 import java.sql.ResultSet
@@ -364,6 +365,8 @@ class MySqlSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : D
 
     private val transactionTemplate = TransactionTemplate(DataSourceTransactionManager(dataSource)).apply {
         isReadOnly = true
+        // `set transaction read only` fails inside a transaction the host has open around the request.
+        propagationBehavior = TransactionDefinition.PROPAGATION_REQUIRES_NEW
     }
     private val variantRef = AtomicReference<Variant?>(null)
 

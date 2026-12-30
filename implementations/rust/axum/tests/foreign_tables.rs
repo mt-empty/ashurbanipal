@@ -23,9 +23,9 @@ fn opts(timeout_secs: u32) -> QueryOpts {
     }
 }
 
-/// `{SCHEMA}` holds both ends: the foreign tables, and what they read. Dropping
-/// the schema drops the server only if `postgres_fdw` was installed into it, so
-/// setup drops a server left by an earlier run.
+/// `{SCHEMA}` holds both ends: the foreign tables, and what they read. The
+/// extension goes in public and stays: a drop would take other suites' servers
+/// with it. Cleanup drops only the schema, so setup drops an earlier server.
 async fn setup(database_url: &str) -> (PgPool, PgCleanup) {
     let cleanup = PgCleanup::new(database_url, &[SCHEMA], &[]);
     let pool = PgPoolOptions::new()
@@ -37,7 +37,7 @@ async fn setup(database_url: &str) -> (PgPool, PgCleanup) {
         "drop schema if exists {SCHEMA} cascade; \
          drop server if exists {SCHEMA} cascade; \
          create schema {SCHEMA}; \
-         create extension if not exists postgres_fdw schema {SCHEMA}; \
+         create extension if not exists postgres_fdw schema public; \
          create table {SCHEMA}.far (id int primary key, name text); \
          insert into {SCHEMA}.far values (1, 'a'), (2, 'b'); \
          create table {SCHEMA}.written (at timestamptz default now()); \

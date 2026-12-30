@@ -308,7 +308,7 @@ const PG_COLUMN_COLUMNS = [
   "collation",
 ] as const satisfies readonly (keyof PgColumn)[];
 
-/** A table readableTable cleared. */
+/** A table listedTable found. */
 interface PgTable {
   oid: number;
   unkeyedParent: boolean;
@@ -395,7 +395,7 @@ export interface ConstraintRow {
   ref_table: string | null;
   ref_kind: string | null;
   ref_column: string | null;
-  /** The role has USAGE on the referenced schema and SELECT on its table. */
+  /** The role has USAGE on the referenced schema, so §5.7 lists it. */
   ref_schema_listed: boolean;
   /**
    * A copy Postgres makes on this table for each partition of a referenced
@@ -564,7 +564,7 @@ export function structureConstraints(rows: ConstraintRow[], schema: string): Con
 
 /**
  * The grid's key markers (spec/protocol.md §5.4.1): the primary key's
- * columns, and each single-column foreign key to a table the role can open.
+ * columns, and each single-column foreign key to a table in a listed schema.
  * Composite foreign keys are left out.
  */
 export function keyColumns(
@@ -670,8 +670,12 @@ export class PostgresSource implements DbSource {
       );
       return await fn(client);
     } finally {
-      await client.query("ROLLBACK").catch(() => {});
-      client.release();
+      // A client that could not roll back may still be in the transaction, so the pool drops it.
+      const failed = await client.query("ROLLBACK").then(
+        () => false,
+        () => true,
+      );
+      client.release(failed);
     }
   }
 

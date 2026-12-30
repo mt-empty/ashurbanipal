@@ -466,7 +466,7 @@ class DbSource(abc.ABC):
 
     @abc.abstractmethod
     def list_tables(self, schema: str | None) -> list[TableInfo]:
-        """The readable tables and views of a schema (spec/protocol.md §5.2)."""
+        """The tables and views of a schema, whether or not the role can read them (spec/protocol.md §5.2)."""
         ...
 
     @abc.abstractmethod

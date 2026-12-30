@@ -30,7 +30,7 @@ describeWithEnv("DATABASE_URL")("foreign keys — Postgres (live db)", () => {
   const role = "ashb_test_node_foreign_keys_role";
   const drop = `drop schema if exists ${n}, ${o}, ${s} cascade; drop role if exists ${role};`;
 
-  it("lists each readable key touching the schema once", async () => {
+  it("lists each key touching the schema once", async () => {
     const admin = new Pool({ connectionString: process.env.DATABASE_URL, max: 1 });
     const limited = new Pool({ connectionString: process.env.DATABASE_URL, max: 1, options: `-c role=${role}` });
     try {

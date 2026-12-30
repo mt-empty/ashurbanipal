@@ -154,7 +154,7 @@ export interface DbSource {
   readonly engine: Engine;
   /** The schemas the UI can switch between (`spec/protocol.md` §5.7). */
   listSchemas(timeoutMs: number): Promise<SchemaListing>;
-  /** The readable tables and views of a schema (`spec/protocol.md` §5.2). */
+  /** The tables and views of a schema, whether or not the role can read them (`spec/protocol.md` §5.2). */
   listTables(schema: string | undefined, timeoutMs: number): Promise<TableInfo[]>;
   /** Approximate row count per table, `-1` where the engine has no estimate (`spec/protocol.md` §5.3). */
   tableCounts(schema: string | undefined, timeoutMs: number): Promise<CountEntry[]>;

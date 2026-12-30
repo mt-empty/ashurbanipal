@@ -134,7 +134,7 @@ export type WireJoin = {
 
 const optionalSchema = fc.option(anyString(), { nil: undefined });
 
-// A spec-valid join: 1 to 3 joined tables, each ON pair reaching back to an earlier
+// A spec-valid join: as many tables as the limit allows, each ON pair reaching back to an earlier
 // position, and an optional non-empty SELECT list without repeats.
 export const wireJoin: fc.Arbitrary<WireJoin> = fc
   .integer({ min: 1, max: MAX_JOIN_TABLES - 1 })

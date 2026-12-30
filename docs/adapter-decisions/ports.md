@@ -68,6 +68,12 @@ layer in front that passes `Accept-Encoding` on but can't carry a compressed
 reply back turns compression off with its port's page-compression setting
 (`readme.md`, Configuration).
 
+## A host's own transaction (Spring Boot)
+
+Each operation runs in a transaction of its own (`PROPAGATION_REQUIRES_NEW`), so
+its rollback never reaches one the host has open around the request. Such a
+request holds two of the pool's connections.
+
 ## Round trips per operation
 
 Not a protocol property, but each one costs a network round trip when the

@@ -48,7 +48,7 @@ def referrers(source, schema, table):
 
 @pytest.mark.postgres
 @pytest.mark.skipif(not DATABASE_URL, reason="DATABASE_URL not set")
-def test_postgres_lists_each_readable_key_touching_the_schema_once():
+def test_postgres_lists_each_key_touching_the_schema_once():
     drop = f"drop schema if exists {NO_USAGE}, {OTHER}, {OWN} cascade; drop role if exists {ROLE};"
     with psycopg.connect(DATABASE_URL, autocommit=True) as admin:
         admin.execute(
@@ -83,8 +83,8 @@ def test_postgres_lists_each_readable_key_touching_the_schema_once():
         try:
             conninfo = make_conninfo(DATABASE_URL, options=f"-c role={ROLE}")
             with ConnectionPool(conninfo, min_size=1, max_size=1) as pool:
-                # No partition copies, no key outside the schema, none to or
-                # from a table the role can't read.
+                # No partition copies, no key outside the schema, none from
+                # a schema the role can't use.
                 assert sorted(key_texts(PgSource(pool), OWN)) == [
                     "counts_bin_fkey: counts -> bins (wh_code=wh, bin_code=bin)",
                     "events_parent_fkey: events -> events (parent_id=id)",

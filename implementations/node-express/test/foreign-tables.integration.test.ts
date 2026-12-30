@@ -8,6 +8,7 @@ import { describeWithEnv } from "./helpers.js";
 // Postgres foreign tables are listed and read like any other table (spec/protocol.md §5.2), through
 // postgres_fdw back to the same database. docs/adapter-decisions/postgres.md §6 has what the read-only
 // transaction does not stop, and why every operation ends with a rollback.
+// The extension goes in public and stays: a drop would take other suites' servers with it.
 const S = "ashb_test_node_foreign_tables";
 const DROP = [`drop schema if exists ${S} cascade`, `drop server if exists ${S} cascade`];
 const opts: QueryOpts = { limit: 10, offset: 0, descending: false, filter: [] };
@@ -22,7 +23,7 @@ describeWithEnv("DATABASE_URL")("foreign tables (live db)", () => {
     for (const stmt of [
       ...DROP,
       `create schema ${S}`,
-      `create extension if not exists postgres_fdw schema ${S}`,
+      "create extension if not exists postgres_fdw schema public",
       `create table ${S}.far (id int primary key, name text)`,
       `insert into ${S}.far values (1, 'a'), (2, 'b')`,
       `create table ${S}.written (at timestamptz default now())`,

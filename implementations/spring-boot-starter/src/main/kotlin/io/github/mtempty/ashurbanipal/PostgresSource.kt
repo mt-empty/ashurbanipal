@@ -5,6 +5,7 @@ import org.springframework.dao.DataAccessException
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.RowMapper
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
+import org.springframework.transaction.TransactionDefinition
 import org.springframework.transaction.support.TransactionTemplate
 import java.sql.ResultSet
 import java.sql.SQLException
@@ -445,7 +446,7 @@ internal fun pgStructureConstraints(rows: List<PgConstraintRow>, schema: String)
 
 /**
  * The grid's key markers (`spec/protocol.md` §5.4.1): the primary key's
- * columns, and each single-column foreign key to a table the role can open.
+ * columns, and each single-column foreign key to a table in a listed schema.
  * Composite foreign keys are left out.
  */
 internal fun pgKeyColumns(rows: List<PgConstraintRow>, schema: String, unkeyedParent: Boolean): Pair<Set<String>, Map<String, ColumnRef>> {
@@ -555,6 +556,8 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
         DataSourceTransactionManager(dataSource).apply { isEnforceReadOnly = true },
     ).apply {
         isReadOnly = true
+        // Its rollback would undo a transaction the host has open around the request, if it joined that one.
+        propagationBehavior = TransactionDefinition.PROPAGATION_REQUIRES_NEW
     }
 
     /**

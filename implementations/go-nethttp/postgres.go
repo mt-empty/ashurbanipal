@@ -763,8 +763,8 @@ func pgStructureConstraints(rows []pgConstraintRow, schema string) Constraints {
 }
 
 // pgKeyColumns is the grid's key markers (spec/protocol.md §5.4.1): the
-// primary key's columns, and each single-column foreign key to a table the
-// role can open. Composite foreign keys are left out.
+// primary key's columns, and each single-column foreign key to a table in a
+// listed schema. Composite foreign keys are left out.
 func pgKeyColumns(rows []pgConstraintRow, schema string, unkeyedParent bool) (map[string]bool, map[string]ColumnRef) {
 	pk := map[string]bool{}
 	if !unkeyedParent {

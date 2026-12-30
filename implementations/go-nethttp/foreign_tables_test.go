@@ -13,6 +13,8 @@ import (
 // (spec/protocol.md §5.2), through postgres_fdw back to the same database.
 // docs/adapter-decisions/postgres.md §6 has what the read-only transaction does
 // not stop, and why every operation ends with a rollback.
+//
+// The extension goes in public and stays: a drop would take other suites' servers with it.
 func TestAForeignTableIsListedBoundedAndLeavesNothingWritten(t *testing.T) {
 	databaseURL := requireTestEnv(t, "DATABASE_URL")
 	schema := "ashb_test_go_foreign_tables"
@@ -20,7 +22,7 @@ func TestAForeignTableIsListedBoundedAndLeavesNothingWritten(t *testing.T) {
 		"drop schema if exists "+schema+" cascade",
 		"drop server if exists "+schema+" cascade")
 	for _, stmt := range strings.Split(strings.ReplaceAll(`create schema {s};
-		create extension if not exists postgres_fdw schema {s};
+		create extension if not exists postgres_fdw schema public;
 		create table {s}.far (id int primary key, name text);
 		insert into {s}.far values (1, 'a'), (2, 'b');
 		create table {s}.written (at timestamptz default now());

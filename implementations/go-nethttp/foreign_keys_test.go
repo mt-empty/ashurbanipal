@@ -53,10 +53,10 @@ func referrerNames(t *testing.T, source DbSource, schema *string, table string) 
 	return names
 }
 
-// Every readable key touching the schema once (spec/protocol.md §5.14): no
-// partition copies, no key outside the schema, none to or from a table the
-// role can't read.
-func TestForeignKeysListsEachReadableKeyTouchingTheSchemaOnce(t *testing.T) {
+// Every key touching the schema once (spec/protocol.md §5.14): no
+// partition copies, no key outside the schema, none from a schema the role
+// can't use.
+func TestForeignKeysListsEachKeyTouchingTheSchemaOnce(t *testing.T) {
 	const (
 		schema  = "ashb_test_go_foreign_keys"
 		other   = "ashb_test_go_foreign_keys_other"

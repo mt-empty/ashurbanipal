@@ -40,7 +40,7 @@ class ForeignKeysTest {
     }
 
     @Test
-    fun `postgres lists each readable key touching the schema once`() {
+    fun `postgres lists each key touching the schema once`() {
         val raw = requireTestEnv("DATABASE_URL")
         assumeTrue(raw != null, "DATABASE_URL is not set")
         val (server, user, password) = jdbcParts(raw!!, "postgresql")

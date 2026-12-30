@@ -568,7 +568,7 @@ def key_columns(
     rows: list[ConstraintRow], schema: str, unkeyed_parent: bool
 ) -> tuple[set[str], dict[str, ColumnRef]]:
     """The grid's key markers (spec/protocol.md §5.4.1): the primary key's
-    columns, and each single-column foreign key to a table the role can open.
+    columns, and each single-column foreign key to a table in a listed schema.
     Composite foreign keys are left out."""
     pk_columns: set[str] = set()
     if not unkeyed_parent:
@@ -649,7 +649,7 @@ def column_class(data_type: str, udt_name: str, is_enum: bool) -> ColumnClass:
 
 @dataclass(frozen=True)
 class _PgTable:
-    """A table `_readable_table` cleared. An unkeyed parent is an inheritance
+    """A table `_listed_table` found. An unkeyed parent is an inheritance
     parent that is not partitioned: Postgres doesn't enforce its keys across its
     children, so they can't break ties or mark a key
     (docs/adapter-decisions.md, inheritance parents)."""

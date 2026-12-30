@@ -1,5 +1,5 @@
 import type { Pool } from "pg";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   type ConstraintRow,
   type IndexPart,
@@ -129,7 +129,7 @@ describe("structure constraints", () => {
     ]);
   });
 
-  it("marks only a single-column key the role can open", () => {
+  it("marks only a single-column key into a listed schema", () => {
     const { pkColumns, fkColumns } = keyColumns(constraintRows, "public", false);
     expect([...pkColumns]).toEqual(["order_id", "line"]);
     expect([...fkColumns.entries()].sort(), "no composite, unlisted-schema or partition-copy key").toEqual([
@@ -199,5 +199,17 @@ describe("PostgresSource", () => {
     };
     const pool = { connect: async () => ({ query, release: () => {} }) } as unknown as Pool;
     await expect(new PostgresSource(pool).listTables(undefined, 5000)).rejects.toBeInstanceOf(ConnectionError);
+  });
+
+  // pg's own query_timeout can take the ROLLBACK off its queue, which leaves the session in the transaction.
+  it.each([false, true])("drops the client from the pool when the rollback fails: %s", async (fails) => {
+    const query = async (sql: string) => {
+      if (fails && sql === "ROLLBACK") throw new Error("Query read timeout");
+      return { rows: [] };
+    };
+    const release = vi.fn();
+    const pool = { connect: async () => ({ query, release }) } as unknown as Pool;
+    await new PostgresSource(pool).listSchemas(5000).catch(() => {});
+    expect(release.mock.calls).toEqual([[fails]]);
   });
 });

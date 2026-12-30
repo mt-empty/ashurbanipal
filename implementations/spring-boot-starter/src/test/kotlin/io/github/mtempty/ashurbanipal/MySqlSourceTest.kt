@@ -12,7 +12,9 @@ import org.junit.jupiter.params.ParameterizedClass
 import org.junit.jupiter.params.provider.EnumSource
 import org.springframework.dao.DataAccessException
 import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.datasource.DataSourceTransactionManager
 import org.springframework.jdbc.datasource.DriverManagerDataSource
+import org.springframework.transaction.support.TransactionTemplate
 import java.net.URI
 import java.net.http.HttpClient
 import java.sql.DriverManager
@@ -564,6 +566,17 @@ class MySqlSourceTest(private val driver: MySqlDriver) {
                 Triple("m", "=", number("5")),
             )) {
                 assertEquals(RowCount(1), source.countTable(null, "typed", condition(column, op, value)), "[$envVar] $column $op $value")
+            }
+        }
+    }
+
+    /** `set transaction read only` fails inside a transaction, so an operation can't join the host's. */
+    @Test
+    fun `an operation runs beside the host's own transaction`() = forEachReachableInstance { envVar ->
+        SeededDb(envVar).use { db ->
+            TransactionTemplate(DataSourceTransactionManager(db.dataSource)).executeWithoutResult {
+                JdbcTemplate(db.dataSource).update("update users set age = 31 where id = 1")
+                assertEquals(3, MySqlSource(db.dataSource, 5).listTables(null).size, envVar)
             }
         }
     }

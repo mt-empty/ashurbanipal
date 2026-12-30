@@ -205,10 +205,9 @@ is.
 **Mechanism:** `pragma_table_list`, without `type = 'shadow'` and the
 `sqlite_%` names; no privilege model.
 
-SQLite has no per-table access control, so "exclude what the role can't read"
-is vacuous — every table in the file is readable. A view over a dropped table
-or column is still listed; `pragma_table_xinfo` on it fails with a plain
-`SQLITE_ERROR`, which maps to `not_readable`.
+SQLite has no per-table access control: every table in the file is readable. A
+view over a dropped table or column is still listed; `pragma_table_xinfo` on it
+fails with a plain `SQLITE_ERROR`, which maps to `not_readable`.
 
 A virtual table is listed as a `table`. Its shadow tables hold its data: an
 FTS5 table `docs` has `docs_content`, `docs_data`, `docs_idx`, `docs_docsize`

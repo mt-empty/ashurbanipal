@@ -24,9 +24,10 @@ pytestmark = [
 
 S = "ashb_test_flask_foreign_tables"
 DROP = (f"drop schema if exists {S} cascade", f"drop server if exists {S} cascade")
+# The extension goes in public and stays: a drop would take other suites' servers with it.
 SETUP = (
     f"create schema {S}",
-    f"create extension if not exists postgres_fdw schema {S}",
+    "create extension if not exists postgres_fdw schema public",
     f"create table {S}.far (id int primary key, name text)",
     f"insert into {S}.far values (1, 'a'), (2, 'b')",
     f"create table {S}.written (at timestamptz default now())",
