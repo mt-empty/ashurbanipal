@@ -14,8 +14,8 @@ const validText = (alias?: fc.Arbitrary<string>) =>
 
 const accepted = anyFilterText.filter((t) => tryParseFilterDsl(t) !== null);
 
-test("property: the tokens tile any input exactly, with no gaps or empty tokens", () => {
-  fc.assert(
+test("property: the tokens tile any input exactly, with no gaps or empty tokens", async () => {
+  await fc.assert(
     fc.property(anyFilterText, (text) => {
       const { tokens } = tokenizeFilterDsl(text);
       let at = 0;
@@ -29,8 +29,8 @@ test("property: the tokens tile any input exactly, with no gaps or empty tokens"
   );
 });
 
-test("property: a completion's head and partial put the input back together", () => {
-  fc.assert(
+test("property: a completion's head and partial put the input back together", async () => {
+  await fc.assert(
     fc.property(anyFilterText, (text) => {
       const { head, partial } = completionAt(text);
       assert.equal(head + partial, text);
@@ -38,8 +38,8 @@ test("property: a completion's head and partial put the input back together", ()
   );
 });
 
-test("property: whatever the parser accepts has no plain token and ends ready for AND/OR", () => {
-  fc.assert(
+test("property: whatever the parser accepts has no plain token and ends ready for AND/OR", async () => {
+  await fc.assert(
     fc.property(fc.oneof(validText(), accepted), (text) => {
       const { tokens, expect } = tokenizeFilterDsl(text);
       assert.deepEqual(
@@ -52,8 +52,8 @@ test("property: whatever the parser accepts has no plain token and ends ready fo
   );
 });
 
-test("property: while a valid filter is being typed, only the word under the cursor can be plain", () => {
-  fc.assert(
+test("property: while a valid filter is being typed, only the word under the cursor can be plain", async () => {
+  await fc.assert(
     fc.property(validText(), fc.nat(), (text, n) => {
       const prefix = text.slice(0, n % (text.length + 1));
       const { tokens } = tokenizeFilterDsl(prefix);

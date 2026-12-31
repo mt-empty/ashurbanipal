@@ -5,8 +5,8 @@ import { tokenizeJoinText } from "../src/lib/join-tokens.ts";
 import { anyJoinText, joinDef } from "./arbitraries/join.ts";
 import { fc } from "./support/property.ts";
 
-test("property: printJoin's text parses back to the same JoinDef", () => {
-  fc.assert(
+test("property: printJoin's text parses back to the same JoinDef", async () => {
+  await fc.assert(
     fc.property(joinDef, (def) => {
       const text = printJoin(def);
       assert.deepEqual(parseJoin(text), { def }, text);
@@ -14,8 +14,8 @@ test("property: printJoin's text parses back to the same JoinDef", () => {
   );
 });
 
-test("property: any input parses or returns an error whose line and column match its index", () => {
-  fc.assert(
+test("property: any input parses or returns an error whose line and column match its index", async () => {
+  await fc.assert(
     fc.property(anyJoinText, (text) => {
       const result = parseJoin(text);
       if ("def" in result) {
@@ -31,8 +31,8 @@ test("property: any input parses or returns an error whose line and column match
   );
 });
 
-test("property: the join tokens tile any input exactly, with no gaps or empty tokens", () => {
-  fc.assert(
+test("property: the join tokens tile any input exactly, with no gaps or empty tokens", async () => {
+  await fc.assert(
     fc.property(fc.oneof(anyJoinText, joinDef.map(printJoin)), (text) => {
       let at = 0;
       for (const t of tokenizeJoinText(text)) {
@@ -45,8 +45,8 @@ test("property: the join tokens tile any input exactly, with no gaps or empty to
   );
 });
 
-test("property: printJoin's text has no plain token", () => {
-  fc.assert(
+test("property: printJoin's text has no plain token", async () => {
+  await fc.assert(
     fc.property(joinDef, (def) => {
       const text = printJoin(def);
       const plain = tokenizeJoinText(text).filter((t) => t.kind === "plain");

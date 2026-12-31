@@ -12,8 +12,8 @@ const part = fc.oneof(
 );
 const parts = fc.array(part, { minLength: 2, maxLength: 4 });
 
-test("property: different scopes never share a key, and every scope key reads back as one", () => {
-  fc.assert(
+test("property: different scopes never share a key, and every scope key reads back as one", async () => {
+  await fc.assert(
     fc.property(parts, parts, (a, b) => {
       const [sa, ca, ...ra] = a;
       const [sb, cb, ...rb] = b;
@@ -25,8 +25,8 @@ test("property: different scopes never share a key, and every scope key reads ba
   );
 });
 
-test("property: a visit key with an unresolved part never equals one with that part named", () => {
-  fc.assert(
+test("property: a visit key with an unresolved part never equals one with that part named", async () => {
+  await fc.assert(
     fc.property(fc.option(part), fc.option(part), fc.array(part, { maxLength: 2 }), (source, schema, rest) => {
       const named = visitKey(source ?? "null", schema ?? "null", ...rest);
       const unresolved = visitKey(source, schema, ...rest);
@@ -38,8 +38,8 @@ test("property: a visit key with an unresolved part never equals one with that p
 // A cell crosses the wire as a string or null (spec/protocol.md §5.4.3).
 const cell = fc.option(part);
 
-test("property: rows share a key only when their primary key values are the same", () => {
-  fc.assert(
+test("property: rows share a key only when their primary key values are the same", async () => {
+  await fc.assert(
     fc.property(
       fc.uniqueArray(fc.string({ maxLength: 4 }), { minLength: 1, maxLength: 3 }),
       fc.array(cell, { minLength: 3, maxLength: 3 }),

@@ -1,14 +1,17 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 
 // Every property file imports fc from here, so this config is set before any property runs.
-// A failure prints its seed and path; FC_SEED=<seed> FC_PATH=<path> replays exactly that case.
+// FC_SEED=<seed> FC_PATH=<path> replays a printed failure. A path fits only the property that
+// printed it, so run just that test (`node --test --test-name-pattern`).
 const env = process.env;
 const numRuns = env.FC_RUNS ? Number(env.FC_RUNS) : 200;
 if (!Number.isInteger(numRuns) || numRuns < 1)
   throw new Error(`FC_RUNS must be a positive integer, not ${env.FC_RUNS}`);
+const seed = env.FC_SEED ? Number(env.FC_SEED) : undefined;
+if (seed !== undefined && !Number.isInteger(seed)) throw new Error(`FC_SEED must be an integer, not ${env.FC_SEED}`);
 fc.configureGlobal({
   numRuns,
-  ...(env.FC_SEED ? { seed: Number(env.FC_SEED) } : {}),
+  ...(seed !== undefined ? { seed } : {}),
   ...(env.FC_PATH ? { path: env.FC_PATH } : {}),
 });
 
