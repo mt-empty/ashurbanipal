@@ -2,7 +2,7 @@
 name = "ashurbanipal-actix-web"
 version = "0.19.0"
 edition = "2021"
-rust-version = "1.94"
+rust-version = "1.95"
 description = "Embeddable, read-only web UI for browsing a service's own database tables (Actix-web adapter)"
 license = "MIT"
 readme = "README.md"
@@ -11,9 +11,9 @@ keywords = ["actix-web", "postgres", "admin", "database", "devtools"]
 categories = ["web-programming", "database"]
 
 [dependencies]
-actix-web = { version = "4.18.2", default-features = false }
+actix-web = { version = "4.24.2", default-features = false }
 # Not used directly; holds hosts to an actix-http with no known advisory.
-actix-http = { version = "3.21.3", default-features = false }
+actix-http = { version = "3.23.3", default-features = false }
 ashurbanipal = { version = "0.19", path = "../core", default-features = false }
 serde = { version = "1.0.225", features = ["derive"] }
 serde_json = "1.0.157"
