@@ -243,13 +243,18 @@ should block on.
   replaces the current entry rather than adding one. *(Derives from: user
   control and freedom; Baymard's back-button study, where users treat each
   filter and sort state as a page of its own.)*
-- **R17 — An open pop-up never shrinks.** A click inside a pop-up can make
-  it grow but never smaller, and a list keeps one width in every state, so
-  nothing moves under the pointer. The next open starts at its natural
-  size again (`features/popover-size.ts`). The record dialog keeps one size
-  for every record, so previous and next stay under the pointer while the
-  user clicks through rows. *(Derives from: consistency and standards; a target
-  that moves under the pointer invites a misclick.)*
+- **R17 — An open pop-up or dialog never shrinks (layout stability).** A click
+  inside a pop-up can make it grow but never smaller, and a list keeps one
+  width in every state, so nothing moves under the pointer. The next open
+  starts at its natural size again (`features/popover-size.ts`). A dialog whose
+  content folds or changes sets its own width and height, and the content
+  scrolls inside. The record dialog keeps one size for every record, so
+  previous and next stay under the pointer while the user clicks through rows,
+  and the API reference keeps one size however much of it is folded. The value
+  window sets only its width, so a short value doesn't open in a mostly empty
+  window. A spec for such a dialog compares its bounding box before and after
+  the click. *(Derives from: consistency and standards; a target that moves
+  under the pointer invites a misclick.)*
 - **R18 — A held key changes what a click does, and the icon says so
   first.** Holding Shift, ⌘/Ctrl or both turns a click-to-filter `=` into
   `&` (AND), `|` (OR) or `≠` (AND !=) (`features/compose-keys.ts`). The

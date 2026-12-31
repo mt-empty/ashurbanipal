@@ -824,8 +824,16 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
                  font-size: .75rem; color: var(--text-muted); contain: inline-size; }
 
 #value-dialog { width: min(70rem, 92vw); max-width: min(70rem, 92vw); }
-#value-dialog .json-tree { margin: 0; padding: var(--gap-lg); overflow: auto;
-                           max-height: var(--dialog-body-max-h); box-sizing: border-box; }
+:is(#value-dialog, #api-help-dialog) .json-tree { margin: 0; padding: var(--gap-lg); overflow: auto;
+                                                  max-height: var(--dialog-body-max-h); box-sizing: border-box; }
+/* A set size, so folding the tree doesn't shrink or move the window. */
+#api-help-dialog { width: min(60rem, 92vw); height: 80dvh; }
+#api-help-dialog[open] { display: flex; flex-direction: column; }
+#api-help-dialog #api-help-json { flex: 1; min-height: 0; max-height: none; }
+/* Mostly prose, so a line wraps as text. As flex items, a wrapped string leaves its comma at the far right.
+   :where() keeps these weaker than the rule that hides a folded block's closing line. */
+:where(#api-help-json) .json-line { display: block; padding-left: 2ch; text-indent: -2ch; overflow-wrap: anywhere; }
+:where(#api-help-json) .json-fold { display: inline-block; text-indent: 0; }
 #value-pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 #value-where { color: var(--text-muted); font-size: .8rem; max-width: 24rem;
                overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1545,7 +1553,7 @@ FROM table [alias]
     <span class="dialog-head-title"><h2 id="api-help-title"><a href="https://github.com/mt-empty/ashurbanipal" target="_blank" rel="noopener">Ashurbanipal</a> API reference (for AI agents)</h2><button id="api-help-copy" class="copy" aria-label="copy API reference as JSON" autofocus><span class="copy-icon">⧉</span></button></span>
     <form method="dialog"><button type="submit" aria-label="close">✕</button></form>
   </div>
-  <pre id="api-help-pre" role="region" aria-label="API reference" tabindex="0"></pre>
+  <div id="api-help-json" class="json-tree"></div>
   <output class="dialog-status sr-only" aria-live="polite"></output>
 </dialog>
 
@@ -1803,6 +1811,344 @@ async function copyText(text, btn2) {
   }
   flashIcon(mark, glyph);
   setStatus(glyph === "\u2713" ? "copied" : "copy failed", btn2);
+}
+
+// src/lib/json-doc.ts
+var MAX_DEPTH = 1e3;
+var NUMBER = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y;
+var ScanError = class extends Error {
+};
+function scanJson(text) {
+  let i = 0;
+  const ws = () => {
+    while (i < text.length && (text[i] === " " || text[i] === "\n" || text[i] === "\r" || text[i] === "	")) i++;
+  };
+  const string = () => {
+    const start = i;
+    let escaped = false;
+    i++;
+    while (i < text.length && text[i] !== '"') {
+      if (text[i] < " ") throw new ScanError();
+      if (text[i] === "\\") escaped = true;
+      i += text[i] === "\\" ? 2 : 1;
+    }
+    if (i >= text.length) throw new ScanError();
+    i++;
+    const value2 = escaped ? JSON.parse(text.slice(start, i)) : text.slice(start + 1, i - 1);
+    return { value: value2, start };
+  };
+  const literal = (word, kind) => {
+    if (!text.startsWith(word, i)) throw new ScanError();
+    const start = i;
+    i += word.length;
+    return { kind, start, end: i };
+  };
+  const value = (depth) => {
+    if (depth > MAX_DEPTH) throw new ScanError();
+    ws();
+    const start = i;
+    const c = text[i];
+    if (c === "{") {
+      i++;
+      const entries2 = [];
+      ws();
+      if (text[i] === "}") i++;
+      else
+        for (; ; ) {
+          ws();
+          if (text[i] !== '"') throw new ScanError();
+          const key3 = string();
+          ws();
+          if (text[i] !== ":") throw new ScanError();
+          i++;
+          entries2.push({ key: key3.value, keyStart: key3.start, node: value(depth + 1) });
+          ws();
+          if (text[i] === ",") i++;
+          else if (text[i] === "}") {
+            i++;
+            break;
+          } else throw new ScanError();
+        }
+      return { kind: "object", entries: entries2, start, end: i };
+    }
+    if (c === "[") {
+      i++;
+      const items = [];
+      ws();
+      if (text[i] === "]") i++;
+      else
+        for (; ; ) {
+          items.push(value(depth + 1));
+          ws();
+          if (text[i] === ",") i++;
+          else if (text[i] === "]") {
+            i++;
+            break;
+          } else throw new ScanError();
+        }
+      return { kind: "array", items, start, end: i };
+    }
+    if (c === '"') {
+      const s = string();
+      return { kind: "string", value: s.value, start, end: i };
+    }
+    if (c === "t") return literal("true", "boolean");
+    if (c === "f") return literal("false", "boolean");
+    if (c === "n") return literal("null", "null");
+    NUMBER.lastIndex = i;
+    const m = NUMBER.exec(text);
+    if (!m) throw new ScanError();
+    i += m[0].length;
+    return { kind: "number", start, end: i };
+  };
+  try {
+    const root4 = value(0);
+    ws();
+    return i === text.length ? { text, root: root4 } : null;
+  } catch (e) {
+    if (e instanceof ScanError || e instanceof SyntaxError) return null;
+    throw e;
+  }
+}
+function entryOf(node, key3) {
+  if (node?.kind !== "object") return void 0;
+  for (let i = node.entries.length - 1; i >= 0; i--) if (node.entries[i].key === key3) return node.entries[i];
+  return void 0;
+}
+function nodeAt(root4, path) {
+  let node = root4;
+  for (const step of path) {
+    if (node === void 0) return void 0;
+    if (typeof step === "number") node = node.kind === "array" ? node.items[step] : void 0;
+    else node = entryOf(node, step)?.node;
+  }
+  return node;
+}
+function compareText(doc, node) {
+  if (node.kind === "null") return null;
+  return node.kind === "string" ? node.value : doc.text.slice(node.start, node.end);
+}
+function keysAt(docs, path) {
+  const seen = /* @__PURE__ */ new Map();
+  const note3 = (step, node) => {
+    const kind = node.kind === "string" ? "text" : node.kind;
+    const entry = seen.get(step);
+    if (!entry) seen.set(step, { step, kind, count: 1 });
+    else {
+      entry.count++;
+      if (entry.kind !== kind) entry.kind = "mixed";
+    }
+  };
+  const keys2 = /* @__PURE__ */ new Set();
+  for (const doc of docs) {
+    const node = nodeAt(doc.root, path);
+    if (node?.kind === "object") {
+      keys2.clear();
+      for (let i = node.entries.length - 1; i >= 0; i--) {
+        const { key: key3, node: child } = node.entries[i];
+        if (!keys2.has(key3)) {
+          keys2.add(key3);
+          note3(key3, child);
+        }
+      }
+    } else if (node?.kind === "array") for (const [i, child] of node.items.entries()) note3(i, child);
+  }
+  return [...seen.values()].sort((a, b) => b.count - a.count);
+}
+function valuesAt(docs, path) {
+  const seen = /* @__PURE__ */ new Map();
+  for (const doc of docs) {
+    const node = nodeAt(doc.root, path);
+    if (!node || node.kind === "object" || node.kind === "array") continue;
+    const text = compareText(doc, node);
+    if (text === null) continue;
+    const entry = seen.get(text) ?? { text, count: 0, number: true };
+    entry.count++;
+    entry.number &&= node.kind === "number";
+    seen.set(text, entry);
+  }
+  return [...seen.values()].sort((a, b) => b.count - a.count);
+}
+function spanAt(doc, path) {
+  if (path.length === 0) return null;
+  const parent = nodeAt(doc.root, path.slice(0, -1));
+  const step = path[path.length - 1];
+  if (typeof step === "number") {
+    const item = parent?.kind === "array" ? parent.items[step] : void 0;
+    return item ? { start: item.start, end: item.end } : null;
+  }
+  const entry = entryOf(parent, step);
+  return entry ? { start: entry.keyStart, end: entry.node.end } : null;
+}
+
+// src/lib/json-tree.ts
+var SCALAR_CLASS = {
+  null: "json-null",
+  bool: "json-bool",
+  number: "json-number",
+  string: "json-string",
+  uuid: "json-string json-uuid"
+};
+var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function stringNode(value) {
+  return { kind: "scalar", scalar: UUID_RE.test(value) ? "uuid" : "string", text: JSON.stringify(value), value };
+}
+function foldDoc(doc, node = doc.root) {
+  if (node.kind === "array") {
+    const entries2 = node.items.map((item) => ({ node: foldDoc(doc, item) }));
+    return entries2.length === 0 ? { kind: "empty", open: "[", close: "]" } : { kind: "container", open: "[", close: "]", entries: entries2 };
+  }
+  if (node.kind === "object") {
+    const last = new Map(node.entries.map((e) => [e.key, e.node]));
+    const entries2 = [...last].map(([key3, value]) => ({ key: key3, node: foldDoc(doc, value) }));
+    return entries2.length === 0 ? { kind: "empty", open: "{", close: "}" } : { kind: "container", open: "{", close: "}", entries: entries2 };
+  }
+  if (node.kind === "string") return stringNode(node.value);
+  if (node.kind === "null") return { kind: "scalar", scalar: "null", text: "null", value: null };
+  const text = doc.text.slice(node.start, node.end);
+  return { kind: "scalar", scalar: node.kind === "number" ? "number" : "bool", text, value: text };
+}
+var MEMBER_LIMIT = 50;
+var OPEN_DEPTH = 2;
+var stepAt = (node, i) => node.entries[i].key ?? i;
+var startsWith = (path, prefix) => path.length >= prefix.length && prefix.every((step, i) => step === path[i]);
+function startsFolded(node, path, matched) {
+  if (path.length < OPEN_DEPTH && node.entries.length <= MEMBER_LIMIT) return false;
+  const drawn2 = node.entries.slice(0, MEMBER_LIMIT).map((_, i) => stepAt(node, i));
+  return !matched.some((m) => m.length > path.length && startsWith(m, path) && drawn2.includes(m[path.length]));
+}
+function sizeText(node) {
+  const n = node.entries.length;
+  const noun = node.open === "[" ? "item" : "key";
+  return `${n.toLocaleString("en")} ${noun}${n === 1 ? "" : "s"}`;
+}
+function firstLines(node, limit) {
+  let left = limit;
+  const take = (n) => {
+    left--;
+    if (n.kind !== "container") return n;
+    const entries2 = [];
+    for (const entry of n.entries) {
+      if (left <= 0) break;
+      entries2.push({ ...entry, node: take(entry.node) });
+    }
+    if (left <= 0) return { ...n, entries: entries2, rest: n.entries.length - entries2.length };
+    left--;
+    return { ...n, entries: entries2 };
+  };
+  return take(node);
+}
+function renderJsonTree(node, opts) {
+  const shown6 = opts.lines === void 0 ? node : firstLines(node, opts.lines);
+  const tree = renderNode(shown6, null, false, [], opts);
+  if (shown6.kind === "container" && shown6.rest !== void 0) tree.classList.add("json-cut");
+  return tree;
+}
+function renderNode(node, prefix, comma, path, opts) {
+  const marked = path.length > 0 && opts.matched.some((m) => m.length === path.length && startsWith(m, path));
+  if (node.kind === "scalar") {
+    const line = document.createElement("div");
+    line.className = marked ? "json-line json-match" : "json-line";
+    if (prefix) line.append(...prefix);
+    line.append(scalarSpan(node));
+    if (comma) line.append(",");
+    const acts = opts.leafActions?.(path, node.value, node.scalar) ?? [];
+    if (acts.length > 0) {
+      const span = document.createElement("span");
+      span.className = "json-acts";
+      span.append(...acts);
+      line.append(span);
+    }
+    return line;
+  }
+  if (node.kind === "empty") {
+    const line = document.createElement("div");
+    line.className = marked ? "json-line json-match" : "json-line";
+    if (prefix) line.append(...prefix);
+    const span = document.createElement("span");
+    span.className = "json-punct";
+    span.textContent = node.open + node.close + (comma ? "," : "");
+    line.append(span);
+    return line;
+  }
+  const treeNode = document.createElement("div");
+  treeNode.className = marked ? "json-node json-match" : "json-node";
+  const openLine = document.createElement("div");
+  openLine.className = "json-line";
+  const openBrace = document.createElement("span");
+  openBrace.className = "json-punct";
+  openBrace.textContent = node.open;
+  if (prefix) openLine.append(...prefix);
+  openLine.append(openBrace);
+  const children = document.createElement("div");
+  children.className = "json-children";
+  const buildMembers = () => {
+    const drawn2 = opts.compact ? node.entries.slice(0, MEMBER_LIMIT) : node.entries;
+    const last = node.entries.length + (node.rest ?? 0) - 1;
+    drawn2.forEach((entry, i) => {
+      const childPrefix = entry.key === void 0 ? null : keyPrefix(entry.key);
+      children.append(renderNode(entry.node, childPrefix, i < last, [...path, stepAt(node, i)], opts));
+    });
+    const rest = node.entries.length - drawn2.length;
+    if (opts.compact && rest > 0) children.append(restLine(rest, opts.compact.showAll));
+  };
+  treeNode.append(openLine, children);
+  if (opts.lines !== void 0) buildMembers();
+  else {
+    const fold = document.createElement("button");
+    fold.type = "button";
+    fold.className = "json-fold";
+    const ellipsis = document.createElement("span");
+    ellipsis.className = "json-ellipsis";
+    ellipsis.textContent = `${opts.compact ? `\u2026 ${sizeText(node)}` : "\u2026"}${node.close}${comma ? "," : ""}`;
+    openBrace.before(fold);
+    openBrace.after(ellipsis);
+    const setCollapsed = (collapsed) => {
+      if (!collapsed && children.childElementCount === 0) buildMembers();
+      treeNode.classList.toggle("collapsed", collapsed);
+      if (collapsed) children.setAttribute("hidden", "until-found");
+      else children.removeAttribute("hidden");
+      fold.setAttribute("aria-expanded", String(!collapsed));
+      fold.setAttribute("aria-label", collapsed ? "expand" : "collapse");
+    };
+    fold.onclick = () => setCollapsed(!treeNode.classList.contains("collapsed"));
+    children.addEventListener("beforematch", () => setCollapsed(false));
+    setCollapsed(opts.compact !== void 0 && startsFolded(node, path, opts.matched));
+  }
+  if (node.rest === void 0) {
+    const closeLine = document.createElement("div");
+    closeLine.className = "json-line";
+    const closeBrace = document.createElement("span");
+    closeBrace.className = "json-punct";
+    closeBrace.textContent = node.close + (comma ? "," : "");
+    closeLine.append(closeBrace);
+    treeNode.append(closeLine);
+  }
+  return treeNode;
+}
+function restLine(rest, showAll) {
+  const line = document.createElement("div");
+  line.className = "json-line";
+  const more = document.createElement("button");
+  more.type = "button";
+  more.className = "json-rest";
+  more.textContent = `\u2026 ${rest.toLocaleString("en")} more`;
+  more.title = "show the whole value";
+  more.onclick = showAll;
+  line.append(more);
+  return line;
+}
+function keyPrefix(key3) {
+  const span = document.createElement("span");
+  span.className = "json-key";
+  span.textContent = JSON.stringify(key3);
+  return [span, ": "];
+}
+function scalarSpan(node) {
+  const span = document.createElement("span");
+  span.className = SCALAR_CLASS[node.scalar];
+  span.textContent = node.text;
+  return span;
 }
 
 // src/features/api-reference.ts
@@ -2130,11 +2476,13 @@ function buildApiReference() {
     }
   };
 }
+var apiReferenceJson = () => JSON.stringify(buildApiReference(), null, 2);
 $("api-help-btn").onclick = () => {
-  $("api-help-pre").textContent = JSON.stringify(buildApiReference(), null, 2);
+  const doc = scanJson(apiReferenceJson());
+  if (doc) $("api-help-json").replaceChildren(renderJsonTree(foldDoc(doc), { matched: [] }));
   $("api-help-dialog").showModal();
 };
-$("api-help-copy").onclick = () => copyText($("api-help-pre").textContent ?? "", $("api-help-copy"));
+$("api-help-copy").onclick = () => copyText(apiReferenceJson(), $("api-help-copy"));
 
 // src/lib/filter-dsl.ts
 var FILTER_MAX_CONDITIONS = 10;
@@ -2681,7 +3029,7 @@ function filterDslErrorAt(input3, aliases, columns) {
 }
 
 // src/lib/format.ts
-var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+var UUID_RE2 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function formatClock(at2) {
   return at2.toLocaleTimeString([], { hourCycle: "h23" });
 }
@@ -2847,7 +3195,7 @@ function typedValue(col, raw) {
   }
   let cssClass;
   if (typeClass) cssClass = TYPE_CLASS_CSS[typeClass];
-  else if (UUID_RE.test(raw)) cssClass = "cell-type-uuid";
+  else if (UUID_RE2.test(raw)) cssClass = "cell-type-uuid";
   if (cssClass) {
     const span = document.createElement("span");
     span.className = cssClass;
@@ -8984,174 +9332,6 @@ dialog2.addEventListener("close", () => {
 });
 window.addEventListener("popstate", () => dialog2.close());
 
-// src/lib/json-doc.ts
-var MAX_DEPTH = 1e3;
-var NUMBER = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y;
-var ScanError = class extends Error {
-};
-function scanJson(text) {
-  let i = 0;
-  const ws = () => {
-    while (i < text.length && (text[i] === " " || text[i] === "\n" || text[i] === "\r" || text[i] === "	")) i++;
-  };
-  const string = () => {
-    const start = i;
-    let escaped = false;
-    i++;
-    while (i < text.length && text[i] !== '"') {
-      if (text[i] < " ") throw new ScanError();
-      if (text[i] === "\\") escaped = true;
-      i += text[i] === "\\" ? 2 : 1;
-    }
-    if (i >= text.length) throw new ScanError();
-    i++;
-    const value2 = escaped ? JSON.parse(text.slice(start, i)) : text.slice(start + 1, i - 1);
-    return { value: value2, start };
-  };
-  const literal = (word, kind) => {
-    if (!text.startsWith(word, i)) throw new ScanError();
-    const start = i;
-    i += word.length;
-    return { kind, start, end: i };
-  };
-  const value = (depth) => {
-    if (depth > MAX_DEPTH) throw new ScanError();
-    ws();
-    const start = i;
-    const c = text[i];
-    if (c === "{") {
-      i++;
-      const entries2 = [];
-      ws();
-      if (text[i] === "}") i++;
-      else
-        for (; ; ) {
-          ws();
-          if (text[i] !== '"') throw new ScanError();
-          const key3 = string();
-          ws();
-          if (text[i] !== ":") throw new ScanError();
-          i++;
-          entries2.push({ key: key3.value, keyStart: key3.start, node: value(depth + 1) });
-          ws();
-          if (text[i] === ",") i++;
-          else if (text[i] === "}") {
-            i++;
-            break;
-          } else throw new ScanError();
-        }
-      return { kind: "object", entries: entries2, start, end: i };
-    }
-    if (c === "[") {
-      i++;
-      const items = [];
-      ws();
-      if (text[i] === "]") i++;
-      else
-        for (; ; ) {
-          items.push(value(depth + 1));
-          ws();
-          if (text[i] === ",") i++;
-          else if (text[i] === "]") {
-            i++;
-            break;
-          } else throw new ScanError();
-        }
-      return { kind: "array", items, start, end: i };
-    }
-    if (c === '"') {
-      const s = string();
-      return { kind: "string", value: s.value, start, end: i };
-    }
-    if (c === "t") return literal("true", "boolean");
-    if (c === "f") return literal("false", "boolean");
-    if (c === "n") return literal("null", "null");
-    NUMBER.lastIndex = i;
-    const m = NUMBER.exec(text);
-    if (!m) throw new ScanError();
-    i += m[0].length;
-    return { kind: "number", start, end: i };
-  };
-  try {
-    const root4 = value(0);
-    ws();
-    return i === text.length ? { text, root: root4 } : null;
-  } catch (e) {
-    if (e instanceof ScanError || e instanceof SyntaxError) return null;
-    throw e;
-  }
-}
-function entryOf(node, key3) {
-  if (node?.kind !== "object") return void 0;
-  for (let i = node.entries.length - 1; i >= 0; i--) if (node.entries[i].key === key3) return node.entries[i];
-  return void 0;
-}
-function nodeAt(root4, path) {
-  let node = root4;
-  for (const step of path) {
-    if (node === void 0) return void 0;
-    if (typeof step === "number") node = node.kind === "array" ? node.items[step] : void 0;
-    else node = entryOf(node, step)?.node;
-  }
-  return node;
-}
-function compareText(doc, node) {
-  if (node.kind === "null") return null;
-  return node.kind === "string" ? node.value : doc.text.slice(node.start, node.end);
-}
-function keysAt(docs, path) {
-  const seen = /* @__PURE__ */ new Map();
-  const note3 = (step, node) => {
-    const kind = node.kind === "string" ? "text" : node.kind;
-    const entry = seen.get(step);
-    if (!entry) seen.set(step, { step, kind, count: 1 });
-    else {
-      entry.count++;
-      if (entry.kind !== kind) entry.kind = "mixed";
-    }
-  };
-  const keys2 = /* @__PURE__ */ new Set();
-  for (const doc of docs) {
-    const node = nodeAt(doc.root, path);
-    if (node?.kind === "object") {
-      keys2.clear();
-      for (let i = node.entries.length - 1; i >= 0; i--) {
-        const { key: key3, node: child } = node.entries[i];
-        if (!keys2.has(key3)) {
-          keys2.add(key3);
-          note3(key3, child);
-        }
-      }
-    } else if (node?.kind === "array") for (const [i, child] of node.items.entries()) note3(i, child);
-  }
-  return [...seen.values()].sort((a, b) => b.count - a.count);
-}
-function valuesAt(docs, path) {
-  const seen = /* @__PURE__ */ new Map();
-  for (const doc of docs) {
-    const node = nodeAt(doc.root, path);
-    if (!node || node.kind === "object" || node.kind === "array") continue;
-    const text = compareText(doc, node);
-    if (text === null) continue;
-    const entry = seen.get(text) ?? { text, count: 0, number: true };
-    entry.count++;
-    entry.number &&= node.kind === "number";
-    seen.set(text, entry);
-  }
-  return [...seen.values()].sort((a, b) => b.count - a.count);
-}
-function spanAt(doc, path) {
-  if (path.length === 0) return null;
-  const parent = nodeAt(doc.root, path.slice(0, -1));
-  const step = path[path.length - 1];
-  if (typeof step === "number") {
-    const item = parent?.kind === "array" ? parent.items[step] : void 0;
-    return item ? { start: item.start, end: item.end } : null;
-  }
-  const entry = entryOf(parent, step);
-  return entry ? { start: entry.keyStart, end: entry.node.end } : null;
-}
-
 // src/features/compose-keys.ts
 var root2 = document.documentElement;
 var box = $("filter");
@@ -10280,176 +10460,6 @@ ${"  ".repeat(Math.max(level, 0))}`;
     }
   }
   return out;
-}
-
-// src/lib/json-tree.ts
-var SCALAR_CLASS = {
-  null: "json-null",
-  bool: "json-bool",
-  number: "json-number",
-  string: "json-string",
-  uuid: "json-string json-uuid"
-};
-var UUID_RE2 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-function stringNode(value) {
-  return { kind: "scalar", scalar: UUID_RE2.test(value) ? "uuid" : "string", text: JSON.stringify(value), value };
-}
-function foldDoc(doc, node = doc.root) {
-  if (node.kind === "array") {
-    const entries2 = node.items.map((item) => ({ node: foldDoc(doc, item) }));
-    return entries2.length === 0 ? { kind: "empty", open: "[", close: "]" } : { kind: "container", open: "[", close: "]", entries: entries2 };
-  }
-  if (node.kind === "object") {
-    const last = new Map(node.entries.map((e) => [e.key, e.node]));
-    const entries2 = [...last].map(([key3, value]) => ({ key: key3, node: foldDoc(doc, value) }));
-    return entries2.length === 0 ? { kind: "empty", open: "{", close: "}" } : { kind: "container", open: "{", close: "}", entries: entries2 };
-  }
-  if (node.kind === "string") return stringNode(node.value);
-  if (node.kind === "null") return { kind: "scalar", scalar: "null", text: "null", value: null };
-  const text = doc.text.slice(node.start, node.end);
-  return { kind: "scalar", scalar: node.kind === "number" ? "number" : "bool", text, value: text };
-}
-var MEMBER_LIMIT = 50;
-var OPEN_DEPTH = 2;
-var stepAt = (node, i) => node.entries[i].key ?? i;
-var startsWith = (path, prefix) => path.length >= prefix.length && prefix.every((step, i) => step === path[i]);
-function startsFolded(node, path, matched) {
-  if (path.length < OPEN_DEPTH && node.entries.length <= MEMBER_LIMIT) return false;
-  const drawn2 = node.entries.slice(0, MEMBER_LIMIT).map((_, i) => stepAt(node, i));
-  return !matched.some((m) => m.length > path.length && startsWith(m, path) && drawn2.includes(m[path.length]));
-}
-function sizeText(node) {
-  const n = node.entries.length;
-  const noun = node.open === "[" ? "item" : "key";
-  return `${n.toLocaleString("en")} ${noun}${n === 1 ? "" : "s"}`;
-}
-function firstLines(node, limit) {
-  let left = limit;
-  const take = (n) => {
-    left--;
-    if (n.kind !== "container") return n;
-    const entries2 = [];
-    for (const entry of n.entries) {
-      if (left <= 0) break;
-      entries2.push({ ...entry, node: take(entry.node) });
-    }
-    if (left <= 0) return { ...n, entries: entries2, rest: n.entries.length - entries2.length };
-    left--;
-    return { ...n, entries: entries2 };
-  };
-  return take(node);
-}
-function renderJsonTree(node, opts) {
-  const shown6 = opts.lines === void 0 ? node : firstLines(node, opts.lines);
-  const tree = renderNode(shown6, null, false, [], opts);
-  if (shown6.kind === "container" && shown6.rest !== void 0) tree.classList.add("json-cut");
-  return tree;
-}
-function renderNode(node, prefix, comma, path, opts) {
-  const marked = path.length > 0 && opts.matched.some((m) => m.length === path.length && startsWith(m, path));
-  if (node.kind === "scalar") {
-    const line = document.createElement("div");
-    line.className = marked ? "json-line json-match" : "json-line";
-    if (prefix) line.append(...prefix);
-    line.append(scalarSpan(node));
-    if (comma) line.append(",");
-    const acts = opts.leafActions?.(path, node.value, node.scalar) ?? [];
-    if (acts.length > 0) {
-      const span = document.createElement("span");
-      span.className = "json-acts";
-      span.append(...acts);
-      line.append(span);
-    }
-    return line;
-  }
-  if (node.kind === "empty") {
-    const line = document.createElement("div");
-    line.className = marked ? "json-line json-match" : "json-line";
-    if (prefix) line.append(...prefix);
-    const span = document.createElement("span");
-    span.className = "json-punct";
-    span.textContent = node.open + node.close + (comma ? "," : "");
-    line.append(span);
-    return line;
-  }
-  const treeNode = document.createElement("div");
-  treeNode.className = marked ? "json-node json-match" : "json-node";
-  const openLine = document.createElement("div");
-  openLine.className = "json-line";
-  const openBrace = document.createElement("span");
-  openBrace.className = "json-punct";
-  openBrace.textContent = node.open;
-  if (prefix) openLine.append(...prefix);
-  openLine.append(openBrace);
-  const children = document.createElement("div");
-  children.className = "json-children";
-  const buildMembers = () => {
-    const drawn2 = opts.compact ? node.entries.slice(0, MEMBER_LIMIT) : node.entries;
-    const last = node.entries.length + (node.rest ?? 0) - 1;
-    drawn2.forEach((entry, i) => {
-      const childPrefix = entry.key === void 0 ? null : keyPrefix(entry.key);
-      children.append(renderNode(entry.node, childPrefix, i < last, [...path, stepAt(node, i)], opts));
-    });
-    const rest = node.entries.length - drawn2.length;
-    if (opts.compact && rest > 0) children.append(restLine(rest, opts.compact.showAll));
-  };
-  treeNode.append(openLine, children);
-  if (opts.lines !== void 0) buildMembers();
-  else {
-    const fold = document.createElement("button");
-    fold.type = "button";
-    fold.className = "json-fold";
-    const ellipsis = document.createElement("span");
-    ellipsis.className = "json-ellipsis";
-    ellipsis.textContent = `${opts.compact ? `\u2026 ${sizeText(node)}` : "\u2026"}${node.close}${comma ? "," : ""}`;
-    openBrace.before(fold);
-    openBrace.after(ellipsis);
-    const setCollapsed = (collapsed) => {
-      if (!collapsed && children.childElementCount === 0) buildMembers();
-      treeNode.classList.toggle("collapsed", collapsed);
-      if (collapsed) children.setAttribute("hidden", "until-found");
-      else children.removeAttribute("hidden");
-      fold.setAttribute("aria-expanded", String(!collapsed));
-      fold.setAttribute("aria-label", collapsed ? "expand" : "collapse");
-    };
-    fold.onclick = () => setCollapsed(!treeNode.classList.contains("collapsed"));
-    children.addEventListener("beforematch", () => setCollapsed(false));
-    setCollapsed(opts.compact !== void 0 && startsFolded(node, path, opts.matched));
-  }
-  if (node.rest === void 0) {
-    const closeLine = document.createElement("div");
-    closeLine.className = "json-line";
-    const closeBrace = document.createElement("span");
-    closeBrace.className = "json-punct";
-    closeBrace.textContent = node.close + (comma ? "," : "");
-    closeLine.append(closeBrace);
-    treeNode.append(closeLine);
-  }
-  return treeNode;
-}
-function restLine(rest, showAll) {
-  const line = document.createElement("div");
-  line.className = "json-line";
-  const more = document.createElement("button");
-  more.type = "button";
-  more.className = "json-rest";
-  more.textContent = `\u2026 ${rest.toLocaleString("en")} more`;
-  more.title = "show the whole value";
-  more.onclick = showAll;
-  line.append(more);
-  return line;
-}
-function keyPrefix(key3) {
-  const span = document.createElement("span");
-  span.className = "json-key";
-  span.textContent = JSON.stringify(key3);
-  return [span, ": "];
-}
-function scalarSpan(node) {
-  const span = document.createElement("span");
-  span.className = SCALAR_CLASS[node.scalar];
-  span.textContent = node.text;
-  return span;
 }
 
 // src/features/json-cell-tree.ts
