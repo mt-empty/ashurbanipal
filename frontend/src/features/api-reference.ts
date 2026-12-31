@@ -1,5 +1,7 @@
 import { API } from "../core/api.js";
 import { $, copyText } from "../core/dom.js";
+import { scanJson } from "../lib/json-doc.js";
+import { foldDoc, renderJsonTree } from "../lib/json-tree.js";
 
 // ---- API reference: a hand-maintained description of every route, for copying to an AI agent. ----
 // Must match the `x-ashurbanipal-protocol` header every port sends (spec/protocol.md §7).
@@ -347,8 +349,12 @@ function buildApiReference() {
   };
 }
 
+const apiReferenceJson = () => JSON.stringify(buildApiReference(), null, 2);
+
 $("api-help-btn").onclick = () => {
-  $("api-help-pre").textContent = JSON.stringify(buildApiReference(), null, 2);
+  const doc = scanJson(apiReferenceJson());
+  if (doc) $("api-help-json").replaceChildren(renderJsonTree(foldDoc(doc), { matched: [] }));
   $<HTMLDialogElement>("api-help-dialog").showModal();
 };
-$("api-help-copy").onclick = () => copyText($("api-help-pre").textContent ?? "", $("api-help-copy"));
+// The tree's own text holds hidden fold labels, so it isn't valid JSON.
+$("api-help-copy").onclick = () => copyText(apiReferenceJson(), $("api-help-copy"));

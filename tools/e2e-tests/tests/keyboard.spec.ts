@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "./support/fixtures";
-import { gotoApp, selectTable, waitForIdle } from "./support/helpers";
+import { gotoApp, openRawJson, selectTable, waitForIdle } from "./support/helpers";
 import { gotoJoin, ORDERS_USERS } from "./support/join";
 
 const refreshBehind = async (page: Page) => {
@@ -232,14 +232,19 @@ test("a pop-up closed after a refresh returns focus to its cell", async ({ page 
   }
 });
 
-test("Tab reaches a dialog's long text, and Page Down scrolls it", async ({ page }) => {
-  await gotoApp(page);
-  await page.locator("#api-help-btn").click();
-  const text = page.locator("#api-help-pre");
-  await expect(page.locator("#api-help-copy")).toBeFocused();
-  await page.keyboard.press("Tab"); // the close button
-  await page.keyboard.press("Tab");
-  await expect(text).toBeFocused();
-  await page.keyboard.press("PageDown");
-  await expect.poll(() => text.evaluate((t) => t.scrollTop)).toBeGreaterThan(0);
-});
+for (const [name, open, copy, body] of [
+  ["raw JSON", openRawJson, "#payload-copy", "#payload-pre"],
+  ["API reference", (page: Page) => page.locator("#api-help-btn").click(), "#api-help-copy", "#api-help-json"],
+] as const) {
+  test(`Tab reaches the ${name} dialog's body, and Page Down scrolls it`, async ({ page }) => {
+    await gotoApp(page, "#table=orders");
+    await open(page);
+    await page.locator(copy).focus();
+    await page.keyboard.press("Tab"); // the close button
+    await page.keyboard.press("Tab");
+    // Firefox stops on a scroller itself; the others go to the first control in it.
+    await expect.poll(() => page.locator(body).evaluate((b) => b.contains(document.activeElement))).toBe(true);
+    await page.keyboard.press("PageDown");
+    await expect.poll(() => page.locator(body).evaluate((b) => b.scrollTop)).toBeGreaterThan(0);
+  });
+}

@@ -795,8 +795,16 @@ dialog dl dd .cell-ws { white-space: pre-wrap; }
                  font-size: .75rem; color: var(--text-muted); contain: inline-size; }
 
 #value-dialog { width: min(70rem, 92vw); max-width: min(70rem, 92vw); }
-#value-dialog .json-tree { margin: 0; padding: var(--gap-lg); overflow: auto;
-                           max-height: var(--dialog-body-max-h); box-sizing: border-box; }
+:is(#value-dialog, #api-help-dialog) .json-tree { margin: 0; padding: var(--gap-lg); overflow: auto;
+                                                  max-height: var(--dialog-body-max-h); box-sizing: border-box; }
+/* A set size, so folding the tree doesn't shrink or move the window. */
+#api-help-dialog { width: min(60rem, 92vw); height: 80dvh; }
+#api-help-dialog[open] { display: flex; flex-direction: column; }
+#api-help-dialog #api-help-json { flex: 1; min-height: 0; max-height: none; }
+/* Mostly prose, so a line wraps as text. As flex items, a wrapped string leaves its comma at the far right.
+   :where() keeps these weaker than the rule that hides a folded block's closing line. */
+:where(#api-help-json) .json-line { display: block; padding-left: 2ch; text-indent: -2ch; overflow-wrap: anywhere; }
+:where(#api-help-json) .json-fold { display: inline-block; text-indent: 0; }
 #value-pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 #value-where { color: var(--text-muted); font-size: .8rem; max-width: 24rem;
                overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
