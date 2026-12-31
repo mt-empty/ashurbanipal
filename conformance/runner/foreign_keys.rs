@@ -192,18 +192,21 @@ async fn the_keys_to_each_table_are_its_referenced_by_entries() {
     }
 }
 
-/// P5.14-READABLE-ENDS: `readonly_probe.visible` also has keys to a table the
-/// role can't read and to one in a schema it can't use. Runs only as the
-/// read-only role (`connected_as_readonly_role`).
+/// P5.14-LISTED-ENDS: `readonly_probe.visible` has a key to a table the role
+/// can't read, which shows, and one into a schema it can't use, which doesn't.
+/// Runs only as the read-only role (`connected_as_readonly_role`).
 #[tokio::test]
-async fn a_key_to_a_table_the_client_cannot_open_is_left_out() {
+async fn a_key_into_a_schema_that_is_not_listed_is_left_out() {
     let srv = TestServer::spawn().await;
     if !connected_as_readonly_role(&srv, "foreign_keys").await {
         return;
     }
     assert_exact(
         summaries(&foreign_keys(&srv, &[("schema", "readonly_probe")]).await),
-        sorted(vec!["visible(parted_id) -> parted(id)"]),
+        sorted(vec![
+            "visible(hidden_id) -> hidden(id)",
+            "visible(parted_id) -> parted(id)",
+        ]),
         "foreign keys of readonly_probe",
     );
 }

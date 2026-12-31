@@ -1,5 +1,13 @@
 import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise";
-import { assertSafeTimeoutMs, ConnectionError, isQueryTimeout, NotAllowedError, queryError } from "../errors.js";
+import {
+  assertSafeTimeoutMs,
+  ConnectionError,
+  isQueryTimeout,
+  NotAllowedError,
+  NotReadableError,
+  notReadable,
+  queryError,
+} from "../errors.js";
 import { type FilterItem, hexBytes, int64, literalText, type PathStep } from "../filter.js";
 import {
   BadJoinError,
@@ -27,6 +35,7 @@ import {
   planCompares,
   planJoin,
   planTable,
+  primaryKeyIsPartial,
   type TableMeta,
   tableSchemas,
   tableWhereClause,
@@ -326,8 +335,7 @@ async function queryRows(
 }
 
 /**
- * Runs a data statement. What MySQL's missing SELECT gate lets through is
- * not_readable: a table (1142) or a column (1143) the role can't read, and a
+ * Runs a data statement. A refused read is not_readable: a table (1142) or a column (1143) the role can't read, and a
  * view that no longer resolves (1356) or whose definer is gone (1449, reported
  * as 1045 to a role without SET_USER_ID).
  */
@@ -335,13 +343,12 @@ async function dataRows(
   conn: PoolConnection,
   sql: string,
   params: BoundValue[],
-  table: string,
   compares: boolean,
 ): Promise<Record<string, unknown>[]> {
   return queryRows(conn, sql, params).catch((err: unknown) => {
     const { errno } = err as { errno?: unknown };
     if ([1045, 1142, 1143, 1356, 1449].includes(Number(errno))) {
-      throw new NotAllowedError(`table "${table}"`, "not_readable");
+      throw notReadable(err);
     }
     throw queryError(err, compares);
   });
@@ -512,6 +519,23 @@ export class MySqlSource implements DbSource {
     return rows.map((r) => r.table_name as string);
   }
 
+  // The database's refusal of a table with no readable column: every table has a
+  // column, so the role lacks the right to any, or it is a view whose definition
+  // no longer resolves.
+  private async refusal(
+    conn: PoolConnection,
+    variant: Variant,
+    schema: string,
+    table: string,
+    timeoutMs: number,
+  ): Promise<unknown> {
+    const sql = timedSelect(variant, timeoutMs, `1 from ${quoteIdentMysql(schema)}.${quoteIdentMysql(table)} limit 1`);
+    return dataRows(conn, sql, [], false).then(
+      () => new NotReadableError(`table "${table}" lists no columns`),
+      (err: unknown) => err,
+    );
+  }
+
   private async allowedColumnsInTx(
     conn: PoolConnection,
     variant: Variant,
@@ -523,11 +547,10 @@ export class MySqlSource implements DbSource {
       variant,
       timeoutMs,
       "column_name as column_name from information_schema.columns " +
-        "where table_schema = ? and table_name = ? order by ordinal_position",
+        "where table_schema = ? and table_name = ? and find_in_set('select', privileges) order by ordinal_position",
     );
     const rows = await queryRows(conn, sql, [schema, table]);
-    // Every table has a column; see tableMeta.
-    if (rows.length === 0) throw new NotAllowedError(`table "${table}"`, "not_readable");
+    if (rows.length === 0) throw await this.refusal(conn, variant, schema, table, timeoutMs);
     return rows.map((r) => r.column_name as string);
   }
 
@@ -672,15 +695,18 @@ export class MySqlSource implements DbSource {
         timeoutMs,
         "column_name as column_name, data_type as data_type, column_comment as column_comment, " +
           "collation_name as collation_name, column_type as column_type " +
-          "from information_schema.columns where table_schema = ? and table_name = ? order by ordinal_position",
+          "from information_schema.columns where table_schema = ? and table_name = ? " +
+          "and find_in_set('select', privileges) order by ordinal_position",
       ),
       [schema, table],
     );
-    // Every table has a column, so none means a view whose definition no
-    // longer resolves, or a table the role holds no column privilege on.
-    if (rows.length === 0) throw new NotAllowedError(`table "${table}"`, "not_readable");
+    if (rows.length === 0) throw await this.refusal(conn, variant, schema, table, timeoutMs);
     const { pkColumns, fkColumns } = await this.keyMetadataInTx(conn, variant, schema, table, timeoutMs);
     const jsonColumns = await this.mariadbJsonColumns(conn, variant, schema, table, timeoutMs);
+    // From the index list: key_column_usage hides a key column the role can't read.
+    const unique = await this.uniqueKeys(conn, variant, schema, table, timeoutMs);
+    const readable = rows.map((r) => ({ name: r.column_name as string }));
+    const markedPk = primaryKeyIsPartial(readable, unique) ? new Set<string>() : pkColumns;
     const columns = rows.map((r): ColMeta => {
       const name = r.column_name as string;
       // column_type keeps what data_type drops: tinyint(1), int unsigned, an enum's members.
@@ -690,12 +716,12 @@ export class MySqlSource implements DbSource {
         col.class = "json";
       }
       if (r.collation_name) col.collation = r.collation_name as string;
-      applyKeys(col, pkColumns, fkColumns);
+      applyKeys(col, markedPk, fkColumns);
       const comment = r.column_comment as string;
       if (comment.length > 0) col.comment = comment;
       return col;
     });
-    const orderKeys = tieBreakKeys(columns, await this.uniqueKeys(conn, variant, schema, table, timeoutMs));
+    const orderKeys = tieBreakKeys(columns, unique);
     return { schema, name: table, columns, orderKeys };
   }
 
@@ -772,7 +798,7 @@ export class MySqlSource implements DbSource {
       // Identifiers are catalog-validated as in queryTable; every value is a bound ? parameter.
       const body = `count(*) as n from ${quoteIdentMysql(realSchema)}.${quoteIdentMysql(realTable)}${where}`;
       const compares = filter.length > 0;
-      const rows = await dataRows(conn, timedSelect(variant, timeoutMs, body), values, realTable, compares);
+      const rows = await dataRows(conn, timedSelect(variant, timeoutMs, body), values, compares);
       return { count: Number(rows[0].n), warnings: await readWarnings(conn, compares) };
     });
   }
@@ -788,7 +814,7 @@ export class MySqlSource implements DbSource {
       // Built from catalog names and generated aliases only.
       const { body, values } = buildJoinCount(plan, dialectOf(variant));
       const compares = planCompares(plan);
-      const rows = await dataRows(conn, timedSelect(variant, timeoutMs, body), values, spec.table, compares);
+      const rows = await dataRows(conn, timedSelect(variant, timeoutMs, body), values, compares);
       return { count: Number(rows[0].n), warnings: await readWarnings(conn, compares) };
     });
   }
@@ -809,7 +835,7 @@ export class MySqlSource implements DbSource {
       const from = `${quoteIdentMysql(realSchema)}.${quoteIdentMysql(realTable)}`;
       const { body, values } = buildTableValueCounts(meta, from, column, filter, dialectOf(variant));
       const sql = timedSelect(variant, timeoutMs, body);
-      const rows = await dataRows(conn, sql, values, realTable, filter.length > 0);
+      const rows = await dataRows(conn, sql, values, filter.length > 0);
       return valueCountsFromRows(rows as ValueCountRow[]);
     });
   }
@@ -827,7 +853,7 @@ export class MySqlSource implements DbSource {
       // Built from catalog names and generated aliases only.
       const { body, values } = buildJoinValueCounts(plan, dialectOf(variant), columnJoin, column);
       const sql = timedSelect(variant, timeoutMs, body);
-      const rows = await dataRows(conn, sql, values, spec.table, planCompares(plan));
+      const rows = await dataRows(conn, sql, values, planCompares(plan));
       return valueCountsFromRows(rows as ValueCountRow[]);
     });
   }
@@ -841,7 +867,7 @@ export class MySqlSource implements DbSource {
       const { body, values } = buildJoinSelect(plan, dialectOf(variant));
       const compares = planCompares(plan);
       const params = [...values, opts.limit + 1, opts.offset];
-      const rows = await dataRows(conn, timedSelect(variant, timeoutMs, body), params, spec.table, compares);
+      const rows = await dataRows(conn, timedSelect(variant, timeoutMs, body), params, compares);
       const warnings = await readWarnings(conn, compares);
       const out = joinRows(plan, rows, opts.limit, cellToJson);
       return { columns: joinColumnInfos(plan, realSchema), rows: out.rows, has_more: out.hasMore, warnings };
@@ -865,7 +891,7 @@ export class MySqlSource implements DbSource {
       const { body, values: filterValues } = buildJoinSelect(plan, dialectOf(variant));
       const compares = planCompares(plan);
       const params = [...filterValues, opts.limit, opts.offset];
-      const rows = await dataRows(conn, timedSelect(variant, timeoutMs, body), params, realTable, compares);
+      const rows = await dataRows(conn, timedSelect(variant, timeoutMs, body), params, compares);
       const warnings = await readWarnings(conn, compares);
       const outRows = joinRows(plan, rows, opts.limit, cellToJson).rows;
 

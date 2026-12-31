@@ -1138,6 +1138,14 @@ button.dg-name:focus-visible::after { outline: var(--focus-ring); outline-offset
   --band-2-fg: light-dark(#2f6b6b, #86bcbc);
   --band-3: light-dark(#e6ecf5, #252d3d);
   --band-3-fg: light-dark(#3b5a8a, #9db8e0);
+  --band-4: light-dark(#f6ebdc, #3a2f20);
+  --band-4-fg: light-dark(#7d5a24, #d6b684);
+  --band-5: light-dark(#f7e6ea, #3f2830);
+  --band-5-fg: light-dark(#8f4a60, #e0a3b4);
+  --band-6: light-dark(#ebf0dc, #2c331f);
+  --band-6-fg: light-dark(#596a2c, #b3c585);
+  --band-7: light-dark(#f7e7de, #402b22);
+  --band-7-fg: light-dark(#8c4e33, #e0ab91);
 }
 :where(#data-table) thead { --band-h: 1.75rem; }
 thead tr.bands th { height: var(--band-h); box-sizing: border-box; cursor: default; padding: 0 0 .25rem 0;
@@ -1151,6 +1159,10 @@ thead tr.bands th.row-actions { padding: 0; }
 tr.bands th[data-band="1"] .band-pill, .cols-group[data-band="1"] .cols-pill { background: var(--band-1); color: var(--band-1-fg); }
 tr.bands th[data-band="2"] .band-pill, .cols-group[data-band="2"] .cols-pill { background: var(--band-2); color: var(--band-2-fg); }
 tr.bands th[data-band="3"] .band-pill, .cols-group[data-band="3"] .cols-pill { background: var(--band-3); color: var(--band-3-fg); }
+tr.bands th[data-band="4"] .band-pill, .cols-group[data-band="4"] .cols-pill { background: var(--band-4); color: var(--band-4-fg); }
+tr.bands th[data-band="5"] .band-pill, .cols-group[data-band="5"] .cols-pill { background: var(--band-5); color: var(--band-5-fg); }
+tr.bands th[data-band="6"] .band-pill, .cols-group[data-band="6"] .cols-pill { background: var(--band-6); color: var(--band-6-fg); }
+tr.bands th[data-band="7"] .band-pill, .cols-group[data-band="7"] .cols-pill { background: var(--band-7); color: var(--band-7-fg); }
 thead tr.bands + tr th { top: var(--band-h); }
 #join-notice { display: flex; gap: .75rem; align-items: center; margin: .5rem 0; padding: .6rem .9rem;
                border-radius: 8px; background: color-mix(in srgb, var(--danger) 12%, transparent); }
@@ -1485,8 +1497,8 @@ thead tr.bands + tr th { top: var(--band-h); }
       <pre class="j-sql j-grammar">SELECT alias.column, …                       optional
 FROM table [alias]
 {INNER | LEFT} JOIN table [alias]
-  ON a.col = b.col [AND …]    up to 3 pairs, with = != &lt; &lt;= &gt; &gt;=</pre>
-      <p class="j-tip">At most 4 tables. Filter and sort with the controls above the grid.</p>
+  ON a.col = b.col [AND …]    up to 16 pairs, with = != &lt; &lt;= &gt; &gt;=</pre>
+      <p class="j-tip">At most 8 tables. Filter and sort with the controls above the grid.</p>
     </div>
   </div>
   <p id="join-error" role="alert"></p>
@@ -1832,7 +1844,7 @@ function buildApiReference() {
       {
         method: "GET",
         path: `${base}/tables`,
-        summary: "List the tables, views and materialized views in the resolved schema \u2014 also the allow-list for every other endpoint's `table` param. `kind` is `table`, `view` or `materialized_view`; treat an unknown value as `table`. A view has no keys, no row estimate and no structure.",
+        summary: "List the tables, views, materialized views and foreign tables in the resolved schema, whether or not the connected role can read them \u2014 also the allow-list for every other endpoint's `table` param. `kind` is `table`, `view` or `materialized_view`; treat an unknown value as `table`. A view has no keys, no row estimate and no structure.",
         params: [
           { name: "source", required: false, notes: "same as GET /schemas" },
           {
@@ -1952,7 +1964,7 @@ function buildApiReference() {
       {
         method: "GET",
         path: `${base}/tables/join`,
-        summary: "Rows of up to 4 tables joined server-side (INNER or LEFT, 1-3 column pairs per join), read-only. Every table and column name is checked against the live catalog. A pair is `left op right`, with `op` one of = != < <= > >=, and may compare any two columns: the database decides whether their types compare. Positions: the start table is 0 and `joins[]` entries are 1..n; a `left` reference may only point at an earlier position. The response has `has_more` and never a total. A column carries `join`, `table` and `column` beside a unique `name` label (never parse the label), plus `schema` when its table is outside the request's schema; its `references.schema` stays relative to that table's own schema. Rows are keyed by label and a LEFT-join miss is null. Anything wrong with `join` itself (shape, an unknown schema, table or column, the size limit) is a 400 with `code: invalid_join`; a comparison the database refuses is a 400 with `code: query_failed` and the database's own message as `title`; a bad `filter`, `sort` or `order` keeps its usual code. A join that runs over the query timeout is a 500 with `code: query_timeout`.",
+        summary: "Rows of up to 8 tables joined server-side (INNER or LEFT, 1-16 column pairs per join), read-only. Every table and column name is checked against the live catalog. A pair is `left op right`, with `op` one of = != < <= > >=, and may compare any two columns: the database decides whether their types compare. Positions: the start table is 0 and `joins[]` entries are 1..n; a `left` reference may only point at an earlier position. The response has `has_more` and never a total. A column carries `join`, `table` and `column` beside a unique `name` label (never parse the label), plus `schema` when its table is outside the request's schema; its `references.schema` stays relative to that table's own schema. Rows are keyed by label and a LEFT-join miss is null. Anything wrong with `join` itself (shape, an unknown schema, table or column, the size limit) is a 400 with `code: invalid_join`; a comparison the database refuses is a 400 with `code: query_failed` and the database's own message as `title`; a bad `filter`, `sort` or `order` keeps its usual code. A join that runs over the query timeout is a 500 with `code: query_timeout`.",
         params: [
           { name: "source", required: false, notes: "same as GET /schemas" },
           {
@@ -2918,8 +2930,8 @@ function dropScopeSchema(def, scopeSchema) {
 }
 
 // src/lib/join-dsl.ts
-var JOIN_MAX_TABLES = 4;
-var JOIN_MAX_PAIRS = 3;
+var JOIN_MAX_TABLES = 8;
+var JOIN_MAX_PAIRS = 16;
 var PAIR_OPS = ["=", "!=", "<", "<=", ">", ">="];
 var SWAPPED = { "=": "=", "!=": "!=", "<": ">", "<=": ">=", ">": "<", ">=": "<=" };
 var JOIN_KEYWORDS = /* @__PURE__ */ new Set([
@@ -3493,10 +3505,6 @@ function startTable(view) {
 }
 function startMissingFrom(view, names) {
   return startsInScope(view) && !names.includes(startTable(view) ?? "");
-}
-function startRef(view) {
-  const start = startOf(view);
-  return start && refFor(start);
 }
 function viewKey(view) {
   if (view === null) return "";
@@ -11250,9 +11258,6 @@ function setSlow(slow) {
   tableEl.toggleAttribute("data-slow", slow);
   setLoadingBar(slow);
 }
-function plainError(e, view) {
-  return e instanceof ApiError && e.code === "not_readable" ? new Error(`you don't have access to ${tableLabelOf(startRef(view))}`) : e;
-}
 async function joinPath(def, params) {
   params.set("join", await joinWire(def));
   return `/tables/join?${params}`;
@@ -11331,9 +11336,8 @@ function failedLoadError(e, view, next) {
   const ast = (next ?? currentRequest())?.ast ?? [];
   const older = olderServerMessage(e, ast) ?? operandTextHint(e, ast);
   if (older) return new Error(older);
-  const plain = plainError(e, view);
   const switching = next !== void 0 && viewKey(next.view) !== viewKey(state.view) || gridIsStale();
-  if (!switching || plain !== e) return plain;
+  if (!switching) return e;
   return new Error(`Couldn't open ${viewTitle2(view)}: ${e instanceof Error ? e.message : String(e)}`);
 }
 function loadAnnouncement(before, now) {
@@ -11400,7 +11404,7 @@ async function runLoad({
     syncFilterApplied(shownRequest());
     syncValueCounts(shownRequest());
     if (auto) {
-      noteTickFailed(plainError(e, view));
+      noteTickFailed(e);
       return;
     }
     if (!next && dropOneStaleInput(code)) return runLoad({ resetScroll, highlightNew, replaceHistory, reason });

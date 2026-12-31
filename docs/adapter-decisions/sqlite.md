@@ -205,10 +205,9 @@ is.
 **Mechanism:** `pragma_table_list`, without `type = 'shadow'` and the
 `sqlite_%` names; no privilege model.
 
-SQLite has no per-table access control, so "exclude what the role can't read"
-is vacuous — every table in the file is readable. A view over a dropped table
-or column is still listed; `pragma_table_xinfo` on it fails with a plain
-`SQLITE_ERROR`, which maps to `not_readable`.
+SQLite has no per-table access control: every table in the file is readable. A
+view over a dropped table or column is still listed; `pragma_table_xinfo` on it
+fails with a plain `SQLITE_ERROR`, which maps to `not_readable`.
 
 A virtual table is listed as a `table`. Its shadow tables hold its data: an
 FTS5 table `docs` has `docs_content`, `docs_data`, `docs_idx`, `docs_docsize`
@@ -354,8 +353,7 @@ FK constraints are unnamed, so `name` is synthesized as `fk_<id>` (stable
 within one catalog read, not across schema changes).
 
 `predicate` is the text after the first `WHERE` outside quotes and parentheses
-in the index's `sqlite_master.sql` (a comment containing `where`, or `WHERE`
-with no whitespace before it, is not recognised).
+in the index's `sqlite_master.sql`.
 
 An expression key part has a NULL `pragma_index_xinfo.name` and no recoverable
 text, so it is reported as the placeholder `<expression>` in its position.

@@ -10,8 +10,8 @@ import java.sql.SQLException
 import java.sql.SQLTimeoutException
 
 /** Bounds for `GET /api/tables/join` (`spec/protocol.md` §5.11.1). */
-const val MAX_JOIN_TABLES = 4
-const val MAX_JOIN_PAIRS = 3
+const val MAX_JOIN_TABLES = 8
+const val MAX_JOIN_PAIRS = 16
 
 /**
  * Anything wrong with a join value (`spec/protocol.md` §5.11.1): its shape, or an unknown table or column.
@@ -25,7 +25,7 @@ class UnsortableException(column: String) : RuntimeException("cannot sort by $co
 /** A value-counts column whose type has no equality (`spec/protocol.md` §5.13). Maps to `ungroupable_column`. */
 class UngroupableException(column: String) : RuntimeException("cannot group by $column: its type has no equality")
 
-/** A table named in the join value is part of the join, so a miss is a bad join; `not_readable` stays as it is. */
+/** A table named in the join value is part of the join, so a miss is a bad join; a [NotReadableException] stays as it is. */
 internal inline fun <T> joinTable(name: String, block: () -> T): T =
     try {
         block()
@@ -336,6 +336,13 @@ fun tieBreakKeys(columns: List<ColMeta>, keys: List<UniqueKey>): List<Int> =
         .minWithOrNull(compareBy({ !it.first.primary }, { it.second.size }, { it.first.name }))
         ?.second
         ?: emptyList()
+
+/**
+ * Whether some column of the primary key is not [readable]. The rest of the key isn't unique, so
+ * none of it may be reported as the key.
+ */
+internal fun primaryKeyIsPartial(readable: List<String>, keys: List<UniqueKey>): Boolean =
+    keys.any { it.primary && !readable.containsAll(it.columns) }
 
 /** One key column of a candidate unique key; [usable] is false when it rules the key out. */
 data class KeyPart(val index: String, val primary: Boolean, val column: String?, val usable: Boolean)

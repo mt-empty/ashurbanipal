@@ -1,5 +1,5 @@
 import type { Database } from "sqlite3";
-import { NotAllowedError, queryError } from "../errors.js";
+import { NotAllowedError, notReadable, queryError } from "../errors.js";
 import { type FilterItem, type FilterLiteral, hexBytes, int64 } from "../filter.js";
 import {
   BadJoinError,
@@ -198,7 +198,7 @@ async function allowedColumns(db: Database, table: string, timeoutMs: number): P
       [table],
     ),
   ).catch((e: unknown) => {
-    throw mapUnresolvedView(e, table);
+    throw mapUnresolvedView(e);
   });
   return rows.map((r) => r.name);
 }
@@ -209,9 +209,9 @@ async function allowedColumns(db: Database, table: string, timeoutMs: number): P
  * a virtual table whose module is not loaded. spec/protocol.md §2 reports both
  * as not_readable.
  */
-function mapUnresolvedView(err: unknown, table: string): unknown {
+function mapUnresolvedView(err: unknown): unknown {
   const code = typeof err === "object" && err !== null ? (err as { code?: unknown }).code : undefined;
-  return code === "SQLITE_ERROR" ? new NotAllowedError(`table "${table}"`, "not_readable") : err;
+  return code === "SQLITE_ERROR" ? notReadable(err) : err;
 }
 
 // Composite FKs are omitted rather than risk mislabeling columns (spec/protocol.md
@@ -225,7 +225,7 @@ async function keyMetadata(
     "select cid, name, pk from pragma_table_info(?) order by cid",
     [table],
   ).catch((e: unknown) => {
-    throw mapUnresolvedView(e, table);
+    throw mapUnresolvedView(e);
   });
   // (id, seq, table, from, to) — `id` groups columns belonging to the
   // same constraint (composite FKs share an id). The quoted
@@ -358,7 +358,7 @@ async function tableMeta(db: Database, table: string): Promise<TableMeta> {
     "select cid, name, type from pragma_table_xinfo(?) where hidden <> 1 order by cid",
     [table],
   ).catch((e: unknown) => {
-    throw mapUnresolvedView(e, table);
+    throw mapUnresolvedView(e);
   });
   const { pkColumns, fkColumns } = await keyMetadata(db, table);
   const columns = declared.map((ct): ColMeta => {
@@ -682,7 +682,7 @@ export class SqliteSource implements DbSource {
     const pk = await bounded(this.db, timeoutMs, () =>
       dbAll<{ name: string }>(this.db, "select name from pragma_table_info(?) where pk > 0 order by pk", [table]),
     ).catch((e: unknown) => {
-      throw mapUnresolvedView(e, table);
+      throw mapUnresolvedView(e);
     });
     if (pk.length > 0) out.constraints.primary_key = { columns: pk.map((r) => r.name) };
 

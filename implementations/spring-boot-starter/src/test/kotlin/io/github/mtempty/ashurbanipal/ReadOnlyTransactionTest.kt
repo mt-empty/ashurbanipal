@@ -5,12 +5,16 @@ import com.zaxxer.hikari.HikariDataSource
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
+import org.springframework.jdbc.core.JdbcTemplate
+import org.springframework.jdbc.datasource.DataSourceTransactionManager
+import org.springframework.transaction.support.TransactionTemplate
 import java.net.URI
 import java.sql.SQLException
 
 private const val SCHEMA = "ashb_test_spring_read_only_tx"
 private const val ROLE = "ashb_test_spring_read_only_tx_role"
 private const val SETTINGS_SCHEMA = "ashb_test_spring_tx_settings"
+private const val HOST_SCHEMA = "ashb_test_spring_host_tx"
 
 private fun sqlStateOf(e: Throwable): String? =
     generateSequence(e) { it.cause }.filterIsInstance<SQLException>().firstOrNull()?.sqlState
@@ -22,7 +26,7 @@ private fun sqlStateOf(e: Throwable): String? =
  * sessions `set role` to an ordinary role.
  */
 class ReadOnlyTransactionTest {
-    private fun pool(name: String, initSql: String? = null): HikariDataSource {
+    private fun pool(name: String, initSql: String? = null, size: Int = 1): HikariDataSource {
         val databaseUrl = requireTestEnv("DATABASE_URL")
             ?: error("DATABASE_URL must be set (the devcontainer sets it automatically)")
         val uri = URI(databaseUrl)
@@ -32,7 +36,7 @@ class ReadOnlyTransactionTest {
                 jdbcUrl = "jdbc:postgresql://${uri.host}:${uri.port}${uri.path}"
                 username = u
                 password = p
-                maximumPoolSize = 1
+                maximumPoolSize = size
                 poolName = name
                 connectionInitSql = initSql
             },
@@ -128,6 +132,27 @@ class ReadOnlyTransactionTest {
                 assertEquals(listOf("ISO, YMD", "on"), before.drop(1))
             } finally {
                 sql("drop schema if exists $SETTINGS_SCHEMA cascade")
+            }
+        }
+    }
+
+    /** A host may run the whole request in a transaction of its own on the same `DataSource`. */
+    @Test
+    fun `an operation's rollback leaves the host's transaction alone`() {
+        pool("host-tx", size = 2).use { ds ->
+            val host = JdbcTemplate(ds)
+            host.execute("drop schema if exists $HOST_SCHEMA cascade")
+            host.execute("create schema $HOST_SCHEMA")
+            host.execute("create table $HOST_SCHEMA.orders (id int primary key)")
+            try {
+                TransactionTemplate(DataSourceTransactionManager(ds)).executeWithoutResult {
+                    host.update("insert into $HOST_SCHEMA.orders values (1)")
+                    PostgresSource(ds, 5).listTables(HOST_SCHEMA)
+                    host.update("insert into $HOST_SCHEMA.orders values (2)")
+                }
+                assertEquals(2, host.queryForObject("select count(*) from $HOST_SCHEMA.orders", Int::class.java))
+            } finally {
+                host.execute("drop schema if exists $HOST_SCHEMA cascade")
             }
         }
     }

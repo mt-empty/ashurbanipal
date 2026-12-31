@@ -341,17 +341,14 @@ pub struct Structure {
     pub constraints: Constraints,
 }
 
-/// Which allow-list or privilege check rejected a request; maps 1:1 onto `spec/protocol.md` §2's
-/// `unknown_*` and `not_readable` codes.
+/// Which allow-list rejected a request; maps 1:1 onto `spec/protocol.md` §2's
+/// `unknown_*` codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotAllowedKind {
     Source,
     Schema,
     Table,
     Column,
-    /// Cleared the allow-list but the connected role can't actually
-    /// `SELECT` it (Postgres 42501, MySQL/MariaDB residual 1142).
-    NotReadable,
 }
 
 impl NotAllowedKind {
@@ -361,7 +358,6 @@ impl NotAllowedKind {
             Self::Schema => "unknown_schema",
             Self::Table => "unknown_table",
             Self::Column => "unknown_column",
-            Self::NotReadable => "not_readable",
         }
     }
 
@@ -370,7 +366,7 @@ impl NotAllowedKind {
         match self {
             Self::Source => "source",
             Self::Schema => "schema",
-            Self::Table | Self::NotReadable => "table",
+            Self::Table => "table",
             Self::Column => "column",
         }
     }
@@ -386,8 +382,11 @@ pub struct NotAllowedDetail {
 /// (`spec/protocol.md` §2).
 #[derive(Debug)]
 pub enum DbError {
-    /// A source, schema, table or column that doesn't exist or can't be read.
+    /// A source, schema, table or column that isn't on its list.
     NotAllowed(NotAllowedDetail),
+    /// The database's own message for a listed table it won't read: the role
+    /// lacks the right, or the view can't run now. Maps to `not_readable`.
+    NotReadable(String),
     /// An invalid filter (`spec/protocol.md` §5.4.2). Maps to `invalid_filter`.
     FilterParse(String),
     /// Anything wrong with a `join` value (`spec/protocol.md` §5.11.1): its
@@ -429,6 +428,7 @@ impl DbError {
     pub fn problem(&self) -> (u16, &'static str, String) {
         let (status, code) = match self {
             Self::NotAllowed(d) => (400, d.kind.code()),
+            Self::NotReadable(_) => (400, "not_readable"),
             Self::FilterParse(_) => (400, "invalid_filter"),
             Self::BadJoin(_) => (400, "invalid_join"),
             Self::BadParameter(_) => (400, "invalid_parameter"),
@@ -468,7 +468,7 @@ impl std::fmt::Display for DbError {
             Self::Ungroupable(column) => {
                 write!(f, "cannot group by {column}: its type has no equality")
             }
-            Self::QueryFailed(message) => f.write_str(message),
+            Self::NotReadable(message) | Self::QueryFailed(message) => f.write_str(message),
             Self::QueryTimeout => write!(f, "query timed out"),
             Self::Connection(e) => write!(f, "database connection error: {e}"),
             Self::Sqlx(e) => write!(f, "database error: {e}"),
@@ -559,7 +559,8 @@ pub trait DbSource: Send + Sync + 'static {
     fn list_schemas(
         &self,
     ) -> impl std::future::Future<Output = Result<SchemaListing, DbError>> + Send;
-    /// The readable tables and views of a schema (`spec/protocol.md` §5.2).
+    /// The tables and views of a schema, whether or not the role can read them
+    /// (`spec/protocol.md` §5.2).
     fn list_tables(
         &self,
         schema: Option<&str>,

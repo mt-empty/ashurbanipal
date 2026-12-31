@@ -41,6 +41,7 @@ from ..join import (
     json_path_string,
     plan_join,
     plan_table,
+    primary_key_is_partial,
     table_schemas,
     table_where_clause,
     tie_break_keys,
@@ -63,6 +64,7 @@ from . import (
     IndexInfo,
     NotAllowed,
     NotAllowedKind,
+    NotReadable,
     QueryOpts,
     ReferencedBy,
     RowCount,
@@ -78,6 +80,7 @@ from . import (
     concat_columns,
     group_foreign_key_rows,
     merge_runs,
+    not_readable,
     one_row,
     other_schema,
     pick_schema,
@@ -355,20 +358,22 @@ def server_trouble(errno: int) -> bool:
     return errno < 1000 or errno in _TROUBLE_ERRNOS
 
 
+# A refused read: a table (1142) or a column (1143) the role can't read, a view
+# that no longer resolves (1356) or whose definer is gone (1449, reported as 1045
+# to a role without SET_USER_ID).
+_REFUSED_ERRNOS = frozenset({1045, 1142, 1143, 1356, 1449})
+
+
 def _read(
     conn: pymysql.connections.Connection,
     cur: Cursor,
     sql: str,
     params: Sequence[BoundValue],
-    table: str,
     compares: bool,
 ) -> tuple[tuple[Any, ...], ...]:
     """Runs the query that reads rows, a count or value counts, its text as
     bytes, and names its failure (`spec/protocol.md` §2); any other error
-    propagates. MySQL has no SELECT privilege gate, so a table (1142) or a
-    column (1143) the role can't read is NotAllowed here, as is a view that no
-    longer resolves (1356) or whose definer is gone (1449, reported as 1045 to a
-    role without SET_USER_ID)."""
+    propagates."""
     use_unicode, conn.use_unicode = conn.use_unicode, False
     try:
         cur.execute(sql, params)
@@ -377,8 +382,8 @@ def _read(
         raise unencodable(exc) from exc
     except pymysql.Error as exc:
         errno = exc.args[0] if exc.args and isinstance(exc.args[0], int) else 0
-        if errno in (1045, 1142, 1143, 1356, 1449):
-            raise NotAllowed(f"table {table!r}", kind=NotAllowedKind.NOT_READABLE) from exc
+        if errno in _REFUSED_ERRNOS:
+            raise not_readable(exc) from exc
         if compares and (refusal := query_refusal(exc, server_trouble(errno))) is not None:
             raise refusal from exc
         raise
@@ -577,21 +582,31 @@ class MySqlSource(DbSource):
         )
         return [row[0] for row in cur.fetchall()]
 
+    def _refusal(self, cur: Cursor, variant: str, schema: str, table: str, timeout_secs: int) -> NotReadable:
+        """The database's refusal of a table with no readable column: every table has
+        a column, so the role lacks the right to any, or it is a view whose
+        definition no longer resolves."""
+        sql = f"1 from {_quote_ident(schema)}.{_quote_ident(table)} limit 1"
+        try:
+            _read(cur.connection, cur, _timed_select(variant, timeout_secs, sql), (), compares=False)
+        except NotReadable as exc:
+            return exc
+        return NotReadable(f"table {table!r} lists no columns")
+
     def _allowed_columns(self, cur: Cursor, variant: str, schema: str, table: str, timeout_secs: int) -> list[str]:
         cur.execute(
             _timed_select(
                 variant,
                 timeout_secs,
                 "column_name from information_schema.columns "
-                "where table_schema = %s and table_name = %s "
+                "where table_schema = %s and table_name = %s and find_in_set('select', privileges) "
                 "order by ordinal_position",
             ),
             (schema, table),
         )
         columns = [row[0] for row in cur.fetchall()]
-        # Every table has a column; see `_table_meta`.
         if not columns:
-            raise NotAllowed(f"table {table!r}", kind=NotAllowedKind.NOT_READABLE)
+            raise self._refusal(cur, variant, schema, table, timeout_secs)
         return columns
 
     def _key_metadata(
@@ -720,7 +735,7 @@ class MySqlSource(DbSource):
                 body, values = build_select(plan, _dialect(variant))
                 sql = _timed_select(variant, timeout, body)
                 params = (*values, opts.limit, opts.offset)
-                mysql_rows = _read(conn, cur, sql, params, table, plan.compares)
+                mysql_rows = _read(conn, cur, sql, params, plan.compares)
                 warnings = _warnings(cur, plan.compares)
                 rows = [
                     {col.name: _decode_cell(value, conn.encoding) for col, value in zip(columns, row, strict=True)}
@@ -756,18 +771,20 @@ class MySqlSource(DbSource):
                 timeout_secs,
                 "column_name, data_type, column_comment, collation_name, column_type "
                 "from information_schema.columns "
-                "where table_schema = %s and table_name = %s "
+                "where table_schema = %s and table_name = %s and find_in_set('select', privileges) "
                 "order by ordinal_position",
             ),
             (schema, table),
         )
         column_rows = cur.fetchall()
-        # Every table has a column, so none means a view whose definition no
-        # longer resolves, or a table the role holds no column privilege on.
         if not column_rows:
-            raise NotAllowed(f"table {table!r}", kind=NotAllowedKind.NOT_READABLE)
+            raise self._refusal(cur, variant, schema, table, timeout_secs)
         pk_columns, fk_columns = self._key_metadata(cur, variant, schema, table, timeout_secs)
         json_columns = self._mariadb_json_columns(cur, variant, schema, table, timeout_secs)
+        # From the index list: key_column_usage hides a key column the role can't read.
+        keys = self._unique_keys(cur, variant, schema, table, timeout_secs)
+        if primary_key_is_partial([row[0] for row in column_rows], keys):
+            pk_columns = set()
         columns = []
         for name, data_type, comment, collation, column_type in column_rows:
             # column_type keeps what data_type drops: tinyint(1), int unsigned, an enum's members.
@@ -781,7 +798,6 @@ class MySqlSource(DbSource):
             if name in json_columns:
                 col = dataclasses.replace(col, type_name="json", column_class=ColumnClass.JSON)
             columns.append(col)
-        keys = self._unique_keys(cur, variant, schema, table, timeout_secs)
         return TableMeta(schema=schema, name=table, columns=columns, order_keys=tie_break_keys(columns, keys))
 
     def _unique_keys(
@@ -837,7 +853,7 @@ class MySqlSource(DbSource):
                 # Identifiers are catalog-validated as in query_table; every value is a bound parameter.
                 body = f"count(*) from {_quote_ident(resolved_schema)}.{_quote_ident(table)}{where_clause}"
                 compares = bool(opts.filter)
-                ((count,),) = _read(conn, cur, _timed_select(variant, timeout, body), values, table, compares)
+                ((count,),) = _read(conn, cur, _timed_select(variant, timeout, body), values, compares)
                 return RowCount(count, _warnings(cur, compares))
 
     @wrap_driver_errors(pymysql.Error)
@@ -853,7 +869,7 @@ class MySqlSource(DbSource):
                 # Built from catalog names and generated aliases only.
                 body, values = build_count(plan, _dialect(variant))
                 sql = _timed_select(variant, timeout, body)
-                ((count,),) = _read(conn, cur, sql, values, spec.table, plan.compares)
+                ((count,),) = _read(conn, cur, sql, values, plan.compares)
                 return RowCount(count, _warnings(cur, plan.compares))
 
     @wrap_driver_errors(pymysql.Error)
@@ -871,7 +887,7 @@ class MySqlSource(DbSource):
                 body, values = build_table_value_counts(
                     meta, from_, opts.column, opts.filter or [], _dialect(variant)
                 )
-                rows = _read(conn, cur, _timed_select(variant, timeout, body), values, table, bool(opts.filter))
+                rows = _read(conn, cur, _timed_select(variant, timeout, body), values, bool(opts.filter))
                 return ValueCounts.from_rows(rows, lambda v: _decode_cell(v, conn.encoding))
 
     @wrap_driver_errors(pymysql.Error)
@@ -888,7 +904,7 @@ class MySqlSource(DbSource):
                 plan = self._plan_join(cur, variant, listed, resolved_schema, spec, join_opts)
                 # Built from catalog names and generated aliases only.
                 body, values = build_value_counts(plan, _dialect(variant), column_join, opts.column)
-                rows = _read(conn, cur, _timed_select(variant, timeout, body), values, spec.table, plan.compares)
+                rows = _read(conn, cur, _timed_select(variant, timeout, body), values, plan.compares)
                 return ValueCounts.from_rows(rows, lambda v: _decode_cell(v, conn.encoding))
 
     @wrap_driver_errors(pymysql.Error)
@@ -906,7 +922,7 @@ class MySqlSource(DbSource):
                 body, values = build_select(plan, _dialect(variant))
                 sql = _timed_select(variant, timeout, body)
                 params = (*values, opts.limit + 1, opts.offset)
-                mysql_rows = _read(conn, cur, sql, params, spec.table, plan.compares)
+                mysql_rows = _read(conn, cur, sql, params, plan.compares)
                 warnings = _warnings(cur, plan.compares)
                 rows, has_more = plan.rows_from(mysql_rows, opts.limit, lambda v: _decode_cell(v, conn.encoding))
             return JoinData(

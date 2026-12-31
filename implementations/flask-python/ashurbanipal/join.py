@@ -8,7 +8,7 @@ emits SQL from catalog names and generated aliases only.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from enum import Enum, StrEnum
 from typing import Any, ClassVar, Literal, NamedTuple, TypeGuard
@@ -50,8 +50,8 @@ from .filter import (
 )
 from .filter import FilterError as _FilterError
 
-MAX_JOIN_TABLES = 4
-MAX_JOIN_PAIRS = 3
+MAX_JOIN_TABLES = 8
+MAX_JOIN_PAIRS = 16
 
 
 @dataclass(frozen=True)
@@ -357,6 +357,12 @@ def tie_break_keys(columns: Sequence[ColMeta], keys: Sequence[UniqueKey]) -> lis
     return min(usable, key=lambda u: (not u[0].primary, len(u[1]), u[0].name))[1]
 
 
+def primary_key_is_partial(readable: Collection[str], keys: Sequence[UniqueKey]) -> bool:
+    """Whether some column of the primary key is not `readable`. The rest of the key
+    isn't unique, so none of it may be reported as the key."""
+    return any(k.primary and not all(n in readable for n in k.columns) for k in keys)
+
+
 def group_unique_keys(parts: Iterable[tuple[str, bool, str | None, bool]]) -> list[UniqueKey]:
     """Folds `(index, primary, column, usable)` parts, ordered by index and then key
     position, into keys, dropping a key with any unusable part."""
@@ -427,7 +433,7 @@ def resort_clause(prefix: str, n: int, sorted_: bool, descending: bool) -> str:
 
 
 def unknown_join_table(err: DbError, table: str) -> DbError:
-    """A table named in the join value is part of the join; not_readable stays as it is."""
+    """A table named in the join value is part of the join; NotReadable stays as it is."""
     if isinstance(err, NotAllowed) and err.kind == NotAllowedKind.TABLE:
         return BadJoin(f"unknown table {table!r}")
     return err

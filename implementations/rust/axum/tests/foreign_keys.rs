@@ -1,6 +1,6 @@
 //! Regression tests for the schema diagram's edges (`DbSource::foreign_keys`):
-//! every key with an end in the schema, once, and only between tables the
-//! role can read.
+//! every key with an end in the schema, once, whether or not the role can read
+//! its tables, and none into a schema the role can't use.
 
 use ashurbanipal_axum::{DbSource, ForeignKey, PgPoolSource};
 use sqlx::postgres::PgPoolOptions;
@@ -81,7 +81,7 @@ fn describe(k: &ForeignKey) -> String {
 }
 
 #[tokio::test]
-async fn lists_each_readable_key_touching_the_schema_once() {
+async fn lists_each_key_touching_the_schema_once() {
     let database_url = std::env::var("DATABASE_URL")
         .expect("DATABASE_URL must be set (the devcontainer sets it automatically)");
     let (_admin_pool, _cleanup) = setup(&database_url).await;
@@ -111,7 +111,9 @@ async fn lists_each_readable_key_touching_the_schema_once() {
             "events_parent_fkey: events -> events (parent_id=id)".to_string(),
             format!("incoming_event_fkey: {OTHER}.incoming -> events (event_id=id)"),
             format!("outgoing_other_fkey: outgoing -> {OTHER}.incoming (other_id=id)"),
+            "secret_in_fkey: reads_secret -> secret (secret_id=id)".to_string(),
+            "secret_out_fkey: secret -> events (event_id=id)".to_string(),
         ],
-        "no partition copies, no key outside the schema, none to or from an unreadable table"
+        "no partition copies, no key outside the schema, none from a schema without USAGE"
     );
 }

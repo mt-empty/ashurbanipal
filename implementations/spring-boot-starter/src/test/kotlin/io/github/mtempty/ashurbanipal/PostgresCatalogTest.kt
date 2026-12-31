@@ -80,7 +80,7 @@ class PostgresCatalogTest {
     private fun fk(name: String, column: String, schema: String, table: String, to: String) = PgConstraintRow(
         "f", name, column,
         refSchema = schema, refTable = table, refKind = "r", refColumn = to,
-        refReadable = true, onDelete = "c", onUpdate = "a",
+        refSchemaListed = true, onDelete = "c", onUpdate = "a",
     )
 
     private val constraintRows = listOf(
@@ -90,7 +90,7 @@ class PostgresCatalogTest {
         fk("lines_stock_fkey", "sku", "public", "stock", "sku"),
         fk("lines_user_fkey1", "user_id", "public", "users_p1", "id").copy(partitionCopy = true),
         fk("lines_user_fkey", "user_id", "audit", "users", "id"),
-        fk("lines_vendor_fkey", "vendor_id", "public", "vendors", "id").copy(refReadable = false),
+        fk("lines_vendor_fkey", "vendor_id", "public", "vendors", "id").copy(refSchemaListed = false),
         PgConstraintRow("p", "lines_pkey", "order_id"),
         PgConstraintRow("p", "lines_pkey", "line"),
         PgConstraintRow("u", "lines_sku_key", "sku"),
@@ -115,7 +115,7 @@ class PostgresCatalogTest {
     }
 
     @Test
-    fun `key markers need a single-column key the role can open`() {
+    fun `key markers need a single-column key into a listed schema`() {
         val (pks, fks) = pgKeyColumns(constraintRows, "public", false)
         assertEquals(setOf("order_id", "line"), pks)
         assertEquals(

@@ -14,7 +14,7 @@ enum class Engine(val wire: String) {
 }
 
 /**
- * Which allow-list or privilege check rejected a request; `code` is the `spec/protocol.md` §2 error
+ * Which allow-list rejected a request; `code` is the `spec/protocol.md` §2 error
  * code.
  */
 enum class NotAllowedKind(val code: String) {
@@ -22,13 +22,16 @@ enum class NotAllowedKind(val code: String) {
     SCHEMA("unknown_schema"),
     TABLE("unknown_table"),
     COLUMN("unknown_column"),
-
-    /** Cleared the allow-list but the connected role can't actually `SELECT` it (Postgres 42501, MySQL/MariaDB residual 1142 and 1143). */
-    NOT_READABLE("not_readable"),
 }
 
 /** Table/column/schema not in the live allow-list; the controller maps this to 400 (`spec/protocol.md` §6 — no unvalidated identifier ever reaches SQL text). */
 class NotAllowedException(message: String, val kind: NotAllowedKind) : RuntimeException(message)
+
+/**
+ * The database won't read a listed table (`spec/protocol.md` §2): the role lacks the right, or the
+ * view can't run now. [message] is its own. The controller maps it to 400 `not_readable`.
+ */
+class NotReadableException(message: String, cause: SQLException? = null) : RuntimeException(message, cause)
 
 /** The database refused a filter or a join (`spec/protocol.md` §2); [message] is its own. The controller maps it to 400 `query_failed`. */
 class QueryFailedException(message: String, cause: SQLException) : RuntimeException(message, cause)
@@ -266,7 +269,7 @@ interface DbSource {
     /** The schemas the UI can switch between (`spec/protocol.md` §5.7). */
     fun listSchemas(): SchemaListing
 
-    /** The readable tables and views of a schema (`spec/protocol.md` §5.2). */
+    /** The tables and views of a schema, whether or not the role can read them (`spec/protocol.md` §5.2). */
     fun listTables(schema: String?): List<TableInfo>
 
     /** Approximate row count per table, `-1` where the engine has no estimate (`spec/protocol.md` §5.3). */

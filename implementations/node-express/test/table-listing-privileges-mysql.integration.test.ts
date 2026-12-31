@@ -5,14 +5,8 @@ import type { QueryOpts } from "../src/db/types.js";
 import { NotAllowedError } from "../src/errors.js";
 import { describeWithEnv } from "./helpers.js";
 
-// MySQL/MariaDB equivalent of table-listing-privileges.integration.test.ts.
-//
-// Neither engine has a has_table_privilege function, and no cheap
-// role-aware way to narrow information_schema.tables to SELECT-able tables
-// (see docs/adapter-decisions.md §5.2/§5.3), so the listing is NOT gated —
-// an INSERT-only table still appears. What must hold: a residual
-// ER_TABLEACCESS_DENIED_ERROR (errno 1142) at the row fetch throws
-// NotAllowedError (→ 400), never a raw driver 500.
+// MySQL/MariaDB equivalent of table-listing-privileges.integration.test.ts. The catalog lists a table
+// the role holds any privilege on, and hides one it holds none on.
 
 const SCHEMA = "ashb_test_table_privileges";
 const USER = "ashb_test_table_privileges_user";
@@ -34,7 +28,7 @@ function runSuiteFor(label: string, envVar: "MYSQL_TEST_URL" | "MARIADB_TEST_URL
   const baseUrl = process.env[envVar] ?? "";
   const maybeDescribe = describeWithEnv(envVar);
 
-  maybeDescribe(`table listing privilege gate — ${label} (live db)`, () => {
+  maybeDescribe(`table listing and refused reads — ${label} (live db)`, () => {
     let adminPool: Pool;
     let limitedPool: Pool;
     let source: MySqlSource;
@@ -54,6 +48,8 @@ function runSuiteFor(label: string, envVar: "MYSQL_TEST_URL" | "MARIADB_TEST_URL
         `grant select on ${SCHEMA}.readable to '${USER}'@'%'`,
         `grant insert on ${SCHEMA}.write_only to '${USER}'@'%'`,
         `grant select (id), insert (secret) on ${SCHEMA}.hidden_column to '${USER}'@'%'`,
+        `create table ${SCHEMA}.part_key (tenant int, id int, note int, primary key (tenant, id))`,
+        `grant select (tenant, note) on ${SCHEMA}.part_key to '${USER}'@'%'`,
         `create view ${SCHEMA}.readable_view as select id from ${SCHEMA}.readable`,
         `create view ${SCHEMA}.no_grant_view as select id from ${SCHEMA}.readable`,
         `grant select on ${SCHEMA}.readable_view to '${USER}'@'%'`,
@@ -79,10 +75,9 @@ function runSuiteFor(label: string, envVar: "MYSQL_TEST_URL" | "MARIADB_TEST_URL
       }
     });
 
-    it("still lists an INSERT-only table (documented gap), but not a zero-privilege one", async () => {
+    it("lists an INSERT-only table, but not a zero-privilege one", async () => {
       const names = (await source.listTables(SCHEMA, TIMEOUT_MS)).map((t) => t.name);
       expect(names).toContain("readable");
-      // If write_only ever stops being listed, update docs/adapter-decisions.md.
       expect(names).toContain("write_only");
       expect(names).not.toContain("no_grant");
       expect(names).not.toContain("no_grant_view");
@@ -101,16 +96,21 @@ function runSuiteFor(label: string, envVar: "MYSQL_TEST_URL" | "MARIADB_TEST_URL
       }
     });
 
-    it("an INSERT-only table is rejected as NotAllowed, not a permission-denied 500", async () => {
-      await expect(source.queryTable(SCHEMA, "write_only", opts, TIMEOUT_MS)).rejects.toBeInstanceOf(NotAllowedError);
+    it("an INSERT-only table is refused with the server's message", async () => {
+      await expect(source.queryTable(SCHEMA, "write_only", opts, TIMEOUT_MS)).rejects.toMatchObject({
+        name: "NotReadableError",
+        message: expect.stringMatching(/^SELECT command denied to user/),
+      });
     });
 
-    // The catalog lists the column, since the role may insert into it. The
-    // server's message (1143) names the user and host.
-    it("a table with a column the role can't read is not_readable, and names no user", async () => {
-      const err = await source.queryTable(SCHEMA, "hidden_column", opts, TIMEOUT_MS).catch((e: unknown) => e);
-      expect(err).toMatchObject({ kind: "not_readable" });
-      expect((err as Error).message).not.toContain(USER);
+    // The catalog lists hidden_column.secret, which the role may only insert into.
+    // Half of part_key's key is unreadable, so no column is its key.
+    it.each([
+      ["hidden_column", [["id", "pk"]]],
+      ["part_key", [["tenant"], ["note"]]],
+    ])("%s reports only the columns the role can read", async (table, want) => {
+      const { columns } = await source.queryTable(SCHEMA, table, opts, TIMEOUT_MS);
+      expect(columns.map((c) => (c.key ? [c.name, c.key] : [c.name]))).toEqual(want);
     });
 
     it("a listed view that no longer resolves is not_readable, not a 500", async () => {
@@ -118,12 +118,12 @@ function runSuiteFor(label: string, envVar: "MYSQL_TEST_URL" | "MARIADB_TEST_URL
       for (const table of ["stale_view", "orphan_view"]) {
         expect(names).toContain(table);
         await expect(source.queryTable(SCHEMA, table, opts, TIMEOUT_MS)).rejects.toMatchObject({
-          kind: "not_readable",
+          name: "NotReadableError",
         });
       }
       // stale_view has no catalog columns, so common-values can't blame one.
       await expect(source.commonValues(SCHEMA, "stale_view", "id", TIMEOUT_MS)).rejects.toMatchObject({
-        kind: "not_readable",
+        name: "NotReadableError",
       });
     });
 

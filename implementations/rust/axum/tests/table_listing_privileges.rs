@@ -1,16 +1,14 @@
-//! Regression test for the table listing / allow-list privilege gate
-//! (spec/protocol.md §5.2): `/api/tables`, `/api/table-counts`, and the
-//! `table`-parameter allow-list must all exclude tables the connected role
-//! cannot `SELECT`, so the table list never offers a table a data request
-//! would then reject — and an `INSERT`-only table must come back as
-//! `NotAllowed` (→ 400), never a raw `permission denied` 500.
+//! The table list and the `table` allow-list name every table of the schema,
+//! whether or not the role can read it (spec/protocol.md §5.2), and the
+//! database's own refusal reaches the client as `not_readable`.
 //!
 //! Runs every session as an under-privileged role (`set role` in
-//! `after_connect`) with `USAGE` on a throwaway schema but `SELECT` on
-//! only one of its three tables, one of its two views and its materialized view.
+//! `after_connect`) with `USAGE` on a throwaway schema and few rights in it.
 
-use ashurbanipal::NotAllowedKind;
-use ashurbanipal_axum::{DbError, DbSource, PgPoolSource, QueryOpts, TableKind};
+use ashurbanipal_axum::{
+    Condition, CountOpts, DbError, DbSource, FilterItem, FilterOp, PgPoolSource, QueryOpts,
+    TableKind,
+};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Executor, PgPool};
 
@@ -45,6 +43,15 @@ async fn setup(database_url: &str) -> (PgPool, PgCleanup) {
          insert into {SCHEMA}.readable values (1, 'a'), (2, 'b'); \
          create table {SCHEMA}.write_only (id int primary key); \
          create table {SCHEMA}.no_grant (id int primary key); \
+         create table {SCHEMA}.no_columns (); \
+         create table {SCHEMA}.partial (id int primary key, name text, secret text, \
+             note text, no_grant_id int references {SCHEMA}.no_grant(id)); \
+         insert into {SCHEMA}.partial values (1, 'a', 's', 'n', null); \
+         grant select (name, no_grant_id), insert (note), references (secret) \
+             on {SCHEMA}.partial to {ROLE}; \
+         grant select on {SCHEMA}.no_columns to {ROLE}; \
+         create table {SCHEMA}.part_key (tenant int, id int, note text, primary key (tenant, id)); \
+         grant select (tenant, note) on {SCHEMA}.part_key to {ROLE}; \
          grant select on {SCHEMA}.readable to {ROLE}; \
          grant insert on {SCHEMA}.write_only to {ROLE}; \
          create view {SCHEMA}.readable_view as select id from {SCHEMA}.readable; \
@@ -67,8 +74,33 @@ async fn setup(database_url: &str) -> (PgPool, PgCleanup) {
     (pool, cleanup)
 }
 
+const LISTED: [(&str, TableKind); 11] = [
+    ("no_columns", TableKind::Table),
+    ("no_grant", TableKind::Table),
+    ("no_grant_view", TableKind::View),
+    ("not_ready_view", TableKind::View),
+    ("part_key", TableKind::Table),
+    ("partial", TableKind::Table),
+    ("readable", TableKind::Table),
+    ("readable_mv", TableKind::MaterializedView),
+    ("readable_view", TableKind::View),
+    ("unpopulated_mv", TableKind::MaterializedView),
+    ("write_only", TableKind::Table),
+];
+
+fn opts() -> QueryOpts {
+    QueryOpts {
+        limit: 10,
+        offset: 0,
+        sort: None,
+        descending: false,
+        timeout_secs: 5,
+        filter: None,
+    }
+}
+
 #[tokio::test]
-async fn listing_and_allow_list_exclude_non_selectable_tables() {
+async fn lists_every_table_and_shows_the_database_s_refusal() {
     let database_url = std::env::var("DATABASE_URL")
         .expect("DATABASE_URL must be set (the devcontainer sets it automatically)");
 
@@ -88,28 +120,9 @@ async fn listing_and_allow_list_exclude_non_selectable_tables() {
         .expect("connect under-privileged pool");
     let source = PgPoolSource::new(pool.clone());
 
-    let opts = || QueryOpts {
-        limit: 10,
-        offset: 0,
-        sort: None,
-        descending: false,
-        timeout_secs: 5,
-        filter: None,
-    };
-
     let tables = source.list_tables(Some(SCHEMA)).await.expect("list_tables");
     let names: Vec<(&str, TableKind)> = tables.iter().map(|t| (t.name.as_str(), t.kind)).collect();
-    assert_eq!(
-        names,
-        vec![
-            ("not_ready_view", TableKind::View),
-            ("readable", TableKind::Table),
-            ("readable_mv", TableKind::MaterializedView),
-            ("readable_view", TableKind::View),
-        ],
-        "list_tables must omit write_only (INSERT only), no_grant and no_grant_view (no \
-         privilege) and unpopulated_mv (never refreshed)"
-    );
+    assert_eq!(names, LISTED);
 
     let counts = source
         .table_counts(Some(SCHEMA))
@@ -118,34 +131,94 @@ async fn listing_and_allow_list_exclude_non_selectable_tables() {
     let counted: Vec<&str> = counts.iter().map(|(t, _)| t.as_str()).collect();
     assert_eq!(
         counted,
-        vec!["not_ready_view", "readable", "readable_mv", "readable_view"],
+        LISTED.map(|(name, _)| name),
         "table_counts must track the same set as list_tables"
     );
 
-    for table in ["readable", "readable_view", "readable_mv"] {
+    for table in ["readable", "readable_view", "readable_mv", "no_columns"] {
         source
             .query_table(Some(SCHEMA), table, opts())
             .await
             .unwrap_or_else(|e| panic!("the SELECT-able {table} queries fine: {e:?}"));
     }
 
-    // Outside the allow-list: write_only (INSERT only), no_grant and
-    // no_grant_view (no privilege), unpopulated_mv (never refreshed). A 55000
-    // from not_ready_view at the fetch is not_readable, not a 500.
-    for (table, kind) in [
-        ("write_only", NotAllowedKind::Table),
-        ("no_grant", NotAllowedKind::Table),
-        ("no_grant_view", NotAllowedKind::Table),
-        ("unpopulated_mv", NotAllowedKind::Table),
-        ("not_ready_view", NotAllowedKind::NotReadable),
+    for (table, message) in [
+        ("write_only", "permission denied for table write_only"),
+        ("no_grant", "permission denied for table no_grant"),
+        ("no_grant_view", "permission denied for view no_grant_view"),
+        (
+            "unpopulated_mv",
+            "materialized view \"unpopulated_mv\" has not been populated. \
+             Use the REFRESH MATERIALIZED VIEW command.",
+        ),
     ] {
-        let result = source.query_table(Some(SCHEMA), table, opts()).await;
-        assert!(
-            matches!(&result, Err(DbError::NotAllowed(d)) if d.kind == kind),
-            "{table}: want NotAllowed({kind:?}), got {:?}",
-            result.map(drop)
-        );
+        let refused = |r: Result<(), DbError>, route: &str| match r {
+            Err(e @ DbError::NotReadable(_)) => assert_eq!(
+                e.problem(),
+                (400, "not_readable", message.to_string()),
+                "{table}, {route}"
+            ),
+            other => panic!("{table}, {route}: want NotReadable, got {other:?}"),
+        };
+        let page = source.query_table(Some(SCHEMA), table, opts()).await;
+        refused(page.map(drop), "page");
+        // The refusal comes before the filter's column is looked up, so the
+        // client doesn't take the filter for the fault.
+        let filter = vec![FilterItem::Condition(Condition {
+            column: "id".to_string(),
+            op: FilterOp::IsNull,
+            value: None,
+            logic: None,
+            not: false,
+            join: None,
+            path: None,
+            value_column: None,
+        })];
+        let count = source
+            .count_table(
+                Some(SCHEMA),
+                table,
+                CountOpts {
+                    timeout_secs: 5,
+                    filter: Some(filter),
+                },
+            )
+            .await;
+        refused(count.map(drop), "filtered count");
     }
+    assert!(matches!(
+        source
+            .query_table(Some(SCHEMA), "not_ready_view", opts())
+            .await,
+        Err(DbError::NotReadable(_))
+    ));
+
+    // `note` may only be inserted and `secret` only referenced.
+    let partial = source
+        .query_table(Some(SCHEMA), "partial", opts())
+        .await
+        .expect("a table the role can read in part");
+    let columns: Vec<&str> = partial.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(columns, ["name", "no_grant_id"]);
+    assert_eq!(partial.rows.len(), 1);
+    assert_eq!(
+        partial.columns[1]
+            .references
+            .as_ref()
+            .map(|r| r.table.as_str()),
+        Some("no_grant"),
+        "a link to a listed table shows, whether or not the role can read it"
+    );
+
+    let part_key = source
+        .query_table(Some(SCHEMA), "part_key", opts())
+        .await
+        .expect("a table with half its key readable");
+    assert_eq!(part_key.columns[0].name, "tenant");
+    assert_eq!(
+        part_key.columns[0].key, None,
+        "half a key is not unique, so it is no key"
+    );
 
     let referrers = source
         .referenced_by(Some(SCHEMA), "readable")
@@ -155,4 +228,18 @@ async fn listing_and_allow_list_exclude_non_selectable_tables() {
         referrers.is_empty(),
         "a referrer in a schema without USAGE must be omitted, got {referrers:?}"
     );
+    let referrers = source
+        .referenced_by(Some(SCHEMA), "no_grant")
+        .await
+        .expect("referenced_by of an unreadable table");
+    assert_eq!(referrers.len(), 1);
+    let keys = source
+        .foreign_keys(Some(SCHEMA))
+        .await
+        .expect("foreign_keys");
+    let ends: Vec<(&str, &str)> = keys
+        .iter()
+        .map(|k| (k.table.as_str(), k.references.table.as_str()))
+        .collect();
+    assert_eq!(ends, [("partial", "no_grant")]);
 }

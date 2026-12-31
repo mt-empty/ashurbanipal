@@ -543,7 +543,7 @@ class SqliteSourceTest {
                 { source.structure(null, "stale") },
                 { source.commonValues(null, "stale", "id") },
             )) {
-                assertEquals(NotAllowedKind.NOT_READABLE, assertThrows(NotAllowedException::class.java) { call() }.kind)
+                assertThrows(NotReadableException::class.java) { call() }
             }
         } finally {
             ds.close()

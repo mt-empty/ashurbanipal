@@ -1,13 +1,7 @@
 """MySQL/MariaDB analog of `test_table_listing_privileges.py`.
 
-Neither engine has a `has_table_privilege` function, and no cheap
-role-aware way to narrow `information_schema.tables` to SELECT-able tables
-(see `docs/adapter-decisions.md` §5.2/§5.3), so the listing is *not*
-gated — an INSERT-only table still appears. What must hold: a residual
-`ER_TABLEACCESS_DENIED_ERROR` (1142, both engines), or
-`ER_COLUMNACCESS_DENIED_ERROR` (1143) for one column, at the row fetch is
-raised as `NotAllowed` (400), never a raw driver 500. Runs against both
-`MYSQL_TEST_URL` and `MARIADB_TEST_URL` when set.
+The catalog lists a table the role holds any privilege on, and hides one it holds
+none on. Runs against both `MYSQL_TEST_URL` and `MARIADB_TEST_URL` when set.
 """
 
 from __future__ import annotations
@@ -17,7 +11,7 @@ import pytest
 from _env import require_env
 from sqlalchemy.pool import QueuePool
 
-from ashurbanipal.db import NotAllowed, NotAllowedKind, QueryOpts, TableInfo, TableKind
+from ashurbanipal.db import NotAllowed, NotReadable, QueryOpts, TableInfo, TableKind
 from ashurbanipal.db.mysql import MySqlSource, connect_kwargs_from_url
 
 pytestmark = pytest.mark.mysql
@@ -52,6 +46,8 @@ def limited_source(request):
         cur.execute(f"grant select (id), insert (secret) on {SCHEMA}.hidden_column to '{USER}'@'%'")
         cur.execute(f"grant select on {SCHEMA}.readable to '{USER}'@'%'")
         cur.execute(f"grant insert on {SCHEMA}.write_only to '{USER}'@'%'")
+        cur.execute(f"create table {SCHEMA}.part_key (tenant int, id int, note int, primary key (tenant, id))")
+        cur.execute(f"grant select (tenant, note) on {SCHEMA}.part_key to '{USER}'@'%'")
         cur.execute(f"create view {SCHEMA}.readable_view as select id from {SCHEMA}.readable")
         cur.execute(f"create view {SCHEMA}.no_grant_view as select id from {SCHEMA}.readable")
         cur.execute(f"grant select on {SCHEMA}.readable_view to '{USER}'@'%'")
@@ -83,11 +79,9 @@ def _opts() -> QueryOpts:
     return QueryOpts(limit=10, offset=0, timeout_secs=5)
 
 
-def test_listing_still_shows_insert_only_table_but_not_zero_privilege(limited_source) -> None:
+def test_listing_shows_insert_only_table_but_not_zero_privilege(limited_source) -> None:
     names = [t.name for t in limited_source.list_tables(SCHEMA)]
     assert "readable" in names
-    # Documented gap — if write_only ever stops appearing, update
-    # docs/adapter-decisions.md.
     assert "write_only" in names
     assert "no_grant" not in names
     assert "no_grant_view" not in names
@@ -104,18 +98,20 @@ def test_selectable_relation_queries(limited_source, table: str) -> None:
     assert len(limited_source.query_table(SCHEMA, table, _opts()).rows) == 2
 
 
-def test_insert_only_table_rejected_as_not_allowed(limited_source) -> None:
-    with pytest.raises(NotAllowed):
+def test_insert_only_table_is_refused_with_the_servers_message(limited_source) -> None:
+    with pytest.raises(NotReadable, match=r"^SELECT command denied to user"):
         limited_source.query_table(SCHEMA, "write_only", _opts())
 
 
-def test_a_column_the_role_cannot_read_is_not_readable(limited_source) -> None:
-    # The catalog lists the column, since the role may insert into it. MySQL's
-    # message (1143) names the user and host.
-    with pytest.raises(NotAllowed) as exc:
-        limited_source.query_table(SCHEMA, "hidden_column", _opts())
-    assert exc.value.kind == NotAllowedKind.NOT_READABLE
-    assert USER not in str(exc.value)
+# The catalog lists hidden_column.secret, which the role may only insert into.
+# Half of part_key's key is unreadable, so no column is its key.
+@pytest.mark.parametrize(
+    ("table", "columns"),
+    [("hidden_column", [("id", "pk")]), ("part_key", [("tenant", None), ("note", None)])],
+)
+def test_only_readable_columns_are_reported(limited_source, table: str, columns: list) -> None:
+    data = limited_source.query_table(SCHEMA, table, _opts())
+    assert [(c.name, c.key) for c in data.columns] == columns
 
 
 def test_no_privilege_table_rejected_as_not_allowed(limited_source) -> None:
@@ -126,12 +122,10 @@ def test_no_privilege_table_rejected_as_not_allowed(limited_source) -> None:
 @pytest.mark.parametrize("table", ["stale_view", "orphan_view"])
 def test_view_that_no_longer_resolves_is_not_readable(limited_source, table: str) -> None:
     assert table in [t.name for t in limited_source.list_tables(SCHEMA)]
-    with pytest.raises(NotAllowed) as exc:
+    with pytest.raises(NotReadable):
         limited_source.query_table(SCHEMA, table, _opts())
-    assert exc.value.kind == NotAllowedKind.NOT_READABLE
 
 
 def test_common_values_on_a_view_with_no_columns_is_not_readable(limited_source) -> None:
-    with pytest.raises(NotAllowed) as exc:
+    with pytest.raises(NotReadable):
         limited_source.common_values(SCHEMA, "stale_view", "id")
-    assert exc.value.kind == NotAllowedKind.NOT_READABLE

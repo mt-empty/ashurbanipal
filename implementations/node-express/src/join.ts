@@ -29,8 +29,8 @@ import {
 } from "./filter.js";
 
 /** Bounds for GET /api/tables/join (spec/protocol.md §5.11.1). */
-export const MAX_JOIN_TABLES = 4;
-export const MAX_JOIN_PAIRS = 3;
+export const MAX_JOIN_TABLES = 8;
+export const MAX_JOIN_PAIRS = 16;
 
 /** Anything wrong with a join value (spec/protocol.md §5.11.1): its shape, an unknown table or column. Maps to 400 invalid_join. */
 export class BadJoinError extends Error {
@@ -48,7 +48,7 @@ export class BadParamError extends Error {
   }
 }
 
-/** A table named in the join value is part of the join, so a miss is a bad join; not_readable stays. */
+/** A table named in the join value is part of the join, so a miss is a bad join; a NotReadableError stays. */
 export function unknownJoinTable(err: unknown, table: string): unknown {
   return err instanceof NotAllowedError && err.kind === "table" ? new BadJoinError(`unknown table "${table}"`) : err;
 }
@@ -302,6 +302,15 @@ export function tieBreakKeys(columns: ColMeta[], keys: UniqueKey[]): number[] {
       (a.k.name < b.k.name ? -1 : a.k.name > b.k.name ? 1 : 0),
   );
   return usable[0]?.idx ?? [];
+}
+
+/**
+ * Whether some column of the primary key is not among `columns`, the ones the
+ * role can read. The rest of the key isn't unique, so none of it may be reported
+ * as the key.
+ */
+export function primaryKeyIsPartial(columns: { name: string }[], keys: UniqueKey[]): boolean {
+  return keys.some((k) => k.primary && !k.columns.every((name) => columns.some((c) => c.name === name)));
 }
 
 /** One key column of a candidate unique key; `usable` is false when it rules the key out. */

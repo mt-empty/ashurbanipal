@@ -88,7 +88,7 @@ function retryButton(retry: () => void): HTMLButtonElement {
 }
 
 // The tables no line joins, folded into one line under the diagram. Not "no foreign
-// keys": a partition's copy of a key, or a key to an unreadable table, isn't listed.
+// keys": a partition's copy of a key, or a key into an unlisted schema, isn't listed.
 function fillUnlinked(names: readonly string[]): HTMLElement[] {
   unlinkedList.hidden = names.length === 0;
   unlinkedList.open = false;

@@ -16,6 +16,7 @@ from ashurbanipal.db import (
     FilterParseError,
     NotAllowed,
     NotAllowedKind,
+    NotReadable,
     QueryFailed,
     QueryTimeout,
     Unsortable,
@@ -107,13 +108,22 @@ def test_a_refused_query_is_a_400_with_the_databases_own_message() -> None:
     assert resp.get_json()["title"] == "operator does not exist: json = json"
 
 
-def test_not_allowed_is_a_400() -> None:
-    client = _client(NotAllowed("table 'secrets'", kind=NotAllowedKind.NOT_READABLE))
-    resp = client.get("/__ashurbanipal/api/schemas")
+@pytest.mark.parametrize(
+    ("exc", "code", "title"),
+    [
+        (
+            NotAllowed("table 'secrets'", kind=NotAllowedKind.TABLE),
+            "unknown_table",
+            "not allowed: table 'secrets'",
+        ),
+        (NotReadable("permission denied for table x"), "not_readable", "permission denied for table x"),
+    ],
+)
+def test_a_table_that_does_not_open_is_a_400(exc: Exception, code: str, title: str) -> None:
+    resp = _client(exc).get("/__ashurbanipal/api/schemas")
     assert resp.status_code == 400
     assert resp.content_type == "application/problem+json"
-    body = json.loads(resp.data)
-    assert body["code"] == "not_readable"
+    assert (resp.get_json()["code"], resp.get_json()["title"]) == (code, title)
 
 
 def test_filter_parse_error_is_a_400() -> None:

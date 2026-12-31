@@ -24,11 +24,11 @@ private fun checkSchema(schema: String?) {
  * or a virtual table whose module is not loaded. `spec/protocol.md` §2 reports
  * both as `not_readable`.
  */
-private fun <T> viewMustResolve(table: String, block: () -> T): T = try {
+private fun <T> viewMustResolve(block: () -> T): T = try {
     block()
 } catch (e: SQLException) {
     if (e.errorCode != 1) throw e
-    throw NotAllowedException("not allowed: table $table", NotAllowedKind.NOT_READABLE)
+    throw NotReadableException(reported(e) ?: e.message.orEmpty(), e)
 }
 
 /**
@@ -197,7 +197,7 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
      * Every column a query can name. `hidden` is 1 for a virtual table's internal
      * column, such as FTS5's `rank`, and 2 or 3 for a generated one.
      */
-    private fun allowedColumnsOn(conn: Connection, table: String): List<String> = viewMustResolve(table) {
+    private fun allowedColumnsOn(conn: Connection, table: String): List<String> = viewMustResolve {
         query(conn, "select cid, name from pragma_table_xinfo(?) where hidden <> 1 order by cid", listOf(table)) { rs ->
             rs.getString(2)
         }
@@ -214,7 +214,7 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
 
     private fun tableMeta(conn: Connection, table: String): TableMeta {
         val strict = isStrict(conn, table)
-        val declaredColumns = viewMustResolve(table) {
+        val declaredColumns = viewMustResolve {
             query(conn, "select cid, name, type from pragma_table_xinfo(?) where hidden <> 1 order by cid", listOf(table)) { rs ->
                 rs.getString(2) to (rs.getString(3) ?: "")
             }
@@ -254,7 +254,7 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
 
     /** Composite FKs are dropped rather than risk mislabeling which columns pair up. */
     private fun keyMetadataOn(conn: Connection, table: String): Pair<List<String>, Map<String, ColumnRef>> {
-        val cols = viewMustResolve(table) {
+        val cols = viewMustResolve {
             query(conn, "select cid, name, pk from pragma_table_info(?) order by cid", listOf(table)) { rs ->
                 Triple(rs.getLong(1), rs.getString(2), rs.getLong(3))
             }
@@ -516,7 +516,7 @@ class SqliteSource(private val dataSource: DataSource, queryTimeoutSecs: Int) : 
             }
             val unique = indexes.filter { it.name in uniqueOrigin }.map { ConstraintUnique(it.name, it.columns) }
 
-            val pk = viewMustResolve(table) {
+            val pk = viewMustResolve {
                 query(conn, "select name from pragma_table_info(?) where pk > 0 order by pk", listOf(table)) { rs ->
                     rs.getString(1)
                 }

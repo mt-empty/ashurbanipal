@@ -91,10 +91,12 @@ interpreted as described in RFC 2119.
     `order` not `asc`/`desc`), `unsortable_column` (a `sort` on a column whose
     type has no ordering, §5.4), `ungroupable_column` (a §5.13 `column`
     whose type has no equality), or `not_readable`
-    — a table that cleared §5.2's allow-list but the connected role cannot
-    actually `SELECT`, or a view the database cannot currently read (its
-    definition names something that no longer exists) (see
-    `docs/adapter-decisions.md` §5.2/§5.3).
+    — a listed table (§5.2) that the connected role may not `SELECT` from, or
+    a view the database cannot read now (its definition names something that no
+    longer exists, or a materialized view was never refreshed). Its `title`
+    MUST hold the database's own message, and SHOULD add the hint the database
+    sends with it. A server MUST answer this before it checks a filter's or a
+    sort's columns against a table with no readable column.
   - **500** — server error: `database_error`, or `query_timeout` (§6).
     Its `title` SHOULD be the database's own message. When no connection
     could be made, or the driver reports the error itself, the `title` MUST
@@ -215,10 +217,9 @@ Implementations MUST serve the released frontend artifact unmodified
 
 ### 5.2 `GET {mount}/api/tables`
 
-Lists the base tables, views and materialized views of the resolved
-schema (§1). A materialized view that holds no data until it is first
-refreshed is left out. So is a table the engine keeps for its own use, such
-as the shadow tables behind an FTS5 table on SQLite. This list is also the
+Lists the base tables, views, materialized views and foreign tables of the
+resolved schema (§1). A table the engine keeps for its own use, such as the
+shadow tables behind an FTS5 table on SQLite, is left out. This list is also the
 allow-list every other route validates `table` parameters against, scoped to
 that same resolved schema.
 Elsewhere in this document, "table" means any entry of this list unless a
@@ -242,8 +243,8 @@ Response:
 ```
 
 - `name` — the table name.
-- `kind` — `table` (a base table, including a Postgres partitioned table and
-  a SQLite virtual table), `view`, or `materialized_view`. A client MUST treat
+- `kind` — `table` (a base table, including a Postgres partitioned or foreign
+  table and a SQLite virtual table), `view`, or `materialized_view`. A client MUST treat
   an unknown value as `table`, so a page left open across a server upgrade
   keeps working (§7). A partitioned table and each of its partitions are
   separate entries.
@@ -251,11 +252,10 @@ Response:
   the table has none.
 - Tables SHOULD be returned in a stable order, e.g. by name; collation
   unspecified.
-- SHOULD exclude any table the connected role cannot read, so nothing
-  listed here would be rejected by §5.4's table check — or fail mid-query
-  — for lack of privilege. On an engine that can't cheaply express this
-  (see `docs/adapter-decisions.md`), the listing and the §5.2 allow-list
-  MUST still agree with each other.
+- MUST NOT leave out a table because the connected role cannot read it: the
+  database refuses the read, and the client sees its message (`not_readable`,
+  §2). An engine whose own catalog hides such a table from the role, as
+  MySQL's does, lists what the catalog shows.
 
 ### 5.3 `GET {mount}/api/table-counts`
 
@@ -368,6 +368,9 @@ Response:
 
 #### 5.4.1 Column metadata
 
+`columns` holds the columns the connected role can read, and no others, so a
+table the role can read in part shows that part.
+
 Each `columns` entry is `{name, type}` plus optional fields, all sourced
 from schema catalogs (never data queries). `type` is the engine's full
 spelling of the column's type, keeping its length, precision, array element
@@ -405,16 +408,17 @@ like any other. A SQLite virtual table's hidden columns, such as FTS5's
   reports `key: "pk"` — primary-key-ness wins the single-value field —
   but see `references` below, which is populated regardless. A Postgres
   table with inheritance children reports no `"pk"`, for the same reason it
-  has no tie-break key; a partitioned table keeps its `"pk"`.
+  has no tie-break key; a partitioned table keeps its `"pk"`. Nor does a table
+  whose primary key has a column the role cannot read: the rest of the key is
+  not unique, and a client takes the `"pk"` columns for the row's identity.
 - `references` — `{table, column}`, present whenever the column is a
   foreign key, independent of what `key` reports (so it MUST be present
   for `key: "fk"`, and MAY also be present alongside `key: "pk"` for a
   PK+FK column). Plus an optional `schema`: present only when the
   referenced table lives in a schema other than the referencing column's
   own (a cross-schema FK); omitted for the common same-schema case.
-  A foreign key whose referenced table the client could not open (the
-  connection's role cannot read it, or §5.2/§5.7 would not list it), or is a
-  SQLite virtual table, SHOULD be reported as no foreign key at all (no `"fk"`
+  A foreign key whose referenced table §5.2 or §5.7 would not list, or that is
+  a SQLite virtual table, SHOULD be reported as no foreign key at all (no `"fk"`
   key, no `references`). Key metadata MUST NOT depend on the role owning the
   table; a role with only `SELECT` sees the same `key` and `references` as the
   owner, apart from that omission.
@@ -950,13 +954,9 @@ Response:
 - Entries SHOULD be returned in a stable order — e.g. by `(schema, table,
   constraint)`; the collation of the string comparison is unspecified. A
   SHOULD, not a MUST, same as §5.2.
-- SHOULD restrict the list to referencing tables the connected role can
-  `SELECT` — the same courtesy §5.2 extends to its own listing — so an
-  entry offered here is not then rejected by §5.4's `table` check on
-  drill-in. An engine with no scalar privilege predicate (see
-  `docs/adapter-decisions.md`) MAY instead defer that check to drill-in,
-  but MUST leave out a table its own catalog listing hides from the role,
-  in whichever schema it is.
+- MUST leave out a referencing table that §5.2 or §5.7 would not list, in
+  whichever schema it is, so an entry offered here is never an unknown table
+  or schema on drill-in. One the role cannot read is listed, as in §5.2.
 - No row counts. This route reports the relationships only. A client that
   wants the referencing rows issues a §5.4 request against an entry's
   `table` (and `schema`), filtered on the `from` columns; the count comes
@@ -1039,8 +1039,8 @@ Response:
   partitioned table.
 - Entries SHOULD be returned in a stable order, e.g. by `name`; the
   collation is unspecified. A SHOULD, not a MUST, same as §5.2.
-- Unlike §5.9, entries are not filtered by what the role may `SELECT`: a
-  foreign key names its target table whether or not the role can read it.
+- Unlike §5.9, entries are not filtered by what §5.2 and §5.7 list: a foreign
+  key names its target table even in a schema the role cannot use.
   See `docs/adapter-decisions.md`.
 
 ### 5.11 `GET {mount}/api/tables/join`
@@ -1104,11 +1104,11 @@ Response:
   are positions `1..n` in order. Every reference to a table in this route
   is by position, never by name, so a table MAY appear more than once (a
   self-join).
-- At most **4** tables in total (the base plus 3 `joins`); more → 400. At
+- At most **8** tables in total (the base plus 7 `joins`); more → 400. At
   least one entry in `joins`.
 - `type` is `"inner"` or `"left"`, exactly; anything else → 400. Each
   maps through a fixed table to `INNER JOIN` / `LEFT JOIN`.
-- `on` has 1 to **3** pairs, combined with `AND`. Each pair compares `left`
+- `on` has 1 to **16** pairs, combined with `AND`. Each pair compares `left`
   (a `{join, column}` of an earlier position) with `right` (a column name of
   this entry's own table) by its `op`, as in `left < right`. `op` MUST be one
   of `=`, `!=`, `<`, `<=`, `>` and `>=`, mapped through a fixed table; any
@@ -1126,7 +1126,7 @@ Response:
   in a schema from another source.
 - Every table MUST match a table from §5.2's list for its schema, and every
   column MUST match that table's real columns, exactly (case-sensitive);
-  otherwise 400. A table the role cannot `SELECT` is rejected as in §6
+  otherwise 400. A table the role cannot `SELECT` is rejected as in §2
   (`not_readable`).
 - Implementations MUST NOT refuse a `join` for its length, as §5.4.2's
   `filter`.
@@ -1408,9 +1408,8 @@ Response:
   can match an entry's tables by name.
 - A foreign key on or to a Postgres partitioned table is one entry naming
   the partitioned table, not one per partition.
-- SHOULD restrict the list to keys whose two tables the connected role can
-  `SELECT`, as §5.9 does for the referencing one, and with §5.9's rule for
-  an engine with no scalar privilege predicate.
+- MUST leave out a key with an end that §5.2 or §5.7 would not list, as §5.9
+  does for the referencing one.
 - Entries SHOULD be returned in a stable order, e.g. by `(schema, table,
   constraint)`; the collation is unspecified. A SHOULD, not a MUST, same as
   §5.2.
@@ -1430,8 +1429,11 @@ These hold across all routes:
   engine that has one (Postgres, MySQL/MariaDB), every query that reads a
   table or the catalog MUST run in a read-only transaction, so a write
   fails even when a `SELECT` triggers it (a view or a row-level security
-  policy that calls a writing function, say). SQLite has none
-  (`docs/adapter-decisions.md`).
+  policy that calls a writing function, say). On Postgres that transaction
+  MUST end with a rollback, not a commit, since a foreign table can carry a
+  write to another server that a read-only transaction does not stop. SQLite
+  has no read-only transaction. `docs/adapter-decisions.md` §6 has both, and
+  what a rollback cannot undo.
 - **Every database query MUST be bounded by a timeout** (configuration;
   reference default 5 s) — catalog and metadata queries included, not
   just row fetches — so a pathological query can't hold a host-pool

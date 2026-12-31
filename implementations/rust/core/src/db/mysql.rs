@@ -592,12 +592,42 @@ impl MySqlSource {
         Ok(rows)
     }
 
+    /// The database's refusal of a table with no readable column: every table
+    /// has a column, so the role lacks the right to any, or it is a view whose
+    /// definition no longer resolves.
+    async fn refusal_in_tx(
+        &self,
+        tx: &mut Transaction<'_, MySql>,
+        variant: Variant,
+        schema: &Ident,
+        table: &Ident,
+        timeout_secs: u32,
+    ) -> DbError {
+        // AssertSqlSafe: catalog names only.
+        let sql = timed_select(
+            variant,
+            timeout_secs,
+            &format!(
+                "1 from {}.{} limit 1",
+                quote_ident_mysql(schema),
+                quote_ident_mysql(table)
+            ),
+        );
+        match sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(&mut **tx)
+            .await
+        {
+            Err(e) => data_query_error(e, false),
+            Ok(_) => DbError::NotReadable(format!("table {:?} lists no columns", table.as_str())),
+        }
+    }
+
     async fn allowed_columns_in_tx(
         &self,
         tx: &mut Transaction<'_, MySql>,
         variant: Variant,
-        schema: &str,
-        table: &str,
+        schema: &Ident,
+        table: &Ident,
         timeout_secs: u32,
     ) -> Result<Vec<String>, DbError> {
         let rows = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(timed_select(
@@ -605,18 +635,17 @@ impl MySqlSource {
             timeout_secs,
             "column_name from information_schema.columns \
              where table_schema = ? and table_name = ? \
+               and find_in_set('select', privileges) \
              order by ordinal_position",
         )))
-        .bind(schema)
-        .bind(table)
+        .bind(schema.as_str())
+        .bind(table.as_str())
         .fetch_all(&mut **tx)
         .await?;
-        // Every table has a column; see `table_meta_in_tx`.
         if rows.is_empty() {
-            return Err(DbError::not_allowed(
-                NotAllowedKind::NotReadable,
-                format!("table {table:?}"),
-            ));
+            return Err(self
+                .refusal_in_tx(tx, variant, schema, table, timeout_secs)
+                .await);
         }
         Ok(rows)
     }
@@ -636,6 +665,7 @@ impl MySqlSource {
                 "column_name, data_type, column_comment, collation_name, column_type \
                  from information_schema.columns \
                  where table_schema = ? and table_name = ? \
+                   and find_in_set('select', privileges) \
                  order by ordinal_position",
             )),
         )
@@ -643,13 +673,10 @@ impl MySqlSource {
         .bind(table.as_str())
         .fetch_all(&mut **tx)
         .await?;
-        // Every table has a column, so none means a view whose definition no
-        // longer resolves, or a table the role holds no column privilege on.
         if columns.is_empty() {
-            return Err(DbError::not_allowed(
-                NotAllowedKind::NotReadable,
-                format!("table {:?}", table.as_str()),
-            ));
+            return Err(self
+                .refusal_in_tx(tx, variant, schema, table, timeout_secs)
+                .await);
         }
         let (pk_columns, fk_columns) = self
             .key_metadata_in_tx(tx, variant, schema.as_str(), table.as_str(), timeout_secs)
@@ -659,13 +686,21 @@ impl MySqlSource {
             .await?;
         let unique_keys =
             unique_keys_in_tx(tx, variant, schema.as_str(), table.as_str(), timeout_secs).await?;
+        // From the index list: `key_column_usage` hides a key column the role
+        // can't read.
+        let partial_pk =
+            join::primary_key_is_partial(&unique_keys, |k| columns.iter().any(|c| c.0 == k));
         let columns: Vec<ColMeta> = columns
             .into_iter()
             .map(|(name, data_type, comment, collation, column_type)| {
                 // column_type keeps what data_type drops: `tinyint(1)`,
                 // `int unsigned`, an enum's members.
                 let is_json = json_columns.contains(&name);
-                let (key, references) = column_key(&name, pk_columns.contains(&name), &fk_columns);
+                let (key, references) = column_key(
+                    &name,
+                    !partial_pk && pk_columns.contains(&name),
+                    &fk_columns,
+                );
                 let column = ColMeta {
                     collation,
                     comment: (!comment.is_empty()).then_some(comment),
@@ -810,7 +845,6 @@ async fn fetch_count(
     tx: &mut Transaction<'_, MySql>,
     sql: String,
     values: Vec<BoundValue>,
-    table: &str,
     compares: bool,
 ) -> Result<RowCount, DbError> {
     // AssertSqlSafe: callers build sql from catalog-validated identifiers,
@@ -822,7 +856,7 @@ async fn fetch_count(
     let count = query
         .fetch_one(&mut **tx)
         .await
-        .map_err(|e| data_query_error(e, table, compares))?;
+        .map_err(|e| data_query_error(e, compares))?;
     Ok(RowCount {
         count,
         warnings: warnings_in_tx(tx, compares).await?,
@@ -861,7 +895,6 @@ async fn fetch_value_counts(
     tx: &mut Transaction<'_, MySql>,
     sql: String,
     values: Vec<BoundValue>,
-    table: &str,
     compares: bool,
 ) -> Result<ValueCounts, DbError> {
     // AssertSqlSafe: callers build sql from catalog-validated identifiers,
@@ -873,20 +906,20 @@ async fn fetch_value_counts(
     let rows = query
         .fetch_all(&mut **tx)
         .await
-        .map_err(|e| data_query_error(e, table, compares))?;
+        .map_err(|e| data_query_error(e, compares))?;
     ValueCounts::from_rows(&rows)
 }
 
-/// [`query_error`], with what MySQL's missing SELECT gate lets through as `not_readable`: a table
+/// [`query_error`], with a refused read as `not_readable`: a table
 /// (1142) or a column (1143) the role can't read, and a view that no longer resolves (1356) or
 /// whose definer is gone (1449, reported as 1045 to a role without SET_USER_ID).
-fn data_query_error(e: sqlx::Error, table: &str, compares: bool) -> DbError {
+fn data_query_error(e: sqlx::Error, compares: bool) -> DbError {
     if let sqlx::Error::Database(db) = &e {
         if db
             .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
             .is_some_and(|m| matches!(m.number(), 1045 | 1142 | 1143 | 1356 | 1449))
         {
-            return DbError::not_allowed(NotAllowedKind::NotReadable, format!("table {table:?}"));
+            return DbError::NotReadable(db.message().to_string());
         }
     }
     query_error(e, compares, |db| {
@@ -1150,7 +1183,7 @@ impl DbSource for MySqlSource {
         let mysql_rows = query
             .fetch_all(&mut *tx)
             .await
-            .map_err(|e| data_query_error(e, table.as_str(), plan.compares()))?;
+            .map_err(|e| data_query_error(e, plan.compares()))?;
         let warnings = warnings_in_tx(&mut tx, plan.compares()).await?;
         let rows = mysql_rows
             .iter()
@@ -1202,7 +1235,7 @@ impl DbSource for MySqlSource {
         let mut mysql_rows = query
             .fetch_all(&mut *tx)
             .await
-            .map_err(|e| data_query_error(e, &spec.table, plan.compares()))?;
+            .map_err(|e| data_query_error(e, plan.compares()))?;
         let warnings = warnings_in_tx(&mut tx, plan.compares()).await?;
         tx.commit().await?;
 
@@ -1250,7 +1283,7 @@ impl DbSource for MySqlSource {
                 quote_ident_mysql(table)
             ),
         );
-        let count = fetch_count(&mut tx, sql, values, table.as_str(), !filter.is_empty()).await?;
+        let count = fetch_count(&mut tx, sql, values, !filter.is_empty()).await?;
         tx.commit().await?;
         Ok(count)
     }
@@ -1269,7 +1302,7 @@ impl DbSource for MySqlSource {
             .await?;
         let (body, values) = join::build_count(&plan, dialect(variant));
         let sql = timed_select(variant, timeout, &body);
-        let count = fetch_count(&mut tx, sql, values, &spec.table, plan.compares()).await?;
+        let count = fetch_count(&mut tx, sql, values, plan.compares()).await?;
         tx.commit().await?;
         Ok(count)
     }
@@ -1302,8 +1335,7 @@ impl DbSource for MySqlSource {
         let (body, values) =
             join::build_table_value_counts(&meta, &from, &opts.column, filter, dialect(variant))?;
         let sql = timed_select(variant, timeout, &body);
-        let counts =
-            fetch_value_counts(&mut tx, sql, values, table.as_str(), !filter.is_empty()).await?;
+        let counts = fetch_value_counts(&mut tx, sql, values, !filter.is_empty()).await?;
         tx.commit().await?;
         Ok(counts)
     }
@@ -1324,7 +1356,7 @@ impl DbSource for MySqlSource {
         let (body, values) =
             join::build_value_counts(&plan, dialect(variant), column_join, &opts.column)?;
         let sql = timed_select(variant, timeout, &body);
-        let counts = fetch_value_counts(&mut tx, sql, values, &spec.table, plan.compares()).await?;
+        let counts = fetch_value_counts(&mut tx, sql, values, plan.compares()).await?;
         tx.commit().await?;
         Ok(counts)
     }
@@ -1345,13 +1377,7 @@ impl DbSource for MySqlSource {
             .await?;
         let table = Ident::find_in(&tables, table, NotAllowedKind::Table)?;
         let columns = self
-            .allowed_columns_in_tx(
-                &mut tx,
-                variant,
-                schema.as_str(),
-                table.as_str(),
-                CATALOG_TIMEOUT_SECS,
-            )
+            .allowed_columns_in_tx(&mut tx, variant, &schema, table, CATALOG_TIMEOUT_SECS)
             .await?;
         columns
             .iter()

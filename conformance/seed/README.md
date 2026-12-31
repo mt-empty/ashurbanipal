@@ -36,9 +36,10 @@ that — see "Sentinel" below.
 
 `readonly-role.sql` (Postgres only, applied after `seed.sql`) adds the
 `ashurbanipal_ro` login role with `SELECT` on the seeded schemas, plus the
-`readonly_probe` schema: `visible` is readable and has foreign keys to two
-tables the client can't open (no `SELECT`, no `USAGE` on the schema) and to
-`parted`, a partitioned table the role can read only through the parent.
+`readonly_probe` schema: `visible` is readable and has foreign keys to `hidden`,
+which the role can't read, to a table in a schema it can't use, and to `parted`,
+a partitioned table the role can read only through the parent. It can read one
+column of `partial`.
 Each port's `readonly-conformance` CI job runs the whole suite connected as
 that role.
 

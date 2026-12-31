@@ -23,7 +23,7 @@ private fun jdbcCredentials(): Triple<String, String, String> {
     return Triple("jdbc:postgresql://${uri.host}:${uri.port}${uri.path}", user, password)
 }
 
-/** Every connection runs as [ROLE] — USAGE on [SCHEMA] but SELECT on only one of its tables. */
+/** Every connection runs as [ROLE], with USAGE on [SCHEMA] and few rights in it. */
 private class SetRoleDataSource(
     private val jdbcUrl: String,
     private val user: String,
@@ -45,10 +45,13 @@ private class SetRoleDataSource(
     override fun isWrapperFor(iface: Class<*>?): Boolean = false
 }
 
-/** Excludes non-selectable tables and maps residual SELECT denial to NotAllowed (spec/protocol.md §5.2). */
+/**
+ * The table listing, the counts and the `table` allow-list name every table of the schema, whether
+ * or not the role can read it, and the database's own refusal is `not_readable` (spec/protocol.md §5.2).
+ */
 class TableListingPrivilegesTest {
     @Test
-    fun `listing and allow-list exclude non-selectable tables`() {
+    fun `every table is listed and the database refuses an unreadable one`() {
         val (jdbcUrl, user, password) = jdbcCredentials()
 
         HikariDataSource(
@@ -75,6 +78,18 @@ class TableListingPrivilegesTest {
                     st.execute("create table $SCHEMA.no_grant (id int primary key)")
                     st.execute("grant select on $SCHEMA.readable to $ROLE")
                     st.execute("grant insert on $SCHEMA.write_only to $ROLE")
+                    st.execute("create table $SCHEMA.no_columns ()")
+                    st.execute(
+                        "create table $SCHEMA.partial (id int primary key, name text, secret text, note text, " +
+                            "no_grant_id int references $SCHEMA.no_grant(id))",
+                    )
+                    st.execute("insert into $SCHEMA.partial values (1, 'a', 's', 'n', null)")
+                    st.execute("create table $SCHEMA.part_key (tenant int, id int, note text, primary key (tenant, id))")
+                    st.execute("grant select on $SCHEMA.no_columns to $ROLE")
+                    st.execute(
+                        "grant select (name, no_grant_id), insert (note), references (secret) on $SCHEMA.partial to $ROLE",
+                    )
+                    st.execute("grant select (tenant, note) on $SCHEMA.part_key to $ROLE")
                     st.execute("create view $SCHEMA.readable_view as select id from $SCHEMA.readable")
                     st.execute("create view $SCHEMA.no_grant_view as select id from $SCHEMA.readable")
                     st.execute("create materialized view $SCHEMA.readable_mv as select id from $SCHEMA.readable")
@@ -95,19 +110,22 @@ class TableListingPrivilegesTest {
                 val source = PostgresSource(SetRoleDataSource(jdbcUrl, user, password), 5)
                 val opts = QueryOpts(limit = 10, offset = 0, sort = null, descending = false, filter = null)
 
-                assertEquals(
-                    listOf(
-                        TableInfo("not_ready_view", kind = TableKind.VIEW),
-                        TableInfo("readable", kind = TableKind.TABLE),
-                        TableInfo("readable_mv", kind = TableKind.MATERIALIZED_VIEW),
-                        TableInfo("readable_view", kind = TableKind.VIEW),
-                    ),
-                    source.listTables(SCHEMA),
-                    "listTables must omit write_only (INSERT only), no_grant and no_grant_view (no privilege) " +
-                        "and unpopulated_mv (never refreshed)",
+                val listed = listOf(
+                    TableInfo("no_columns", kind = TableKind.TABLE),
+                    TableInfo("no_grant", kind = TableKind.TABLE),
+                    TableInfo("no_grant_view", kind = TableKind.VIEW),
+                    TableInfo("not_ready_view", kind = TableKind.VIEW),
+                    TableInfo("part_key", kind = TableKind.TABLE),
+                    TableInfo("partial", kind = TableKind.TABLE),
+                    TableInfo("readable", kind = TableKind.TABLE),
+                    TableInfo("readable_mv", kind = TableKind.MATERIALIZED_VIEW),
+                    TableInfo("readable_view", kind = TableKind.VIEW),
+                    TableInfo("unpopulated_mv", kind = TableKind.MATERIALIZED_VIEW),
+                    TableInfo("write_only", kind = TableKind.TABLE),
                 )
+                assertEquals(listed, source.listTables(SCHEMA))
                 assertEquals(
-                    listOf("not_ready_view", "readable", "readable_mv", "readable_view"),
+                    listed.map { it.name },
                     source.tableCounts(SCHEMA).map { it.table },
                     "tableCounts must track the same set as listTables",
                 )
@@ -117,21 +135,31 @@ class TableListingPrivilegesTest {
                     assertEquals(2, data.rows.size, "$table rows")
                     assertEquals("id", data.columns.first().name, "$table columns")
                 }
-                // Outside the allow-list: write_only (INSERT only), no_grant and
-                // no_grant_view (no privilege), unpopulated_mv (never refreshed). A
-                // 55000 from not_ready_view at the fetch is not_readable, not a 500.
-                for ((table, kind) in listOf(
-                    "write_only" to NotAllowedKind.TABLE,
-                    "no_grant" to NotAllowedKind.TABLE,
-                    "no_grant_view" to NotAllowedKind.TABLE,
-                    "unpopulated_mv" to NotAllowedKind.TABLE,
-                    "not_ready_view" to NotAllowedKind.NOT_READABLE,
+                // partial.note may only be inserted and partial.secret only referenced. Half of
+                // part_key's key is unreadable, so no column is its key.
+                for ((table, columns) in listOf(
+                    "partial" to listOf("name" to null, "no_grant_id" to "fk"),
+                    "part_key" to listOf("tenant" to null, "note" to null),
+                    "no_columns" to emptyList(),
                 )) {
-                    assertEquals(
-                        kind,
-                        assertThrows<NotAllowedException>(table) { source.queryTable(SCHEMA, table, opts) }.kind,
-                        table,
-                    )
+                    assertEquals(columns, source.queryTable(SCHEMA, table, opts).columns.map { it.name to it.key }, table)
+                }
+
+                // The refusal comes before the filter's column is looked up, so the client
+                // doesn't take the filter for the fault.
+                val filter = listOf(Condition(column = "id", op = "=", value = "1"))
+                for ((table, message) in listOf(
+                    "write_only" to "permission denied for table write_only",
+                    "no_grant" to "permission denied for table no_grant",
+                    "no_grant_view" to "permission denied for view no_grant_view",
+                    "unpopulated_mv" to "materialized view \"unpopulated_mv\" has not been populated. " +
+                        "Use the REFRESH MATERIALIZED VIEW command.",
+                )) {
+                    assertEquals(message, assertThrows<NotReadableException>(table) { source.queryTable(SCHEMA, table, opts) }.message)
+                    assertEquals(message, assertThrows<NotReadableException>(table) { source.countTable(SCHEMA, table, filter) }.message)
+                }
+                assertThrows<NotReadableException>("55000 is not_readable, not a 500") {
+                    source.queryTable(SCHEMA, "not_ready_view", opts)
                 }
 
                 // A NUL byte can match no table and must be NotAllowed, not a driver encoding

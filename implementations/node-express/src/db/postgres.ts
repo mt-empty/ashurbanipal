@@ -1,5 +1,12 @@
 import type { Pool, PoolClient } from "pg";
-import { ConnectionError, NotAllowedError, queryError, UngroupableError, UnsortableError } from "../errors.js";
+import {
+  ConnectionError,
+  NotAllowedError,
+  notReadable,
+  queryError,
+  UngroupableError,
+  UnsortableError,
+} from "../errors.js";
 import { type FilterItem, int64, literalText, type PathStep } from "../filter.js";
 import {
   type BoundValue,
@@ -23,6 +30,7 @@ import {
   planCompares,
   planJoin,
   planTable,
+  primaryKeyIsPartial,
   type TableMeta,
   tableSchemas,
   tableWhereClause,
@@ -157,11 +165,10 @@ export function pgColumnClass(dataType: string, udtName: string, isEnum: boolean
 
 /**
  * The relations GET /api/tables lists, and so the allow-list every route
- * checks (spec/protocol.md §5.2): base and partitioned tables, views and
- * populated materialized views. Reading a materialized view created `with no data`
- * fails until it is refreshed.
+ * checks (spec/protocol.md §5.2): base, partitioned and foreign tables, views and
+ * materialized views, whether or not the role can read them.
  */
-const LISTED_RELKIND_SQL = "c.relkind in ('r', 'p', 'v', 'm') and (c.relkind <> 'm' or c.relispopulated)";
+const LISTED_RELKIND_SQL = "c.relkind in ('r', 'p', 'v', 'm', 'f')";
 
 function tableKind(relkind: string): TableKind {
   if (relkind === "v") return "view";
@@ -170,7 +177,7 @@ function tableKind(relkind: string): TableKind {
 }
 
 /**
- * Each column of the relation $1 (an OID) the role can see, in table order, as
+ * Each column of the relation $1 (an OID) the role can read, in table order, as
  * a {@link PgColumn}. `x` is the column's type or a domain's base type, `e` an
  * array's element type or `x`; docs/adapter-decisions/postgres.md §5.4.2 ("What
  * has no comparison") explains `type_fact`, §5.4.1 the use of pg_attribute.
@@ -252,8 +259,7 @@ join pg_type x on x.oid = case when t.typtype <> 'd' then t.oid else (
 join pg_namespace nx on nx.oid = x.typnamespace
 join pg_type e on e.oid = case when x.typelem <> 0 and x.typlen = -1 then x.typelem else x.oid end
 where a.attrelid = $1 and a.attnum > 0 and not a.attisdropped
-  and (pg_has_role(c.relowner, 'USAGE')
-       or has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))
+  and has_column_privilege(c.oid, a.attnum, 'SELECT')
 order by a.attnum`;
 
 /** One row of {@link READABLE_COLUMNS_SQL}: a readable column and its type. */
@@ -302,7 +308,7 @@ const PG_COLUMN_COLUMNS = [
   "collation",
 ] as const satisfies readonly (keyof PgColumn)[];
 
-/** A table readableTable cleared. */
+/** A table listedTable found. */
 interface PgTable {
   oid: number;
   unkeyedParent: boolean;
@@ -361,8 +367,7 @@ export function keyPartUsable(
 const CONSTRAINT_ROWS_SQL = `select con.contype::text as kind, con.conname::text as name, a.attname::text as column,
           rn.nspname::text as ref_schema, rc.relname::text as ref_table,
           rc.relkind::text as ref_kind, ra.attname::text as ref_column,
-          coalesce(has_schema_privilege(rc.relnamespace, 'USAGE')
-                   and has_table_privilege(rc.oid, 'SELECT'), false) as ref_readable,
+          coalesce(has_schema_privilege(rc.relnamespace, 'USAGE'), false) as ref_schema_listed,
           exists (select 1 from pg_constraint par
                   where par.oid = con.conparentid and par.conrelid = con.conrelid) as partition_copy,
           con.confdeltype::text as on_delete, con.confupdtype::text as on_update,
@@ -390,8 +395,8 @@ export interface ConstraintRow {
   ref_table: string | null;
   ref_kind: string | null;
   ref_column: string | null;
-  /** The role has USAGE on the referenced schema and SELECT on its table. */
-  ref_readable: boolean;
+  /** The role has USAGE on the referenced schema, so §5.7 lists it. */
+  ref_schema_listed: boolean;
   /**
    * A copy Postgres makes on this table for each partition of a referenced
    * partitioned table; the constraint it copies is on this table too.
@@ -410,7 +415,7 @@ const CONSTRAINT_ROW_COLUMNS = [
   "ref_table",
   "ref_kind",
   "ref_column",
-  "ref_readable",
+  "ref_schema_listed",
   "partition_copy",
   "on_delete",
   "on_update",
@@ -559,7 +564,7 @@ export function structureConstraints(rows: ConstraintRow[], schema: string): Con
 
 /**
  * The grid's key markers (spec/protocol.md §5.4.1): the primary key's
- * columns, and each single-column foreign key to a table the role can open.
+ * columns, and each single-column foreign key to a table in a listed schema.
  * Composite foreign keys are left out.
  */
 export function keyColumns(
@@ -573,7 +578,7 @@ export function keyColumns(
   }
   const fkColumns = new Map<string, ColumnRef>();
   for (const { fk, row } of foreignKeys(rows, schema)) {
-    const linkable = (row.ref_kind === "r" || row.ref_kind === "p") && row.ref_readable;
+    const linkable = (row.ref_kind === "r" || row.ref_kind === "p") && row.ref_schema_listed;
     if (fk.columns.length !== 1 || !linkable) continue;
     const ref: ColumnRef = { table: fk.table, column: fk.columns[0].to };
     if (fk.schema !== undefined) ref.schema = fk.schema;
@@ -632,10 +637,10 @@ const FOREIGN_KEY_PAIRS_SQL = `join pg_class rc on rc.oid = con.conrelid
          join pg_attribute fa on fa.attrelid = con.conrelid and fa.attnum = k.from_attnum
          join pg_attribute ta on ta.attrelid = con.confrelid and ta.attnum = k.to_attnum`;
 
-// Each foreign key of a table the role can read, once: conparentid = 0 leaves
+// Each foreign key of a table in a listed schema, once: conparentid = 0 leaves
 // out the copy Postgres makes for every partition.
 const VISIBLE_FOREIGN_KEY_SQL = `con.contype = 'f' and con.conparentid = 0 and rc.relkind in ('r', 'p')
-           and has_table_privilege(rc.oid, 'SELECT') and has_schema_privilege(rc.relnamespace, 'USAGE')`;
+           and has_schema_privilege(rc.relnamespace, 'USAGE')`;
 
 /** Postgres `DbSource`; transaction-local settings scope query timeouts (`spec/protocol.md` §6). */
 export class PostgresSource implements DbSource {
@@ -643,7 +648,10 @@ export class PostgresSource implements DbSource {
   /** Browses the database `pool` connects to, with that role's privileges. */
   constructor(private readonly pool: Pool) {}
 
-  // Transaction-local settings keep the timeout from leaking through the connection pool.
+  // Transaction-local settings keep the timeout from leaking through the
+  // connection pool. It ends with a rollback, since a commit would keep a row
+  // that a foreign table wrote on another server
+  // (docs/adapter-decisions/postgres.md §6).
   private async withTimeout<T>(timeoutMs: number, fn: (client: PoolClient) => Promise<T>): Promise<T> {
     const client = await this.pool.connect().catch((err: unknown) => {
       throw new ConnectionError(err);
@@ -660,14 +668,14 @@ export class PostgresSource implements DbSource {
         "select set_config('statement_timeout', $1, true), set_config('datestyle', 'ISO', true), set_config('jit', 'off', true)",
         [String(timeoutMs)],
       );
-      const result = await fn(client);
-      await client.query("COMMIT");
-      return result;
-    } catch (err) {
-      await client.query("ROLLBACK").catch(() => {});
-      throw err;
+      return await fn(client);
     } finally {
-      client.release();
+      // A client that could not roll back may still be in the transaction, so the pool drops it.
+      const failed = await client.query("ROLLBACK").then(
+        () => false,
+        () => true,
+      );
+      client.release(failed);
     }
   }
 
@@ -704,22 +712,21 @@ export class PostgresSource implements DbSource {
     return pickSchema(schemas, requested, () => this.defaultSchema(client));
   }
 
-  // Resolves table to its OID iff listTables would list it as readable in
-  // schema — the single existence-and-privilege check every table-scoped
-  // operation needs before touching request-supplied SQL. Shares listTables'
-  // LISTED_RELKIND_SQL, so the gate and the listing stay in lockstep
+  // Resolves table to its OID iff listTables lists it in schema: the check every
+  // table-scoped operation needs before touching request-supplied SQL. Shares
+  // listTables' LISTED_RELKIND_SQL, so the gate and the listing stay in lockstep
   // (docs/adapter-decisions.md §5.2/§5.3).
-  private async readableTableOid(client: PoolClient, schema: string, table: string): Promise<number> {
-    return (await this.readableTable(client, schema, table)).oid;
+  private async listedTableOid(client: PoolClient, schema: string, table: string): Promise<number> {
+    return (await this.listedTable(client, schema, table)).oid;
   }
 
   /**
-   * {@link readableTableOid}, with the facts tableMeta needs. An unkeyed parent
+   * {@link listedTableOid}, with the facts tableMeta needs. An unkeyed parent
    * is an inheritance parent that is not partitioned: Postgres doesn't enforce
    * its keys across its children, so they can't break ties or mark a key
    * (docs/adapter-decisions.md, inheritance parents).
    */
-  private async readableTable(client: PoolClient, schema: string, table: string): Promise<PgTable> {
+  private async listedTable(client: PoolClient, schema: string, table: string): Promise<PgTable> {
     // Postgres text can never hold a NUL byte, so no real relname could ever
     // match one; short-circuit before it reaches the driver, which otherwise
     // throws its own encoding error ahead of the query ever getting a chance
@@ -733,8 +740,7 @@ export class PostgresSource implements DbSource {
                       where inh.inhparent = c.oid and parent.relkind <> 'p') as unkeyed_parent
        from pg_class c
        join pg_namespace n on n.oid = c.relnamespace
-       where n.nspname = $1 and c.relname = $2 and ${LISTED_RELKIND_SQL}
-         and has_table_privilege(c.oid, 'SELECT')`,
+       where n.nspname = $1 and c.relname = $2 and ${LISTED_RELKIND_SQL}`,
       [schema, table],
     );
     if (rows.length === 0) {
@@ -743,10 +749,29 @@ export class PostgresSource implements DbSource {
     return { oid: rows[0].oid, unkeyedParent: rows[0].unkeyed_parent };
   }
 
-  // The data_type of column, which must exactly match a readable column of the table `oid`.
-  private async columnType(client: PoolClient, oid: number, column: string): Promise<string> {
+  // Each readable column of the table `oid`. With none to return, a query on the
+  // table gets the database's own refusal; a table that really has no columns
+  // passes it.
+  private async readableColumns(client: PoolClient, schema: string, table: string, oid: number): Promise<PgColumn[]> {
     const { rows } = await client.query<PgColumn>(READABLE_COLUMNS_SQL, [oid]);
-    const match = requireColumns(rows, PG_COLUMN_COLUMNS).find((r) => r.name === column);
+    if (rows.length === 0) {
+      const sql = `select 1 from ${quoteIdent(schema)}.${quoteIdent(table)} limit 1`;
+      await client.query(sql).catch((err: unknown) => {
+        throw dataQueryError(err, false);
+      });
+    }
+    return requireColumns(rows, PG_COLUMN_COLUMNS);
+  }
+
+  // The data_type of column, which must exactly match a readable column of the table `oid`.
+  private async columnType(
+    client: PoolClient,
+    schema: string,
+    table: string,
+    oid: number,
+    column: string,
+  ): Promise<string> {
+    const match = (await this.readableColumns(client, schema, table, oid)).find((r) => r.name === column);
     if (match === undefined) throw new NotAllowedError(`column "${column}"`, "column");
     return pgDataType(match);
   }
@@ -765,7 +790,6 @@ export class PostgresSource implements DbSource {
          from pg_class c
          join pg_namespace n on n.oid = c.relnamespace
          where n.nspname = $1 and ${LISTED_RELKIND_SQL}
-           and has_table_privilege(c.oid, 'SELECT')
          order by c.relname`,
         [realSchema],
       );
@@ -785,7 +809,6 @@ export class PostgresSource implements DbSource {
          from pg_class c
          join pg_namespace n on n.oid = c.relnamespace
          where n.nspname = $1 and ${LISTED_RELKIND_SQL}
-           and has_table_privilege(c.oid, 'SELECT')
          order by c.relname`,
         [realSchema],
       );
@@ -793,14 +816,16 @@ export class PostgresSource implements DbSource {
     });
   }
 
-  // Column metadata of a table already cleared by readableTable.
+  // Column metadata of a table already found by listedTable.
   private async tableMeta(client: PoolClient, schema: string, table: string, found: PgTable): Promise<TableMeta> {
-    const { rows } = await client.query<PgColumn>(READABLE_COLUMNS_SQL, [found.oid]);
+    const readable = await this.readableColumns(client, schema, table, found.oid);
     const keys = await keyFacts(client, found.oid);
     const { pkColumns, fkColumns } = keyColumns(keys.constraints, schema, found.unkeyedParent);
-    const columns = requireColumns(rows, PG_COLUMN_COLUMNS).map(pgColumnMeta);
-    for (const col of columns) applyKeys(col, pkColumns, fkColumns);
-    const orderKeys = tieBreakKeys(columns, uniqueKeys(keys.indexes, found.unkeyedParent));
+    const columns = readable.map(pgColumnMeta);
+    const unique = uniqueKeys(keys.indexes, found.unkeyedParent);
+    const markedPk = primaryKeyIsPartial(columns, unique) ? new Set<string>() : pkColumns;
+    for (const col of columns) applyKeys(col, markedPk, fkColumns);
+    const orderKeys = tieBreakKeys(columns, unique);
     return { schema, name: table, columns, orderKeys };
   }
 
@@ -821,7 +846,7 @@ export class PostgresSource implements DbSource {
       const key = JSON.stringify([schemas[i], table]);
       if (!metas.has(key)) {
         try {
-          const found = await this.readableTable(client, schemas[i], table);
+          const found = await this.listedTable(client, schemas[i], table);
           metas.set(key, await this.tableMeta(client, schemas[i], table, found));
         } catch (err) {
           throw unknownJoinTable(err, table);
@@ -840,7 +865,7 @@ export class PostgresSource implements DbSource {
   ): Promise<RowCount> {
     return this.withTimeout(timeoutMs, async (client) => {
       const realSchema = await this.resolveSchema(client, schema);
-      const found = await this.readableTable(client, realSchema, table);
+      const found = await this.listedTable(client, realSchema, table);
       const meta = await this.tableMeta(client, realSchema, table, found);
       const { where, values } = tableWhereClause(filter, meta, JOIN_DIALECT, COUNT_FIRST_PARAM);
       // Identifiers are catalog-validated as in queryTable; every value is a bound $N parameter.
@@ -850,7 +875,7 @@ export class PostgresSource implements DbSource {
           values,
         )
         .catch((err: unknown) => {
-          throw dataQueryError(err, table, filter.length > 0);
+          throw dataQueryError(err, filter.length > 0);
         });
       return { count: Number(rows[0].n) };
     });
@@ -867,7 +892,7 @@ export class PostgresSource implements DbSource {
       // Built from catalog names and generated aliases only.
       const { body, values } = buildJoinCount(plan, JOIN_DIALECT);
       const { rows } = await client.query<{ n: string | number }>(`select ${body}`, values).catch((err: unknown) => {
-        throw dataQueryError(err, spec.table, planCompares(plan));
+        throw dataQueryError(err, planCompares(plan));
       });
       return { count: Number(rows[0].n) };
     });
@@ -882,12 +907,12 @@ export class PostgresSource implements DbSource {
   ): Promise<ValueCounts> {
     return this.withTimeout(timeoutMs, async (client) => {
       const realSchema = await this.resolveSchema(client, schema);
-      const found = await this.readableTable(client, realSchema, table);
+      const found = await this.listedTable(client, realSchema, table);
       const meta = await this.tableMeta(client, realSchema, table, found);
       // Identifiers are catalog-validated as in queryTable; every value is a bound $N parameter.
       const from = `${quoteIdent(realSchema)}.${quoteIdent(table)}`;
       const { body, values } = buildTableValueCounts(meta, from, column, filter, JOIN_DIALECT);
-      return runValueCounts(client, `select ${body}`, values, table, column, filter.length > 0);
+      return runValueCounts(client, `select ${body}`, values, column, filter.length > 0);
     });
   }
 
@@ -903,7 +928,7 @@ export class PostgresSource implements DbSource {
       const { plan } = await this.planJoinOn(client, schema, spec, countJoinOpts(filter));
       // Built from catalog names and generated aliases only.
       const { body, values } = buildJoinValueCounts(plan, JOIN_DIALECT, columnJoin, column);
-      return runValueCounts(client, `select ${body}`, values, spec.table, column, planCompares(plan));
+      return runValueCounts(client, `select ${body}`, values, column, planCompares(plan));
     });
   }
 
@@ -916,7 +941,7 @@ export class PostgresSource implements DbSource {
       const { body, values } = buildJoinSelect(plan, JOIN_DIALECT);
       const sql = `select ${body}`;
       const { rows } = await client.query(sql, [opts.limit + 1, opts.offset, ...values]).catch((err: unknown) => {
-        throw pageError(err, spec.table, sql, opts.sort, planCompares(plan));
+        throw pageError(err, sql, opts.sort, planCompares(plan));
       });
       const out = joinRows(plan, rows as Record<string, unknown>[], opts.limit, cellToJson);
       return { columns: joinColumnInfos(plan, realSchema), rows: out.rows, has_more: out.hasMore };
@@ -926,7 +951,7 @@ export class PostgresSource implements DbSource {
   async queryTable(schema: string | undefined, table: string, opts: QueryOpts, timeoutMs: number): Promise<TableData> {
     return this.withTimeout(timeoutMs, async (client) => {
       const realSchema = await this.resolveSchema(client, schema);
-      const found = await this.readableTable(client, realSchema, table);
+      const found = await this.listedTable(client, realSchema, table);
 
       // The join route's lookup, so both routes report the same columns; its
       // names are the live catalog's, so they also serve as the allow-list.
@@ -941,7 +966,7 @@ export class PostgresSource implements DbSource {
       const { rows: dataRows } = await client
         .query(sql, [opts.limit, opts.offset, ...filterValues])
         .catch((err: unknown) => {
-          throw pageError(err, table, sql, opts.sort, planCompares(plan));
+          throw pageError(err, sql, opts.sort, planCompares(plan));
         });
       const outRows = joinRows(plan, dataRows as Record<string, unknown>[], opts.limit, cellToJson).rows;
 
@@ -965,8 +990,8 @@ export class PostgresSource implements DbSource {
   ): Promise<CommonValueEntry[]> {
     return this.withTimeout(timeoutMs, async (client) => {
       const realSchema = await this.resolveSchema(client, schema);
-      const oid = await this.readableTableOid(client, realSchema, table);
-      const dataType = await this.columnType(client, oid, column);
+      const oid = await this.listedTableOid(client, realSchema, table);
+      const dataType = await this.columnType(client, realSchema, table, oid, column);
 
       // most_common_vals is anyarray; ::text::text[] reads it uniformly, and
       // NULL (no ANALYZE stats yet) unnests to zero rows. An inheritance parent
@@ -998,9 +1023,9 @@ export class PostgresSource implements DbSource {
   async referencedBy(schema: string | undefined, table: string, timeoutMs: number): Promise<ReferencedByEntry[]> {
     return this.withTimeout(timeoutMs, async (client) => {
       const realSchema = await this.resolveSchema(client, schema);
-      const targetOid = await this.readableTableOid(client, realSchema, table);
+      const targetOid = await this.listedTableOid(client, realSchema, table);
 
-      // has_table_privilege gates each referrer in any schema, so no separate allow-list pass is
+      // has_schema_privilege gates each referrer in any schema, so no separate allow-list pass is
       // needed (docs/adapter-decisions.md §5.9).
       const { rows } = await client.query<{
         nspname: string;
@@ -1031,8 +1056,8 @@ export class PostgresSource implements DbSource {
   async foreignKeys(schema: string | undefined, timeoutMs: number): Promise<ForeignKey[]> {
     return this.withTimeout(timeoutMs, async (client) => {
       const realSchema = await this.resolveSchema(client, schema);
-      // Both ends pass listTables' read gate, so the diagram never shows a
-      // table the role can't open. schema_keys comes first: filtering on the
+      // Both ends are in a schema §5.7 lists, so the diagram never leads out of
+      // that list. schema_keys comes first: filtering on the
       // schema name after the joins checks privileges on every table in the
       // database.
       const { rows } = await client.query<{
@@ -1062,7 +1087,7 @@ export class PostgresSource implements DbSource {
          join pg_class tc on tc.oid = con.confrelid
          join pg_namespace tn on tn.oid = tc.relnamespace
          where ${VISIBLE_FOREIGN_KEY_SQL}
-           and has_table_privilege(tc.oid, 'SELECT') and has_schema_privilege(tc.relnamespace, 'USAGE')
+           and has_schema_privilege(tc.relnamespace, 'USAGE')
          order by rn.nspname, rc.relname, con.conname, k.n`,
         [realSchema],
       );
@@ -1081,7 +1106,7 @@ export class PostgresSource implements DbSource {
   async structure(schema: string | undefined, table: string, timeoutMs: number): Promise<Structure> {
     return this.withTimeout(timeoutMs, async (client) => {
       const realSchema = await this.resolveSchema(client, schema);
-      const oid = await this.readableTableOid(client, realSchema, table);
+      const oid = await this.listedTableOid(client, realSchema, table);
       const keys = await keyFacts(client, oid);
       return {
         indexes: structureIndexes(keys.indexes),
@@ -1096,12 +1121,11 @@ async function runValueCounts(
   client: PoolClient,
   sql: string,
   values: BoundValue[],
-  table: string,
   column: string,
   compares: boolean,
 ): Promise<ValueCounts> {
   const { rows } = await client.query<ValueCountRow>(sql, values).catch((err: unknown) => {
-    throw refusesClause(err, sql, "group by ") ? new UngroupableError(column) : dataQueryError(err, table, compares);
+    throw refusesClause(err, sql, "group by ") ? new UngroupableError(column) : dataQueryError(err, compares);
   });
   return valueCountsFromRows(rows);
 }
@@ -1120,14 +1144,14 @@ function refusesClause(err: unknown, sql: string, clause: string): boolean {
 }
 
 /** {@link dataQueryError} for a page: a sort the column's type has no order for (json, xml, geometric types) is unsortable_column. */
-function pageError(err: unknown, table: string, sql: string, sort: string | undefined, compares: boolean): unknown {
+function pageError(err: unknown, sql: string, sort: string | undefined, compares: boolean): unknown {
   if (sort !== undefined && refusesClause(err, sql, "order by ")) return new UnsortableError(sort);
-  return dataQueryError(err, table, compares);
+  return dataQueryError(err, compares);
 }
 
 /** {@link queryError}, with SELECT denied (42501) and SQLSTATE 55000 as not_readable (docs/adapter-decisions.md §5.2/§5.3). */
-function dataQueryError(err: unknown, table: string, compares: boolean): unknown {
+function dataQueryError(err: unknown, compares: boolean): unknown {
   const { code } = err as { code?: unknown };
-  if (code === "42501" || code === "55000") return new NotAllowedError(`table "${table}"`, "not_readable");
+  if (code === "42501" || code === "55000") return notReadable(err);
   return queryError(err, compares);
 }

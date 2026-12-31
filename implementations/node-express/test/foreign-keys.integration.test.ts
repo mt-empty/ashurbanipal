@@ -30,7 +30,7 @@ describeWithEnv("DATABASE_URL")("foreign keys — Postgres (live db)", () => {
   const role = "ashb_test_node_foreign_keys_role";
   const drop = `drop schema if exists ${n}, ${o}, ${s} cascade; drop role if exists ${role};`;
 
-  it("lists each readable key touching the schema once", async () => {
+  it("lists each key touching the schema once", async () => {
     const admin = new Pool({ connectionString: process.env.DATABASE_URL, max: 1 });
     const limited = new Pool({ connectionString: process.env.DATABASE_URL, max: 1, options: `-c role=${role}` });
     try {
@@ -63,11 +63,13 @@ describeWithEnv("DATABASE_URL")("foreign keys — Postgres (live db)", () => {
         revoke select on ${s}.secret from ${role};`);
 
       const keys = await keyTexts(new PostgresSource(limited), s);
-      expect(keys.sort(), "no partition copies, no key outside the schema, none of an unreadable table").toEqual([
+      expect(keys.sort(), "no partition copies, no key outside the schema, none from a schema without USAGE").toEqual([
         "counts_bin_fkey: counts -> bins (wh_code=wh, bin_code=bin)",
         "events_parent_fkey: events -> events (parent_id=id)",
         `incoming_event_fkey: ${o}.incoming -> events (event_id=id)`,
         `outgoing_other_fkey: outgoing -> ${o}.incoming (other_id=id)`,
+        "secret_in_fkey: reads_secret -> secret (secret_id=id)",
+        "secret_out_fkey: secret -> events (event_id=id)",
       ]);
     } finally {
       await limited.end();

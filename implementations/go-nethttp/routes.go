@@ -257,6 +257,11 @@ func writeError(w http.ResponseWriter, err error) {
 		httpProblemError(w, http.StatusBadRequest, notAllowed.Kind.Code(), err.Error())
 		return
 	}
+	var unreadable *NotReadableError
+	if errors.As(err, &unreadable) {
+		httpProblemError(w, http.StatusBadRequest, "not_readable", err.Error())
+		return
+	}
 	var filter *FilterError
 	if errors.As(err, &filter) {
 		httpProblemError(w, http.StatusBadRequest, "invalid_filter", err.Error())

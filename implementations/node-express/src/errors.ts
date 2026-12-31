@@ -24,18 +24,16 @@ export function assertSafeTimeoutMs(timeoutMs: number): void {
 }
 
 /**
- * Which allow-list (or privilege check) rejected the request — maps 1:1
- * onto spec/protocol.md §2's `unknown_source`/`unknown_schema`/
- * `unknown_table`/`unknown_column`/`not_readable` error codes.
+ * Which allow-list rejected the request — maps 1:1 onto spec/protocol.md §2's
+ * `unknown_source`/`unknown_schema`/`unknown_table`/`unknown_column` codes.
  */
-export type NotAllowedKind = "source" | "schema" | "table" | "column" | "not_readable";
+export type NotAllowedKind = "source" | "schema" | "table" | "column";
 
 export const NOT_ALLOWED_CODE: Record<NotAllowedKind, string> = {
   source: "unknown_source",
   schema: "unknown_schema",
   table: "unknown_table",
   column: "unknown_column",
-  not_readable: "not_readable",
 };
 
 /** A table/column/sort name did not match the live schema allow-list (spec/protocol.md §6). Maps to 400. */
@@ -46,6 +44,18 @@ export class NotAllowedError extends Error {
     super(`not allowed: ${what}`);
     this.name = "NotAllowedError";
     this.kind = kind;
+  }
+}
+
+/**
+ * The database's own message for a listed table it won't read (spec/protocol.md
+ * §2): the role lacks the right, or the view can't run now. Maps to 400
+ * not_readable.
+ */
+export class NotReadableError extends Error {
+  constructor(message: string, cause?: unknown) {
+    super(message, { cause });
+    this.name = "NotReadableError";
   }
 }
 
@@ -130,6 +140,13 @@ function reportedError(err: unknown): { message: string; trouble: boolean } | un
 /** The database's own message, for an error it reported itself. */
 export function databaseMessage(err: unknown): string | undefined {
   return reportedError(err)?.message;
+}
+
+/** A refused read as a {@link NotReadableError}, with the hint Postgres may send. */
+export function notReadable(err: unknown): NotReadableError {
+  const { hint } = err as { hint?: unknown };
+  const message = databaseMessage(err) ?? String(err);
+  return new NotReadableError(typeof hint === "string" ? `${message}. ${hint}` : message, err);
 }
 
 /**

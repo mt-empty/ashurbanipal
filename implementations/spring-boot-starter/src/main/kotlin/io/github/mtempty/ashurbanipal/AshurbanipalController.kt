@@ -352,6 +352,7 @@ class AshurbanipalController(
         FilterException::class,
         BadParameterException::class,
         NotAllowedException::class,
+        NotReadableException::class,
         BadJoinException::class,
         QueryFailedException::class,
         UnsortableException::class,
@@ -432,6 +433,7 @@ internal fun requestProblemCode(e: RuntimeException): String = when (e) {
     is FilterException -> "invalid_filter"
     is BadParameterException -> "invalid_parameter"
     is NotAllowedException -> e.kind.code
+    is NotReadableException -> "not_readable"
     is BadJoinException -> "invalid_join"
     is QueryFailedException -> "query_failed"
     is UnsortableException -> "unsortable_column"

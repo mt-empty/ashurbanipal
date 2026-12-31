@@ -533,7 +533,7 @@ describe("SqliteSource", () => {
        drop table scratch;`,
     );
     const source = new SqliteSource(db);
-    const notReadable = { kind: "not_readable" };
+    const notReadable = { name: "NotReadableError" };
     await expect(source.queryTable(undefined, "stale", baseOpts, 5000)).rejects.toMatchObject(notReadable);
     await expect(source.structure(undefined, "stale", 5000)).rejects.toMatchObject(notReadable);
     await expect(source.commonValues(undefined, "stale", "id", 5000)).rejects.toMatchObject(notReadable);

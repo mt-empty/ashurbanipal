@@ -890,38 +890,22 @@ async fn columns_report_the_engines_full_type() {
 }
 
 /// True when the target is connected as `conformance/seed/readonly-role.sql`'s
-/// role, which can read `readonly_probe.visible` and `readonly_probe.parted`
-/// (but none of `parted`'s partitions) and no other table in that schema.
+/// role, the only one that finds `readonly_probe.hidden` listed but refused.
 /// Otherwise the caller skips; with `CONFORMANCE_EXPECT_READONLY_PROBE` set it
 /// fails instead.
 pub async fn connected_as_readonly_role(srv: &TestServer, test: &str) -> bool {
-    let tables: Value = srv
-        .client()
-        .get(srv.url("/api/tables"))
-        .query(&[("schema", "readonly_probe")])
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let mut names: Vec<&str> = tables["tables"]
-        .as_array()
-        .map(|t| t.iter().filter_map(|t| t["name"].as_str()).collect())
-        .unwrap_or_default();
-    names.sort_unstable();
-    if names == ["parted", "visible"] {
+    let hidden = readonly_probe_data(srv, "hidden").await;
+    if hidden["code"] == "not_readable" {
         return true;
     }
     assert!(
         std::env::var_os("CONFORMANCE_EXPECT_READONLY_PROBE").is_none(),
-        "readonly_probe lists {names:?}, expected exactly [\"parted\", \"visible\"] for a role \
-         that can read those two and not readonly_probe.hidden or parted's partitions \
-         (spec/protocol.md §5.2)"
+        "readonly_probe.hidden answered {hidden}, expected `not_readable` for a role that may \
+         use the schema and not read the table (spec/protocol.md §5.2)"
     );
     eprintln!(
-        "{test}: skipping — readonly_probe lists {names:?}, need exactly [\"parted\", \"visible\"] \
-         (connect as conformance/seed/readonly-role.sql's role to exercise this check)"
+        "{test}: skipping — readonly_probe.hidden is not refused (connect as \
+         conformance/seed/readonly-role.sql's role to exercise this check)"
     );
     false
 }
@@ -942,31 +926,94 @@ async fn readonly_probe_data(srv: &TestServer, table: &str) -> Value {
         .unwrap()
 }
 
-/// spec/protocol.md §5.4.1: a foreign key whose target the client can't open
-/// SHOULD report no `fk` key or `references`. Runs only as the read-only role
-/// (`connected_as_readonly_role`).
+/// P5.2-SELECT-PRIVILEGE: a table the role can't read is listed, and opening it
+/// gives the database's own message. One it can read in part shows that part.
+/// Runs only as the read-only role (`connected_as_readonly_role`).
 #[tokio::test]
-async fn a_foreign_key_to_a_table_the_client_cannot_open_reports_no_reference() {
+async fn an_unreadable_table_is_listed_and_refused_by_the_database() {
+    let srv = TestServer::spawn().await;
+    if !connected_as_readonly_role(&srv, "table_data").await {
+        return;
+    }
+    let tables: Value = srv
+        .client()
+        .get(srv.url("/api/tables"))
+        .query(&[("schema", "readonly_probe")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_exact(
+        texts(tables["tables"].as_array().unwrap(), "name"),
+        [
+            "hidden",
+            "parted",
+            "parted_all",
+            "parted_low",
+            "partial",
+            "visible",
+        ]
+        .map(String::from)
+        .to_vec(),
+        "tables of readonly_probe",
+    );
+    let hidden = readonly_probe_data(&srv, "hidden").await;
+    assert_exact(
+        hidden["title"].clone(),
+        serde_json::json!("permission denied for table hidden"),
+        "readonly_probe.hidden title",
+    );
+
+    let partial: Value = srv
+        .client()
+        .get(srv.url("/api/tables/data"))
+        .query(&[("schema", "readonly_probe"), ("table", "partial")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_exact(
+        partial["rows"].clone(),
+        serde_json::json!([{"name": "a"}]),
+        "readonly_probe.partial rows, without the columns the role can't read",
+    );
+}
+
+/// spec/protocol.md §5.4.1: a foreign key names its target whether or not the
+/// role can read it, unless the target's schema is one §5.7 doesn't list. Runs
+/// only as the read-only role (`connected_as_readonly_role`).
+#[tokio::test]
+async fn a_foreign_key_into_an_unlisted_schema_reports_no_reference() {
     let srv = TestServer::spawn().await;
     if !connected_as_readonly_role(&srv, "table_data").await {
         return;
     }
     let body = readonly_probe_data(&srv, "visible").await;
     let columns = body["columns"].as_array().unwrap();
-    // hidden: no SELECT; nousage: no USAGE on its schema.
-    for name in ["hidden_id", "nousage_id"] {
+    for (name, key, references) in [
+        (
+            "hidden_id",
+            Some(serde_json::json!("fk")),
+            Some(serde_json::json!({"table": "hidden", "column": "id"})),
+        ),
+        ("nousage_id", None, None),
+    ] {
         let col = columns
             .iter()
             .find(|c| c["name"] == name)
             .unwrap_or_else(|| panic!("readonly_probe.visible has no {name} column"));
         assert_exact(
             col.get("key").cloned(),
-            None,
+            key,
             &format!("readonly_probe.visible.{name} key"),
         );
         assert_exact(
             col.get("references").cloned(),
-            None,
+            references,
             &format!("readonly_probe.visible.{name} references"),
         );
     }

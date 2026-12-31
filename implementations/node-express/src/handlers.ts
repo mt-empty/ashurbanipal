@@ -6,6 +6,7 @@ import {
   isQueryTimeout,
   NOT_ALLOWED_CODE,
   NotAllowedError,
+  NotReadableError,
   QueryFailedError,
   UngroupableError,
   UnsortableError,
@@ -289,6 +290,7 @@ export function errorResult(err: unknown): ApiResult {
   if (err instanceof BadParamError) return problem(400, "invalid_parameter", err.message);
   if (err instanceof UnsortableError) return problem(400, "unsortable_column", err.message);
   if (err instanceof UngroupableError) return problem(400, "ungroupable_column", err.message);
+  if (err instanceof NotReadableError) return problem(400, "not_readable", err.message);
   if (err instanceof QueryFailedError) return problem(400, "query_failed", err.message);
   if (isQueryTimeout(err)) return problem(500, "query_timeout", "query timed out");
   console.error("ashurbanipal: database error", err);

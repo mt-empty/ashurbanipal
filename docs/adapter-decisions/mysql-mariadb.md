@@ -240,10 +240,9 @@ user chose the sort, and value counts do not.
 SQL text unless the host turns on server-side statements. On MariaDB, Connector/J
 always writes them: it prepares no statement that starts with `SET STATEMENT`.
 
-**Accepted gaps (Spring):** with Connector/J's default
+**Accepted gap (Spring):** with Connector/J's default
 `jdbcCompliantTruncation`, a comparison that raises warning 1264 or 1265 would be
-refused instead of warned about; no recorded condition does. Where
-`max_error_count` is 0, the drivers list no warning, so none is shown.
+refused instead of warned about; no recorded condition does.
 
 ### Boolean values in a filter comparison
 
@@ -352,48 +351,19 @@ configuration read that never touches the database or fails when it is down.
 
 **Mechanism:** `list_tables`/`table_counts`/allow-list all from
 `information_schema.tables` (`table_type in ('BASE TABLE', 'SYSTEM VERSIONED',
-'VIEW')`; `VIEW` is `kind: view`) — the listing is **not** privilege-gated; a
-residual `ER_TABLEACCESS_DENIED_ERROR` (1142, both engines), or
-`ER_COLUMNACCESS_DENIED_ERROR` (1143) for a table with a column the role can't
-read, at the row fetch is mapped to `NotAllowed` (→ 400) at the fetch site,
-mirroring the Postgres 42501 mapping. Both messages name the database user and
-host.
+'VIEW')`; `VIEW` is `kind: view`). It lists a table the role holds any privilege
+on, and hides one it holds none on.
 
-A view whose definition no longer resolves (1356) or whose definer is gone
-(1449, which MySQL reports as 1045 to a role without `SET_USER_ID`) maps to
-`not_readable` the same way; such a view has no rows in
-`information_schema.columns`, so the column lookup finds none and reports
-`not_readable` before any `SELECT`.
+A table's columns are the rows of `information_schema.columns` whose `privileges`
+include `select`. That column counts the grants of the role's active roles too.
+The catalog also lists a column the role may only write to, and reading it would
+fail the whole page (`ER_COLUMNACCESS_DENIED_ERROR`, 1143).
 
-`information_schema.tables` lists a table on *any* privilege, so an
-`INSERT`-only table clears the allow-list; the 1142 mapping turns its row
-fetch into a 400 rather than a 500.
-
-The listing itself stays un-gated as a deliberate, documented gap: neither
-engine has a `has_table_privilege` function;
-`information_schema.{table,schema,user}_privileges` are role-blind (a table
-readable only via an active role produces no row — verified on MySQL 8.4 and
-MariaDB 11.8), so a filter built on them would *hide* readable tables;
-MySQL-only `information_schema.role_table_grants` is role-aware but
-table-scope-only (misses `GRANT SELECT ON db.*`) and absent on MariaDB.
-
-The one method that is accurate on both engines and all grant paths — an
-`EXPLAIN SELECT * FROM s.t` probe per candidate table — costs one round-trip
-per listed table and isn't a set predicate, so it was not adopted.
-
-A grant-parse allow-set exists on MySQL only: `SHOW GRANTS FOR CURRENT_USER()
-USING <enabled roles>` (or `SET ROLE ALL; SHOW GRANTS`), parsed into `(db,
-table)` pairs, one or two round trips; database-name wildcards (`GRANT … ON
-db_%.*`) must be matched as patterns, and whether nested roles are followed is
-unconfirmed. MariaDB has neither `USING` nor `SET ROLE ALL` (both parse errors
-on 11.8), so it would need `SHOW GRANTS FOR <role>` per granted role,
-recursively.
-
-Neither is adopted: opening such a table already gives a clear error
-(`docs/feature-backlog/70-report-unreadable-cells-and-tables.md` §2). The
-listing and the §5.2 allow-list still share one catalog source, so they never
-disagree with each other (the MUST). Same family of gap as the §5.7 schema
-case.
+With no such column, `select 1` on the table gets the server's refusal:
+`ER_TABLEACCESS_DENIED_ERROR` (1142), 1356 for a view whose definition no longer
+resolves, or 1449 for one whose definer is gone (1045 to a role without
+`SET_USER_ID`). Each is `not_readable` with the server's message, which can name
+the database user and host.
 
 Error mapping implemented in all five ports' MySQL sources; each has a
 port-local integration test (`table_listing_privileges_mysql` /
@@ -475,9 +445,20 @@ Not joined to `table_constraints`: MariaDB shows that view (and
 while `key_column_usage` stays visible (verified on MariaDB 11.8; MySQL 8.4
 shows all three).
 
-An FK to a table the role can't read is still reported: neither engine has a
-privilege predicate (see §5.2 / §5.3), an accepted gap against §5.4.1's
-SHOULD.
+Whether the role can read the whole primary key comes from
+`information_schema.statistics`, which the tie-break key reads anyway: MySQL
+hides an unreadable key column from `key_column_usage`, so the rest of the key
+would look whole. MariaDB hides the key altogether.
+
+**Accepted gap:** a foreign key to a table the role holds no privilege on still
+reports `references`, though §5.2 doesn't list that table: `key_column_usage`
+names it, and the lookup doesn't check it against `information_schema.tables`.
+Following the link is a 400 `unknown_table` (§5.4.1's SHOULD).
+
+**Accepted gap (MySQL):** `key_column_usage` hides a foreign key's column the
+role can't read, so a two-column key can look like a key on the column that is
+left. Its link then finds more rows than the key means, here and in §5.9 and
+§5.14.
 
 ## §5.9 — incoming FK references (`/api/tables/referenced-by`)
 
@@ -504,17 +485,10 @@ and shows the rows without waiting for it; past the timeout that table has no
 referrer count (accepted gap), and `information_schema.INNODB_SYS_FOREIGN` —
 its only faster alternative — needs the server-wide `PROCESS` privilege).
 
-Neither engine has a `has_table_privilege` analog (no scalar privilege
-predicate at all — verified against MySQL 8.4 / 9.x and MariaDB 11.8 / 12.x
-docs), so the privilege gate is only partial: `information_schema` rows are
-already privilege-scoped, so a table the role has **no** privilege on is not
-listed at all, in its own database or another (verified on both engines).
-`key_column_usage` alone is not that check: it shows a referenced table's
-names to a role that can only read the referencing one; one the role has
-*some* privilege on (INSERT/UPDATE/REFERENCES/…) but not `SELECT` still lists,
-and fails the later §5.4 row fetch with `ER_TABLEACCESS_DENIED_ERROR` (1142) →
-`NotAllowed` (400) — the same residual-mapping gap already documented for the
-forward direction in §5.2 / §5.3.
+`information_schema.tables` rows are already privilege-scoped, so a table the
+role has no privilege on is not listed at all, in its own database or another
+(verified on both engines). `key_column_usage` alone is not that check: it shows
+a referenced table's names to a role that can only read the referencing one.
 
 `key_column_usage` itself needs no special privilege (unlike
 `INNODB_SYS_FOREIGN`).
@@ -578,9 +552,8 @@ and class `json`.
 
 **A table's own `schema` (§5.11.1):** `` `db`.`table` ``: a schema is a
 database, so a join reads across databases on one server. The table allow-list
-for each named database comes from `information_schema.tables`, with the same
-un-gated listing as §5.2/§5.3; a table the role cannot read is the same 1142 →
-`not_readable` mapping.
+for each named database comes from `information_schema.tables`, and a table the
+role cannot read is `not_readable`, both as in §5.2/§5.3.
 
 ## §5.13 — value counts (`/api/tables/value-counts`)
 
@@ -601,18 +574,13 @@ would stop MySQL using an index on the column.
 Groups by the raw column; a `vector` groups by its text, since MySQL 9
 restricts what a vector compares with (accepted gap).
 
-MariaDB's `ST_AsWKT` prints `-0` as `0`, so two points that differ only in that
-sign are two groups with the same `value`, which filters back to both (accepted
-gap, probed; MySQL prints `-0`).
-
 ## §5.14 — foreign keys of a schema (`/api/foreign-keys`)
 
 **Mechanism:** §5.9's `key_column_usage` query, matched on either database
 name; both ends in `information_schema.tables`, in whichever database, and not
 views.
 
-A table the role holds some privilege on but can't `SELECT` still shows, as in
-§5.2 (accepted gap). The check also drops a key made with `foreign_key_checks`
+The check drops a key made with `foreign_key_checks`
 off whose target is now a view or is missing; both engines keep listing it.
 
 ## §6 — read-only transactions

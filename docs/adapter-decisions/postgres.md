@@ -91,8 +91,8 @@ The value can never match a real row on this backend, but the request itself
 is well-formed (spec/protocol.md §5.4.2 puts no restriction on `value`'s
 content), so it isn't a server fault either: 400, not a raw 500.
 
-Each port's table gate (`readable_table_oid_in_tx` / `readableTableOID` /
-`readableTableOid` / `_readable_table_oid`) handles the identifier-side case
+Each port's table gate (`listed_table_in_tx` / `listedTableOID` /
+`listedTableOid` / `_listed_table_oid`) handles the identifier-side case
 of the same limit.
 
 ### Typed comparison
@@ -133,9 +133,8 @@ not. So for those the query follows the parts down, through nested composites,
 arrays and domains. Compared as text such a column reads every row, but no index
 is lost: Postgres builds one on it, then fails when the search reaches the row.
 
-This agrees with Postgres 18 on every type of the `builtin_types` seed, alone,
-in an array, in a composite and nested, but for `int2vector` inside another
-type, which compares as text though it need not.
+This agrees with Postgres 18 on the types of the `builtin_types` seed, alone, in
+an array, in a composite and nested.
 
 Every other op goes to the database: `point < point` is refused, and so is
 `!=` on a type with `=` but no `<>` (`box`, `path`, `cid`). Postgres's own `=`
@@ -161,10 +160,6 @@ Quoted, `"bit"` and `"bpchar"` carry no length, unlike the bare keywords `bit`
 and `char` (length 1), so a longer value is compared whole rather than
 truncated (probed). A bit string's length is part of its value: on a `bit(8)`
 column `= '101'` misses `00000101`, which MySQL and MariaDB match.
-
-A driver that sends the value as `text` reaches a type's own cast from `text`
-where it has one, and any other driver its input function. Only `regclass`
-tells them apart: `'1'` is an OID to one and a table name to the other.
 
 Every operation sets `DateStyle` to ISO, since a server default such as `SQL,
 DMY` renders `31/01/2016`, which reads back as another date or not at all. A
@@ -271,45 +266,37 @@ role's later request would then have to reject.
 
 **Mechanism:** `list_tables`/`table_counts` and the `table` allow-list
 (`query_table`/`common_values`) all use the identical
-`pg_class`/`pg_namespace`, `relkind in ('r', 'p', 'v', 'm') and (relkind <>
-'m' or relispopulated)` predicate, each gated by `has_table_privilege(…,
-'SELECT')`; `kind` comes from `relkind`.
+`pg_class`/`pg_namespace`, `relkind in ('r', 'p', 'v', 'm', 'f')` predicate;
+`kind` comes from `relkind`. None asks what the role may read: any role can read
+these names from the catalog, and Postgres refuses the query itself. SQLSTATE
+`42501` (permission denied) and `55000` become `not_readable`, with Postgres's
+message and its hint.
 
-`has_table_privilege` keeps the listing, the counts, and the allow-list on
-"the role can actually read it" — without it, an `INSERT`-only table would
-clear the allow-list and then fail the row fetch with a raw `permission
-denied` 500; a residual 42501 there is still mapped to `NotAllowed` (→ 400) at
-the fetch site.
+`55000` is a materialized view that was never refreshed, or a view over an
+extension function that is not loaded, such as `pg_stat_statements` without its
+preloaded library.
 
-Not `information_schema.tables`' `BASE TABLE`: it leaves out views and
-materialized views, and shows a table the role holds any privilege on, not
-only `SELECT`, so it would drift from the listing. `referenced_by` (§5.9) uses
-the same check.
+Not `information_schema.tables`: it leaves out materialized views, and a table
+the role holds no privilege on.
 
 A partitioned table (`p`) is listed as a `table`, beside its partitions.
 Postgres checks privileges only on the partitioned table when a query reads
 its partitions through it, so a role with `SELECT` on it alone can read every
-partition's rows that way. Foreign tables (`f`) stay unlisted.
+partition's rows that way.
 
-`has_table_privilege` works the same on a view or materialized view. A view
-runs with its owner's rights unless it is `security_invoker`, so it can show
-rows from tables the role can't read directly; that adds no access, since the
-role can already read the view.
+A view runs with its owner's rights unless it is `security_invoker`, so it can
+show rows from tables the role can't read directly; that adds no access, since
+the role can already read the view.
 
-**Accepted gap:** `has_table_privilege` checks only the view itself, not the
-tables it reads. A `security_invoker` view over a table the role can't read,
-or a view whose owner has lost access to one, is listed, and reading it is a
-42501 → `not_readable`.
-
-A materialized view created `with no data` is left out until its first
-refresh, since reading it fails; SQLSTATE 55000 at the row fetch (one emptied
-by `refresh … with no data` after the listing, or a view over an extension
-function that is not loaded, such as `pg_stat_statements` without its
-preloaded library) is mapped to `not_readable` too.
+A foreign table (`f`) is a `table`. Its row estimate is `-1` until someone runs
+`ANALYZE` on it. It can have no index, so it has no tie-break key, and paging may
+repeat or skip a row, as in a view. [§6](#6--read-only-transactions) has what the
+read-only transaction and the time limit do for it.
 
 Implemented in all five ports' Postgres sources; each has a port-local
 integration test (`table_listing_privileges` / `TableListingPrivilegesTest`),
-which covers a view and a materialized view too.
+which covers a view and a materialized view too, and one for foreign tables
+through `postgres_fdw`.
 
 ## §5.2 — table/column comments
 
@@ -391,17 +378,16 @@ port corrects three of them:
 Reading only the parent's own rows (`from only`) would need none of these,
 but would hide rows. Postgres checks privileges only on the parent when it
 scans the children through it, so a role with `SELECT` on the parent alone
-can read child rows it can't open any other way. A foreign-table child is
-not listed at all (§5.2 / §5.3).
+can read child rows it can't open any other way.
 
 ## §5.4.1 — column list (Postgres)
 
 Every port reads a table's columns from `pg_attribute` (`attnum > 0`, not
 dropped), joined to `pg_type` for the type and its base type. It computes
 `data_type`, `udt_schema` and `udt_name` with `information_schema.columns`'
-own expressions, and keeps that view's privilege filter:
-`pg_has_role(relowner, 'USAGE') or has_column_privilege(oid, attnum, 'SELECT,
-INSERT, UPDATE, REFERENCES')`.
+own expressions, and keeps the columns with `has_column_privilege(oid, attnum,
+'SELECT')`. That view's own filter also lets through a column the role may only
+write to, and one such column fails the whole page.
 
 The view itself is not used, because its `relkind` filter (`r`, `v`, `f`, `p`)
 leaves out materialized views, which would then report no columns. DBeaver and
@@ -411,9 +397,9 @@ DBFlux also read `pg_attribute` for every relation.
 
 **Mechanism:** `pg_constraint` (`contype` `p`/`f`), `unnest(conkey)` ⨝
 `pg_attribute` for the key columns; a single-column FK's target from
-`confrelid` and `confkey[1]`; FKs gated by `relkind in ('r', 'p')`,
-`has_schema_privilege(…, 'USAGE')` and `has_table_privilege(…, 'SELECT')` on
-the target, and with the clone filter below.
+`confrelid` and `confkey[1]`; FKs gated by `relkind in ('r', 'p')` and
+`has_schema_privilege(…, 'USAGE')` on the target, and with the clone filter
+below.
 
 Not `information_schema`: `table_constraints` lists a constraint only to a
 role that owns the table or holds a privilege other than `SELECT`, and
@@ -421,8 +407,12 @@ role that owns the table or holds a privilege other than `SELECT`, and
 app role, with DML but no ownership) lost every `references`, and a
 SELECT-only role lost every `key` too.
 
-The gate drops an FK whose target the client couldn't open: not readable, or
-in a schema §5.7 doesn't list. §5.9 gates referrers the same way.
+The gate drops an FK whose target is in a schema §5.7 doesn't list. §5.9 gates
+referrers the same way.
+
+**Accepted gap:** where the role can read part of the target table but not the
+referenced column, the link still shows, and following it is a 400
+`unknown_column`. MySQL and MariaDB do the same.
 
 Postgres clones an FK to a partitioned table onto the referencing table once
 per referenced partition, each clone pointing at a partition; the clone filter
@@ -439,11 +429,10 @@ An inheritance parent that is not partitioned reports no primary key; see
 `confrelid` = the target table's OID), joined to `pg_class`/`pg_namespace` for
 the referencing table's schema and `unnest(conkey, confkey) WITH ORDINALITY` ⨝
 `pg_attribute` for the column pairs; gated in-query by `rc.relkind in ('r',
-'p') AND has_table_privilege(con.conrelid, 'SELECT') AND
-has_schema_privilege(rc.relnamespace, 'USAGE')`; `table` itself is gated by
-the same listed-relkind and `has_table_privilege(…, 'SELECT')` check
-`query_table`/`common_values` use, so a view clears it and has no referrers —
-one targeted row, not a full per-schema table listing.
+'p') AND has_schema_privilege(rc.relnamespace, 'USAGE')`; `table` itself is
+gated by the same listed-relkind check `query_table`/`common_values` use, so a
+view clears it and has no referrers — one targeted row, not a full per-schema
+table listing.
 
 The `information_schema` reverse query (the forward
 `table_constraints`/`key_column_usage`/`constraint_column_usage` join with the
@@ -458,13 +447,11 @@ there is no `confrelid` index — but the catalog is tiny; the target OID is
 resolved with a bound-parameter `pg_class`/`pg_namespace` lookup, never a
 `::regclass` cast on request text.
 
-The in-query `has_table_privilege`/`has_schema_privilege` gate is the whole
-privilege story: it works per-referrer regardless of schema, so cross-schema
-referrers are included (and gated), and there is no separate
+The in-query `has_schema_privilege` gate works per referrer whatever its schema,
+so cross-schema referrers are included, and there is no separate
 full-per-schema-list intersection (which would be single-schema and would drop
-them). The `USAGE` check matters because `has_table_privilege` ignores the
-schema: a role can hold `SELECT` on a table in a schema it cannot use, and
-that referrer would then fail on drill-in (verified on Postgres 18).
+them). It matters because a role can hold `SELECT` on a table in a schema it
+cannot use, and §5.7 doesn't list that schema.
 
 Reading FK topology from `pg_catalog` (as §5.4.1's forward `key_metadata` also
 does) does not affect the §6 server invariant "no unvalidated identifier
@@ -502,7 +489,7 @@ to `pg_attribute`; `indkey = 0` entries render as expression text via
 `p`/`u`/`f`/`c`), `confdeltype`/`confupdtype` mapped to the fixed vocabulary,
 referenced table via `confrelid`, checks via `pg_get_expr(conbin, conrelid)`,
 the bare expression (no `CHECK (...)` wrapper), matching MySQL's
-`check_clause`. `table` is gated by the same `readable_table_oid_in_tx` check
+`check_clause`. `table` is gated by the same `listed_table_in_tx` check
 as §5.4.
 
 Trailing `indkey` entries are `INCLUDE` columns, not key columns; an inner
@@ -532,11 +519,10 @@ reports its base type, so a domain over `jsonb` is `json`); `ARRAY` → `array`;
 `money`, `interval`, `inet`, `xml`, geometric types and every other type →
 `other`.
 
-Tables are gated by `readable_table_oid_in_tx`, as §5.4.
+Tables are checked by `listed_table_in_tx`, as §5.4.
 
 **A table's own `schema` (§5.11.1):** `"schema"."table"` in `FROM`/`JOIN`;
-each table gated by `readable_table_oid_in_tx` in its own schema. Same
-`has_table_privilege` gate as a single-schema join.
+each table is checked by `listed_table_in_tx` in its own schema.
 
 ## §5.13 — value counts (`/api/tables/value-counts`)
 
@@ -559,8 +545,8 @@ on an empty table (probed). `jsonb` groups.
 the referenced table, starting from the schema's keys: one lookup by
 `conrelid`, one by `confrelid`, unioned. Filtering on the schema name after
 the joins instead checks privileges on every table in the database (about 160
-ms against 20 ms at 15,000 tables in 600 schemas); `has_table_privilege(…,
-'SELECT')` and `has_schema_privilege(…, 'USAGE')` on both ends.
+ms against 20 ms at 15,000 tables in 600 schemas); `has_schema_privilege(…,
+'USAGE')` on both ends.
 
 `conparentid = 0` also drops the copies Postgres makes for each partition of a
 referenced partitioned table. No `relkind` check on the referenced table:
@@ -578,6 +564,21 @@ join. A row-level security policy or a view that calls a writing function can
 cause one; each port's test reads both as a non-superuser role (RLS does not
 apply to a superuser).
 
+Every operation ends with a rollback, not a commit: Go's deferred
+`tx.Rollback()`, Spring's `setRollbackOnly()`, and in Flask a `rollback` sent
+through `conn.pgconn`, since psycopg's own drops the connection's prepared
+statements. A read-only transaction does not stop a write on another server.
+Before Postgres 19, a `postgres_fdw` foreign table over a remote view that
+calls a writing function writes a row there, read by itself, through a local
+view or as a partition. `postgres_fdw` ends its remote transaction the way the
+local one ends, so the rollback undoes that row. Postgres 19 refuses the write
+(`25006`). Each operation adds one to `pg_stat_database.xact_rollback`, so a
+host's rollback rate rises with use; nothing has failed.
+
+**Accepted gap:** a remote sequence the write used still advances. Another
+wrapper, or a function that opens its own connection (`dblink`), may write
+whatever the local transaction does.
+
 ## §6 — query timeouts
 
 **Mechanism:** `SET LOCAL statement_timeout` inside the operation's
@@ -593,3 +594,9 @@ request, and it runs in 1 to 3 ms.
 
 **Timeout signal:** SQLSTATE `57014` (`query_canceled`), what `SET LOCAL
 statement_timeout` produces.
+
+**Accepted gap (Postgres 15):** while `postgres_fdw` connects to a server that
+doesn't answer, Postgres 15 ignores the timeout: a query with a 2 s limit was
+still waiting after 25 s, and it holds one of the host's connections. 18 and 19
+stop at the limit; 16 and 17 are not tested. A `connect_timeout` option on the
+foreign server bounds the wait.

@@ -5,8 +5,8 @@ import type { JoinClause, JoinColumn, JoinDef, JoinPair, JoinTable, PairOp } fro
 // clause loop, so input cannot grow the call stack (spec/join-dsl.md A7).
 
 // spec/protocol.md §5.11.1.
-export const JOIN_MAX_TABLES = 4;
-export const JOIN_MAX_PAIRS = 3;
+export const JOIN_MAX_TABLES = 8;
+export const JOIN_MAX_PAIRS = 16;
 
 // The operators of an ON pair, in the order the form lists them.
 export const PAIR_OPS: readonly PairOp[] = ["=", "!=", "<", "<=", ">", ">="];

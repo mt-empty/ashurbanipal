@@ -14,8 +14,8 @@ use crate::filter::{
     check_items, FilterItem, FilterLiteral, FilterOp, FilterValue, Logic, PathStep,
 };
 
-pub const MAX_TABLES: usize = 4;
-pub const MAX_PAIRS: usize = 3;
+pub const MAX_TABLES: usize = 8;
+pub const MAX_PAIRS: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -427,6 +427,13 @@ pub fn tie_break_keys(columns: &[ColMeta], keys: &[UniqueKey]) -> Vec<usize> {
         })
         .map(|(_, v)| v)
         .unwrap_or_default()
+}
+
+/// Whether some column of the primary key is not `readable`. The rest of the
+/// key isn't unique, so none of it may be reported as the key.
+pub fn primary_key_is_partial(keys: &[UniqueKey], readable: impl Fn(&str) -> bool) -> bool {
+    keys.iter()
+        .any(|k| k.primary && !k.columns.iter().all(|c| readable(c)))
 }
 
 /// One key column of a candidate unique key; `usable` is false when the part

@@ -5,6 +5,7 @@ import org.springframework.dao.DataAccessException
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.jdbc.core.RowMapper
 import org.springframework.jdbc.datasource.DataSourceTransactionManager
+import org.springframework.transaction.TransactionDefinition
 import org.springframework.transaction.support.TransactionTemplate
 import java.sql.ResultSet
 import java.sql.SQLException
@@ -85,11 +86,10 @@ internal fun pgColumnClass(dataType: String, udtName: String, isEnum: Boolean): 
 
 /**
  * The relations `/api/tables` lists, and so the allow-list every route checks
- * (`spec/protocol.md` §5.2): base and partitioned tables, views and populated
- * materialized views. Reading a materialized view created `with no data` fails until it is
- * refreshed.
+ * (`spec/protocol.md` §5.2): base, partitioned and foreign tables, views and
+ * materialized views, whether or not the role can read them.
  */
-private const val LISTED_RELKIND_SQL = "c.relkind in ('r', 'p', 'v', 'm') and (c.relkind <> 'm' or c.relispopulated)"
+private const val LISTED_RELKIND_SQL = "c.relkind in ('r', 'p', 'v', 'm', 'f')"
 
 private fun tableKind(relkind: String): TableKind = when (relkind) {
     "v" -> TableKind.VIEW
@@ -98,7 +98,7 @@ private fun tableKind(relkind: String): TableKind = when (relkind) {
 }
 
 /**
- * Each column of the relation `?` (an OID) the role can see, in table order, as
+ * Each column of the relation `?` (an OID) the role can read, in table order, as
  * a [PgColumn]. `x` is the column's type or a domain's base type, `e` an array's
  * element type or `x`; `docs/adapter-decisions/postgres.md` §5.4.2 ("What has no
  * comparison") explains `type_fact`, §5.4.1 the use of `pg_attribute`. Collation
@@ -180,8 +180,7 @@ join pg_type x on x.oid = case when t.typtype <> 'd' then t.oid else (
 join pg_namespace nx on nx.oid = x.typnamespace
 join pg_type e on e.oid = case when x.typelem <> 0 and x.typlen = -1 then x.typelem else x.oid end
 where a.attrelid = ? and a.attnum > 0 and not a.attisdropped
-  and (pg_has_role(c.relowner, 'USAGE')
-       or has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))
+  and has_column_privilege(c.oid, a.attnum, 'SELECT')
 order by a.attnum"""
 
 /** One row of [READABLE_COLUMNS_SQL]: a readable column and its type. */
@@ -280,8 +279,7 @@ internal fun keyPartUsable(primary: Boolean, partial: Boolean, isColumn: Boolean
 private val CONSTRAINT_ROWS_SQL = """select con.contype::text as kind, con.conname::text as name, a.attname::text as column,
        rn.nspname::text as ref_schema, rc.relname::text as ref_table,
        rc.relkind::text as ref_kind, ra.attname::text as ref_column,
-       coalesce(has_schema_privilege(rc.relnamespace, 'USAGE')
-                and has_table_privilege(rc.oid, 'SELECT'), false) as ref_readable,
+       coalesce(has_schema_privilege(rc.relnamespace, 'USAGE'), false) as ref_schema_listed,
        exists (select 1 from pg_constraint par
                where par.oid = con.conparentid and par.conrelid = con.conrelid) as partition_copy,
        con.confdeltype::text as on_delete, con.confupdtype::text as on_update,
@@ -309,8 +307,8 @@ internal data class PgConstraintRow(
     val refTable: String? = null,
     val refKind: String? = null,
     val refColumn: String? = null,
-    /** The role has `USAGE` on the referenced schema and `SELECT` on its table. */
-    val refReadable: Boolean = false,
+    /** The role has `USAGE` on the referenced schema, so §5.7 lists it. */
+    val refSchemaListed: Boolean = false,
     /**
      * A copy Postgres makes on this table for each partition of a referenced
      * partitioned table; the constraint it copies is on this table too.
@@ -330,7 +328,7 @@ private val PG_CONSTRAINT_ROW_MAPPER = RowMapper { rs, _ ->
         refTable = rs.getString("ref_table"),
         refKind = rs.getString("ref_kind"),
         refColumn = rs.getString("ref_column"),
-        refReadable = rs.getBoolean("ref_readable"),
+        refSchemaListed = rs.getBoolean("ref_schema_listed"),
         partitionCopy = rs.getBoolean("partition_copy"),
         onDelete = rs.getString("on_delete"),
         onUpdate = rs.getString("on_update"),
@@ -448,14 +446,14 @@ internal fun pgStructureConstraints(rows: List<PgConstraintRow>, schema: String)
 
 /**
  * The grid's key markers (`spec/protocol.md` §5.4.1): the primary key's
- * columns, and each single-column foreign key to a table the role can open.
+ * columns, and each single-column foreign key to a table in a listed schema.
  * Composite foreign keys are left out.
  */
 internal fun pgKeyColumns(rows: List<PgConstraintRow>, schema: String, unkeyedParent: Boolean): Pair<Set<String>, Map<String, ColumnRef>> {
     val pkColumns = if (unkeyedParent) emptySet() else rows.filter { it.kind == "p" }.mapNotNull { it.column }.toSet()
     val fkColumns = LinkedHashMap<String, ColumnRef>()
     for ((fk, row) in pgForeignKeys(rows, schema)) {
-        val linkable = (row.refKind == "r" || row.refKind == "p") && row.refReadable
+        val linkable = (row.refKind == "r" || row.refKind == "p") && row.refSchemaListed
         val pair = fk.columns.singleOrNull()
         if (pair != null && linkable) fkColumns[pair.from] = ColumnRef(fk.table, pair.to, fk.schema)
     }
@@ -509,10 +507,10 @@ private const val FOREIGN_KEY_PAIRS_SQL =
         "join pg_attribute fa on fa.attrelid = con.conrelid and fa.attnum = k.from_attnum " +
         "join pg_attribute ta on ta.attrelid = con.confrelid and ta.attnum = k.to_attnum "
 
-/** Each foreign key of a table the role can read, once: conparentid = 0 leaves out the copy Postgres makes for every partition. */
+/** Each foreign key of a table in a listed schema, once: conparentid = 0 leaves out the copy Postgres makes for every partition. */
 private const val VISIBLE_FOREIGN_KEY_SQL =
     "con.contype = 'f' and con.conparentid = 0 and rc.relkind in ('r', 'p') " +
-        "and has_table_privilege(rc.oid, 'SELECT') and has_schema_privilege(rc.relnamespace, 'USAGE')"
+        "and has_schema_privilege(rc.relnamespace, 'USAGE')"
 
 /** Postgres's own message, without the detail, hint and position the driver adds to it; null for an error the driver raised. */
 private fun reported(e: SQLException): String? = (e as? PSQLException)?.serverErrorMessage?.message
@@ -558,10 +556,17 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
         DataSourceTransactionManager(dataSource).apply { isEnforceReadOnly = true },
     ).apply {
         isReadOnly = true
+        // Its rollback would undo a transaction the host has open around the request, if it joined that one.
+        propagationBehavior = TransactionDefinition.PROPAGATION_REQUIRES_NEW
     }
 
+    /**
+     * It ends with a rollback, since a commit would keep a row that a foreign table wrote on another
+     * server (`docs/adapter-decisions/postgres.md` §6).
+     */
     private fun <T> inReadOnlyTransaction(action: () -> T): T =
-        transactionTemplate.execute {
+        transactionTemplate.execute { status ->
+            status.setRollbackOnly()
             try {
                 // Dates render in ISO form, so a cell's text reads back (`spec/protocol.md` §5.4.2).
                 // Compiling the column query would cost more than running it
@@ -608,7 +613,6 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
                 "from pg_class c " +
                 "join pg_namespace n on n.oid = c.relnamespace " +
                 "where n.nspname = ? and $LISTED_RELKIND_SQL " +
-                "  and has_table_privilege(c.oid, 'SELECT') " +
                 "order by c.relname",
             RowMapper { rs, _ -> TableInfo(rs.getString(1), rs.getString(3), tableKind(rs.getString(2))) },
             realSchema,
@@ -622,18 +626,17 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
                 "from pg_class c " +
                 "join pg_namespace n on n.oid = c.relnamespace " +
                 "where n.nspname = ? and $LISTED_RELKIND_SQL " +
-                "  and has_table_privilege(c.oid, 'SELECT') " +
                 "order by c.relname",
             RowMapper { rs, _ -> CountEntry(rs.getString(1), rs.getLong(2)) },
             realSchema,
         )
     }
 
-    // The one existence-and-privilege gate for table routes; shares LISTED_RELKIND_SQL with
+    // The one check a table name passes on every table route; shares LISTED_RELKIND_SQL with
     // listTables (docs/adapter-decisions.md §5.2/§5.3).
-    private fun readableTableOid(schema: String, table: String): Long = readableTable(schema, table).oid
+    private fun listedTableOid(schema: String, table: String): Long = listedTable(schema, table).oid
 
-    private fun readableTable(schema: String, table: String): PgTable {
+    private fun listedTable(schema: String, table: String): PgTable {
         // Postgres text cannot hold NUL and the driver would throw an encoding error, so reject it
         // here (spec/protocol.md §5.2).
         if (table.contains('\u0000')) {
@@ -644,31 +647,48 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
                 "                      where inh.inhparent = c.oid and parent.relkind <> 'p') as unkeyed_parent " +
                 "from pg_class c " +
                 "join pg_namespace n on n.oid = c.relnamespace " +
-                "where n.nspname = ? and c.relname = ? and $LISTED_RELKIND_SQL " +
-                "  and has_table_privilege(c.oid, 'SELECT')",
+                "where n.nspname = ? and c.relname = ? and $LISTED_RELKIND_SQL",
             RowMapper { rs, _ -> PgTable(rs.getLong("oid"), rs.getBoolean("unkeyed_parent")) },
             schema,
             table,
         ).firstOrNull() ?: throw NotAllowedException("not allowed: table $table", NotAllowedKind.TABLE)
     }
 
+    /**
+     * Each readable column of the table [oid]. With none to return, a query on the table gets the
+     * database's own refusal; a table that really has no columns passes it.
+     */
+    private fun readableColumns(schema: String, table: String, oid: Long): List<PgColumn> {
+        val columns = jdbcTemplate.query(READABLE_COLUMNS_SQL, PG_COLUMN_MAPPER, oid)
+        if (columns.isEmpty()) {
+            try {
+                jdbcTemplate.execute("select 1 from ${quoteIdent(schema)}.${quoteIdent(table)} limit 1")
+            } catch (e: DataAccessException) {
+                throw mapSelectError(e, compares = false)
+            }
+        }
+        return columns
+    }
+
     /** The `data_type` of [column], which must exactly match a readable column of the table [oid]. */
-    private fun columnType(oid: Long, column: String): String =
-        jdbcTemplate.query(READABLE_COLUMNS_SQL, PG_COLUMN_MAPPER, oid).firstOrNull { it.name == column }?.dataType
+    private fun columnType(schema: String, table: String, oid: Long, column: String): String =
+        readableColumns(schema, table, oid).firstOrNull { it.name == column }?.dataType
             ?: throw NotAllowedException("not allowed: column $column", NotAllowedKind.COLUMN)
 
     override fun queryTable(schema: String?, table: String, opts: QueryOpts): TableData =
         inReadOnlyTransaction { queryTableInTransaction(schema, table, opts) }
 
-    /** Column metadata of a table already cleared by [readableTable]. */
+    /** Column metadata of a table already found by [listedTable]. */
     private fun tableMeta(schema: String, table: String, found: PgTable): TableMeta {
-        val columns = jdbcTemplate.query(READABLE_COLUMNS_SQL, PG_COLUMN_MAPPER, found.oid)
+        val columns = readableColumns(schema, table, found.oid)
         val keys = keyFacts(found.oid)
         val (pkColumns, fkColumns) = pgKeyColumns(keys.constraints, schema, found.unkeyedParent)
+        val uniqueKeys = pgUniqueKeys(keys.indexes, found.unkeyedParent)
+        val markedPk = if (primaryKeyIsPartial(columns.map { it.name }, uniqueKeys)) emptySet() else pkColumns
         val colMetas = columns.map { c ->
-            c.columnMeta().copy(key = columnKey(c.name, pkColumns, fkColumns), references = fkColumns[c.name])
+            c.columnMeta().copy(key = columnKey(c.name, markedPk, fkColumns), references = fkColumns[c.name])
         }
-        return TableMeta(schema = schema, name = table, columns = colMetas, orderKeys = tieBreakKeys(colMetas, pgUniqueKeys(keys.indexes, found.unkeyedParent)))
+        return TableMeta(schema = schema, name = table, columns = colMetas, orderKeys = tieBreakKeys(colMetas, uniqueKeys))
     }
 
     private fun keyFacts(oid: Long) = PgKeyFacts(
@@ -685,7 +705,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
         val metas = HashMap<Pair<String, String>, TableMeta>()
         val tables = refs.mapIndexed { i, ref ->
             metas.getOrPut(schemas[i] to ref.table) {
-                joinTable(ref.table) { tableMeta(schemas[i], ref.table, readableTable(schemas[i], ref.table)) }
+                joinTable(ref.table) { tableMeta(schemas[i], ref.table, listedTable(schemas[i], ref.table)) }
             }
         }
         return planJoin(spec, tables, opts) to realSchema
@@ -693,34 +713,34 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
 
     override fun countTable(schema: String?, table: String, filter: List<FilterItem>?): RowCount = inReadOnlyTransaction {
         val realSchema = resolveSchema(schema)
-        val meta = tableMeta(realSchema, table, readableTable(realSchema, table))
+        val meta = tableMeta(realSchema, table, listedTable(realSchema, table))
         val whereClause = filter?.let { tableWhereClause(it, meta, PG_DIALECT) } ?: WhereClause("", emptyList())
         // Identifiers are catalog-validated as in queryTable; every value is a bound parameter.
         val sql = "select count(*) from ${quoteIdent(realSchema)}.${quoteIdent(table)}${whereClause.sql}"
-        scanCount(sql, whereClause.values, table, !filter.isNullOrEmpty())
+        scanCount(sql, whereClause.values, !filter.isNullOrEmpty())
     }
 
     override fun countJoin(schema: String?, spec: JoinSpec, filter: List<FilterItem>?): RowCount = inReadOnlyTransaction {
         val (plan, _) = planJoinInTransaction(schema, spec, JoinOpts.forCount(filter))
         // Built from catalog names and generated aliases only.
         val (body, values) = buildJoinCount(plan, PG_DIALECT)
-        scanCount("select $body", values, spec.table, plan.compares)
+        scanCount("select $body", values, plan.compares)
     }
 
-    private fun scanCount(sql: String, values: List<Any>, table: String, compares: Boolean): RowCount = try {
+    private fun scanCount(sql: String, values: List<Any>, compares: Boolean): RowCount = try {
         RowCount(jdbcTemplate.queryForObject(sql, Long::class.java, *values.toTypedArray()) ?: 0L)
     } catch (e: DataAccessException) {
-        throw mapSelectError(e, table, compares)
+        throw mapSelectError(e, compares)
     }
 
     override fun valueCounts(schema: String?, table: String, column: String, filter: List<FilterItem>?): ValueCounts =
         inReadOnlyTransaction {
             val realSchema = resolveSchema(schema)
-            val meta = tableMeta(realSchema, table, readableTable(realSchema, table))
+            val meta = tableMeta(realSchema, table, listedTable(realSchema, table))
             // Identifiers are catalog-validated as in queryTable; every value is a bound parameter.
             val from = "${quoteIdent(realSchema)}.${quoteIdent(table)}"
             val (body, values) = buildTableValueCounts(meta, from, column, filter, PG_DIALECT)
-            scanValueCounts("select $body", values, table, column, !filter.isNullOrEmpty())
+            scanValueCounts("select $body", values, column, !filter.isNullOrEmpty())
         }
 
     override fun valueCountsJoin(
@@ -733,13 +753,13 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
         val (plan, _) = planJoinInTransaction(schema, spec, JoinOpts.forCount(filter))
         // Built from catalog names and generated aliases only.
         val (body, values) = buildJoinValueCounts(plan, PG_DIALECT, columnJoin, column)
-        scanValueCounts("select $body", values, spec.table, column, plan.compares)
+        scanValueCounts("select $body", values, column, plan.compares)
     }
 
-    private fun scanValueCounts(sql: String, values: List<Any>, table: String, column: String, compares: Boolean): ValueCounts = try {
+    private fun scanValueCounts(sql: String, values: List<Any>, column: String, compares: Boolean): ValueCounts = try {
         valueCountsOf(jdbcTemplate.query(sql, RowMapper { rs, _ -> valueCountRow(rs) }, *values.toTypedArray()))
     } catch (e: DataAccessException) {
-        throw if (refusesClause(e, sql, "group by ")) UngroupableException(column) else mapSelectError(e, table, compares)
+        throw if (refusesClause(e, sql, "group by ")) UngroupableException(column) else mapSelectError(e, compares)
     }
 
     override fun queryJoin(schema: String?, spec: JoinSpec, opts: JoinOpts): JoinData = inReadOnlyTransaction {
@@ -749,7 +769,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
         // only; every value is a bound parameter.
         val (body, values) = buildJoinSelect(plan, PG_DIALECT)
         val bindArgs: List<Any> = values + (opts.limit + 1) + opts.offset
-        val rows = scanPage("select $body", bindArgs, spec.table, opts.sort, plan) { rs ->
+        val rows = scanPage("select $body", bindArgs, opts.sort, plan) { rs ->
             List(plan.labels.size) { i -> readCell(rs, i + 1) }
         }
         plan.joinData(rows, opts.limit, realSchema)
@@ -759,31 +779,34 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
     private fun <T> scanPage(
         sql: String,
         bindArgs: List<Any>,
-        table: String,
         sort: String?,
         plan: JoinPlan,
         read: (ResultSet) -> T,
     ): List<T> = try {
         jdbcTemplate.query(sql, RowMapper { rs, _ -> read(rs) }, *bindArgs.toTypedArray())
     } catch (e: DataAccessException) {
-        throw if (sort != null && refusesClause(e, sql, "order by ")) UnsortableException(sort) else mapSelectError(e, table, plan.compares)
+        throw if (sort != null && refusesClause(e, sql, "order by ")) UnsortableException(sort) else mapSelectError(e, plan.compares)
     }
 
     /**
      * The protocol error for a failed data, count or value-counts SELECT.
-     * Residual SELECT-denied errors and 55000 are `not_readable`
+     * SELECT denied (42501) and 55000 are `not_readable`, with Postgres's hint
      * (docs/adapter-decisions.md §5.2/§5.3).
      */
-    private fun mapSelectError(e: DataAccessException, table: String, compares: Boolean): Exception {
+    private fun mapSelectError(e: DataAccessException, compares: Boolean): Exception {
         val error = sqlError(e) ?: return e
         val state = error.sqlState.orEmpty()
-        if (state == "42501" || state == "55000") return NotAllowedException("not allowed: table $table", NotAllowedKind.NOT_READABLE)
+        if (state == "42501" || state == "55000") {
+            val hint = (error as? PSQLException)?.serverErrorMessage?.hint
+            val message = reported(error) ?: error.message.orEmpty()
+            return NotReadableException(if (hint == null) message else "$message. $hint", error)
+        }
         return queryError(error, reported(error), refused = compares && !pgServerTrouble(state)) ?: e
     }
 
     private fun queryTableInTransaction(schema: String?, table: String, opts: QueryOpts): TableData {
         val realSchema = resolveSchema(schema)
-        val found = readableTable(realSchema, table)
+        val found = listedTable(realSchema, table)
         // The join route's lookup, so both routes report the same columns; its
         // names are the live catalog's, so they also serve as the allow-list.
         val meta = tableMeta(realSchema, table, found)
@@ -793,7 +816,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
         // every value is a bound parameter.
         val (body, values) = buildJoinSelect(plan, PG_DIALECT)
         val bindArgs: List<Any> = values + opts.limit + opts.offset
-        val rows = scanPage("select $body", bindArgs, table, opts.sort, plan) { rs -> rowToJson(rs, columns) }
+        val rows = scanPage("select $body", bindArgs, opts.sort, plan) { rs -> rowToJson(rs, columns) }
 
         val totalApprox = jdbcTemplate.queryForObject(
             "select $APPROX_ROWS_SQL from pg_class c " +
@@ -812,8 +835,8 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
 
     private fun commonValuesInTransaction(schema: String?, table: String, column: String): List<CommonValueEntry> {
         val realSchema = resolveSchema(schema)
-        val oid = readableTableOid(realSchema, table)
-        val dataType = columnType(oid, column)
+        val oid = listedTableOid(realSchema, table)
+        val dataType = columnType(realSchema, table, oid, column)
 
         // most_common_vals is anyarray; ::text::text[] reads it uniformly, and
         // NULL (no ANALYZE stats yet) unnests to zero rows. An inheritance parent
@@ -853,9 +876,9 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
 
     private fun referencedByInTransaction(schema: String?, table: String): List<ReferencedByEntry> {
         val realSchema = resolveSchema(schema)
-        val targetOid = readableTableOid(realSchema, table)
+        val targetOid = listedTableOid(realSchema, table)
 
-        // pg_catalog because information_schema is far slower here; has_table_privilege gates each
+        // pg_catalog because information_schema is far slower here; has_schema_privilege gates each
         // referrer, across schemas (docs/adapter-decisions.md §5.9).
         val rows = jdbcTemplate.query(
             "select rn.nspname, rc.relname, con.conname, fa.attname as from_col, ta.attname as to_col " +
@@ -881,8 +904,8 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
 
     private fun foreignKeysInTransaction(schema: String?): List<ForeignKey> {
         val realSchema = resolveSchema(schema)
-        // Both ends pass listTables' read gate, so the diagram never shows a
-        // table the role can't open. schema_keys comes first: filtering on the
+        // Both ends are in a schema §5.7 lists, so the diagram never leads out
+        // of that list. schema_keys comes first: filtering on the
         // schema name after the joins checks privileges on every table in the
         // database.
         val rows = jdbcTemplate.query(
@@ -903,7 +926,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
                 "join pg_class tc on tc.oid = con.confrelid " +
                 "join pg_namespace tn on tn.oid = tc.relnamespace " +
                 "where $VISIBLE_FOREIGN_KEY_SQL " +
-                "  and has_table_privilege(tc.oid, 'SELECT') and has_schema_privilege(tc.relnamespace, 'USAGE') " +
+                "  and has_schema_privilege(tc.relnamespace, 'USAGE') " +
                 "order by rn.nspname, rc.relname, con.conname, k.n",
             RowMapper { rs, _ ->
                 ForeignKey(
@@ -928,7 +951,7 @@ class PostgresSource(dataSource: DataSource, queryTimeoutSecs: Int) : DbSource {
 
     private fun structureInTransaction(schema: String?, table: String): Structure {
         val realSchema = resolveSchema(schema)
-        val keys = keyFacts(readableTableOid(realSchema, table))
+        val keys = keyFacts(listedTableOid(realSchema, table))
         return Structure(pgStructureIndexes(keys.indexes), pgStructureConstraints(keys.constraints, realSchema))
     }
 }

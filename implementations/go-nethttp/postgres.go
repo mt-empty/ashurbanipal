@@ -52,15 +52,20 @@ func pgErrorMessage(pgErr pgError) string {
 	return msg
 }
 
-// pgErrorPosition is where in the statement the error is, 1-based and in
-// characters, or 0. Drivers give it only as a field: a number in pgx, a string
-// in lib/pq.
-func pgErrorPosition(pgErr pgError) int {
+// pgErrorField is a field of the driver's error as text, or "" where the driver
+// has none. Drivers give some parts of an error only as a field.
+func pgErrorField(pgErr pgError, name string) string {
 	v := reflect.Indirect(reflect.ValueOf(pgErr))
-	if v.Kind() != reflect.Struct {
-		return 0
+	if v.Kind() != reflect.Struct || !v.FieldByName(name).IsValid() {
+		return ""
 	}
-	at, _ := strconv.Atoi(fmt.Sprint(v.FieldByName("Position")))
+	return fmt.Sprint(v.FieldByName(name))
+}
+
+// pgErrorPosition is where in the statement the error is, 1-based and in
+// characters, or 0: a number in pgx, a string in lib/pq.
+func pgErrorPosition(pgErr pgError) int {
+	at, _ := strconv.Atoi(pgErrorField(pgErr, "Position"))
 	return at
 }
 
@@ -235,10 +240,10 @@ func (c *PostgresSource) resolveSchemaAmong(ctx context.Context, db queryer, sch
 }
 
 // pgListedRelkindSQL is the relations GET /api/tables lists, and so the
-// allow-list every route checks (spec/protocol.md §5.2): base and partitioned
-// tables, views and populated materialized views. Reading a materialized view created
-// `with no data` fails until it is refreshed.
-const pgListedRelkindSQL = `c.relkind in ('r', 'p', 'v', 'm') and (c.relkind <> 'm' or c.relispopulated)`
+// allow-list every route checks (spec/protocol.md §5.2): base, partitioned and
+// foreign tables, views and materialized views, whether or not the role can
+// read them.
+const pgListedRelkindSQL = `c.relkind in ('r', 'p', 'v', 'm', 'f')`
 
 func pgTableKind(relkind string) TableKind {
 	switch relkind {
@@ -332,8 +337,7 @@ join pg_type x on x.oid = case when t.typtype <> 'd' then t.oid else (
 join pg_namespace nx on nx.oid = x.typnamespace
 join pg_type e on e.oid = case when x.typelem <> 0 and x.typlen = -1 then x.typelem else x.oid end
 where a.attrelid = $1 and a.attnum > 0 and not a.attisdropped
-  and (pg_has_role(c.relowner, 'USAGE')
-       or has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))
+  and has_column_privilege(c.oid, a.attnum, 'SELECT')
 order by a.attnum`
 
 // pgColumn is one row of pgReadableColumnsSQL: a readable column and its type.
@@ -414,8 +418,23 @@ func (c pgColumn) colMeta() colMeta {
 	return col
 }
 
-// readableColumns runs pgReadableColumnsSQL for the relation oid.
-func readableColumns(ctx context.Context, db queryer, oid int) ([]pgColumn, error) {
+// readableColumns runs pgReadableColumnsSQL for the relation oid. With none to
+// return, a query on the table gets the database's own refusal; a table that
+// really has no columns passes it.
+func readableColumns(ctx context.Context, db queryer, schema, table string, oid int) ([]pgColumn, error) {
+	columns, err := scanReadableColumns(ctx, db, oid)
+	if err != nil || len(columns) > 0 {
+		return columns, err
+	}
+	var one int
+	err = db.QueryRowContext(ctx, "select 1 from "+quoteIdent(schema)+"."+quoteIdent(table)+" limit 1").Scan(&one)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, pgQueryError(err, false)
+	}
+	return nil, nil
+}
+
+func scanReadableColumns(ctx context.Context, db queryer, oid int) ([]pgColumn, error) {
 	rows, err := db.QueryContext(ctx, pgReadableColumnsSQL, oid)
 	if err != nil {
 		return nil, err
@@ -439,17 +458,16 @@ func readableColumns(ctx context.Context, db queryer, oid int) ([]pgColumn, erro
 	return out, rows.Err()
 }
 
-// readableTableOID resolves table to its OID iff ListTables would list it as
-// readable in schema — the single existence-and-privilege check every
-// table-scoped operation needs before touching request-supplied SQL. Shares
-// ListTables' pgListedRelkindSQL, so the gate and the listing stay in
-// lockstep (docs/adapter-decisions.md §5.2/§5.3).
-func (c *PostgresSource) readableTableOID(ctx context.Context, db queryer, schema, table string) (int, error) {
-	t, err := c.readableTable(ctx, db, schema, table)
+// listedTableOID resolves table to its OID iff ListTables lists it in schema:
+// the check every table-scoped operation needs before touching
+// request-supplied SQL. Shares ListTables' pgListedRelkindSQL, so the gate and
+// the listing stay in lockstep (docs/adapter-decisions.md §5.2/§5.3).
+func (c *PostgresSource) listedTableOID(ctx context.Context, db queryer, schema, table string) (int, error) {
+	t, err := c.listedTable(ctx, db, schema, table)
 	return t.oid, err
 }
 
-// pgTable is a table readableTable cleared.
+// pgTable is a table listedTable found.
 type pgTable struct {
 	oid int
 	// unkeyedParent is an inheritance parent that is not partitioned: Postgres
@@ -458,8 +476,8 @@ type pgTable struct {
 	unkeyedParent bool
 }
 
-// readableTable is readableTableOID, with the facts tableMeta needs.
-func (c *PostgresSource) readableTable(ctx context.Context, db queryer, schema, table string) (pgTable, error) {
+// listedTable is listedTableOID, with the facts tableMeta needs.
+func (c *PostgresSource) listedTable(ctx context.Context, db queryer, schema, table string) (pgTable, error) {
 	// Postgres text can never hold a NUL byte, so no real relname could ever
 	// match one; short-circuit before it reaches the driver, which otherwise
 	// throws its own encoding error ahead of the query ever getting a chance
@@ -475,8 +493,7 @@ func (c *PostgresSource) readableTable(ctx context.Context, db queryer, schema, 
 		                       where inh.inhparent = c.oid and parent.relkind <> 'p')
 		 from pg_class c
 		 join pg_namespace n on n.oid = c.relnamespace
-		 where n.nspname = $1 and c.relname = $2 and `+pgListedRelkindSQL+`
-		   and has_table_privilege(c.oid, 'SELECT')`, schema, table).Scan(&t.oid, &t.unkeyedParent); err != nil {
+		 where n.nspname = $1 and c.relname = $2 and `+pgListedRelkindSQL, schema, table).Scan(&t.oid, &t.unkeyedParent); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return pgTable{}, &NotAllowedError{Kind: NotAllowedTable, What: fmt.Sprintf("table %q", table)}
 		}
@@ -487,10 +504,10 @@ func (c *PostgresSource) readableTable(ctx context.Context, db queryer, schema, 
 
 // columnType returns the data_type of column, which must exactly match a
 // readable column of the table oid.
-func (c *PostgresSource) columnType(ctx context.Context, db queryer, oid int, column string) (string, error) {
+func (c *PostgresSource) columnType(ctx context.Context, db queryer, schema, table string, oid int, column string) (string, error) {
 	ctx, cancel := c.bounded(ctx)
 	defer cancel()
-	columns, err := readableColumns(ctx, db, oid)
+	columns, err := readableColumns(ctx, db, schema, table, oid)
 	if err != nil {
 		return "", err
 	}
@@ -513,12 +530,12 @@ const pgApproxRowsSQL = `case when c.relhassubclass then (
      from tree join pg_class d on d.oid = tree.oid and d.relkind <> 'p')
  else c.reltuples end::bigint`
 
-// tableMeta reads a table already cleared by readableTableOID, which
+// tableMeta reads a table already found by listedTable, which
 // supplies oid.
 func (c *PostgresSource) tableMeta(ctx context.Context, tx queryer, schema, table string, found pgTable) (tableMeta, error) {
 	metaCtx, cancel := c.bounded(ctx)
 	defer cancel()
-	columns, err := readableColumns(metaCtx, tx, found.oid)
+	columns, err := readableColumns(metaCtx, tx, schema, table, found.oid)
 	if err != nil {
 		return tableMeta{}, err
 	}
@@ -532,11 +549,15 @@ func (c *PostgresSource) tableMeta(ctx context.Context, tx queryer, schema, tabl
 		return tableMeta{}, err
 	}
 	pk, fk := pgKeyColumns(keys.constraints, schema, found.unkeyedParent)
+	uniqueKeys := pgUniqueKeys(keys.indexes, found.unkeyedParent)
+	if primaryKeyIsPartial(meta.columns, uniqueKeys) {
+		pk = nil
+	}
 	for i := range meta.columns {
 		col := &meta.columns[i]
 		col.key, col.references = joinKeyOf(col.name, pk, fk)
 	}
-	meta.orderKeys = tieBreakKeys(meta.columns, pgUniqueKeys(keys.indexes, found.unkeyedParent))
+	meta.orderKeys = tieBreakKeys(meta.columns, uniqueKeys)
 	return meta, nil
 }
 
@@ -548,8 +569,7 @@ func (c *PostgresSource) tableMeta(ctx context.Context, tx queryer, schema, tabl
 const pgConstraintRowsSQL = `select con.contype::text as kind, con.conname::text as name, a.attname::text as column,
        rn.nspname::text as ref_schema, rc.relname::text as ref_table,
        rc.relkind::text as ref_kind, ra.attname::text as ref_column,
-       coalesce(has_schema_privilege(rc.relnamespace, 'USAGE')
-                and has_table_privilege(rc.oid, 'SELECT'), false) as ref_readable,
+       coalesce(has_schema_privilege(rc.relnamespace, 'USAGE'), false) as ref_schema_listed,
        exists (select 1 from pg_constraint par
                where par.oid = con.conparentid and par.conrelid = con.conrelid) as partition_copy,
        con.confdeltype::text as on_delete, con.confupdtype::text as on_update,
@@ -573,9 +593,9 @@ type pgConstraintRow struct {
 	column sql.NullString
 	// A foreign key's referenced schema, table, relkind and column.
 	refSchema, refTable, refKind, refColumn sql.NullString
-	// refReadable: the role has USAGE on the referenced schema and SELECT on
-	// its table.
-	refReadable bool
+	// refSchemaListed: the role has USAGE on the referenced schema, so §5.7
+	// lists it.
+	refSchemaListed bool
 	// partitionCopy is a copy Postgres makes on this table for each partition
 	// of a referenced partitioned table; the constraint it copies is on this
 	// table too.
@@ -635,7 +655,7 @@ func pgKeyFactsOf(ctx context.Context, tx queryer, oid int) (pgKeyFacts, error) 
 			field{"kind", &r.kind}, field{"name", &r.name}, field{"column", &r.column},
 			field{"ref_schema", &r.refSchema}, field{"ref_table", &r.refTable},
 			field{"ref_kind", &r.refKind}, field{"ref_column", &r.refColumn},
-			field{"ref_readable", &r.refReadable}, field{"partition_copy", &r.partitionCopy},
+			field{"ref_schema_listed", &r.refSchemaListed}, field{"partition_copy", &r.partitionCopy},
 			field{"on_delete", &r.onDelete}, field{"on_update", &r.onUpdate},
 			field{"check_expression", &r.checkExpression}); err != nil {
 			rows.Close()
@@ -743,8 +763,8 @@ func pgStructureConstraints(rows []pgConstraintRow, schema string) Constraints {
 }
 
 // pgKeyColumns is the grid's key markers (spec/protocol.md §5.4.1): the
-// primary key's columns, and each single-column foreign key to a table the
-// role can open. Composite foreign keys are left out.
+// primary key's columns, and each single-column foreign key to a table in a
+// listed schema. Composite foreign keys are left out.
 func pgKeyColumns(rows []pgConstraintRow, schema string, unkeyedParent bool) (map[string]bool, map[string]ColumnRef) {
 	pk := map[string]bool{}
 	if !unkeyedParent {
@@ -756,7 +776,7 @@ func pgKeyColumns(rows []pgConstraintRow, schema string, unkeyedParent bool) (ma
 	}
 	fk := map[string]ColumnRef{}
 	for _, f := range pgForeignKeys(rows, schema) {
-		linkable := (f.row.refKind.String == "r" || f.row.refKind.String == "p") && f.row.refReadable
+		linkable := (f.row.refKind.String == "r" || f.row.refKind.String == "p") && f.row.refSchemaListed
 		if len(f.fk.Columns) != 1 || !linkable {
 			continue
 		}
@@ -792,7 +812,9 @@ func pgUniqueKeys(parts []pgIndexPart, unkeyedParent bool) []uniqueKey {
 	return groupUniqueKeys(keyParts)
 }
 
-// beginRead opens the read-only transaction every operation runs on. Dates
+// beginRead opens the read-only transaction every operation runs on. The
+// caller only ever rolls it back: a commit would keep a row that a foreign
+// table wrote on another server (docs/adapter-decisions/postgres.md §6). Dates
 // render in ISO form, so a cell's text reads back (spec/protocol.md §5.4.2). Compiling the
 // column query would cost more than running it
 // (docs/adapter-decisions/postgres.md §6). The server
@@ -839,17 +861,14 @@ func (c *PostgresSource) QueryJoin(ctx context.Context, schema *string, spec Joi
 	defer cancel()
 	rows, err := tx.QueryContext(queryCtx, query, args...)
 	if err != nil {
-		return JoinData{}, pgPageError(err, spec.Table, query, opts.Sort, plan.compares())
+		return JoinData{}, pgPageError(err, query, opts.Sort, plan.compares())
 	}
 	defer rows.Close()
 	out, hasMore, err := scanJoinPage(rows, plan.labels, opts.Limit)
 	if err != nil {
-		return JoinData{}, pgPageError(err, spec.Table, query, opts.Sort, plan.compares())
+		return JoinData{}, pgPageError(err, query, opts.Sort, plan.compares())
 	}
 	rows.Close()
-	if err := tx.Commit(); err != nil {
-		return JoinData{}, err
-	}
 	return JoinData{Columns: plan.columnInfos(realSchema), Rows: out, HasMore: hasMore}, nil
 }
 
@@ -874,7 +893,7 @@ func (c *PostgresSource) planJoinInTx(ctx context.Context, tx *sql.Tx, schema *s
 	for i, ref := range refs {
 		key := [2]string{schemas[i], ref.Table}
 		if _, ok := metas[key]; !ok {
-			found, err := c.readableTable(ctx, tx, schemas[i], ref.Table)
+			found, err := c.listedTable(ctx, tx, schemas[i], ref.Table)
 			if err != nil {
 				return nil, "", unknownJoinTable(err)
 			}
@@ -904,7 +923,7 @@ func (c *PostgresSource) CountTable(ctx context.Context, schema *string, table s
 	if err != nil {
 		return RowCount{}, err
 	}
-	found, err := c.readableTable(ctx, tx, realSchema, table)
+	found, err := c.listedTable(ctx, tx, realSchema, table)
 	if err != nil {
 		return RowCount{}, err
 	}
@@ -919,7 +938,7 @@ func (c *PostgresSource) CountTable(ctx context.Context, schema *string, table s
 	// Identifiers are catalog-validated as in QueryTable; every value is a
 	// bound $N parameter.
 	query := fmt.Sprintf("select count(*) from %s.%s%s", quoteIdent(realSchema), quoteIdent(table), whereClause)
-	return c.scanCount(ctx, tx, query, values, table, len(filter) > 0)
+	return c.scanCount(ctx, tx, query, values, len(filter) > 0)
 }
 
 // CountJoin serves GET /api/tables/join/count (spec/protocol.md §5.12.2).
@@ -935,7 +954,7 @@ func (c *PostgresSource) CountJoin(ctx context.Context, schema *string, spec Joi
 	}
 	// Built from catalog names and generated aliases only.
 	body, values := buildJoinCount(plan, pgJoinDialect)
-	return c.scanCount(ctx, tx, "select "+body, values, spec.Table, plan.compares())
+	return c.scanCount(ctx, tx, "select "+body, values, plan.compares())
 }
 
 // ValueCounts serves GET /api/tables/value-counts (spec/protocol.md §5.13.1).
@@ -949,7 +968,7 @@ func (c *PostgresSource) ValueCounts(ctx context.Context, schema *string, table,
 	if err != nil {
 		return ValueCounts{}, err
 	}
-	found, err := c.readableTable(ctx, tx, realSchema, table)
+	found, err := c.listedTable(ctx, tx, realSchema, table)
 	if err != nil {
 		return ValueCounts{}, err
 	}
@@ -964,7 +983,7 @@ func (c *PostgresSource) ValueCounts(ctx context.Context, schema *string, table,
 	if err != nil {
 		return ValueCounts{}, err
 	}
-	return c.scanValueCounts(ctx, tx, "select "+body, values, table, column, len(filter) > 0)
+	return c.scanValueCounts(ctx, tx, "select "+body, values, column, len(filter) > 0)
 }
 
 // ValueCountsJoin serves GET /api/tables/join/value-counts (spec/protocol.md §5.13.2).
@@ -983,18 +1002,18 @@ func (c *PostgresSource) ValueCountsJoin(ctx context.Context, schema *string, sp
 	if err != nil {
 		return ValueCounts{}, err
 	}
-	return c.scanValueCounts(ctx, tx, "select "+body, values, spec.Table, column, plan.compares())
+	return c.scanValueCounts(ctx, tx, "select "+body, values, column, plan.compares())
 }
 
 // scanValueCounts runs a value-counts statement.
-func (c *PostgresSource) scanValueCounts(ctx context.Context, tx *sql.Tx, query string, values []any, table, column string, compares bool) (ValueCounts, error) {
+func (c *PostgresSource) scanValueCounts(ctx context.Context, tx *sql.Tx, query string, values []any, column string, compares bool) (ValueCounts, error) {
 	queryCtx, cancel := c.bounded(ctx)
 	defer cancel()
 	mapErr := func(err error) error {
 		if pgRefusesClause(err, query, "group by ") {
 			return &UngroupableError{Column: column}
 		}
-		return pgQueryError(err, table, compares)
+		return pgQueryError(err, compares)
 	}
 	rows, err := tx.QueryContext(queryCtx, query, values...)
 	if err != nil {
@@ -1006,21 +1025,15 @@ func (c *PostgresSource) scanValueCounts(ctx context.Context, tx *sql.Tx, query 
 		return ValueCounts{}, mapErr(err)
 	}
 	rows.Close()
-	if err := tx.Commit(); err != nil {
-		return ValueCounts{}, err
-	}
 	return out, nil
 }
 
-func (c *PostgresSource) scanCount(ctx context.Context, tx *sql.Tx, query string, values []any, table string, compares bool) (RowCount, error) {
+func (c *PostgresSource) scanCount(ctx context.Context, tx *sql.Tx, query string, values []any, compares bool) (RowCount, error) {
 	queryCtx, cancel := c.bounded(ctx)
 	defer cancel()
 	var n RowCount
 	if err := tx.QueryRowContext(queryCtx, query, values...).Scan(&n.Count); err != nil {
-		return RowCount{}, pgQueryError(err, table, compares)
-	}
-	if err := tx.Commit(); err != nil {
-		return RowCount{}, err
+		return RowCount{}, pgQueryError(err, compares)
 	}
 	return n, nil
 }
@@ -1041,7 +1054,7 @@ func (c *PostgresSource) ListSchemas(ctx context.Context) (SchemaListing, error)
 	if err != nil {
 		return SchemaListing{}, err
 	}
-	return newSchemaListing(schemas, def), tx.Commit()
+	return newSchemaListing(schemas, def), nil
 }
 
 func (c *PostgresSource) ListTables(ctx context.Context, schema *string) ([]TableInfo, error) {
@@ -1063,7 +1076,6 @@ func (c *PostgresSource) ListTables(ctx context.Context, schema *string) ([]Tabl
 		 from pg_class c
 		 join pg_namespace n on n.oid = c.relnamespace
 		 where n.nspname = $1 and `+pgListedRelkindSQL+`
-		   and has_table_privilege(c.oid, 'SELECT')
 		 order by c.relname`, realSchema)
 	if err != nil {
 		return nil, err
@@ -1090,7 +1102,7 @@ func (c *PostgresSource) ListTables(ctx context.Context, schema *string) ([]Tabl
 	if out == nil {
 		out = []TableInfo{}
 	}
-	return out, tx.Commit()
+	return out, nil
 }
 
 // TableCounts serves GET /api/table-counts.
@@ -1108,14 +1120,11 @@ func (c *PostgresSource) TableCounts(ctx context.Context, schema *string) ([]Cou
 
 	ctx, cancel := c.bounded(ctx)
 	defer cancel()
-	// Same has_table_privilege filter as ListTables, so the count column
-	// never names a table the table list won't show.
 	rows, err := tx.QueryContext(ctx,
 		`select c.relname::text, `+pgApproxRowsSQL+`
 		 from pg_class c
 		 join pg_namespace n on n.oid = c.relnamespace
 		 where n.nspname = $1 and `+pgListedRelkindSQL+`
-		   and has_table_privilege(c.oid, 'SELECT')
 		 order by c.relname`, realSchema)
 	if err != nil {
 		return nil, err
@@ -1137,7 +1146,7 @@ func (c *PostgresSource) TableCounts(ctx context.Context, schema *string) ([]Cou
 	if out == nil {
 		out = []CountEntry{}
 	}
-	return out, tx.Commit()
+	return out, nil
 }
 
 // pgRefusesClause reports whether Postgres refused the first term of clause for
@@ -1154,22 +1163,27 @@ func pgRefusesClause(err error, query, clause string) bool {
 
 // pgPageError is pgQueryError for a page: a sort the column's type has no order
 // for (json, xml, geometric types) is an UnsortableError.
-func pgPageError(err error, table, query string, sort *string, compares bool) error {
+func pgPageError(err error, query string, sort *string, compares bool) error {
 	if sort != nil && pgRefusesClause(err, query, "order by ") {
 		return &UnsortableError{Column: *sort}
 	}
-	return pgQueryError(err, table, compares)
+	return pgQueryError(err, compares)
 }
 
 // pgQueryError is queryError, with SELECT denied (42501) and SQLSTATE 55000 as
 // not_readable (docs/adapter-decisions.md §5.2/§5.3).
-func pgQueryError(err error, table string, compares bool) error {
+func pgQueryError(err error, compares bool) error {
 	code := ""
-	if pgErr, ok := asPgError(err); ok {
+	pgErr, ok := asPgError(err)
+	if ok {
 		code = pgErr.SQLState()
 	}
 	if code == "42501" || code == "55000" {
-		return &NotAllowedError{Kind: NotAllowedNotReadable, What: fmt.Sprintf("table %q", table)}
+		unreadable := &NotReadableError{Message: pgErrorMessage(pgErr)}
+		if hint := pgErrorField(pgErr, "Hint"); hint != "" {
+			unreadable.Message += ". " + hint
+		}
+		return unreadable
 	}
 	return queryError(err, compares, pgServerTrouble(code))
 }
@@ -1200,7 +1214,7 @@ func (c *PostgresSource) QueryTable(ctx context.Context, schema *string, table s
 		return TableData{}, err
 	}
 
-	found, err := c.readableTable(ctx, tx, realSchema, table)
+	found, err := c.listedTable(ctx, tx, realSchema, table)
 	if err != nil {
 		return TableData{}, err
 	}
@@ -1231,14 +1245,14 @@ func (c *PostgresSource) QueryTable(ctx context.Context, schema *string, table s
 	defer queryCancel()
 	rows, err := tx.QueryContext(queryCtx, query, args...)
 	if err != nil {
-		return TableData{}, pgPageError(err, table, query, opts.Sort, plan.compares())
+		return TableData{}, pgPageError(err, query, opts.Sort, plan.compares())
 	}
 	defer rows.Close()
 
 	// A bad filter value can surface while rows stream, not only at the query.
 	out, err := scanLabeledRows(rows, columnNames)
 	if err != nil {
-		return TableData{}, pgPageError(err, table, query, opts.Sort, plan.compares())
+		return TableData{}, pgPageError(err, query, opts.Sort, plan.compares())
 	}
 
 	var totalApprox int64
@@ -1250,9 +1264,6 @@ func (c *PostgresSource) QueryTable(ctx context.Context, schema *string, table s
 		return TableData{}, err
 	}
 
-	if err := tx.Commit(); err != nil {
-		return TableData{}, err
-	}
 	return TableData{Columns: columns, Rows: out, TotalApprox: totalApprox}, nil
 }
 
@@ -1269,11 +1280,11 @@ func (c *PostgresSource) CommonValues(ctx context.Context, schema *string, table
 		return nil, err
 	}
 
-	oid, err := c.readableTableOID(ctx, tx, realSchema, table)
+	oid, err := c.listedTableOID(ctx, tx, realSchema, table)
 	if err != nil {
 		return nil, err
 	}
-	dataType, err := c.columnType(ctx, tx, oid, column)
+	dataType, err := c.columnType(ctx, tx, realSchema, table, oid, column)
 	if err != nil {
 		return nil, err
 	}
@@ -1324,9 +1335,6 @@ func (c *PostgresSource) CommonValues(ctx context.Context, schema *string, table
 	if entries == nil {
 		entries = []CommonValueEntry{}
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
 	return entries, nil
 }
 
@@ -1341,10 +1349,10 @@ const foreignKeyPairsSQL = `
 		 join pg_attribute fa on fa.attrelid = con.conrelid and fa.attnum = k.from_attnum
 		 join pg_attribute ta on ta.attrelid = con.confrelid and ta.attnum = k.to_attnum`
 
-// visibleForeignKeySQL keeps each foreign key of a table the role can read,
+// visibleForeignKeySQL keeps each foreign key of a table in a listed schema,
 // once: conparentid = 0 leaves out the copy Postgres makes for every partition.
 const visibleForeignKeySQL = `con.contype = 'f' and con.conparentid = 0 and rc.relkind in ('r', 'p')
-		   and has_table_privilege(rc.oid, 'SELECT') and has_schema_privilege(rc.relnamespace, 'USAGE')`
+		   and has_schema_privilege(rc.relnamespace, 'USAGE')`
 
 // ReferencedBy serves GET /api/tables/referenced-by (spec/protocol.md §5.9).
 func (c *PostgresSource) ReferencedBy(ctx context.Context, schema *string, table string) ([]ReferencedByEntry, error) {
@@ -1359,7 +1367,7 @@ func (c *PostgresSource) ReferencedBy(ctx context.Context, schema *string, table
 		return nil, err
 	}
 
-	targetOID, err := c.readableTableOID(ctx, tx, realSchema, table)
+	targetOID, err := c.listedTableOID(ctx, tx, realSchema, table)
 	if err != nil {
 		return nil, err
 	}
@@ -1369,8 +1377,8 @@ func (c *PostgresSource) ReferencedBy(ctx context.Context, schema *string, table
 
 	// pg_catalog, not information_schema: the reverse (confrelid) filter
 	// over the standard-SQL views runs 20-40x slower on a large catalog
-	// (docs/adapter-decisions.md §5.9). has_table_privilege is the
-	// per-referrer read gate and works across schemas, so cross-schema
+	// (docs/adapter-decisions.md §5.9). has_schema_privilege is the
+	// per-referrer gate and works across schemas, so cross-schema
 	// referrers are reported and gated without a separate allow-list pass.
 	rows, err := tx.QueryContext(qctx,
 		`select rn.nspname, rc.relname, con.conname, fa.attname as from_col, ta.attname as to_col
@@ -1399,9 +1407,6 @@ func (c *PostgresSource) ReferencedBy(ctx context.Context, schema *string, table
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
 
 	return groupReferencedBy(mapped), nil
 }
@@ -1422,9 +1427,9 @@ func (c *PostgresSource) ForeignKeys(ctx context.Context, schema *string) ([]For
 	qctx, cancel := c.bounded(ctx)
 	defer cancel()
 
-	// Both ends pass ListTables' read gate, so the diagram never shows a table
-	// the role can't open. schema_keys comes first: filtering on the schema
-	// name after the joins checks privileges on every table in the database.
+	// Both ends are in a schema §5.7 lists, so the diagram never leads out of
+	// that list. schema_keys comes first: filtering on the schema name after
+	// the joins checks privileges on every table in the database.
 	rows, err := tx.QueryContext(qctx,
 		`with schema_keys as (
 		   select c.oid from pg_constraint c
@@ -1442,7 +1447,7 @@ func (c *PostgresSource) ForeignKeys(ctx context.Context, schema *string) ([]For
 		 join pg_class tc on tc.oid = con.confrelid
 		 join pg_namespace tn on tn.oid = tc.relnamespace
 		 where `+visibleForeignKeySQL+`
-		   and has_table_privilege(tc.oid, 'SELECT') and has_schema_privilege(tc.relnamespace, 'USAGE')
+		   and has_schema_privilege(tc.relnamespace, 'USAGE')
 		 order by rn.nspname, rc.relname, con.conname, k.n`, realSchema)
 	if err != nil {
 		return nil, err
@@ -1463,9 +1468,6 @@ func (c *PostgresSource) ForeignKeys(ctx context.Context, schema *string) ([]For
 		mapped = append(mapped, key)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 
@@ -1500,7 +1502,7 @@ func (c *PostgresSource) Structure(ctx context.Context, schema *string, table st
 	if err != nil {
 		return Structure{}, err
 	}
-	oid, err := c.readableTableOID(ctx, tx, realSchema, table)
+	oid, err := c.listedTableOID(ctx, tx, realSchema, table)
 	if err != nil {
 		return Structure{}, err
 	}
@@ -1514,8 +1516,5 @@ func (c *PostgresSource) Structure(ctx context.Context, schema *string, table st
 	out := newStructure()
 	out.Indexes = pgStructureIndexes(keys.indexes)
 	out.Constraints = pgStructureConstraints(keys.constraints, realSchema)
-	if err := tx.Commit(); err != nil {
-		return Structure{}, err
-	}
 	return out, nil
 }

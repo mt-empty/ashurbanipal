@@ -306,12 +306,12 @@ test("a slow tick shows the bar but announces nothing", async ({ page }) => {
   await waitForIdle(page);
 });
 
-test("a tick the role can't read gets the plain-language message", async ({ page }) => {
+test("a tick the role can't read gets the database's message", async ({ page }) => {
   const mock = await setup(page);
   await choose(page, "5 s");
   mock.fail = { status: 403, title: "permission denied for table users", code: "not_readable" };
   await tick(page, mock);
-  await expect(page.locator("#error")).toHaveText("you don't have access to users");
+  await expect(page.locator("#error")).toHaveText("permission denied for table users");
 });
 
 test("the countdown bar stays under the open filter suggestion list", async ({ page }) => {

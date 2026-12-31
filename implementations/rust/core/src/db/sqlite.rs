@@ -88,7 +88,7 @@ async fn allowed_columns_on(
     .bind(table.as_str())
     .fetch_all(&mut *conn)
     .await
-    .map_err(|e| map_unresolved_view(e, table.as_str()))?;
+    .map_err(map_unresolved_view)?;
     Ok(rows.into_iter().map(|(_, name)| name).collect())
 }
 
@@ -96,10 +96,10 @@ async fn allowed_columns_on(
 /// is a view whose definition no longer resolves (a dropped table or column) or
 /// a virtual table whose module is not loaded. `spec/protocol.md` §2 reports
 /// both as `not_readable`.
-fn map_unresolved_view(e: sqlx::Error, table: &str) -> DbError {
+fn map_unresolved_view(e: sqlx::Error) -> DbError {
     if let sqlx::Error::Database(db) = &e {
         if db.code().as_deref() == Some("1") {
-            return DbError::not_allowed(NotAllowedKind::NotReadable, format!("table {table:?}"));
+            return DbError::NotReadable(db.message().to_string());
         }
     }
     DbError::from(e)
@@ -153,7 +153,7 @@ async fn key_metadata_on(
     .bind(table)
     .fetch_all(&mut *conn)
     .await
-    .map_err(|e| map_unresolved_view(e, table))?;
+    .map_err(map_unresolved_view)?;
 
     // (id, seq, table, from, to) — `id` groups columns belonging to
     // the same constraint (composite FKs share an id). The quoted
@@ -467,7 +467,7 @@ async fn table_meta(
     .bind(table.as_str())
     .fetch_all(&mut *conn)
     .await
-    .map_err(|e| map_unresolved_view(e, table.as_str()))?;
+    .map_err(map_unresolved_view)?;
     let (pk_columns, fk_columns) = key_metadata_on(conn, table).await?;
     let unique_keys = unique_keys_on(conn, table, &pk_columns).await?;
     let strict = is_strict(conn, table).await?;
@@ -922,7 +922,7 @@ impl DbSource for SqliteSource {
             .bind(table)
             .fetch_all(&mut *conn)
             .await
-            .map_err(|e| map_unresolved_view(e, table))?;
+            .map_err(map_unresolved_view)?;
             let primary_key = (!pk_columns.is_empty()).then_some(ConstraintPk {
                 name: None,
                 columns: pk_columns,
@@ -1149,7 +1149,7 @@ mod tests {
         .await
         .unwrap();
         let source = SqliteSource::new(pool);
-        let not_readable = |r: Result<(), DbError>| matches!(r, Err(DbError::NotAllowed(d)) if d.kind == NotAllowedKind::NotReadable);
+        let not_readable = |r: Result<(), DbError>| matches!(r, Err(DbError::NotReadable(_)));
         let opts = QueryOpts {
             limit: 10,
             offset: 0,

@@ -22,6 +22,7 @@ from ashurbanipal.db import (
     KeyKind,
     NotAllowed,
     NotAllowedKind,
+    NotReadable,
     QueryFailed,
     QueryOpts,
     QueryTimeout,
@@ -540,9 +541,8 @@ def test_a_view_over_a_dropped_table_is_not_readable(seeded_path) -> None:
         lambda: source.structure(None, "stale"),
         lambda: source.common_values(None, "stale", "id"),
     ):
-        with pytest.raises(NotAllowed) as exc:
+        with pytest.raises(NotReadable):
             call()
-        assert exc.value.kind == NotAllowedKind.NOT_READABLE
 
 
 def test_list_tables_is_bounded_by_the_catalog_timeout(seeded_path, monkeypatch) -> None:

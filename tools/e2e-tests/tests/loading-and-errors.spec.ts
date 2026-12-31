@@ -7,6 +7,7 @@ import {
   gotoApp,
   holdRequests,
   hostRefusal,
+  problem,
   reloadApp,
   selectTable,
   tableData,
@@ -169,4 +170,20 @@ test("a refused load keeps the table's stored sort", async ({ page }) => {
   await page.unrouteAll({ behavior: "wait" });
   await gotoApp(page, "#table=products");
   await expect(page.locator('th[data-col="price"]')).toHaveAttribute("aria-sort", "ascending");
+});
+
+test("a first table the role can't read shows the database's message, and another still opens", async ({ page }) => {
+  const refused = "permission denied for table _conformance_meta";
+  await page.route(dataWith("table", "_conformance_meta"), (route) =>
+    route.fulfill(problem(400, refused, "not_readable")),
+  );
+  await gotoApp(page);
+  await expect(page.locator("#error")).toHaveText(refused);
+  await expect(page.locator("#tables")).toContainText("orders");
+  await selectTable(page, "orders");
+  await expect(page.locator("#error")).toBeHidden();
+
+  await page.locator("#tables").getByText("_conformance_meta", { exact: true }).click();
+  await expect(page.locator("#error")).toHaveText(`Couldn't open _conformance_meta: ${refused}`);
+  await expect(page.locator("#current")).toHaveText("orders");
 });
