@@ -35,8 +35,8 @@ const textAndQuery = text.chain((t) => {
   );
 });
 
-test("property: a query made of the text's own characters, in order, always matches", () => {
-  fc.assert(
+test("property: a query made of the text's own characters, in order, always matches", async () => {
+  await fc.assert(
     fc.property(textAndQuery, ([t, q]) => {
       assert.notEqual(fuzzyScore(q, t), null, `${JSON.stringify(q)} in ${JSON.stringify(t)}`);
     }),
@@ -52,16 +52,16 @@ const flipCase = (s: string, flips: boolean[]): string =>
     })
     .join("");
 
-test("property: matching ignores case", () => {
-  fc.assert(
+test("property: matching ignores case", async () => {
+  await fc.assert(
     fc.property(textAndQuery, fc.array(fc.boolean(), { minLength: 1 }), ([t, q], flips) => {
       assert.equal(fuzzyScore(flipCase(q, flips), t), fuzzyScore(q, t));
     }),
   );
 });
 
-test("property: fuzzyFilter keeps exactly the matching items, best score first, ties in input order", () => {
-  fc.assert(
+test("property: fuzzyFilter keeps exactly the matching items, best score first, ties in input order", async () => {
+  await fc.assert(
     fc.property(text, fc.array(text, { maxLength: 8 }), (q, items) => {
       const out = fuzzyFilter(q, items, (s) => s);
       const scored = items

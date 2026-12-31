@@ -196,7 +196,8 @@ misplaced import shows up as a wrong-looking path.
   Its fast-check properties go in `<module>.property.test.ts`, with shared
   generators in `frontend/test/arbitraries/` and the run config in
   `frontend/test/support/property.ts`. A failure prints a seed and path:
-  `FC_SEED=… FC_PATH=…` replays it, and `mise run frontend:test-props-deep`
+  `FC_SEED=… FC_PATH=…` replays it when you run only that test (`node --test
+  --test-name-pattern='…' <file>`), and `mise run frontend:test-props-deep`
   runs every property at 20000 cases.
   Anything that touches the DOM or observable behaviour stays in the
   Playwright suite (`docs/e2e-testing-guidelines.md`). Do not add a

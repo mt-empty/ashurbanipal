@@ -5,10 +5,10 @@ import { fc } from "./support/property.ts";
 
 const TABLES = [..."01234567"];
 
-test("the routes between two tables are all the shortest ones, each once", () => {
+test("the routes between two tables are all the shortest ones, each once", async () => {
   const table = fc.constantFrom(...TABLES);
   const link = fc.tuple(table, table);
-  fc.assert(
+  await fc.assert(
     fc.property(fc.array(link, { maxLength: 14 }), (links) => {
       const linked = (a: string, b: string) => links.some((l) => l.includes(a) && l.includes(b) && a !== b);
       let walks = [["0"]];

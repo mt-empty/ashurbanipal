@@ -75,8 +75,8 @@ const violations: Record<string, (j: Raw, i: number) => Raw> = {
 };
 
 describe("join validation (spec/protocol.md §5.11.1)", () => {
-  it("property: accepts every spec-valid join and returns its structure", () => {
-    fc.assert(
+  it("property: accepts every spec-valid join and returns its structure", async () => {
+    await fc.assert(
       fc.property(wireJoin, (j) => {
         const json = JSON.stringify(j);
         expect(parseJoin(json)).toEqual(expected(j));
@@ -84,8 +84,8 @@ describe("join validation (spec/protocol.md §5.11.1)", () => {
     );
   });
 
-  it("property: refuses every single structural violation with a BadJoinError", () => {
-    fc.assert(
+  it("property: refuses every single structural violation with a BadJoinError", async () => {
+    await fc.assert(
       fc.property(
         wireJoin.chain((j) =>
           fc.tuple(fc.constant(j), fc.nat({ max: j.joins.length - 1 }), fc.constantFrom(...Object.keys(violations))),
@@ -97,8 +97,8 @@ describe("join validation (spec/protocol.md §5.11.1)", () => {
     );
   });
 
-  it("property: any other input is accepted or refused with a BadJoinError, never another error", () => {
-    fc.assert(
+  it("property: any other input is accepted or refused with a BadJoinError, never another error", async () => {
+    await fc.assert(
       fc.property(
         fc.oneof(
           fc.jsonValue().map((v) => JSON.stringify(v)),

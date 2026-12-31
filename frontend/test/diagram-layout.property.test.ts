@@ -43,8 +43,8 @@ const reachesInto = (a: DiagramPoint, b: DiagramPoint, box: PlacedDiagramBox): b
   Math.max(a.y, b.y) > box.y + EPS &&
   Math.min(a.y, b.y) < box.y + box.height - EPS;
 
-test("property: boxes never overlap, and all lie inside the diagram", () => {
-  fc.assert(
+test("property: boxes never overlap, and all lie inside the diagram", async () => {
+  await fc.assert(
     fc.property(graph, (g) => {
       const { boxes, width, height } = layOutDiagram(g.sizes, linksOf(g));
       boxes.forEach((b, i) => {
@@ -57,8 +57,8 @@ test("property: boxes never overlap, and all lie inside the diagram", () => {
   );
 });
 
-test("property: every link joins its own two rows and passes behind no box", () => {
-  fc.assert(
+test("property: every link joins its own two rows and passes behind no box", async () => {
+  await fc.assert(
     fc.property(graph, (g) => {
       const links = linksOf(g);
       const { boxes, routes } = layOutDiagram(g.sizes, links);
@@ -79,8 +79,8 @@ test("property: every link joins its own two rows and passes behind no box", () 
   );
 });
 
-test("property: without a cycle, a table sits to the right of every table it references", () => {
-  fc.assert(
+test("property: without a cycle, a table sits to the right of every table it references", async () => {
+  await fc.assert(
     fc.property(graph, (g) => {
       const links = linksOf(g).filter((l) => l.from > l.to);
       const { boxes } = layOutDiagram(g.sizes, links);
@@ -89,8 +89,8 @@ test("property: without a cycle, a table sits to the right of every table it ref
   );
 });
 
-test("property: the same schema always gives the same layout", () => {
-  fc.assert(
+test("property: the same schema always gives the same layout", async () => {
+  await fc.assert(
     fc.property(graph, (g) => {
       assert.deepEqual(layOutDiagram(g.sizes, linksOf(g)), layOutDiagram(g.sizes, linksOf(g)));
     }),

@@ -34,8 +34,8 @@ const throwsFilterError = (run: () => unknown): void => {
 };
 
 describe("filter AST validation (spec/protocol.md §5.4.2)", () => {
-  it("property: accepts every spec-valid AST and returns it normalized", () => {
-    fc.assert(
+  it("property: accepts every spec-valid AST and returns it normalized", async () => {
+    await fc.assert(
       fc.property(wireFilter(), (ast) => {
         const json = JSON.stringify(ast);
         expect(parseFilter(json)).toEqual(ast.map(normalized));
@@ -43,8 +43,8 @@ describe("filter AST validation (spec/protocol.md §5.4.2)", () => {
     );
   });
 
-  it("property: in a join, accepts a table position on every condition", () => {
-    fc.assert(
+  it("property: in a join, accepts a table position on every condition", async () => {
+    await fc.assert(
       fc.property(wireFilter({ join: fc.nat({ max: 3 }) }), (ast) => {
         const json = JSON.stringify(ast);
         expect(parseFilterForJoin(json)).toEqual(ast.map(normalized));
@@ -96,8 +96,8 @@ describe("filter AST validation (spec/protocol.md §5.4.2)", () => {
     "table position outside a join": (c) => ({ ...c, join: 0 }),
   };
 
-  it("property: refuses every single structural violation with a FilterError", () => {
-    fc.assert(
+  it("property: refuses every single structural violation with a FilterError", async () => {
+    await fc.assert(
       fc.property(
         wireFilter().chain((ast) =>
           fc.tuple(fc.constant(ast), fc.nat({ max: ast.length - 1 }), fc.constantFrom(...Object.keys(violations))),
@@ -111,16 +111,16 @@ describe("filter AST validation (spec/protocol.md §5.4.2)", () => {
     );
   });
 
-  it("property: refuses a negative or fractional table position in a join", () => {
-    fc.assert(
+  it("property: refuses a negative or fractional table position in a join", async () => {
+    await fc.assert(
       fc.property(wireFilter({ join: fc.constantFrom(-1, 0.5) }), (ast) => {
         throwsFilterError(() => parseFilterForJoin(JSON.stringify(ast)));
       }),
     );
   });
 
-  it("property: refuses more than 10 conditions", () => {
-    fc.assert(
+  it("property: refuses more than 10 conditions", async () => {
+    await fc.assert(
       fc.property(wireFilter(), fc.nat({ max: 3 }), (ast, extra) => {
         const many = Array.from({ length: MAX_CONDITIONS + 1 + extra }, (_, i) => ({
           ...ast[i % ast.length],
@@ -132,8 +132,8 @@ describe("filter AST validation (spec/protocol.md §5.4.2)", () => {
     );
   });
 
-  it("property: any other input is accepted or refused with a FilterError, never another error", () => {
-    fc.assert(
+  it("property: any other input is accepted or refused with a FilterError, never another error", async () => {
+    await fc.assert(
       fc.property(
         fc.oneof(
           fc.jsonValue().map((v) => JSON.stringify(v)),
@@ -249,8 +249,8 @@ describe("filter SQL (spec/protocol.md §5.4.2: values are bound, never spliced)
     return tableWhereClause(parseFilter(JSON.stringify(ast)), table, engine.dialect, PAGE_FIRST_PARAM);
   };
 
-  it("property: the WHERE text depends on the kind and form of the values, never on what they are", () => {
-    fc.assert(
+  it("property: the WHERE text depends on the kind and form of the values, never on what they are", async () => {
+    await fc.assert(
       fc.property(
         filterOn.chain(({ name, ast }) => fc.tuple(fc.constant(name), fc.constant(ast), refill(ast))),
         ([name, a, b]) => {
@@ -260,8 +260,8 @@ describe("filter SQL (spec/protocol.md §5.4.2: values are bound, never spliced)
     );
   });
 
-  it("property: every value is bound whole", () => {
-    fc.assert(
+  it("property: every value is bound whole", async () => {
+    await fc.assert(
       fc.property(filterOn, fc.nat(), ({ name, ast }, i) => {
         // One condition, so that each kind of value is bound in one way.
         const { logic, ...condition } = ast[i % ast.length];
@@ -275,8 +275,8 @@ describe("filter SQL (spec/protocol.md §5.4.2: values are bound, never spliced)
     );
   });
 
-  it("property: a column the table lacks is refused before any SQL is built", () => {
-    fc.assert(
+  it("property: a column the table lacks is refused before any SQL is built", async () => {
+    await fc.assert(
       fc.property(
         catalogTable.chain(({ name, table }) =>
           fc.tuple(

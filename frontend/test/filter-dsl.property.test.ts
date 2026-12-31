@@ -21,8 +21,8 @@ import { fc } from "./support/property.ts";
 
 const utf8 = new TextEncoder();
 
-test("property: any filter AST, written out as box text, parses back to the same AST", () => {
-  fc.assert(
+test("property: any filter AST, written out as box text, parses back to the same AST", async () => {
+  await fc.assert(
     fc.property(filterAst(0), (ast) => {
       const text = printFilter(ast);
       assert.deepEqual(parseFilterDsl(text), ast, text);
@@ -30,8 +30,8 @@ test("property: any filter AST, written out as box text, parses back to the same
   );
 });
 
-test("property: in a join view, quoted aliases round-trip and resolve to their position", () => {
-  fc.assert(
+test("property: in a join view, quoted aliases round-trip and resolve to their position", async () => {
+  await fc.assert(
     fc.property(joinViewFilter(), ([names, ast]) => {
       const text = printFilter(ast, names);
       assert.deepEqual(parseFilterDsl(text, names), ast, text);
@@ -39,8 +39,8 @@ test("property: in a join view, quoted aliases round-trip and resolve to their p
   );
 });
 
-test("property: any input either parses or fails with a position inside the input", () => {
-  fc.assert(
+test("property: any input either parses or fails with a position inside the input", async () => {
+  await fc.assert(
     fc.property(anyFilterText, (input) => {
       let threw: unknown = null;
       try {
@@ -70,8 +70,8 @@ const cellValue = fc.oneof(
   { weight: 1, arbitrary: fc.constant(null) },
 );
 
-test("property: an = button writes a clause that parses to that one condition", () => {
-  fc.assert(
+test("property: an = button writes a clause that parses to that one condition", async () => {
+  await fc.assert(
     fc.property(columnName, fc.array(pathStep, { maxLength: 8 }), cellValue, (column, path, raw) => {
       const clause =
         path.length > 0

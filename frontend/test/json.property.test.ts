@@ -38,8 +38,8 @@ const parses = (text: string): boolean => {
   }
 };
 
-test("property: scanJson accepts exactly what JSON.parse accepts", () => {
-  fc.assert(
+test("property: scanJson accepts exactly what JSON.parse accepts", async () => {
+  await fc.assert(
     fc.property(fc.oneof(jsonText, mutated, fc.string({ unit: "binary", maxLength: 12 })), (text) => {
       assert.equal(scanJson(text) !== null, parses(text), JSON.stringify(text));
     }),
@@ -59,8 +59,8 @@ function valueAt(v: unknown, path: readonly PathStep[]): unknown {
   return path.reduce<unknown>((at, step) => (at as Record<PathStep, unknown>)[step], v);
 }
 
-test("property: every value's kept source text reads back as that value", () => {
-  fc.assert(
+test("property: every value's kept source text reads back as that value", async () => {
+  await fc.assert(
     fc.property(jsonText, (text) => {
       const doc = scanJson(text);
       assert.ok(doc, text);
@@ -88,8 +88,8 @@ test("property: every value's kept source text reads back as that value", () => 
   );
 });
 
-test("property: reindentJson lays out any JSON text exactly as JSON.stringify(v, null, 2)", () => {
-  fc.assert(
+test("property: reindentJson lays out any JSON text exactly as JSON.stringify(v, null, 2)", async () => {
+  await fc.assert(
     fc.property(jsonValue, fc.constantFrom<number | string>(0, 2, "\t"), (v, indent) => {
       assert.equal(reindentJson(JSON.stringify(v, null, indent)), JSON.stringify(v, null, 2));
     }),
@@ -102,8 +102,8 @@ const field = fc.oneof(
   fc.record({ raw: jsonValue.map((v) => JSON.stringify(v)), json: fc.constant(true) }),
 );
 
-test("property: recordJson's text parses back to the row it was built from", () => {
-  fc.assert(
+test("property: recordJson's text parses back to the row it was built from", async () => {
+  await fc.assert(
     fc.property(
       fc.uniqueArray(fc.tuple(fc.string({ unit: "binary" }), field), { maxLength: 6, selector: ([name]) => name }),
       (pairs) => {
