@@ -9621,6 +9621,13 @@ function applyFilter(clause) {
   writeFilterBox(clause);
   submitFilter(clause);
 }
+function whileViewStays(close) {
+  const view = viewIdentity();
+  return (run) => () => {
+    close();
+    if (viewIdentity() === view) run();
+  };
+}
 function bindCompose(btn2, clauses, wrap4 = (run) => run) {
   const go = (mode3) => wrap4(() => applyFilter(composedText(clauses, mode3)))();
   btn2.onclick = (e) => {
@@ -10510,7 +10517,8 @@ function rowLabel(table2, columns, row3) {
   const pk = columns.filter((c) => c.key === "pk");
   return pk.length === 1 ? `${table2.table} \xB7 row ${row3[pk[0].name] ?? ""}` : table2.table;
 }
-function openValueDialog(text, col, { where, opener, filterName: filterName2 = filterColumn(col), act = (run) => run }) {
+function openValueDialog(text, col, { where, opener, filterName: filterName2 = filterColumn(col), act = whileViewStays(() => {
+}) }) {
   $("cell-pop").hidePopover();
   $("value-name").textContent = displayName(col);
   const type = $("value-type");
@@ -10674,17 +10682,13 @@ function openRecordView(columns, rows3, index, def) {
   const next = $("record-next");
   const pos = $("record-pos");
   pos.style.minWidth = `${`${rows3.length} of ${rows3.length}`.length}ch`;
-  const view = viewIdentity();
   const ctx = {
     table: table2,
     columns,
     owners: new Map(columns.map((c) => [c.name, columnTable(c)])),
     def,
     meta: tableMeta(table2),
-    act: (run) => () => {
-      dialog4().close();
-      if (viewIdentity() === view) run();
-    }
+    act: whileViewStays(() => dialog4().close())
   };
   const show = (i) => {
     const row3 = rows3[i];

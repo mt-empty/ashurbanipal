@@ -81,7 +81,7 @@ test("a record left open by Back keeps its own table's referrers, and its links 
 });
 
 test("a record left open by Back to a join keeps its foreign key links", async ({ page }) => {
-  await gotoApp(page, "#table=orders&join=" + encodeURIComponent("FROM orders o JOIN users u ON o.user_id = u.id"));
+  await gotoApp(page, `#table=orders&join=${encodeURIComponent("FROM orders o JOIN users u ON o.user_id = u.id")}`);
   await selectTable(page, "events");
   await page.locator("#tbody .record-btn").first().click();
   const userLinks = page.locator('#record-dl dd[data-col="user_id"] .record-link');

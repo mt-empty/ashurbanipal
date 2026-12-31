@@ -6,7 +6,7 @@
 import { $, copyText, el } from "../core/dom.js";
 import { modKeyLabel } from "../core/platform.js";
 import type { Column, Row, TableRef } from "../core/types.js";
-import type { Wrap } from "./filter-ui.js";
+import { type Wrap, whileViewStays } from "./filter-ui.js";
 import { returnFocusToGrid } from "./grid-anchor.js";
 import { displayName, filterColumn } from "./join-view.js";
 import { type JsonCellOptions, jsonCellTree } from "./json-cell-tree.js";
@@ -42,7 +42,7 @@ interface ValueOrigin {
 export function openValueDialog(
   text: string,
   col: Column,
-  { where, opener, filterName = filterColumn(col), act = (run) => run }: ValueOrigin,
+  { where, opener, filterName = filterColumn(col), act = whileViewStays(() => {}) }: ValueOrigin,
 ): void {
   $("cell-pop").hidePopover();
   $("value-name").textContent = displayName(col);

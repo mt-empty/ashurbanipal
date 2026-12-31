@@ -1,12 +1,12 @@
 import { $, copyText, disableEnds, el, viewTransition } from "../core/dom.js";
-import { columnTable, tableInView, viewIdentity } from "../core/state.js";
+import { columnTable, tableInView } from "../core/state.js";
 import type { Column, ConstraintFk, JoinDef, Row, TableRef } from "../core/types.js";
 import { compositeLabel, refTarget } from "../lib/column-key.js";
 import { eqClause, neClause } from "../lib/filter-dsl.js";
 import { formatCellValue, rendersAsJson, warnBadJsonCell } from "../lib/format.js";
 import { recordJson } from "../lib/json-text.js";
 import { copyButton, eqButton, fkLink, keyIcon, typeChip } from "./column-parts.js";
-import { bindCompose, type Wrap } from "./filter-ui.js";
+import { bindCompose, type Wrap, whileViewStays } from "./filter-ui.js";
 import { returnFocusToGrid, sameRowRecordButton } from "./grid-anchor.js";
 import { columnKey, displayName, filterColumn, tableGroups } from "./join-view.js";
 import { jsonCellTree } from "./json-cell-tree.js";
@@ -25,8 +25,7 @@ function recordGroups(columns: Column[], def: JoinDef | undefined): { label?: st
   return def && columns.some((c) => c.join !== undefined) ? tableGroups(columns, def) : [{ columns }];
 }
 
-// What the dialog was opened for. `act` wraps a field's click: it closes the
-// dialog, and runs only while that view is still the one in state.
+// What the dialog was opened for. `act` wraps a field's click.
 interface RecordContext {
   table: TableRef | null;
   columns: Column[];
@@ -200,17 +199,13 @@ export function openRecordView(columns: Column[], rows: Row[], index: number, de
   // Its longest text's width, so the buttons beside it stay put from 9 to 10.
   const pos = $("record-pos");
   pos.style.minWidth = `${`${rows.length} of ${rows.length}`.length}ch`;
-  const view = viewIdentity();
   const ctx: RecordContext = {
     table,
     columns,
     owners: new Map(columns.map((c) => [c.name, columnTable(c)])),
     def,
     meta: tableMeta(table),
-    act: (run) => () => {
-      dialog().close();
-      if (viewIdentity() === view) run();
-    },
+    act: whileViewStays(() => dialog().close()),
   };
   const show = (i: number) => {
     const row = rows[i];
