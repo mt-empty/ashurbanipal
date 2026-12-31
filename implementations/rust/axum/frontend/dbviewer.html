@@ -6772,7 +6772,7 @@ function drillInClause(entry, row3) {
     entry.columns.map((c) => ({ column: c.from, from: c.to }))
   );
 }
-function renderList(container, target, entries2, row3, dismiss, column) {
+function renderList(container, target, entries2, row3, act, column) {
   if (entries2.length === 0) {
     container.replaceChildren(msg2("nothing references this table"));
     return;
@@ -6791,12 +6791,9 @@ function renderList(container, target, entries2, row3, dismiss, column) {
       } else {
         const clause = drillInClause(entry, row3);
         btn2.title = `go to ${label2} where ${clause}`;
-        btn2.onclick = () => {
-          dismiss();
-          navigateWithSeededFilter(near(target, entry.schema, entry.table), clause);
-        };
+        btn2.onclick = act(() => navigateWithSeededFilter(near(target, entry.schema, entry.table), clause));
       }
-      const single = singleColumnButton(target, entry, row3, dismiss, column);
+      const single = singleColumnButton(target, entry, row3, act, column);
       if (!single) return [btn2];
       if (btn2.disabled) return [btn2, single];
       const wrap4 = el("div", "refby-row");
@@ -6805,7 +6802,7 @@ function renderList(container, target, entries2, row3, dismiss, column) {
     })
   );
 }
-function singleColumnButton(target, entry, row3, dismiss, column) {
+function singleColumnButton(target, entry, row3, act, column) {
   const pair = entry.columns.length > 1 ? entry.columns.find((c) => c.to === column) : void 0;
   const value = pair && row3[pair.to];
   if (!pair || value == null) return null;
@@ -6814,10 +6811,7 @@ function singleColumnButton(target, entry, row3, dismiss, column) {
   btn2.append(el("span", void 0, `only ${pair.from} = ${value}`));
   btn2.type = "button";
   btn2.title = `go to ${fkTarget(entry)} where ${clause}`;
-  btn2.onclick = () => {
-    dismiss();
-    navigateWithSeededFilter(near(target, entry.schema, entry.table), clause);
-  };
+  btn2.onclick = act(() => navigateWithSeededFilter(near(target, entry.schema, entry.table), clause));
   return btn2;
 }
 var SWITCH_DELAY_MS = 150;
@@ -6848,21 +6842,19 @@ pop3.addEventListener("pointerover", (e) => {
 });
 pop3.addEventListener("pointerleave", () => pointTo(null));
 pop3.addEventListener("focusin", (e) => setOpenRow(rowOf(e)));
-function renderReferencedBy(container, row3, dismiss, column) {
+function renderReferencedBy(container, table2, row3, act, column) {
   const token = (renderTokens.get(container) ?? 0) + 1;
   renderTokens.set(container, token);
   setOpenRow(null);
-  const table2 = tableInView();
-  if (table2 === null) return;
   const hit = peekReferencedBy(table2);
   if (hit) {
-    renderList(container, table2, hit, row3, dismiss, column);
+    renderList(container, table2, hit, row3, act, column);
     return;
   }
   container.replaceChildren(msg2("loading\u2026"));
   fetchReferencedBy(table2).then((entries2) => {
     if (renderTokens.get(container) !== token) return;
-    renderList(container, table2, entries2, row3, dismiss, column);
+    renderList(container, table2, entries2, row3, act, column);
   }).catch((e) => {
     if (renderTokens.get(container) !== token) return;
     container.replaceChildren(msg2(e.message));
@@ -6870,10 +6862,16 @@ function renderReferencedBy(container, row3, dismiss, column) {
 }
 returnFocusOnClose($("refby-pop"), () => anchorOf($("refby-pop")));
 function openReferencedByPopover(e, row3, column) {
+  const table2 = tableInView();
+  if (table2 === null) return;
   const cell = e.currentTarget;
   anchorPopover($("refby-pop"), "--refby-anchor", cell, sameRowCell(row3, cell));
   $("refby-pop").showPopover({ source: cell });
-  renderReferencedBy($("refby-pop-list"), row3, () => $("refby-pop").hidePopover(), column);
+  const act = (run) => () => {
+    $("refby-pop").hidePopover();
+    run();
+  };
+  renderReferencedBy($("refby-pop-list"), table2, row3, act, column);
 }
 
 // src/features/join-form.ts
@@ -10694,7 +10692,7 @@ function openRecordView(columns, rows3, index, def) {
     disableEnds(prev, next, { atStart: i === 0, atEnd: i === rows3.length - 1 });
     prev.onclick = () => show(i - 1);
     next.onclick = () => show(i + 1);
-    if (table2 !== null) renderReferencedBy($("record-referenced-by"), row3, () => dialog4().close());
+    if (table2 !== null) renderReferencedBy($("record-referenced-by"), table2, row3, ctx.act);
     copyRowBtn.onclick = () => copyText(recordAsJson(columns, row3), copyRowBtn);
   };
   show(index);

@@ -57,6 +57,27 @@ test("the record dialog's 'referenced by' section drills in and closes the dialo
   await expect(page.locator("#filter")).toHaveValue(`user_id = '${userId}'`);
 });
 
+test("a record left open by Back keeps its own table's referrers, and its links no longer act", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "users");
+  await selectTable(page, "events");
+  await page.locator("#tbody .record-btn").first().click();
+  const referrers = page.locator("#record-referenced-by .refby-entry");
+  const ofEvents = [/audit_log \(event_id\)/, /payments \(related_event_id\)/];
+  await expect(referrers).toHaveText(ofEvents);
+
+  await page.goBack();
+  await waitForTable(page, "users");
+  await page.locator("#record-next").click();
+  await expect(referrers).toHaveText(ofEvents);
+
+  await referrers.last().click();
+  await expect(page.locator("#record-dialog")).toBeHidden();
+  await waitForIdle(page);
+  await expect(page.locator("#current")).toHaveText("users");
+  await expect(page.locator("#error")).toBeEmpty();
+});
+
 test("a composite-key referrer drills in with an AND filter over both columns", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "inventory_locations");

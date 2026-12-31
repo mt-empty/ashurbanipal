@@ -217,7 +217,7 @@ export function openRecordView(columns: Column[], rows: Row[], index: number, de
     disableEnds(prev, next, { atStart: i === 0, atEnd: i === rows.length - 1 });
     prev.onclick = () => show(i - 1);
     next.onclick = () => show(i + 1);
-    if (table !== null) renderReferencedBy($("record-referenced-by"), row, () => dialog().close());
+    if (table !== null) renderReferencedBy($("record-referenced-by"), table, row, ctx.act);
     copyRowBtn.onclick = () => copyText(recordAsJson(columns, row), copyRowBtn);
   };
   show(index);

@@ -6,6 +6,7 @@ import { fkTarget } from "../lib/column-key.js";
 import { createPromiseCache } from "../lib/promise-cache.js";
 import { near, refKey, tableParams } from "../lib/table-ref.js";
 import { rowClauses } from "./column-parts.js";
+import type { Wrap } from "./filter-ui.js";
 import { anchorOf, anchorPopover, sameRowCell } from "./grid-anchor.js";
 import { returnFocusOnClose } from "./popover-focus.js";
 import { navigateWithSeededFilter } from "./view-history.js";
@@ -61,7 +62,7 @@ function renderList(
   target: TableRef,
   entries: ReferencedByEntry[],
   row: Row,
-  dismiss: () => void,
+  act: Wrap,
   column: string | undefined,
 ): void {
   if (entries.length === 0) {
@@ -90,13 +91,10 @@ function renderList(
       } else {
         const clause = drillInClause(entry, row);
         btn.title = `go to ${label} where ${clause}`;
-        btn.onclick = () => {
-          dismiss();
-          // A referrer's `schema` is relative to the table it references (spec/protocol.md §5.9).
-          navigateWithSeededFilter(near(target, entry.schema, entry.table), clause);
-        };
+        // A referrer's `schema` is relative to the table it references (spec/protocol.md §5.9).
+        btn.onclick = act(() => navigateWithSeededFilter(near(target, entry.schema, entry.table), clause));
       }
-      const single = singleColumnButton(target, entry, row, dismiss, column);
+      const single = singleColumnButton(target, entry, row, act, column);
       if (!single) return [btn];
       // Focus can't open a disabled line's side menu, so its option stays an indented line.
       if (btn.disabled) return [btn, single];
@@ -113,7 +111,7 @@ function singleColumnButton(
   target: TableRef,
   entry: ReferencedByEntry,
   row: Row,
-  dismiss: () => void,
+  act: Wrap,
   column: string | undefined,
 ): HTMLButtonElement | null {
   const pair = entry.columns.length > 1 ? entry.columns.find((c) => c.to === column) : undefined;
@@ -124,10 +122,7 @@ function singleColumnButton(
   btn.append(el("span", undefined, `only ${pair.from} = ${value}`));
   btn.type = "button";
   btn.title = `go to ${fkTarget(entry)} where ${clause}`;
-  btn.onclick = () => {
-    dismiss();
-    navigateWithSeededFilter(near(target, entry.schema, entry.table), clause);
-  };
+  btn.onclick = act(() => navigateWithSeededFilter(near(target, entry.schema, entry.table), clause));
   return btn;
 }
 
@@ -169,24 +164,28 @@ pop.addEventListener("pointerover", (e) => {
 pop.addEventListener("pointerleave", () => pointTo(null));
 pop.addEventListener("focusin", (e) => setOpenRow(rowOf(e)));
 
-// `column` is the clicked cell's; the record view has none.
-export function renderReferencedBy(container: HTMLElement, row: Row, dismiss: () => void, column?: string): void {
+// `table` is the row's own: Back can change the view behind an open record. `act` wraps each
+// link's click. `column` is the clicked cell's; the record view has none.
+export function renderReferencedBy(
+  container: HTMLElement,
+  table: TableRef,
+  row: Row,
+  act: Wrap,
+  column?: string,
+): void {
   const token = (renderTokens.get(container) ?? 0) + 1;
   renderTokens.set(container, token);
   setOpenRow(null);
-  // Only offered in a table view: a join row has several tables.
-  const table = tableInView();
-  if (table === null) return;
   const hit = peekReferencedBy(table);
   if (hit) {
-    renderList(container, table, hit, row, dismiss, column);
+    renderList(container, table, hit, row, act, column);
     return;
   }
   container.replaceChildren(msg("loading…"));
   fetchReferencedBy(table)
     .then((entries) => {
       if (renderTokens.get(container) !== token) return;
-      renderList(container, table, entries, row, dismiss, column);
+      renderList(container, table, entries, row, act, column);
     })
     .catch((e) => {
       if (renderTokens.get(container) !== token) return;
@@ -200,9 +199,16 @@ returnFocusOnClose($("refby-pop"), () => anchorOf($("refby-pop")));
 // FK-cell click). Separate anchor-name from #cell-pop's — both can be
 // resolved from one render pass.
 export function openReferencedByPopover(e: MouseEvent, row: Row, column: string): void {
+  // Only offered in a table view: a join row has several tables.
+  const table = tableInView();
+  if (table === null) return;
   const cell = e.currentTarget as HTMLElement;
   anchorPopover($("refby-pop"), "--refby-anchor", cell, sameRowCell(row, cell));
   // `source` puts the pop-up after its cell in Tab order.
   $("refby-pop").showPopover({ source: cell });
-  renderReferencedBy($("refby-pop-list"), row, () => $("refby-pop").hidePopover(), column);
+  const act: Wrap = (run) => () => {
+    $("refby-pop").hidePopover();
+    run();
+  };
+  renderReferencedBy($("refby-pop-list"), table, row, act, column);
 }
