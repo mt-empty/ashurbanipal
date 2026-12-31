@@ -7,6 +7,7 @@ import {
   goForward,
   gotoApp,
   holdRequests,
+  openRawJson,
   reloadApp,
   selectTable,
   tableList,
@@ -271,4 +272,43 @@ test("view keys left in the query string are dropped from the page URL", async (
   await gotoApp(page, "?table=orders&filter=x#table=users");
   await expectTable(page, "users");
   expect(new URL(page.url()).search).toBe("");
+});
+
+const openWindows: Record<string, (page: Page) => Promise<void>> = {
+  record: (page) => page.locator("#tbody .record-btn").first().click(),
+  value: (page) =>
+    page
+      .locator('td[data-col="doc"] .cell-text')
+      .first()
+      .click({ modifiers: ["ControlOrMeta"] }),
+  structure: (page) => page.locator("#structure-btn").click(),
+  "raw JSON": openRawJson,
+  diagram: (page) => page.locator("#diagram-btn").click(),
+  join: (page) => page.locator("#join-btn").click(),
+};
+for (const [name, open] of Object.entries(openWindows)) {
+  test(`Back closes the ${name} window`, async ({ page }) => {
+    await gotoApp(page);
+    await selectTable(page, "orders");
+    await selectTable(page, "json_docs");
+    await open(page);
+    await expect(page.locator("dialog[open]")).toHaveCount(1);
+
+    await goBack(page);
+    await expectTable(page, "orders");
+    await expect(page.locator("dialog[open]")).toHaveCount(0);
+  });
+}
+
+test("Back closes a value window and the record under it", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "orders");
+  await selectTable(page, "json_docs");
+  await page.locator("#tbody .record-btn").first().click();
+  await page.locator("#record-dl .record-show-all").first().click();
+  await expect(page.locator("dialog[open]")).toHaveCount(2);
+
+  await goBack(page);
+  await expectTable(page, "orders");
+  await expect(page.locator("dialog[open]")).toHaveCount(0);
 });

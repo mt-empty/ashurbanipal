@@ -1,14 +1,5 @@
 import { expect, type Locator, type Page, test } from "./support/fixtures";
-import {
-  apiCall,
-  failRequests,
-  goBack,
-  gotoApp,
-  pageParams,
-  recordRequests,
-  reloadApp,
-  selectTable,
-} from "./support/helpers";
+import { apiCall, failRequests, gotoApp, pageParams, recordRequests, reloadApp, selectTable } from "./support/helpers";
 
 // Seed shape (conformance/seed): orders references users, and reviews references orders and products;
 // inventory_counts has a two-column key; warehouse.shipments references public.orders. saved_reports
@@ -303,14 +294,6 @@ test("trying again also reloads a table list that failed", async ({ page }) => {
   await page.getByRole("button", { name: "try again" }).click();
   await expect(page.locator(".dg-table.current .dg-name")).toHaveText("orders");
   await expect(page.locator('#tables [data-table="orders"]')).toHaveCount(1);
-});
-
-test("a step back closes the diagram", async ({ page }) => {
-  await gotoApp(page, "#table=orders");
-  await selectTable(page, "users");
-  await openDiagram(page);
-  await goBack(page);
-  await expect(page.locator("#diagram-dialog")).toBeHidden();
 });
 
 const routeTo = (page: Page) => page.getByRole("searchbox", { name: /^route from .+ to$/ });

@@ -1,6 +1,15 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./support/fixtures";
-import { apiCall, gotoApp, selectTable, uiState, waitForIdle, waitForTable } from "./support/helpers";
+import {
+  apiCall,
+  dataWith,
+  gotoApp,
+  holdRequests,
+  selectTable,
+  uiState,
+  waitForIdle,
+  waitForTable,
+} from "./support/helpers";
 
 // Seed shape (conformance/seed): public.users is referenced by orders.user_id
 // and support_tickets.(user_id, assigned_admin_id); public.inventory_locations
@@ -57,16 +66,19 @@ test("the record dialog's 'referenced by' section drills in and closes the dialo
   await expect(page.locator("#filter")).toHaveValue(`user_id = '${userId}'`);
 });
 
-test("a record left open by Back keeps its own table's referrers, and its links no longer act", async ({ page }) => {
+test("a record opened during a slow switch keeps its own table's referrers, and its links no longer act", async ({
+  page,
+}) => {
   await gotoApp(page);
-  await selectTable(page, "users");
   await selectTable(page, "events");
+  const release = await holdRequests(page, dataWith("table", "users"));
+  await page.locator('#tables [data-table="users"]').click();
   await page.locator("#tbody .record-btn").first().click();
   const referrers = page.locator("#record-referenced-by .refby-entry");
   const ofEvents = [/audit_log \(event_id\)/, /payments \(related_event_id\)/];
   await expect(referrers).toHaveText(ofEvents);
 
-  await page.goBack();
+  release();
   await waitForTable(page, "users");
   await page.locator("#record-next").click();
   await expect(referrers).toHaveText(ofEvents);
@@ -80,16 +92,21 @@ test("a record left open by Back keeps its own table's referrers, and its links 
   await expect(page.locator("#error")).toBeEmpty();
 });
 
-test("a record left open by Back to a join keeps its foreign key links", async ({ page }) => {
-  await gotoApp(page, `#table=orders&join=${encodeURIComponent("FROM orders o JOIN users u ON o.user_id = u.id")}`);
+test("a record opened during a slow switch to a join keeps its foreign key links", async ({ page }) => {
+  await gotoApp(page);
   await selectTable(page, "events");
+  const release = await holdRequests(page, apiCall("/tables/join"));
+  await page.locator("#join-btn").click();
+  await page.locator("#join-mode-sql").click();
+  await page.locator("#join-sql").fill("FROM orders o JOIN users u ON o.user_id = u.id");
+  await page.locator("#join-run").click();
   await page.locator("#tbody .record-btn").first().click();
   const userLinks = page.locator('#record-dl dd[data-col="user_id"] .record-link');
   await expect(userLinks).toHaveCount(1);
   const title = /^go to users\.id = /;
   await expect(userLinks).toHaveAttribute("title", title);
 
-  await page.goBack();
+  release();
   await expect(page.locator("#current")).toContainText("⋈");
   // The next row with a user: some events have none.
   const next = page.locator("#record-next");
@@ -100,24 +117,6 @@ test("a record left open by Back to a join keeps its foreign key links", async (
   )
     await next.click();
   await expect(userLinks).toHaveAttribute("title", title);
-});
-
-test("a record left open by Back to a table of the same name in another schema no longer acts", async ({ page }) => {
-  await gotoApp(page, "#schema=warehouse&table=users");
-  await page.locator("#schema-select").selectOption("public");
-  await selectTable(page, "users");
-  await page.locator("#tbody .record-btn").first().click();
-  await expect(page.locator('#record-dl dd[data-col="email"]')).toBeVisible();
-
-  // The schema switch opened another table first, so warehouse.users is two steps back.
-  await page.evaluate(() => history.go(-2));
-  await expect(page.locator("#schema-select")).toHaveValue("warehouse");
-  await waitForTable(page, "users");
-  await page.locator('#record-dl [data-col="id"] .filter-eq').click();
-  await expect(page.locator("#record-dialog")).toBeHidden();
-  await waitForIdle(page);
-  await expect(page.locator("#filter")).toHaveValue("");
-  await expect(page.locator("#error")).toBeEmpty();
 });
 
 test("a composite-key referrer drills in with an AND filter over both columns", async ({ page }) => {

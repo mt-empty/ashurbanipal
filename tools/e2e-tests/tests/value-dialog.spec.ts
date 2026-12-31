@@ -1,5 +1,13 @@
 import { expect, test } from "./support/fixtures";
-import { applyFilter, gotoApp, selectTable, waitForIdle, waitForTable } from "./support/helpers";
+import {
+  applyFilter,
+  dataWith,
+  gotoApp,
+  holdRequests,
+  selectTable,
+  waitForIdle,
+  waitForTable,
+} from "./support/helpers";
 
 async function failedPaymentJson(page: import("@playwright/test").Page) {
   await gotoApp(page);
@@ -190,10 +198,11 @@ test("opening the ⌘ / Ctrl note re-checks which cells are cut off, so outlines
   await expect(short).not.toHaveClass(/expandable/);
 });
 
-test("a value window left open by Back no longer filters", async ({ page }) => {
+test("a value window opened during a slow switch no longer filters", async ({ page }) => {
   await gotoApp(page);
-  await selectTable(page, "orders");
   await selectTable(page, "json_docs");
+  const release = await holdRequests(page, dataWith("table", "orders"));
+  await page.locator('#tables [data-table="orders"]').click();
   await page
     .locator('td[data-col="doc"] .cell-text')
     .first()
@@ -201,7 +210,7 @@ test("a value window left open by Back no longer filters", async ({ page }) => {
   const leaf = page.locator("#value-json .json-line", { has: page.locator(".filter-eq") }).first();
   await expect(leaf).toBeVisible();
 
-  await page.goBack();
+  release();
   await waitForTable(page, "orders");
   await leaf.hover();
   await leaf.locator(".filter-eq").click();

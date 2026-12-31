@@ -103,7 +103,12 @@ export function syncUrl(replaceHistory: boolean): void {
   written = query;
 }
 
+// Windows about the view, closed by a history step, which can put another view behind them.
+// The value window comes first: it can lie over the record. The join dialog closes itself.
+const VIEW_WINDOWS = ["value-dialog", "record-dialog", "structure-dialog", "payload-dialog", "diagram-dialog"];
+
 window.addEventListener("popstate", () => {
+  for (const id of VIEW_WINDOWS) $<HTMLDialogElement>(id).close();
   // Start-up's own load chain would race a restore; reloading this entry is the clean one.
   if (written === null) {
     location.reload();
