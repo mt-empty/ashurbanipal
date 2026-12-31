@@ -12,6 +12,7 @@ import {
   state,
   tableInView,
   tableLabelOf,
+  viewIdentity,
 } from "../core/state.js";
 import type { Column, ColumnClass, CommonValue, FilterItem, TableRef } from "../core/types.js";
 import {
@@ -84,6 +85,18 @@ export function applyFilter(clause: string): void {
 
 /** Wraps a filter action the way its container needs, closing the container first. */
 export type Wrap = (run: () => void) => () => void;
+
+/**
+ * The Wrap of a window over the grid. `close` always runs, the action only while the view the window
+ * was opened on is still the one in place: Back, or a slow switch, can change it behind the window.
+ */
+export function whileViewStays(close: () => void): Wrap {
+  const view = viewIdentity();
+  return (run) => () => {
+    close();
+    if (viewIdentity() === view) run();
+  };
+}
 
 // A click-to-filter button. A plain click replaces the filter with `clauses.eq`;
 // with a key held (compose-keys.ts) it adds to the box's text.

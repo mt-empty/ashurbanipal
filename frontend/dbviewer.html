@@ -4281,9 +4281,6 @@ var lastPayload = null;
 function getLastPayload() {
   return lastPayload;
 }
-function shownColumnClass(name) {
-  return lastPayload?.columns.find((c) => c.name === name)?.class;
-}
 var lastRowDiffKey = null;
 var lastPayloadView = null;
 function columnsInView() {
@@ -6499,24 +6496,27 @@ function typeChip(col) {
   chip.title = col.type;
   return chip;
 }
-function rowClauses(row3, pairs) {
+function rowClauses({ row: row3, columns }, pairs) {
   return filterClauses(
-    pairs.map(({ column, from }) => ({ column, value: row3[from], cls: shownColumnClass(from) }))
+    pairs.map(({ column, from }) => ({
+      column,
+      value: row3[from],
+      cls: columns.find((c) => c.name === from)?.class
+    }))
   );
 }
-function fkLink(col, raw, row3, meta) {
+function fkLink(col, raw, of, owner, meta) {
   const ref = col.references;
   const fk = ref ? void 0 : meta?.compositeFkOf.get(col.name);
   if (!ref && !fk) return null;
-  const owner = columnTable(col);
   if (owner === null) return null;
   if (ref) {
     const clause2 = filterClause(columnText(ref.column), "=", raw, col.class);
     return { title: `go to ${refTarget(ref)} = ${raw}`, target: near(owner, ref.schema, ref.table), clause: clause2 };
   }
-  if (!fk?.columns.every((c) => row3[c.from] != null)) return null;
+  if (!fk?.columns.every((c) => of.row[c.from] != null)) return null;
   const clause = rowClauses(
-    row3,
+    of,
     fk.columns.map((c) => ({ column: c.to, from: c.from }))
   );
   return { title: `go to ${fkTarget(fk)} where ${clause}`, target: near(owner, fk.schema, fk.table), clause };
@@ -6766,13 +6766,14 @@ function msg2(text) {
   const p = el("p", "refby-empty", text);
   return p;
 }
-function drillInClause(entry, row3) {
+function drillInClause(entry, of) {
   return rowClauses(
-    row3,
+    of,
     entry.columns.map((c) => ({ column: c.from, from: c.to }))
   );
 }
-function renderList(container, target, entries2, row3, dismiss, column) {
+function renderList(container, target, entries2, of, act, column) {
+  const { row: row3 } = of;
   if (entries2.length === 0) {
     container.replaceChildren(msg2("nothing references this table"));
     return;
@@ -6789,14 +6790,11 @@ function renderList(container, target, entries2, row3, dismiss, column) {
         btn2.disabled = true;
         btn2.title = nullPair.to in row3 ? `${nullPair.to} is null in this row \u2014 no filter is expressible` : "this table has no primary key \u2014 no filter is expressible";
       } else {
-        const clause = drillInClause(entry, row3);
+        const clause = drillInClause(entry, of);
         btn2.title = `go to ${label2} where ${clause}`;
-        btn2.onclick = () => {
-          dismiss();
-          navigateWithSeededFilter(near(target, entry.schema, entry.table), clause);
-        };
+        btn2.onclick = act(() => navigateWithSeededFilter(near(target, entry.schema, entry.table), clause));
       }
-      const single = singleColumnButton(target, entry, row3, dismiss, column);
+      const single = singleColumnButton(target, entry, of, act, column);
       if (!single) return [btn2];
       if (btn2.disabled) return [btn2, single];
       const wrap4 = el("div", "refby-row");
@@ -6805,19 +6803,16 @@ function renderList(container, target, entries2, row3, dismiss, column) {
     })
   );
 }
-function singleColumnButton(target, entry, row3, dismiss, column) {
+function singleColumnButton(target, entry, of, act, column) {
   const pair = entry.columns.length > 1 ? entry.columns.find((c) => c.to === column) : void 0;
-  const value = pair && row3[pair.to];
+  const value = pair && of.row[pair.to];
   if (!pair || value == null) return null;
-  const clause = rowClauses(row3, [{ column: pair.from, from: pair.to }]);
+  const clause = rowClauses(of, [{ column: pair.from, from: pair.to }]);
   const btn2 = el("button", "refby-entry refby-single");
   btn2.append(el("span", void 0, `only ${pair.from} = ${value}`));
   btn2.type = "button";
   btn2.title = `go to ${fkTarget(entry)} where ${clause}`;
-  btn2.onclick = () => {
-    dismiss();
-    navigateWithSeededFilter(near(target, entry.schema, entry.table), clause);
-  };
+  btn2.onclick = act(() => navigateWithSeededFilter(near(target, entry.schema, entry.table), clause));
   return btn2;
 }
 var SWITCH_DELAY_MS = 150;
@@ -6848,32 +6843,36 @@ pop3.addEventListener("pointerover", (e) => {
 });
 pop3.addEventListener("pointerleave", () => pointTo(null));
 pop3.addEventListener("focusin", (e) => setOpenRow(rowOf(e)));
-function renderReferencedBy(container, row3, dismiss, column) {
+function renderReferencedBy(container, table2, of, act, column) {
   const token = (renderTokens.get(container) ?? 0) + 1;
   renderTokens.set(container, token);
   setOpenRow(null);
-  const table2 = tableInView();
-  if (table2 === null) return;
   const hit = peekReferencedBy(table2);
   if (hit) {
-    renderList(container, table2, hit, row3, dismiss, column);
+    renderList(container, table2, hit, of, act, column);
     return;
   }
   container.replaceChildren(msg2("loading\u2026"));
   fetchReferencedBy(table2).then((entries2) => {
     if (renderTokens.get(container) !== token) return;
-    renderList(container, table2, entries2, row3, dismiss, column);
+    renderList(container, table2, entries2, of, act, column);
   }).catch((e) => {
     if (renderTokens.get(container) !== token) return;
     container.replaceChildren(msg2(e.message));
   });
 }
 returnFocusOnClose($("refby-pop"), () => anchorOf($("refby-pop")));
-function openReferencedByPopover(e, row3, column) {
+function openReferencedByPopover(e, of, column) {
+  const table2 = tableInView();
+  if (table2 === null) return;
   const cell = e.currentTarget;
-  anchorPopover($("refby-pop"), "--refby-anchor", cell, sameRowCell(row3, cell));
+  anchorPopover($("refby-pop"), "--refby-anchor", cell, sameRowCell(of.row, cell));
   $("refby-pop").showPopover({ source: cell });
-  renderReferencedBy($("refby-pop-list"), row3, () => $("refby-pop").hidePopover(), column);
+  const act = (run) => () => {
+    $("refby-pop").hidePopover();
+    run();
+  };
+  renderReferencedBy($("refby-pop-list"), table2, of, act, column);
 }
 
 // src/features/join-form.ts
@@ -9622,6 +9621,13 @@ function applyFilter(clause) {
   writeFilterBox(clause);
   submitFilter(clause);
 }
+function whileViewStays(close) {
+  const view = viewIdentity();
+  return (run) => () => {
+    close();
+    if (viewIdentity() === view) run();
+  };
+}
 function bindCompose(btn2, clauses, wrap4 = (run) => run) {
   const go = (mode3) => wrap4(() => applyFilter(composedText(clauses, mode3)))();
   btn2.onclick = (e) => {
@@ -10511,7 +10517,8 @@ function rowLabel(table2, columns, row3) {
   const pk = columns.filter((c) => c.key === "pk");
   return pk.length === 1 ? `${table2.table} \xB7 row ${row3[pk[0].name] ?? ""}` : table2.table;
 }
-function openValueDialog(text, col, { where, opener, filterName: filterName2 = filterColumn(col), act = (run) => run }) {
+function openValueDialog(text, col, { where, opener, filterName: filterName2 = filterColumn(col), act = whileViewStays(() => {
+}) }) {
   $("cell-pop").hidePopover();
   $("value-name").textContent = displayName(col);
   const type = $("value-type");
@@ -10565,7 +10572,7 @@ var cutWatch = new ResizeObserver((entries2) => {
   }
 });
 function fieldValue(col, raw, row3, ctx) {
-  const { table: table2, columns, def, meta, act } = ctx;
+  const { table: table2, columns, owners, def, meta, act } = ctx;
   const dd = el("dd");
   const box2 = el("div", "record-value");
   const value = el("div");
@@ -10591,7 +10598,7 @@ function fieldValue(col, raw, row3, ctx) {
     return dd;
   }
   const text = formatCellValue(col, raw);
-  const link = fkLink(col, raw, row3, meta);
+  const link = fkLink(col, raw, { row: row3, columns }, owners.get(col.name) ?? null, meta);
   if (!link) {
     value.append(text);
     return dd;
@@ -10675,16 +10682,13 @@ function openRecordView(columns, rows3, index, def) {
   const next = $("record-next");
   const pos = $("record-pos");
   pos.style.minWidth = `${`${rows3.length} of ${rows3.length}`.length}ch`;
-  const view = viewKey(state.view);
   const ctx = {
     table: table2,
     columns,
+    owners: new Map(columns.map((c) => [c.name, columnTable(c)])),
     def,
     meta: tableMeta(table2),
-    act: (run) => () => {
-      dialog4().close();
-      if (viewKey(state.view) === view) run();
-    }
+    act: whileViewStays(() => dialog4().close())
   };
   const show = (i) => {
     const row3 = rows3[i];
@@ -10694,7 +10698,7 @@ function openRecordView(columns, rows3, index, def) {
     disableEnds(prev, next, { atStart: i === 0, atEnd: i === rows3.length - 1 });
     prev.onclick = () => show(i - 1);
     next.onclick = () => show(i + 1);
-    if (table2 !== null) renderReferencedBy($("record-referenced-by"), row3, () => dialog4().close());
+    if (table2 !== null) renderReferencedBy($("record-referenced-by"), table2, { row: row3, columns }, ctx.act);
     copyRowBtn.onclick = () => copyText(recordAsJson(columns, row3), copyRowBtn);
   };
   show(index);
@@ -11020,7 +11024,8 @@ function buildCell(col, row3, { hidden, meta }, changed = false) {
   };
   const name = filterColumn(col);
   bindCompose(filterBtn, { eq: eqClause(name, raw, col.class), ne: neClause(name, raw, col.class) });
-  const link = fkLink(col, raw, row3, meta);
+  const of = { row: row3, columns: columnsInView2 };
+  const link = fkLink(col, raw, of, columnTable(col), meta);
   if (link) {
     cellText.classList.add("fk-cell");
     cellText.tabIndex = 0;
@@ -11031,7 +11036,7 @@ function buildCell(col, row3, { hidden, meta }, changed = false) {
     cellText.tabIndex = 0;
     const n = meta.referrers;
     cellText.title = n === null ? `${raw} \u2014 what references this row` : `${raw} \u2014 referenced by ${n} ${n === 1 ? "table" : "tables"}`;
-    cellText.onclick = (e) => openReferencedByPopover(e, row3, col.name);
+    cellText.onclick = (e) => openReferencedByPopover(e, of, col.name);
   } else {
     const jsonAtRender = rendersAsJson(col, raw);
     const opens = () => jsonAtRender || cellText.scrollWidth > cellText.clientWidth;

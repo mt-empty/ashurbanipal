@@ -57,6 +57,69 @@ test("the record dialog's 'referenced by' section drills in and closes the dialo
   await expect(page.locator("#filter")).toHaveValue(`user_id = '${userId}'`);
 });
 
+test("a record left open by Back keeps its own table's referrers, and its links no longer act", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "users");
+  await selectTable(page, "events");
+  await page.locator("#tbody .record-btn").first().click();
+  const referrers = page.locator("#record-referenced-by .refby-entry");
+  const ofEvents = [/audit_log \(event_id\)/, /payments \(related_event_id\)/];
+  await expect(referrers).toHaveText(ofEvents);
+
+  await page.goBack();
+  await waitForTable(page, "users");
+  await page.locator("#record-next").click();
+  await expect(referrers).toHaveText(ofEvents);
+  // A number, as events.id is; users.id is a uuid.
+  await expect(referrers.last()).toHaveAttribute("title", /related_event_id = \d+$/);
+
+  await referrers.last().click();
+  await expect(page.locator("#record-dialog")).toBeHidden();
+  await waitForIdle(page);
+  await expect(page.locator("#current")).toHaveText("users");
+  await expect(page.locator("#error")).toBeEmpty();
+});
+
+test("a record left open by Back to a join keeps its foreign key links", async ({ page }) => {
+  await gotoApp(page, `#table=orders&join=${encodeURIComponent("FROM orders o JOIN users u ON o.user_id = u.id")}`);
+  await selectTable(page, "events");
+  await page.locator("#tbody .record-btn").first().click();
+  const userLinks = page.locator('#record-dl dd[data-col="user_id"] .record-link');
+  await expect(userLinks).toHaveCount(1);
+  const title = /^go to users\.id = /;
+  await expect(userLinks).toHaveAttribute("title", title);
+
+  await page.goBack();
+  await expect(page.locator("#current")).toContainText("⋈");
+  // The next row with a user: some events have none.
+  const next = page.locator("#record-next");
+  await next.click();
+  while (
+    (await userLinks.count()) === 0 &&
+    (await page.locator('#record-dl dd[data-col="user_id"] .cell-null').count())
+  )
+    await next.click();
+  await expect(userLinks).toHaveAttribute("title", title);
+});
+
+test("a record left open by Back to a table of the same name in another schema no longer acts", async ({ page }) => {
+  await gotoApp(page, "#schema=warehouse&table=users");
+  await page.locator("#schema-select").selectOption("public");
+  await selectTable(page, "users");
+  await page.locator("#tbody .record-btn").first().click();
+  await expect(page.locator('#record-dl dd[data-col="email"]')).toBeVisible();
+
+  // The schema switch opened another table first, so warehouse.users is two steps back.
+  await page.evaluate(() => history.go(-2));
+  await expect(page.locator("#schema-select")).toHaveValue("warehouse");
+  await waitForTable(page, "users");
+  await page.locator('#record-dl [data-col="id"] .filter-eq').click();
+  await expect(page.locator("#record-dialog")).toBeHidden();
+  await waitForIdle(page);
+  await expect(page.locator("#filter")).toHaveValue("");
+  await expect(page.locator("#error")).toBeEmpty();
+});
+
 test("a composite-key referrer drills in with an AND filter over both columns", async ({ page }) => {
   await gotoApp(page);
   await selectTable(page, "inventory_locations");

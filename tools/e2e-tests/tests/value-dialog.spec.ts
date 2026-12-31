@@ -1,5 +1,5 @@
 import { expect, test } from "./support/fixtures";
-import { applyFilter, gotoApp, selectTable } from "./support/helpers";
+import { applyFilter, gotoApp, selectTable, waitForIdle, waitForTable } from "./support/helpers";
 
 async function failedPaymentJson(page: import("@playwright/test").Page) {
   await gotoApp(page);
@@ -188,4 +188,25 @@ test("opening the ⌘ / Ctrl note re-checks which cells are cut off, so outlines
   await page.locator("#mod-hints-btn").hover();
   await expect(page.locator('#tbody td[data-probe="cut"]')).toHaveClass(/expandable/);
   await expect(short).not.toHaveClass(/expandable/);
+});
+
+test("a value window left open by Back no longer filters", async ({ page }) => {
+  await gotoApp(page);
+  await selectTable(page, "orders");
+  await selectTable(page, "json_docs");
+  await page
+    .locator('td[data-col="doc"] .cell-text')
+    .first()
+    .click({ modifiers: ["ControlOrMeta"] });
+  const leaf = page.locator("#value-json .json-line", { has: page.locator(".filter-eq") }).first();
+  await expect(leaf).toBeVisible();
+
+  await page.goBack();
+  await waitForTable(page, "orders");
+  await leaf.hover();
+  await leaf.locator(".filter-eq").click();
+  await expect(page.locator("#value-dialog")).toBeHidden();
+  await waitForIdle(page);
+  await expect(page.locator("#filter")).toHaveValue("");
+  await expect(page.locator("#error")).toBeEmpty();
 });
