@@ -88,7 +88,7 @@ export type Wrap = (run: () => void) => () => void;
 
 /**
  * The Wrap of a window over the grid. `close` always runs, the action only while the view the window
- * was opened on is still the one in place: Back, or a slow switch, can change it behind the window.
+ * was opened on is still the one in place: a slow switch can change it behind the window.
  */
 export function whileViewStays(close: () => void): Wrap {
   const view = viewIdentity();

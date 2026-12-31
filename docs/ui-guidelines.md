@@ -240,7 +240,9 @@ should block on.
   browser-history entry, so Back steps through them in order and
   Forward redoes them. A load that changes nothing (refresh, re-applying
   the same filter) adds none, and a restore or stale-state fallback (R5)
-  replaces the current entry rather than adding one. *(Derives from: user
+  replaces the current entry rather than adding one. Back and Forward close
+  any open window about the view (record, value, structure, raw JSON, join,
+  diagram), since another view can then be behind it. *(Derives from: user
   control and freedom; Baymard's back-button study, where users treat each
   filter and sort state as a page of its own.)*
 - **R17 — An open pop-up or dialog never shrinks (layout stability).** A click

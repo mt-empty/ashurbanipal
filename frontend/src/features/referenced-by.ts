@@ -165,7 +165,7 @@ pop.addEventListener("pointerover", (e) => {
 pop.addEventListener("pointerleave", () => pointTo(null));
 pop.addEventListener("focusin", (e) => setOpenRow(rowOf(e)));
 
-// `table` is the row's own: Back can change the view behind an open record. `act` wraps each
+// `table` is the row's own: a slow switch can change the view behind an open record. `act` wraps each
 // link's click. `column` is the clicked cell's; the record view has none.
 export function renderReferencedBy(
   container: HTMLElement,

@@ -317,5 +317,3 @@ dialog.addEventListener("close", () => {
   setDiagramColumnKeys([]);
   clearDiagram();
 });
-// A history step can change the scope the diagram was drawn for.
-window.addEventListener("popstate", () => dialog.close());

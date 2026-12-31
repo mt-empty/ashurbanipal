@@ -6718,7 +6718,9 @@ function syncUrl(replaceHistory) {
   }
   written = query;
 }
+var VIEW_WINDOWS = ["value-dialog", "record-dialog", "structure-dialog", "payload-dialog", "diagram-dialog"];
 window.addEventListener("popstate", () => {
+  for (const id of VIEW_WINDOWS) $(id).close();
   if (written === null) {
     location.reload();
     return;
@@ -9329,7 +9331,6 @@ dialog2.addEventListener("close", () => {
   setDiagramColumnKeys([]);
   clearDiagram();
 });
-window.addEventListener("popstate", () => dialog2.close());
 
 // src/features/compose-keys.ts
 var root2 = document.documentElement;
