@@ -1,5 +1,4 @@
 import { copyText, el } from "../core/dom.js";
-import { columnTable, shownColumnClass } from "../core/state.js";
 import type { Column, Row, TableRef } from "../core/types.js";
 import { fkTarget, type KeyDescription, refTarget } from "../lib/column-key.js";
 import { columnText, filterClause, filterClauses } from "../lib/filter-dsl.js";
@@ -32,30 +31,45 @@ export interface FkLink {
   clause: string;
 }
 
+// A row with its own columns: the page behind an open record can have moved on to others.
+export interface RowOf {
+  row: Row;
+  columns: readonly Column[];
+}
+
 // `column = value` for each pair, with the value the row holds in its `from` column.
-export function rowClauses(row: Row, pairs: readonly { column: string; from: string }[]): string {
+export function rowClauses({ row, columns }: RowOf, pairs: readonly { column: string; from: string }[]): string {
   return filterClauses(
-    pairs.map(({ column, from }) => ({ column, value: row[from] as string, cls: shownColumnClass(from) })),
+    pairs.map(({ column, from }) => ({
+      column,
+      value: row[from] as string,
+      cls: columns.find((c) => c.name === from)?.class,
+    })),
   );
 }
 
 // Where a foreign key value leads: its single-column reference, or every pair
 // of a composite key (from `meta`, so table views only). Null when a composite
-// member is null. A reference's schema is
-// relative to the column's own table (spec/protocol.md §5.4.1, §5.11.4).
-export function fkLink(col: Column, raw: string, row: Row, meta: TableMeta | undefined): FkLink | null {
+// member is null. A reference's schema is relative to `owner`, the column's
+// own table (spec/protocol.md §5.4.1, §5.11.4).
+export function fkLink(
+  col: Column,
+  raw: string,
+  of: RowOf,
+  owner: TableRef | null,
+  meta: TableMeta | undefined,
+): FkLink | null {
   const ref = col.references;
   const fk = ref ? undefined : meta?.compositeFkOf.get(col.name);
   if (!ref && !fk) return null;
-  const owner = columnTable(col);
   if (owner === null) return null;
   if (ref) {
     const clause = filterClause(columnText(ref.column), "=", raw, col.class);
     return { title: `go to ${refTarget(ref)} = ${raw}`, target: near(owner, ref.schema, ref.table), clause };
   }
-  if (!fk?.columns.every((c) => row[c.from] != null)) return null;
+  if (!fk?.columns.every((c) => of.row[c.from] != null)) return null;
   const clause = rowClauses(
-    row,
+    of,
     fk.columns.map((c) => ({ column: c.to, from: c.from })),
   );
   return { title: `go to ${fkTarget(fk)} where ${clause}`, target: near(owner, fk.schema, fk.table), clause };

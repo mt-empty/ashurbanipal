@@ -3,4 +3,4 @@
 In its own file so CI can tell a page update from a change to the code that loads it.
 """
 
-PINNED_FRONTEND_SHA256 = "1b0ff4802ba09cd84662c7801b7e8834c6594ca2d22a9621451a314c01b7d9b0"
+PINNED_FRONTEND_SHA256 = "f99d5c15430efbb4c9502fd9f57e9b530cfbf761b7c20bf9eb66fe8e73d420d4"

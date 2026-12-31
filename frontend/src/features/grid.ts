@@ -3,6 +3,7 @@ import { moveFocusToTable, tableEl } from "../bootstrap/table-focus.js";
 import { $, copyText, disableEnds, el, qs } from "../core/dom.js";
 import { hasModKey } from "../core/platform.js";
 import {
+  columnTable,
   getAppliedFilterAst,
   hiddenColumns,
   joinInView,
@@ -253,7 +254,8 @@ function buildCell(col: Column, row: Row, { hidden, meta }: CellContext, changed
   };
   const name = filterColumn(col);
   bindCompose(filterBtn, { eq: eqClause(name, raw, col.class), ne: neClause(name, raw, col.class) });
-  const link = fkLink(col, raw, row, meta);
+  const of = { row, columns: columnsInView };
+  const link = fkLink(col, raw, of, columnTable(col), meta);
   if (link) {
     cellText.classList.add("fk-cell");
     cellText.tabIndex = 0;
@@ -269,7 +271,7 @@ function buildCell(col: Column, row: Row, { hidden, meta }: CellContext, changed
     const n = meta.referrers;
     cellText.title =
       n === null ? `${raw} — what references this row` : `${raw} — referenced by ${n} ${n === 1 ? "table" : "tables"}`;
-    cellText.onclick = (e) => openReferencedByPopover(e, row, col.name);
+    cellText.onclick = (e) => openReferencedByPopover(e, of, col.name);
   } else {
     const jsonAtRender = rendersAsJson(col, raw);
     // scrollWidth > clientWidth is only known after layout, so decide

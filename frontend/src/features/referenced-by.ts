@@ -1,11 +1,11 @@
 import { api } from "../core/api.js";
 import { $, el } from "../core/dom.js";
 import { tableInView } from "../core/state.js";
-import type { ReferencedByEntry, Row, TableRef } from "../core/types.js";
+import type { ReferencedByEntry, TableRef } from "../core/types.js";
 import { fkTarget } from "../lib/column-key.js";
 import { createPromiseCache } from "../lib/promise-cache.js";
 import { near, refKey, tableParams } from "../lib/table-ref.js";
-import { rowClauses } from "./column-parts.js";
+import { type RowOf, rowClauses } from "./column-parts.js";
 import type { Wrap } from "./filter-ui.js";
 import { anchorOf, anchorPopover, sameRowCell } from "./grid-anchor.js";
 import { returnFocusOnClose } from "./popover-focus.js";
@@ -50,9 +50,9 @@ function msg(text: string): HTMLParagraphElement {
 }
 
 // Only called when no `to` value is null, so every pair has an expressible `=` clause.
-function drillInClause(entry: ReferencedByEntry, row: Row): string {
+function drillInClause(entry: ReferencedByEntry, of: RowOf): string {
   return rowClauses(
-    row,
+    of,
     entry.columns.map((c) => ({ column: c.from, from: c.to })),
   );
 }
@@ -61,10 +61,11 @@ function renderList(
   container: HTMLElement,
   target: TableRef,
   entries: ReferencedByEntry[],
-  row: Row,
+  of: RowOf,
   act: Wrap,
   column: string | undefined,
 ): void {
+  const { row } = of;
   if (entries.length === 0) {
     container.replaceChildren(msg("nothing references this table"));
     return;
@@ -89,12 +90,12 @@ function renderList(
             ? `${nullPair.to} is null in this row — no filter is expressible`
             : "this table has no primary key — no filter is expressible";
       } else {
-        const clause = drillInClause(entry, row);
+        const clause = drillInClause(entry, of);
         btn.title = `go to ${label} where ${clause}`;
         // A referrer's `schema` is relative to the table it references (spec/protocol.md §5.9).
         btn.onclick = act(() => navigateWithSeededFilter(near(target, entry.schema, entry.table), clause));
       }
-      const single = singleColumnButton(target, entry, row, act, column);
+      const single = singleColumnButton(target, entry, of, act, column);
       if (!single) return [btn];
       // Focus can't open a disabled line's side menu, so its option stays an indented line.
       if (btn.disabled) return [btn, single];
@@ -110,14 +111,14 @@ function renderList(
 function singleColumnButton(
   target: TableRef,
   entry: ReferencedByEntry,
-  row: Row,
+  of: RowOf,
   act: Wrap,
   column: string | undefined,
 ): HTMLButtonElement | null {
   const pair = entry.columns.length > 1 ? entry.columns.find((c) => c.to === column) : undefined;
-  const value = pair && row[pair.to];
+  const value = pair && of.row[pair.to];
   if (!pair || value == null) return null;
-  const clause = rowClauses(row, [{ column: pair.from, from: pair.to }]);
+  const clause = rowClauses(of, [{ column: pair.from, from: pair.to }]);
   const btn = el("button", "refby-entry refby-single");
   btn.append(el("span", undefined, `only ${pair.from} = ${value}`));
   btn.type = "button";
@@ -169,7 +170,7 @@ pop.addEventListener("focusin", (e) => setOpenRow(rowOf(e)));
 export function renderReferencedBy(
   container: HTMLElement,
   table: TableRef,
-  row: Row,
+  of: RowOf,
   act: Wrap,
   column?: string,
 ): void {
@@ -178,14 +179,14 @@ export function renderReferencedBy(
   setOpenRow(null);
   const hit = peekReferencedBy(table);
   if (hit) {
-    renderList(container, table, hit, row, act, column);
+    renderList(container, table, hit, of, act, column);
     return;
   }
   container.replaceChildren(msg("loading…"));
   fetchReferencedBy(table)
     .then((entries) => {
       if (renderTokens.get(container) !== token) return;
-      renderList(container, table, entries, row, act, column);
+      renderList(container, table, entries, of, act, column);
     })
     .catch((e) => {
       if (renderTokens.get(container) !== token) return;
@@ -198,17 +199,17 @@ returnFocusOnClose($("refby-pop"), () => anchorOf($("refby-pop")));
 // Surface A: anchor the popover to the clicked PK cell (mirror of the
 // FK-cell click). Separate anchor-name from #cell-pop's — both can be
 // resolved from one render pass.
-export function openReferencedByPopover(e: MouseEvent, row: Row, column: string): void {
+export function openReferencedByPopover(e: MouseEvent, of: RowOf, column: string): void {
   // Only offered in a table view: a join row has several tables.
   const table = tableInView();
   if (table === null) return;
   const cell = e.currentTarget as HTMLElement;
-  anchorPopover($("refby-pop"), "--refby-anchor", cell, sameRowCell(row, cell));
+  anchorPopover($("refby-pop"), "--refby-anchor", cell, sameRowCell(of.row, cell));
   // `source` puts the pop-up after its cell in Tab order.
   $("refby-pop").showPopover({ source: cell });
   const act: Wrap = (run) => () => {
     $("refby-pop").hidePopover();
     run();
   };
-  renderReferencedBy($("refby-pop-list"), table, row, act, column);
+  renderReferencedBy($("refby-pop-list"), table, of, act, column);
 }

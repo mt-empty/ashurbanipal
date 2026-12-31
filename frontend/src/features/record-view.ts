@@ -1,5 +1,5 @@
 import { $, copyText, disableEnds, el, viewTransition } from "../core/dom.js";
-import { state, tableInView, viewKey } from "../core/state.js";
+import { columnTable, tableInView, viewIdentity } from "../core/state.js";
 import type { Column, ConstraintFk, JoinDef, Row, TableRef } from "../core/types.js";
 import { compositeLabel, refTarget } from "../lib/column-key.js";
 import { eqClause, neClause } from "../lib/filter-dsl.js";
@@ -30,6 +30,8 @@ function recordGroups(columns: Column[], def: JoinDef | undefined): { label?: st
 interface RecordContext {
   table: TableRef | null;
   columns: Column[];
+  // Each column's own table, by the column's name in a row.
+  owners: ReadonlyMap<string, TableRef | null>;
   def: JoinDef | undefined;
   meta: TableMeta | undefined;
   act: Wrap;
@@ -69,7 +71,7 @@ const cutWatch = new ResizeObserver((entries) => {
 });
 
 function fieldValue(col: Column, raw: string, row: Row, ctx: RecordContext): HTMLElement {
-  const { table, columns, def, meta, act } = ctx;
+  const { table, columns, owners, def, meta, act } = ctx;
   const dd = el("dd");
   const box = el("div", "record-value");
   const value = el("div");
@@ -98,7 +100,7 @@ function fieldValue(col: Column, raw: string, row: Row, ctx: RecordContext): HTM
     return dd;
   }
   const text = formatCellValue(col, raw);
-  const link = fkLink(col, raw, row, meta);
+  const link = fkLink(col, raw, { row, columns }, owners.get(col.name) ?? null, meta);
   if (!link) {
     value.append(text);
     return dd;
@@ -198,15 +200,16 @@ export function openRecordView(columns: Column[], rows: Row[], index: number, de
   // Its longest text's width, so the buttons beside it stay put from 9 to 10.
   const pos = $("record-pos");
   pos.style.minWidth = `${`${rows.length} of ${rows.length}`.length}ch`;
-  const view = viewKey(state.view);
+  const view = viewIdentity();
   const ctx: RecordContext = {
     table,
     columns,
+    owners: new Map(columns.map((c) => [c.name, columnTable(c)])),
     def,
     meta: tableMeta(table),
     act: (run) => () => {
       dialog().close();
-      if (viewKey(state.view) === view) run();
+      if (viewIdentity() === view) run();
     },
   };
   const show = (i: number) => {
@@ -217,7 +220,7 @@ export function openRecordView(columns: Column[], rows: Row[], index: number, de
     disableEnds(prev, next, { atStart: i === 0, atEnd: i === rows.length - 1 });
     prev.onclick = () => show(i - 1);
     next.onclick = () => show(i + 1);
-    if (table !== null) renderReferencedBy($("record-referenced-by"), table, row, ctx.act);
+    if (table !== null) renderReferencedBy($("record-referenced-by"), table, { row, columns }, ctx.act);
     copyRowBtn.onclick = () => copyText(recordAsJson(columns, row), copyRowBtn);
   };
   show(index);
