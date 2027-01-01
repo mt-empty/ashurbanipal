@@ -155,6 +155,30 @@ function runSuiteFor(label: string, envVar: "MYSQL_TEST_URL" | "MARIADB_TEST_URL
       }
     });
 
+    // mysql2 writes values into the SQL text, and the server's mode decides how a quote is escaped there.
+    it.each(["", "NO_BACKSLASH_ESCAPES"])("keeps a quoted value a value in sql_mode '%s'", async (mode) => {
+      const db = await fresh();
+      const url = new URL(baseUrl!);
+      url.pathname = `/${db.name}`;
+      const pool = mysql.createPool({ uri: url.toString(), connectionLimit: 1 });
+      try {
+        await pool.query("set session sql_mode = ?", [mode]);
+        const source = new MySqlSource(pool);
+        for (const text of ["' OR 1=1) -- ", "\\' OR 1=1) -- "]) {
+          for (const condition of [
+            { op: "=", value: text },
+            { op: "IN", value: ["x", text] },
+          ] as const) {
+            const filter = [{ column: "email", not: false, ...condition }] as QueryOpts["filter"];
+            const found = await source.queryTable(undefined, "users", { ...baseOpts, filter }, 5000);
+            expect(found.rows, JSON.stringify(condition)).toEqual([]);
+          }
+        }
+      } finally {
+        await pool.end();
+      }
+    });
+
     it("reports a foreign key column's key and references", async () => {
       const db = await fresh();
       const source = new MySqlSource(db.pool);
