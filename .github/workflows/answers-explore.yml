@@ -1,6 +1,6 @@
 name: Random comparison answers
 
-# Asks every port random filters on every engine and fails where it finds other rows than the
+# Asks every port random filters, pages, joins and counts on every engine and fails where it finds other rows than the
 # database does: spec/fixtures/README.md, `comparison-answers.json`.
 on:
   schedule:
