@@ -96,18 +96,7 @@ export interface StructureResponse {
 }
 
 export type FilterOp =
-  | "="
-  | "!="
-  | ">"
-  | ">="
-  | "<"
-  | "<="
-  | "LIKE"
-  | "ILIKE"
-  | "IN"
-  | "BETWEEN"
-  | "IS NULL"
-  | "IS NOT NULL";
+  "=" | "!=" | ">" | ">=" | "<" | "<=" | "LIKE" | "ILIKE" | "IN" | "BETWEEN" | "IS NULL" | "IS NOT NULL";
 
 export type PathStep = string | number;
 
