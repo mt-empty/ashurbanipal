@@ -84,15 +84,16 @@ func init() {
 }
 
 var pgJoinDialect = joinDialect{
-	quote:       quoteIdent,
-	render:      func(c string, _ cellRender) string { return c + "::text" },
-	value:       pgValue,
-	numbered:    true,
-	ilike:       ilikeNative,
-	jsonText:    pgJSONText,
-	jsonValue:   pgJSONValue,
-	jsonLiteral: pgJSONLiteral,
-	page:        pageRenderAfterLimit,
+	quote:             quoteIdent,
+	render:            func(c string, _ cellRender) string { return c + "::text" },
+	value:             pgValue,
+	numbered:          true,
+	reportsCollations: true,
+	ilike:             ilikeNative,
+	jsonText:          pgJSONText,
+	jsonValue:         pgJSONValue,
+	jsonLiteral:       pgJSONLiteral,
+	page:              pageRenderAfterLimit,
 	// collate "C" makes a text tie byte order, whatever the column's collation.
 	valueCounts: func(group, textTie, value, fromWhere string) string {
 		tie := group

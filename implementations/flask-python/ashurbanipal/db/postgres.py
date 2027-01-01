@@ -213,6 +213,7 @@ _JOIN_DIALECT = Dialect(
     render=lambda expr, _render: f"{expr}::text",
     value=_value,
     placeholder="%s",
+    reports_collations=True,
     ilike="native",
     json_text=lambda expr, path, bind: _json_arrows(expr, path, "->>", bind),
     json_value=_json_value,

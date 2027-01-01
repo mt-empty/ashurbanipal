@@ -78,15 +78,16 @@ func init() {
 }
 
 var mysqlJoinDialect = joinDialect{
-	quote:       quoteIdentMySQL,
-	render:      mysqlRender,
-	value:       mysqlValue,
-	numbered:    false,
-	ilike:       ilikeLoweredLike,
-	page:        pageKeyFirst,
-	jsonText:    mysqlJSONText,
-	jsonValue:   mysqlJSONValue,
-	jsonLiteral: mysqlJSONLiteral,
+	quote:             quoteIdentMySQL,
+	render:            mysqlRender,
+	value:             mysqlValue,
+	numbered:          false,
+	reportsCollations: true,
+	ilike:             ilikeLoweredLike,
+	page:              pageKeyFirst,
+	jsonText:          mysqlJSONText,
+	jsonValue:         mysqlJSONValue,
+	jsonLiteral:       mysqlJSONLiteral,
 	// MySQL doesn't treat `group is null` as grouped when group is an
 	// expression, as for a vector (error 1055), so the groups are
 	// ordered and cut one level out, by g0.k.
@@ -292,6 +293,8 @@ func mysqlColMeta(name, dataType, columnType string, variant mysqlVariant) colMe
 		nativeLike: class == classText || class == classEnum || class == classJSON || strings.EqualFold(dataType, "set"),
 		// MySQL finds no row for a TIME in a list of bound values, cast or not.
 		splitsLists: class == classTime && variant == variantMySQL,
+		// MySQL reads a bound value that is no date as NULL, so a NOT of the list finds no row.
+		castsLists: class == classTemporal && variant == variantMySQL,
 	}
 	switch col.render {
 	case renderWKT, renderMariaDBVector, renderMySQLVector:

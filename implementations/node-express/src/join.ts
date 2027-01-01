@@ -255,6 +255,8 @@ export interface ColMeta {
   cast?: string;
   /** `IN` is written as an `=` for each value. */
   splitsLists?: boolean;
+  /** Quoted text in an `IN` of several values is `CAST(… AS CHAR)`. */
+  castsLists?: boolean;
   /** Value counts break ties by the text, since the type has no order. */
   textTies?: boolean;
   /** The column's collation, where the catalog reports one of its own. */
@@ -546,6 +548,11 @@ export interface JoinDialect {
   value(col: ColMeta, v: FilterLiteral, bind: Bind): string;
   /** `$n` placeholders (Postgres) instead of `?`. */
   numbered: boolean;
+  /**
+   * The catalog tells a column's collation. Without it, two text columns can
+   * compare under one that the key's own index does not have.
+   */
+  reportsCollations: boolean;
   ilike: IlikeStyle;
   /** Appended to every `LIKE`, so `\` escapes `%`, `_` and itself (spec/protocol.md §5.4.2): SQLite has no default escape character. */
   likeEscape: string;
@@ -656,7 +663,11 @@ function termSql({ cond, expr, col, rhs }: FilterTerm, d: JoinDialect, bind: Bin
   if (path !== undefined) return jsonTermSql(op, expr, path, items, d, bind);
   const native = comparesNatively(col, op, items);
   const lhs = native ? expr : d.render(expr, col.render);
-  const values = items.map((v) => (native && !opIsPattern(op) ? d.value(col, v, bind) : bind(literalText(v))));
+  const casts = op === "IN" && col.castsLists === true && items.length > 1;
+  const values = items.map((v) => {
+    if (casts && isText(v)) return `CAST(${d.value(col, v, bind)} AS CHAR)`;
+    return native && !opIsPattern(op) ? d.value(col, v, bind) : bind(literalText(v));
+  });
   // MySQL has no BETWEEN for JSON (warning 1235): it misses rows in the range or rounds 0.5 up to 1.
   if (op === "BETWEEN" && native && col.class === "json") return `${lhs} >= ${values[0]} AND ${lhs} <= ${values[1]}`;
   if (op === "IN" && col.splitsLists) return values.map((v) => `${lhs} = ${v}`).join(" OR ");
@@ -750,7 +761,7 @@ export function tableWhereClause(
  * table already fixed by earlier keys is left out: it cannot change the order
  * (spec/protocol.md §5.11.3).
  */
-export function joinOrderKeys(tables: TableMeta[], ons: ResolvedPair[][]): [number, number][] {
+export function joinOrderKeys(tables: TableMeta[], ons: ResolvedPair[][], d: JoinDialect): [number, number][] {
   const fixed: boolean[] = [];
   const keys: [number, number][] = [];
   tables.forEach((t, p) => {
@@ -761,7 +772,15 @@ export function joinOrderKeys(tables: TableMeta[], ons: ResolvedPair[][]): [numb
         ons[p - 1].some(({ leftPos, left, op, right }) => {
           const l = tables[leftPos].columns[left];
           const r = t.columns[right];
-          return op === "=" && right === k && fixed[leftPos] && l.type === r.type && l.collation === r.collation;
+          const sameColumn = left === right && tables[leftPos].name === t.name;
+          return (
+            op === "=" &&
+            right === k &&
+            fixed[leftPos] &&
+            l.type === r.type &&
+            l.collation === r.collation &&
+            (d.reportsCollations || sameColumn)
+          );
         }),
       );
     if (!bound) for (const c of t.orderKeys) keys.push([p, c]);
@@ -782,7 +801,7 @@ export function buildJoinSelect(plan: JoinPlan, d: JoinDialect): { body: string;
   const same = (a: [number, number], b: [number, number]): boolean => a[0] === b[0] && a[1] === b[1];
   const limit = d.numbered ? " limit $1 offset $2" : " limit ? offset ?";
   const { sql: fromWhere, values } = joinFromWhere(plan, d, PAGE_FIRST_PARAM);
-  const keys = joinOrderKeys(plan.tables, plan.ons);
+  const keys = joinOrderKeys(plan.tables, plan.ons, d);
   const orderClause = orderByClause(plan.sort, keys, plan.descending, (t) => planOrderExpr(plan, d, t), same);
   const terms = orderTerms(plan.sort, keys, same);
   const resort = resortClause(plan.sort !== undefined, terms.length, plan.descending, (j) => `s.k${j}`);
@@ -921,26 +940,13 @@ function fromItem(plan: JoinPlan, d: JoinDialect, pos: number): string {
   return schema !== undefined ? `${d.quote(schema)}.${d.quote(name)} t${pos}` : `${d.quote(name)} t${pos}`;
 }
 
-/** Each `on` operator's equal once the two columns trade sides. */
-const SWAPPED_OPS: Record<ComparisonOp, ComparisonOp> = {
-  "=": "=",
-  "!=": "!=",
-  "<": ">",
-  "<=": ">=",
-  ">": "<",
-  ">=": "<=",
-};
-
 /** `from … [join … on …]… [where …]`, shared by the page and the count. */
 function joinFromWhere(plan: JoinPlan, d: JoinDialect, firstParam: number): { sql: string; values: BoundValue[] } {
   const alias = (pos: number, col: number): string => joinAlias(plan, d, pos, col);
   let sql = `from ${fromItem(plan, d, 0)}`;
   plan.left.forEach((isLeft, i) => {
     const position = i + 1;
-    // Right column first: SQLite compares with the left operand's collation, which key pruning (joinOrderKeys) relies on.
-    const on = plan.ons[i]
-      .map((p) => `${alias(position, p.right)} ${SWAPPED_OPS[p.op]} ${alias(p.leftPos, p.left)}`)
-      .join(" and ");
+    const on = plan.ons[i].map((p) => `${alias(p.leftPos, p.left)} ${p.op} ${alias(position, p.right)}`).join(" and ");
     sql += ` ${isLeft ? "left join" : "inner join"} ${fromItem(plan, d, position)} on ${on}`;
   });
 

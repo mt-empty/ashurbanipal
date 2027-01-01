@@ -334,6 +334,7 @@ _JOIN_DIALECT = Dialect(
     render=_render,
     value=_value,
     placeholder="%s",
+    reports_collations=True,
     ilike="lowered-like",
     page="key-first",
     json_text=_json_text,
@@ -459,6 +460,8 @@ def typed_column(name: str, data_type: str, column_type: str, mariadb: bool) -> 
         cast=dt.upper() if dt in ("float", "json") else None,
         # MySQL finds no row for a TIME in a list of bound values.
         splits_lists=cls == ColumnClass.TIME and not mariadb,
+        # MySQL reads a bound value that is no date as NULL, so a NOT of the list finds no row.
+        casts_lists=cls == ColumnClass.TEMPORAL and not mariadb,
         render=render,
         sorts_by_prefix=sorts_by_prefix(dt),
     )

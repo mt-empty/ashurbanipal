@@ -83,7 +83,7 @@ class JoinIntegrationTest {
             ds.use {
                 assertEquals(1, source.queryJoin(s, pair("a", "m", "b", "m"), opts).rows.size)
                 val refused = assertThrows(QueryFailedException::class.java) { source.queryJoin(s, pair("a", "m", "b", "z"), opts) }
-                assertEquals("operator does not exist: $s.size = $s.mood", refused.message)
+                assertEquals("operator does not exist: $s.mood = $s.size", refused.message)
                 assertEquals(1, source.queryJoin(s, pair("a", "tags", "b", "tags"), opts).rows.size)
                 assertEquals(1, source.queryJoin(s, pair("a", "n", "b", "n"), opts).rows.size)
             }
@@ -206,7 +206,7 @@ class JoinIntegrationTest {
                 val compared = assertThrows(QueryFailedException::class.java) {
                     source.queryJoin(s, pair("a", "doc", "b", "id"), opts.copy(sort = "id"))
                 }
-                assertEquals("operator does not exist: integer = json", compared.message)
+                assertEquals("operator does not exist: json = integer", compared.message)
                 // Each bound value moves the position Postgres reports.
                 val ids = listOf(Condition(column = "id", op = "IN", value = List(12) { mapOf("number" to "$it") }))
                 assertThrows(UnsortableException::class.java) { source.queryTable(s, "a", page("doc").copy(filter = ids)) }

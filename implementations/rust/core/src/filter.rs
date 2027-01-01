@@ -154,6 +154,14 @@ impl<C> FilterItem<C> {
         go(items, "", f)
     }
 
+    /// Whether `f` is true of a condition, at any depth.
+    pub fn any(items: &[Self], f: &impl Fn(&C) -> bool) -> bool {
+        items.iter().any(|item| match item {
+            FilterItem::Condition(c) => f(c),
+            FilterItem::Group(g) => Self::any(&g.items, f),
+        })
+    }
+
     pub fn map_all<'a, D>(items: &'a [Self], f: &mut impl FnMut(&'a C) -> D) -> Vec<FilterItem<D>> {
         let mapped: Result<_, std::convert::Infallible> =
             Self::try_map_all(items, &mut |_, c| Ok(f(c)));

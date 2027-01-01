@@ -116,6 +116,7 @@ const DIALECT: Dialect = Dialect {
     quote: quote_ident,
     render,
     value,
+    reports_collations: true,
     numbered: true,
     ilike: IlikeStyle::Native,
     like_escape: "",

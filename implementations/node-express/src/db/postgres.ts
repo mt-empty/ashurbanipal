@@ -100,6 +100,7 @@ export const JOIN_DIALECT: JoinDialect = {
   },
   page: "render-after-limit",
   numbered: true,
+  reportsCollations: true,
   ilike: "native",
   likeEscape: "",
   // collate "C" makes a text tie byte order, whatever the column's collation.

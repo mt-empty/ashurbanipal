@@ -317,11 +317,3 @@ internal fun opSqlKeyword(op: String): String = when (op) {
     else -> throw FilterException("invalid op $op")
 }
 
-/** The SQL operator that means the same as the [COMPARISON_OPS] entry [op] once its two columns trade sides. */
-internal fun swappedOp(op: String): String = when (op) {
-    "<" -> ">"
-    "<=" -> ">="
-    ">" -> "<"
-    ">=" -> "<="
-    else -> opSqlKeyword(op)
-}

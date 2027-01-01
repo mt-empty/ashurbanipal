@@ -268,6 +268,8 @@ internal fun mysqlColumnMeta(name: String, dataType: String, columnType: String,
         },
         // MySQL finds no row for a TIME in a list of bound values, cast or not.
         splitsLists = columnClass == ColumnClass.TIME && variant == Variant.MYSQL,
+        // MySQL reads a bound value that is no date as NULL, so a NOT of the list finds no row.
+        castsLists = columnClass == ColumnClass.TEMPORAL && variant == Variant.MYSQL,
         sortsByPrefix = mysqlSortsByPrefix(dataType),
     )
 }

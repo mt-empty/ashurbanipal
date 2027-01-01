@@ -62,15 +62,16 @@ func init() {
 }
 
 var sqliteJoinDialect = joinDialect{
-	quote:       quoteIdent,
-	render:      sqliteRender,
-	value:       sqliteValue,
-	numbered:    false,
-	ilike:       ilikeLike,
-	likeEscape:  ` ESCAPE '\'`,
-	jsonText:    sqliteJSONText,
-	jsonValue:   sqliteJSONValue,
-	jsonLiteral: sqliteLiteral,
+	quote:             quoteIdent,
+	render:            sqliteRender,
+	value:             sqliteValue,
+	numbered:          false,
+	reportsCollations: false,
+	ilike:             ilikeLike,
+	likeEscape:        ` ESCAPE '\'`,
+	jsonText:          sqliteJSONText,
+	jsonValue:         sqliteJSONValue,
+	jsonLiteral:       sqliteLiteral,
 	valueCounts: func(group, _, value, fromWhere string) string {
 		return fmt.Sprintf(`%[2]s as v, n, group_count, total from (select %[1]s as k, count(*) as n, `+
 			`count(*) over () as group_count, sum(count(*)) over () as total `+

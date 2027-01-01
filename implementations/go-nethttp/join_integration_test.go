@@ -138,7 +138,7 @@ func TestSortingAnUnorderableColumnIsAClientError(t *testing.T) {
 	// A refused comparison has the same SQLSTATE, and is not blamed on the sort.
 	id := "id"
 	_, err = source.QueryJoin(ctx, &s, pairJoin(t, "a", "doc", "b", "id"), JoinOpts{Limit: 10, Sort: &id})
-	wantQueryFailed(t, err, "operator does not exist: integer = json")
+	wantQueryFailed(t, err, "operator does not exist: json = integer")
 
 	for _, column := range []string{"bag", "dom", "id"} {
 		c := column

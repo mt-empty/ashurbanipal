@@ -12,7 +12,7 @@ use super::{
     SchemaListing, Structure, TableData, TableInfo, TableKind, ValueCounts, ValueCountsOpts,
     Warnings, CATALOG_TIMEOUT_SECS,
 };
-use crate::filter::{hex_bytes, FilterLiteral, PathStep};
+use crate::filter::{hex_bytes, Condition, FilterItem, FilterLiteral, FilterOp, PathStep};
 use crate::join::{
     self, group_unique_keys, tie_break_keys, BoundValue, ColMeta, ColumnClass, Comparison, Dialect,
     IlikeStyle, JoinData, JoinOpts, JoinSpec, KeyPart, PageShape, Render, TableMeta, UniqueKey,
@@ -308,9 +308,9 @@ fn typed_column(name: Ident, data_type: &str, column_type: &str, variant: Varian
         },
         sorts_by_prefix: sorts_by_prefix(data_type),
         // MySQL finds no row for a `TIME` in a list of bound values, cast or not.
-        // For a `DATE`, 9.7 keeps the last run's date where it can't read a new one.
-        splits_lists: variant == Variant::MySql
-            && (class == ColumnClass::Time || data_type.eq_ignore_ascii_case("date")),
+        splits_lists: variant == Variant::MySql && class == ColumnClass::Time,
+        // MySQL reads a bound value that is no date as NULL, so a `NOT` of the list finds no row.
+        casts_lists: variant == Variant::MySql && class == ColumnClass::Temporal,
         ..ColMeta::new(name, column_type, class)
     }
 }
@@ -319,6 +319,7 @@ const DIALECT: Dialect = Dialect {
     quote: quote_ident_mysql,
     render,
     value,
+    reports_collations: true,
     numbered: false,
     ilike: IlikeStyle::LoweredLike,
     like_escape: "",
@@ -840,16 +841,35 @@ impl MySqlSource {
     }
 }
 
+/// Whether a list on this column needs a statement of its own: MySQL 9.7 runs a
+/// reused one with the last run's date where it can't read a new one.
+fn is_date(col: &ColMeta) -> bool {
+    col.type_name.eq_ignore_ascii_case("date")
+}
+
+/// Whether a filter of the table route has an `IN` list on a `DATE` ([`is_date`]).
+fn lists_dates(filter: &[FilterItem], table: &TableMeta) -> bool {
+    FilterItem::any(filter, &|c: &Condition| {
+        let listed = c.op == FilterOp::In && c.path.is_none();
+        listed
+            && table
+                .columns
+                .iter()
+                .any(|col| col.name.as_str() == c.column && is_date(col))
+    })
+}
+
 /// Runs a `count(*)` statement on `tx`, binding `values` in order.
 async fn fetch_count(
     tx: &mut Transaction<'_, MySql>,
     sql: String,
     values: Vec<BoundValue>,
     compares: bool,
+    reuse: bool,
 ) -> Result<RowCount, DbError> {
     // AssertSqlSafe: callers build sql from catalog-validated identifiers,
     // generated aliases and hardcoded operator fragments; all values are bound.
-    let mut query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql));
+    let mut query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql)).persistent(reuse);
     for value in values {
         query = query.bind(value);
     }
@@ -896,10 +916,11 @@ async fn fetch_value_counts(
     sql: String,
     values: Vec<BoundValue>,
     compares: bool,
+    reuse: bool,
 ) -> Result<ValueCounts, DbError> {
     // AssertSqlSafe: callers build sql from catalog-validated identifiers,
     // generated aliases and hardcoded fragments; all values are bound.
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).persistent(reuse);
     for value in values {
         query = query.bind(value);
     }
@@ -1175,7 +1196,8 @@ impl DbSource for MySqlSource {
 
         // AssertSqlSafe: the statement is built from catalog names and
         // generated aliases only; all values are bound.
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(timed_select(variant, timeout, &body)));
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(timed_select(variant, timeout, &body)))
+            .persistent(variant == Variant::MariaDb || !plan.has_list_on(is_date));
         for value in &filter_values {
             query = query.bind(value);
         }
@@ -1227,7 +1249,8 @@ impl DbSource for MySqlSource {
 
         // AssertSqlSafe: the statement is built from catalog names and
         // generated aliases only; all values are bound.
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(timed_select(variant, timeout, &body)));
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(timed_select(variant, timeout, &body)))
+            .persistent(variant == Variant::MariaDb || !plan.has_list_on(is_date));
         for value in &values {
             query = query.bind(value);
         }
@@ -1283,7 +1306,14 @@ impl DbSource for MySqlSource {
                 quote_ident_mysql(table)
             ),
         );
-        let count = fetch_count(&mut tx, sql, values, !filter.is_empty()).await?;
+        let count = fetch_count(
+            &mut tx,
+            sql,
+            values,
+            !filter.is_empty(),
+            variant == Variant::MariaDb || !lists_dates(filter, &meta),
+        )
+        .await?;
         tx.commit().await?;
         Ok(count)
     }
@@ -1302,7 +1332,8 @@ impl DbSource for MySqlSource {
             .await?;
         let (body, values) = join::build_count(&plan, dialect(variant));
         let sql = timed_select(variant, timeout, &body);
-        let count = fetch_count(&mut tx, sql, values, plan.compares()).await?;
+        let reuse = variant == Variant::MariaDb || !plan.has_list_on(is_date);
+        let count = fetch_count(&mut tx, sql, values, plan.compares(), reuse).await?;
         tx.commit().await?;
         Ok(count)
     }
@@ -1335,7 +1366,14 @@ impl DbSource for MySqlSource {
         let (body, values) =
             join::build_table_value_counts(&meta, &from, &opts.column, filter, dialect(variant))?;
         let sql = timed_select(variant, timeout, &body);
-        let counts = fetch_value_counts(&mut tx, sql, values, !filter.is_empty()).await?;
+        let counts = fetch_value_counts(
+            &mut tx,
+            sql,
+            values,
+            !filter.is_empty(),
+            variant == Variant::MariaDb || !lists_dates(filter, &meta),
+        )
+        .await?;
         tx.commit().await?;
         Ok(counts)
     }
@@ -1356,7 +1394,8 @@ impl DbSource for MySqlSource {
         let (body, values) =
             join::build_value_counts(&plan, dialect(variant), column_join, &opts.column)?;
         let sql = timed_select(variant, timeout, &body);
-        let counts = fetch_value_counts(&mut tx, sql, values, plan.compares()).await?;
+        let reuse = variant == Variant::MariaDb || !plan.has_list_on(is_date);
+        let counts = fetch_value_counts(&mut tx, sql, values, plan.compares(), reuse).await?;
         tx.commit().await?;
         Ok(counts)
     }
@@ -2269,18 +2308,16 @@ mod tests {
         assert!(page.has_more);
 
         let mut opts = join_opts();
-        opts.filter = Some(vec![crate::filter::FilterItem::Condition(
-            crate::filter::Condition {
-                logic: None,
-                not: false,
-                column: "email".into(),
-                op: crate::filter::FilterOp::Ilike,
-                value: Some("B@X.%".into()),
-                join: Some(0),
-                path: None,
-                value_column: None,
-            },
-        )]);
+        opts.filter = Some(vec![FilterItem::Condition(Condition {
+            logic: None,
+            not: false,
+            column: "email".into(),
+            op: FilterOp::Ilike,
+            value: Some("B@X.%".into()),
+            join: Some(0),
+            path: None,
+            value_column: None,
+        })]);
         let one = source.query_join(None, &left, opts).await.unwrap();
         assert_eq!(one.rows.len(), 1);
     }
@@ -2451,16 +2488,14 @@ mod tests {
     }
 
     #[test]
-    fn mysql_splits_a_list_of_dates_or_times() {
+    fn mysql_splits_a_list_of_times() {
         let splits = |data_type, variant| {
             let name = Ident::from_catalog("c".into());
             typed_column(name, data_type, data_type, variant).splits_lists
         };
-        for data_type in ["date", "DATE", "time"] {
-            assert!(splits(data_type, Variant::MySql), "{data_type}");
-            assert!(!splits(data_type, Variant::MariaDb), "{data_type}");
-        }
-        for data_type in ["datetime", "timestamp", "year", "varchar"] {
+        assert!(splits("time", Variant::MySql));
+        assert!(!splits("time", Variant::MariaDb));
+        for data_type in ["date", "datetime", "timestamp", "year", "varchar"] {
             assert!(!splits(data_type, Variant::MySql), "{data_type}");
         }
     }
