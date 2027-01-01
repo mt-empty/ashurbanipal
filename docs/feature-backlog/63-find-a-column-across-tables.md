@@ -50,14 +50,16 @@ entries per load, for a feature used now and then.
 
 - `q` is a bound parameter, never SQL text. `%`, `_` and the escape
   character in `q` are escaped, so they match themselves.
-- Only what §5.2 lists for this source and schema, gated the same way:
-  tables, partitioned tables, views and materialized views.
+- Only tables §5.2 lists for this source and schema, and only the columns
+  §5.4.1 would return: those the role can read. A table with no readable
+  column is then never in the results.
 - Order: exact name matches first, then names that start with `q`, then
   the rest; then by table name and column position.
 - At most **200** entries; `truncated` says more exist.
 - `type` and `key` use the same values as §5.4.1's `columns[]`.
-- Per engine: Postgres `pg_attribute` ⨝ `pg_class`; MySQL/MariaDB
-  `information_schema.columns`; SQLite `pragma_table_xinfo(name)`,
+- Per engine: Postgres `pg_attribute` ⨝ `pg_class`, with
+  `has_column_privilege`; MySQL/MariaDB `information_schema.columns`, whose
+  `privileges` must include `select`; SQLite `pragma_table_xinfo(name)`,
   without `hidden` 1, a virtual table's internal column. Engine
   differences go in `docs/adapter-decisions.md`.
 - On SQLite, join `pragma_table_list` to the pragma for tables only. Read the
@@ -103,9 +105,11 @@ entries per load, for a feature used now and then.
 
 - Conformance on every port and engine: `q=user_id` returns every seed
   table with that column; matching ignores case; `%` and `_` in `q`
-  match themselves; a table the role cannot read is left out (Postgres
-  privilege test, like `table_listing_privileges`); more than 200
-  matches sets `truncated`; an empty or 65-character `q` is a 400.
+  match themselves; more than 200 matches sets `truncated`; an empty or
+  65-character `q` is a 400.
+- As the read-only Postgres role, `readonly_probe.partial` gives only its
+  readable column and `readonly_probe.hidden` gives none. Each port's own
+  tests check the same on MySQL and MariaDB.
 - On SQLite, a view over a dropped table does not stop the search from
   finding columns in other tables.
 - An e2e spec: search, open a table from a result, and see the

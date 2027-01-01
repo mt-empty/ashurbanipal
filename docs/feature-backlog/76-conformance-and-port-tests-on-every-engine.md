@@ -23,7 +23,8 @@ found no bugs by hand: C1, C2, C4, C3, P3, V3, V4.
 | Playwright e2e, other engines | `seed.sqlite.sql`, `seed.mysql.sql` | SQLite, MySQL 8.4 | Chromium | `frontend-e2e.yml` `test-e2e-backend` |
 | Bombadil exploration | `seed.sql` | Postgres, node-express | Chromium | `frontend-explore.yml`, nightly |
 | Shared spec fixtures | `spec/fixtures/*.json` | per port, as its tests run them | — | frontend unit tests and each port's tests |
-| Property tests (fast-check) | generated input | — | — | `frontend:test-unit`, `node:test`; 20,000-case runs on demand only |
+| Random comparison answers | generated filters, joins, pages and counts on the conformance seeds | Postgres, MySQL and MariaDB at the default and newest versions, SQLite at each port's own; every port, Rust through axum only | — | `answers-explore.yml`, nightly |
+| Property tests (fast-check) | generated input | — | — | `frontend:test-unit`, `node:test`; 20,000-case runs in `frontend-explore.yml`, nightly |
 | Port tests | each test builds its own tables | Postgres; MySQL + MariaDB and SQLite per port | — | each port's build-and-test job |
 
 The e2e rows are [[75-e2e-on-more-ports-engines-and-real-data]]'s. Known
@@ -35,17 +36,18 @@ conformance gaps live in `conformance/runner/COVERAGE.md`, not here.
 
 `rust-actix-web-conformance.yml` has Postgres, two-source and schema jobs,
 but no `other-backend-conformance` job (axum has one at
-`rust-axum-conformance.yml:197`). The actix demo reads only `DATABASE_URL`
-(`implementations/rust/actix-web/examples/demo.rs:38`) and has no
+`rust-axum-conformance.yml`). The actix demo reads only `DATABASE_URL`
+(`implementations/rust/actix-web/examples/demo.rs`) and has no
 `DB_BACKEND` switch. actix ships `sqlite` and `mysql` features
 (`actix-web/Cargo.toml`) that no CI job builds into a running server. The
 shared `core/` lowers the risk, but the adapter's own glue is untested on
-those engines in CI. A patched demo passed all 185 checks by hand on SQLite,
+those engines in CI; the nightly random comparison skips actix-web too.
+A patched demo passed all 185 checks by hand on SQLite,
 MySQL 8.4 and MariaDB 11.8 (2026-12-24). *Size:* S to M.
 
 ### C2. Schemathesis runs on Postgres only
 
-`_conformance-schema.yml:71,91` starts Postgres and applies `seed.sql`, for
+`_conformance-schema.yml` starts Postgres and applies `seed.sql`, for
 every port. No port's MySQL or SQLite responses are fuzzed against
 `spec/openapi.yaml`, and neither is the live demo backend. By hand on
 2026-12-24 every port passed on at least one of SQLite, MySQL and MariaDB.
@@ -59,10 +61,10 @@ source on MySQL or SQLite next to a Postgres one is tested only by Rust's
 
 ### C4. MariaDB and MySQL share one backend in the runner
 
-`conformance/runner/backend.rs:142` maps both to `Backend::Mysql`. Where
+`Backend::parse` (`conformance/runner/backend.rs`) maps both to `Backend::Mysql`. Where
 the engines differ (FK default action `NO ACTION` vs `RESTRICT`, expression
-indexes, `adapter-decisions.md:404`; JSON as a checked `longtext` and a
-native `uuid` on MariaDB, line 419) the kit can only accept either answer.
+indexes, JSON as a checked `longtext` and a native `uuid` on MariaDB:
+`docs/adapter-decisions/mysql-mariadb.md` §5.10 and §5.11) the kit can only accept either answer.
 *Size:* S per difference.
 
 ### C7. MariaDB has no read-only conformance run
@@ -80,13 +82,13 @@ the fix. With that fix, add a `mariadb-readonly` backend to
 
 Each port tests its own engines, but the topics differ. Partitioned
 tables: Rust, Go, Node, Flask, Spring (Postgres only; InnoDB has no FKs on
-partitioned tables, `adapter-decisions.md:387`). NUL byte in an identifier
+partitioned tables, `docs/adapter-decisions/mysql-mariadb.md` §5.10). NUL byte in an identifier
 or value: Rust (`nul_byte_identifiers.rs`), Go, Node, Flask, Spring. *Size:* S
 per missing case. A per-topic matrix in `PORTING.md` would make this visible.
 
 ### P2. Node tests can hide a failed cleanup
 
-`test/db/mysql.test.ts:110` and `test/schema.integration.test.ts:420` ignore
+`test/db/mysql.test.ts` and `test/schema.integration.test.ts` ignore
 a failed drop, so a leftover database or schema goes unnoticed. Fail the test
 instead, as Go's `openForSetup` does
 (`implementations/go-nethttp/testenv_test.go`). *Size:* S.
@@ -95,16 +97,16 @@ instead, as Go's `openForSetup` does
 
 Rust uses sqlx's bundled library, Go `modernc.org/sqlite`, Spring `xerial`
 sqlite-jdbc, Node the `sqlite3` package, and Flask the Python build's own
-`sqlite3` (`implementations/flask-python/pyproject.toml:26`). The stated
+`sqlite3` (`implementations/flask-python/pyproject.toml`). The stated
 minimum is 3.38 (`docs/adapter-decisions.md`, "Supported engine
 versions"). Flask refuses an older one, but CI does not check the others. Flask's version depends on the
 runner image. *Size:* S (log the SQLite version in each port's tests).
 
 ### V4. `mise run check` leaves out several CI jobs
 
-`rust:backends` is not in `rust` or `check` (`mise.toml:35-36`). `check`
-also leaves out `frontend:test-demo` and `frontend:test-e2e-backend`
-(`mise.toml:61-63`). A green local `check` doesn't mean the demo smoke,
+`rust:backends` is not in `rust` or `check` (`mise.toml`). `check`
+also leaves out `frontend:test-demo` and `frontend:test-e2e-backend`.
+A green local `check` doesn't mean the demo smoke,
 the other-engine e2e or Rust's SQLite and MySQL tests pass. No CI job runs
 `frontend:test-e2e-coverage` either. *Size:* S to document; the split may
 be on purpose because these need services.
