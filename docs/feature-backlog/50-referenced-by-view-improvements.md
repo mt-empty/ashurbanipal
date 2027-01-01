@@ -52,6 +52,8 @@ how to build it. The other rough edges in §2 are smaller.
 - Group by referencing table (several constraints from one table), by
   schema, or keep the flat list?
 - Does the PK-cell link stay, change, or move to the header?
+- Does the side-menu option on a composite key show no row-presence mark, or
+  get its own check (§6.2)? Suggested: no mark.
 
 ## 4. Touchpoints
 
@@ -98,7 +100,7 @@ If a real database shows this is too slow, a batched route with one
   Its column list leaves that column out (§5.4.1), so the check is refused with
   a different 400, for an unknown column.
 - The side-menu option on a composite key runs a wider filter than its entry,
-  so the entry's answer doesn't hold for it. It shows no mark.
+  so the entry's answer doesn't hold for it (§3).
 - Limit how many checks run at once. They use the host's own connection
   pool (`docs/design.md` §10).
 - The answer depends on the row, so it needs its own cache, apart from the
@@ -110,7 +112,7 @@ If a real database shows this is too slow, a batched route with one
 
 - E2E: an entry with rows, one without, a failed check, a table the role
   can't read and one whose foreign-key column it can't read, across two records with different referencing rows. An empty composite entry's side-menu
-  option shows no mark.
+  option is not marked empty by its entry's answer.
 
 ## 7. Out of scope
 
