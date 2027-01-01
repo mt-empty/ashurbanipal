@@ -141,7 +141,7 @@ test("the database's own message for a join it refuses shows in the overlay", as
   await gotoApp(page, joinQuery("FROM orders o JOIN users u ON o.status = u.id"));
   expect((await response).status()).toBe(400);
   await expect(page.locator("#join-dialog")).toBeVisible();
-  await expect(page.locator("#join-error")).toHaveText("operator does not exist: uuid = order_status");
+  await expect(page.locator("#join-error")).toHaveText("operator does not exist: order_status = uuid");
 });
 
 test("closing the overlay of a refused join link opens the join's start table", async ({ page }) => {
