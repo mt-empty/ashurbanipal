@@ -149,7 +149,8 @@ def accepted_gap(name: str, kind: str, condition: Condition, got: str | None) ->
         return not dates and (got is None or (got == "" and bool(condition.get("not"))))
     if name.startswith(("mysql", "mariadb")) and condition["op"] == "BETWEEN":
         # A range between two kinds of value is read as the driver sends them.
-        return len({kind_of(v) for v in items(condition)}) == 2
+        bits = r"[01]+" if kind.startswith("bit") else r"(?!)"
+        return len({(kind_of(v), isinstance(v, str) and bool(re.fullmatch(bits, v))) for v in items(condition)}) == 2
     return False
 
 
