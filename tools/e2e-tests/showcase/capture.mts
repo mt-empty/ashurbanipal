@@ -84,28 +84,18 @@ async function openView(url: string) {
   return { page, still, typed, loaded, rows, cell, inDiagram };
 }
 
-async function findPayment() {
-  const { page, still, typed, rows, cell } = await openView("http://localhost:4330/__ashurbanipal#table=payments");
-  // find: the payment, by a value inside its JSON
-  const filter = page.locator("#filter");
-  await still("payments", { filter });
-  await filter.click();
-  await still("find0");
-  await typed("find", filter, "provider->ref = 'pay_8842'");
-  await filter.press("Enter");
-  await rows(1);
-  await filter.blur();
-  await page.mouse.move(110, 706);
-  const diagram = page.locator("#diagram-btn");
-  await still("found", { filter, diagram, ref: cell("provider"), status: cell("status"), orderId: cell("order_id") });
-}
+// The link in the bug report.
+const PAYMENT_LINK =
+  "http://localhost:4330/__ashurbanipal#table=payments&filter=provider-%3Eref%20%3D%20%27pay_8842%27";
 
 async function mapRoute() {
-  const { page, still, typed, inDiagram } = await openView(
-    "http://localhost:4330/__ashurbanipal#table=payments&filter=provider-%3Eref%20%3D%20%27pay_8842%27",
-  );
-  // map: how a payment leads to a warehouse
+  const { page, still, typed, rows, cell, inDiagram } = await openView(PAYMENT_LINK);
+  // report: what the link opens
+  await rows(1);
+  await page.mouse.move(110, 706);
   const diagram = page.locator("#diagram-btn");
+  await still("found", { diagram, ref: cell("provider") });
+  // map: how a payment leads to a warehouse
   await diagram.hover();
   await still("found-hover");
   await diagram.click();
@@ -136,9 +126,7 @@ async function mapRoute() {
 }
 
 async function followRoute() {
-  const { page, still, loaded, rows, cell } = await openView(
-    "http://localhost:4330/__ashurbanipal#table=payments&filter=provider-%3Eref%20%3D%20%27pay_8842%27",
-  );
+  const { page, still, loaded, rows, cell } = await openView(PAYMENT_LINK);
   // follow: from the payment to its order, and on to its shipment
   const filter = page.locator("#filter");
   await cell("order_id").hover();
@@ -147,16 +135,15 @@ async function followRoute() {
   await loaded("orders");
   await rows(1);
   await page.mouse.move(110, 706);
-  const record = page.locator("#tbody tr .record-btn").first();
-  await still("order", { status: cell("status"), record });
-  await record.click();
-  const shipmentsOf = page.locator("#record-referenced-by").getByRole("button", { name: /^→ shipments/ });
+  await still("order", { status: cell("status"), id: cell("id") });
+  await cell("id").hover();
+  await still("order-hover");
+  await cell("id").click();
+  const shipmentsOf = page.locator("#refby-pop").getByRole("button", { name: /^→ shipments/ });
   await shipmentsOf.waitFor();
-  await page.mouse.move(110, 706);
-  const field = (column: string) => page.locator(`#record-dl dd[data-col="${column}"]`);
-  await still("record", { status: field("status"), shipmentsOf, dialog: page.locator("#record-dialog") });
+  await still("references", { shipmentsOf });
   await shipmentsOf.hover();
-  await still("record-hover");
+  await still("references-hover");
   await shipmentsOf.click();
   await loaded("shipments");
   await rows(1);
@@ -284,6 +271,6 @@ async function solveIt() {
   await still("inventory", { name: page.locator("#app-name") });
 }
 
-await Promise.all([findPayment(), mapRoute(), followRoute(), solveIt()]);
+await Promise.all([mapRoute(), followRoute(), solveIt()]);
 writeFileSync(`${out}/stills.json`, JSON.stringify({ stills, urls }, null, 1));
 await browser.close();

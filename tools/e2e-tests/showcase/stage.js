@@ -60,7 +60,7 @@ async function imageOf(name) {
 function addressOf(still) {
   const { port, pathname, hash } = new URL(urls[still]);
   const service = port === "4331" ? "inventory" : "orders";
-  return `${service}.dev.example.com${pathname}${decodeURIComponent(hash).replace(/\s+/g, " ")}`;
+  return `${service}.dev.example.com${pathname}${decodeURIComponent(hash.replaceAll("+", " ")).replace(/\s+/g, " ")}`;
 }
 /** `string` cut to `width` in the font that is set, with an ellipsis. */
 function fitted(string, width) {
@@ -157,9 +157,11 @@ function drawRings(t, zoom) {
   }
 }
 
-function drawPointer(t, toScreen) {
+function drawPointer(t) {
   const spot = along(play.pointer, t);
-  const { x, y } = toScreen(spot);
+  const { scale, left, top } = cameraAt(t);
+  const x = left + spot.x * scale;
+  const y = top + spot.y * scale;
   let press = 0;
   for (const click of play.clicks) {
     press = Math.max(press, during(t, click - 0.12, click) * (1 - during(t, click, click + 0.2)));
@@ -264,23 +266,35 @@ function drawSender(y, who, color) {
   text(who, 584, y + 14, { size: 26, weight: 600, align: "left" });
 }
 
+/** The link to a still's view, on two lines so that the filter shows. */
+function drawLink(still, y) {
+  const address = addressOf(still);
+  const at = address.indexOf("&");
+  [address.slice(0, at), address.slice(at)].forEach((part, i) => {
+    ctx.font = "500 27px Inter";
+    ctx.letterSpacing = "0px";
+    const line = fitted(part, 820);
+    text(line, 584, y + i * 40, { size: 27, align: "left", color: "#7db4ff" });
+    ctx.fillRect(584, y + i * 40 + 16, ctx.measureText(line).width, 1.5);
+  });
+}
+
 /** The message the video starts from, in a chat whose top is at `y`. */
 function drawReport(y) {
   drawSender(y + 116, "QA", "#8fb7e8");
   text("I paid for a test order in dev, but it never ships.", 584, y + 176, { size: 30, align: "left" });
-  text("Payment reference:", 584, y + 218, { size: 30, align: "left" });
-  text("pay_8842", 868, y + 219, { size: 28, weight: 600, family: "JetBrains Mono", align: "left", color: ACCENT });
+  text("Here is the payment:", 584, y + 218, { size: 30, align: "left" });
+  drawLink("found", y + 268);
 }
 
-/** The bug report, over the window that opens behind it. */
+/** The bug report, before the window its link opens. */
 function drawOpeningReport(t) {
   const { from, to } = play.report;
   const leave = during(t, to, to + 0.4);
-  dimWindow(during(t, from, from + 0.4) * (1 - leave));
   const rise = during(t, from, from + 0.6, settle);
   withAlpha(rise * (1 - leave), () => {
     ctx.translate(0, 60 * (1 - rise) - 30 * leave);
-    drawChat(340, 290);
+    drawChat(340, 360);
     drawReport(340);
   });
 }
@@ -299,17 +313,13 @@ function drawShare(t, pictures) {
   const rise = during(t, chat, chat + 0.6, settle);
   withAlpha(rise * (1 - during(t, opened, opened + 0.3)), () => {
     ctx.translate(0, 60 * (1 - rise));
-    drawChat(230, 540);
-    drawReport(230);
+    drawChat(180, 660);
+    drawReport(180);
     withAlpha(during(t, pasted, pasted + 0.45, settle), () => {
-      drawSender(526, "You", ACCENT);
-      text("Found it: new orders go to Lille, which is closed.", 584, 586, { size: 30, align: "left" });
-      text("11 shipments are stuck. Here they are:", 584, 628, { size: 30, align: "left" });
-      ctx.font = "500 27px Inter";
-      const link = fitted(addressOf("why"), 820);
-      text(link, 584, 678, { size: 27, align: "left", color: "#7db4ff" });
-      ctx.fillStyle = "#7db4ff";
-      ctx.fillRect(584, 694, ctx.measureText(link).width, 1.5);
+      drawSender(556, "You", ACCENT);
+      text("Found it: new orders go to Lille, which is closed.", 584, 616, { size: 30, align: "left" });
+      text("11 shipments are stuck. Here they are:", 584, 658, { size: 30, align: "left" });
+      drawLink("why", 708);
     });
   });
   withAlpha(during(t, opened, opened + 0.4) * (1 - during(t, to, to + 0.3)), () => {
@@ -336,11 +346,19 @@ function drawShare(t, pictures) {
   });
 }
 
-function drawWindow(t, pictures) {
-  const { from, to } = play.window;
+/** Where the camera puts the page in the video: its corner in the window, and its scale. */
+function cameraAt(t) {
+  const { x, y, z } = along(play.camera, t);
+  const scale = (WIN.w / PAGE_W) * z;
+  // The page always fills the window.
+  const left = clamp(WIN.w / 2 - x * scale, WIN.w - PAGE_W * scale, 0);
+  const up = clamp(WIN.h / 2 - y * scale, WIN.h - PAGE_H * scale, 0);
+  return { scale, left: WIN.x + left, top: WIN.y + WIN.bar + up };
+}
+
+function drawWindow(t, pictures, leave) {
+  const { from } = play.window;
   const enter = during(t, from, from + 0.9, settle);
-  const leave = during(t, to - 0.5, to);
-  let toStage;
   withAlpha(enter * (1 - leave), () => {
     ctx.translate(0, 70 * (1 - enter) - 30 * leave);
     ctx.save();
@@ -360,19 +378,13 @@ function drawWindow(t, pictures) {
     });
     drawAddress(t);
 
-    const { x, y, z } = along(play.camera, t);
-    const scale = (WIN.w / PAGE_W) * z;
-    const top = WIN.y + WIN.bar;
-    // The page always fills the window.
-    const left = clamp(WIN.w / 2 - x * scale, WIN.w - PAGE_W * scale, 0);
-    const up = clamp(WIN.h / 2 - y * scale, WIN.h - PAGE_H * scale, 0);
+    const { scale, left, top } = cameraAt(t);
     ctx.save();
     ctx.beginPath();
-    ctx.roundRect(WIN.x, top, WIN.w, WIN.h, [0, 0, 14, 14]);
+    ctx.roundRect(WIN.x, WIN.y + WIN.bar, WIN.w, WIN.h, [0, 0, 14, 14]);
     ctx.clip();
-    toStage = (p) => ({ x: WIN.x + left + p.x * scale, y: top + up + p.y * scale });
     ctx.save();
-    ctx.translate(WIN.x + left, top + up);
+    ctx.translate(left, top);
     ctx.scale(scale, scale);
     drawPage(t, pictures);
     drawRings(t, scale);
@@ -384,9 +396,7 @@ function drawWindow(t, pictures) {
     ctx.roundRect(WIN.x + 0.5, WIN.y + 0.5, WIN.w - 1, WIN.bar + WIN.h - 1, 14);
     ctx.stroke();
   });
-  drawOpeningReport(t);
   drawShare(t, pictures);
-  withAlpha(enter * (1 - leave), () => drawPointer(t, toStage));
 }
 
 function drawCaptions(t) {
@@ -438,7 +448,10 @@ async function draw(t) {
   ctx.imageSmoothingQuality = "high";
   ctx.drawImage(backdrop, 0, 0);
   for (const card of play.cards) drawCard(t, card);
-  if (inWindow) drawWindow(t, pictures);
+  const leave = during(t, play.window.to - 0.5, play.window.to);
+  if (inWindow) drawWindow(t, pictures, leave);
+  drawOpeningReport(t);
+  if (t >= play.report.from) withAlpha(1 - leave, () => drawPointer(t));
   drawCaptions(t);
   withAlpha(Math.max(1 - during(t, 0, 0.3), during(t, play.end - 0.6, play.end)), () => {
     ctx.fillStyle = "#0c0b0a";
