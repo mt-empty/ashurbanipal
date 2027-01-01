@@ -188,14 +188,15 @@ async fn a_number_and_the_same_text_do_not_change_each_others_answer() {
 #[tokio::test]
 async fn unreadable_dates_do_not_find_the_rows_of_the_list_before() {
     let srv = TestServer::spawn().await;
-    let ask = |dates: Value| {
-        let filter = json!([{"column": "date_v", "op": "IN", "value": dates}]);
+    let ask_with = |column: &str, dates: Value, not: bool| {
+        let filter = json!([{"column": column, "op": "IN", "value": dates, "not": not}]);
         let query = [
             ("table", "comparable_types".into()),
             ("filter", filter.to_string()),
         ];
         answer(srv.client().get(srv.url("/api/tables/count")).query(&query))
     };
+    let ask = |dates| ask_with("date_v", dates, false);
     // More rounds than a server's pool has connections. The old dates show up only
     // where the first list has run before, so it runs on every connection first.
     for _ in 0..12 {
@@ -209,6 +210,11 @@ async fn unreadable_dates_do_not_find_the_rows_of_the_list_before() {
     if Backend::current() == Backend::Mysql {
         assert_eq!(ask(json!(["2016-01-01", "junk"])).await, '1');
         assert_eq!(ask(json!(["junk", "other"])).await, '0');
+        // The bad date is not NULL, so the `NOT` finds the other two rows.
+        for column in ["date_v", "datetime_v", "timestamp_v"] {
+            let dates = json!(["2016-01-01", "junk"]);
+            assert_eq!(ask_with(column, dates, true).await, '2', "{column}");
+        }
     }
 }
 

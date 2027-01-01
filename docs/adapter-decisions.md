@@ -362,10 +362,12 @@ joined column compares as it does on its own table (§5.4.2).
 out the database default, so an explicit one on either side keeps the key.
 SQLite's catalog has none at all, and SQLite compares a pair with the left
 operand's collation, which can match several keys (`a.nocase_col = b.code`). So
-there a key is left out only where both sides are `number` columns or the same
-column of one table. Every port writes a pair in the order the request has it,
-since the order can decide the answer: Postgres has `xid <> integer` but not
-`integer <> xid`. A join that includes a table with no
+there a key is left out only where both sides are the same column of one table: a
+declared `INT` holds text and has a collation too. Every port writes a pair in the
+order the request has it, since the order can decide the answer: Postgres has
+`xid <> integer` but not `integer <> xid`. The page sends a pair typed with the
+joined table first the other way round (`spec/join-dsl.md` §3), so `ON b.code =
+a.nocase_col` gets the answer of `a.nocase_col = b.code` (accepted gap). A join that includes a table with no
 tie-break key still MAY repeat or skip rows (tie-break keys, above).
 
 **A table's own `schema` (§5.11.1).** Checked against the §5.7 list in the

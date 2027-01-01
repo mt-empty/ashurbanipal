@@ -293,6 +293,8 @@ func mysqlColMeta(name, dataType, columnType string, variant mysqlVariant) colMe
 		nativeLike: class == classText || class == classEnum || class == classJSON || strings.EqualFold(dataType, "set"),
 		// MySQL finds no row for a TIME in a list of bound values, cast or not.
 		splitsLists: class == classTime && variant == variantMySQL,
+		// MySQL reads a bound value that is no date as NULL, so a NOT of the list finds no row.
+		castsLists: class == classTemporal && variant == variantMySQL,
 	}
 	switch col.render {
 	case renderWKT, renderMariaDBVector, renderMySQLVector:

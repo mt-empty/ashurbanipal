@@ -182,12 +182,14 @@ Six columns need something of their own:
   place of a value it can't read, so `IN ('junk', 'junk')` finds the rows of the
   list before it. Rust, whose driver keeps statements, prepares one anew for a
   request with such a list, which costs a round trip. An `=` for each value would
-  not do: MySQL refuses some of those (error 1525) and runs the list. For
-  `NOT date_col IN ('2016-01-01', 'junk')`, MySQL 8.4 finds no row when the
-  values are bound, and the other dates when they are in the SQL. Spring does reuse a statement where the host turns on Connector/J's
-  `useServerPrepStmts` and `cachePrepStmts`, and can find those rows (accepted
-  gap: with values in the SQL, MySQL refuses `date_col = 'junk'` but runs the
-  list, so splitting it would refuse more by default).
+  not do: MySQL refuses some of those (error 1525) and runs the list. Spring does
+  reuse a statement where the host turns on Connector/J's `useServerPrepStmts`
+  and `cachePrepStmts`, and can find those rows (accepted gap).
+- **`DATE`, `DATETIME` and `TIMESTAMP` (MySQL):** quoted text in a list of several
+  values is `CAST(? AS CHAR)`, and an index still serves it. MySQL reads a bound
+  value that is no date as NULL, so `NOT date_col IN ('2016-01-01', 'junk')` would
+  find no row, where the list written in SQL finds the other dates. One value is
+  bound as it is: cast, `!= 'junk'` would find every row.
 - **`BINARY` types:** `\x00ff` is decoded by the port and bound as bytes, so the
   index serves `=` and `IN`: 2 of 20,000 rows examined, on both engines. Any
   other text is bound as it is.

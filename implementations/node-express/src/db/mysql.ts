@@ -315,6 +315,8 @@ export function mysqlColumnMeta(name: string, dataType: string, columnType: stri
     nativeLike: ["text", "enum", "json"].includes(cls) || dt === "set",
     // MySQL finds no row for a TIME in a list of bound values, cast or not.
     splitsLists: cls === "time" && variant === "mysql",
+    // MySQL reads a bound value that is no date as NULL, so a NOT of the list finds no row.
+    castsLists: cls === "temporal" && variant === "mysql",
     sortsByPrefix: mysqlSortsByPrefix(dt),
   };
   const render = mysqlColumnRender(dt, columnType, variant === "mariadb");

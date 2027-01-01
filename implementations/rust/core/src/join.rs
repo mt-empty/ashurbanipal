@@ -319,6 +319,8 @@ pub struct ColMeta {
     pub cast: ValueCast,
     /// `IN` is written as an `=` for each value.
     pub splits_lists: bool,
+    /// Quoted text in an `IN` of several values is `CAST(… AS CHAR)`.
+    pub casts_lists: bool,
     /// Value counts break ties by the text, since the type has no order.
     pub text_ties: bool,
     /// The column's collation, where the catalog reports one of its own.
@@ -344,6 +346,7 @@ impl ColMeta {
             native_like: false,
             cast: ValueCast::AsTyped,
             splits_lists: false,
+            casts_lists: false,
             text_ties: false,
             collation: None,
             key: None,
@@ -873,7 +876,7 @@ fn join_order_keys(
                         && fixed[pair.left_pos]
                         && l.type_name == r.type_name
                         && l.collation == r.collation
-                        && (d.reports_collations || same_column || l.class == ColumnClass::Number)
+                        && (d.reports_collations || same_column)
                 })
             });
         if !bound {
@@ -1043,7 +1046,13 @@ fn term_sql(t: &FilterTerm, d: &Dialect, bind: &mut dyn FnMut(BoundValue) -> Str
     let values: Vec<String> = items
         .iter()
         .map(|value| {
-            if native && !t.op.is_pattern() {
+            if t.op == FilterOp::In
+                && t.col.casts_lists
+                && items.len() > 1
+                && matches!(value, FilterLiteral::Text(_))
+            {
+                format!("CAST({} AS CHAR)", (d.value)(t.col, value, bind))
+            } else if native && !t.op.is_pattern() {
                 (d.value)(t.col, value, bind)
             } else {
                 bind(BoundValue::Text(value.as_text().to_string()))

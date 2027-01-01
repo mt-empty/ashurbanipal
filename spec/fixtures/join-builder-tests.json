@@ -351,7 +351,7 @@
           ]
         },
         "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0, CAST(t0.\"user_id\" AS TEXT) as c1, CAST(t0.\"status\" AS TEXT) as c2, CAST(t0.\"total_cents\" AS TEXT) as c3, CAST(t0.\"discount_pct\" AS TEXT) as c4, CAST(t0.\"created_at\" AS TEXT) as c5, CAST(t1.\"id\" AS TEXT) as c6, CAST(t1.\"email\" AS TEXT) as c7, CAST(t1.\"full_name\" AS TEXT) as c8, CAST(t1.\"age\" AS TEXT) as c9, CAST(t1.\"is_active\" AS TEXT) as c10, CAST(t1.\"login_count\" AS TEXT) as c11, CAST(t1.\"metadata\" AS TEXT) as c12, CAST(t1.\"last_login_at\" AS TEXT) as c13, CAST(t1.\"created_at\" AS TEXT) as c14 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" order by t0.\"id\" asc limit ? offset ?",
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0, CAST(t0.\"user_id\" AS TEXT) as c1, CAST(t0.\"status\" AS TEXT) as c2, CAST(t0.\"total_cents\" AS TEXT) as c3, CAST(t0.\"discount_pct\" AS TEXT) as c4, CAST(t0.\"created_at\" AS TEXT) as c5, CAST(t1.\"id\" AS TEXT) as c6, CAST(t1.\"email\" AS TEXT) as c7, CAST(t1.\"full_name\" AS TEXT) as c8, CAST(t1.\"age\" AS TEXT) as c9, CAST(t1.\"is_active\" AS TEXT) as c10, CAST(t1.\"login_count\" AS TEXT) as c11, CAST(t1.\"metadata\" AS TEXT) as c12, CAST(t1.\"last_login_at\" AS TEXT) as c13, CAST(t1.\"created_at\" AS TEXT) as c14 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" order by t0.\"id\" asc, t1.\"id\" asc limit ? offset ?",
           "values": [],
           "labels": [
             "id_0",
@@ -392,7 +392,7 @@
           "labels": ["email", "id"]
         },
         "sqlite": {
-          "sql": "CAST(t1.\"email\" AS TEXT) as c0, CAST(t0.\"id\" AS TEXT) as c1 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" order by t0.\"id\" asc limit ? offset ?",
+          "sql": "CAST(t1.\"email\" AS TEXT) as c0, CAST(t0.\"id\" AS TEXT) as c1 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" order by t0.\"id\" asc, t1.\"id\" asc limit ? offset ?",
           "values": [],
           "labels": ["email", "id"]
         }
@@ -470,7 +470,7 @@
           "labels": ["id", "email", "gift_message"]
         },
         "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0, CAST(t1.\"email\" AS TEXT) as c1, CAST(t2.\"gift_message\" AS TEXT) as c2 from \"orders\" t0 left join \"users\" t1 on t0.\"user_id\" = t1.\"id\" left join \"order_extra\" t2 on t0.\"id\" = t2.\"order_id\" order by t0.\"id\" asc limit ? offset ?",
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0, CAST(t1.\"email\" AS TEXT) as c1, CAST(t2.\"gift_message\" AS TEXT) as c2 from \"orders\" t0 left join \"users\" t1 on t0.\"user_id\" = t1.\"id\" left join \"order_extra\" t2 on t0.\"id\" = t2.\"order_id\" order by t0.\"id\" asc, t1.\"id\" asc, t2.\"order_id\" asc limit ? offset ?",
           "values": [],
           "labels": ["id", "email", "gift_message"]
         }
@@ -709,7 +709,7 @@
       },
       "expect": {
         "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0, CAST(t1.\"email\" AS TEXT) as c1 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" order by t0.\"id\" asc limit ? offset ?",
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0, CAST(t1.\"email\" AS TEXT) as c1 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" order by t0.\"id\" asc, t1.\"id\" asc limit ? offset ?",
           "values": [],
           "labels": ["id", "email"]
         }
@@ -735,7 +735,7 @@
           "labels": ["id"]
         },
         "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" where (t1.\"email\" = ?) order by t0.\"id\" asc limit ? offset ?",
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" where (t1.\"email\" = ?) order by t0.\"id\" asc, t1.\"id\" asc limit ? offset ?",
           "values": ["ada@example.com"],
           "labels": ["id"]
         }
@@ -761,7 +761,7 @@
           "labels": ["id"]
         },
         "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" where (t0.\"total_cents\" > ?) OR (NOT (t0.\"total_cents\" <= ?)) order by t0.\"id\" asc limit ? offset ?",
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" where (t0.\"total_cents\" > ?) OR (NOT (t0.\"total_cents\" <= ?)) order by t0.\"id\" asc, t1.\"id\" asc limit ? offset ?",
           "values": [{"int": "100"}, {"float": 10.5}],
           "labels": ["id"]
         }
@@ -790,7 +790,7 @@
           "labels": ["id"]
         },
         "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" where (t0.\"total_cents\" IN (?, ?, ?)) AND (t1.\"created_at\" BETWEEN ? AND ?) order by t0.\"id\" asc limit ? offset ?",
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" where (t0.\"total_cents\" IN (?, ?, ?)) AND (t1.\"created_at\" BETWEEN ? AND ?) order by t0.\"id\" asc, t1.\"id\" asc limit ? offset ?",
           "values": ["1", "2", "3", "2024-01-01 00:00:00", "2024-12-31 23:59:59"],
           "labels": ["id"]
         }
@@ -816,7 +816,7 @@
           "labels": ["id"]
         },
         "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" where (t0.\"total_cents\" BETWEEN ? AND ?) OR (CAST(t0.\"total_cents\" AS TEXT) LIKE ? ESCAPE '\\') order by t0.\"id\" asc limit ? offset ?",
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" where (t0.\"total_cents\" BETWEEN ? AND ?) OR (CAST(t0.\"total_cents\" AS TEXT) LIKE ? ESCAPE '\\') order by t0.\"id\" asc, t1.\"id\" asc limit ? offset ?",
           "values": ["1", "9.5", "1%"],
           "labels": ["id"]
         }
@@ -842,7 +842,7 @@
           "labels": ["id"]
         },
         "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" where (CAST(t1.\"full_name\" AS TEXT) LIKE ? ESCAPE '\\') order by t0.\"id\" asc limit ? offset ?",
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" where (CAST(t1.\"full_name\" AS TEXT) LIKE ? ESCAPE '\\') order by t0.\"id\" asc, t1.\"id\" asc limit ? offset ?",
           "values": ["%ada%"],
           "labels": ["id"]
         }
@@ -868,7 +868,7 @@
           "labels": ["id"]
         },
         "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 left join \"order_extra\" t1 on t0.\"id\" = t1.\"order_id\" where (t1.\"gift_message\" IS NULL) AND (t0.\"discount_pct\" IS NOT NULL) order by t0.\"id\" asc limit ? offset ?",
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 left join \"order_extra\" t1 on t0.\"id\" = t1.\"order_id\" where (t1.\"gift_message\" IS NULL) AND (t0.\"discount_pct\" IS NOT NULL) order by t0.\"id\" asc, t1.\"order_id\" asc limit ? offset ?",
           "values": [],
           "labels": ["id"]
         }
@@ -956,7 +956,7 @@
           "labels": ["id"]
         },
         "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" where (t0.\"total_cents\" > ?) AND (NOT ((t1.\"email\" = ?) OR (t0.\"total_cents\" <= ?))) order by t0.\"id\" asc limit ? offset ?",
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" where (t0.\"total_cents\" > ?) AND (NOT ((t1.\"email\" = ?) OR (t0.\"total_cents\" <= ?))) order by t0.\"id\" asc, t1.\"id\" asc limit ? offset ?",
           "values": ["100", "ada@example.com", "10.5"],
           "labels": ["id"]
         }
@@ -1025,7 +1025,7 @@
           "labels": ["id"]
         },
         "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" order by t0.\"total_cents\" desc, t0.\"id\" desc limit ? offset ?",
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" order by t0.\"total_cents\" desc, t0.\"id\" desc, t1.\"id\" desc limit ? offset ?",
           "values": [],
           "labels": ["id"]
         }
@@ -1052,7 +1052,7 @@
           "labels": ["id"]
         },
         "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" order by t1.\"full_name\" asc, t0.\"id\" asc limit ? offset ?",
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" order by t1.\"full_name\" asc, t0.\"id\" asc, t1.\"id\" asc limit ? offset ?",
           "values": [],
           "labels": ["id"]
         }
@@ -1079,7 +1079,7 @@
           "labels": ["id"]
         },
         "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" order by t0.\"id\" desc limit ? offset ?",
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" order by t0.\"id\" desc, t1.\"id\" desc limit ? offset ?",
           "values": [],
           "labels": ["id"]
         }
@@ -1105,7 +1105,7 @@
           "labels": ["id"]
         },
         "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" order by t0.\"id\" asc limit ? offset ?",
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" order by t0.\"id\" asc, t1.\"id\" asc limit ? offset ?",
           "values": [],
           "labels": ["id"]
         }
@@ -1339,7 +1339,7 @@
           "labels": ["id"]
         },
         "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"products\" t0 inner join \"typed_samples\" t1 on t0.\"id\" = t1.\"id\" order by t0.\"id\" asc limit ? offset ?",
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"products\" t0 inner join \"typed_samples\" t1 on t0.\"id\" = t1.\"id\" order by t0.\"id\" asc, t1.\"id\" asc limit ? offset ?",
           "values": [],
           "labels": ["id"]
         }
@@ -1392,7 +1392,7 @@
           "labels": ["order_id"]
         },
         "sqlite": {
-          "sql": "CAST(t0.\"order_id\" AS TEXT) as c0 from \"order_extra\" t0 inner join \"orders\" t1 on t0.\"order_id\" = t1.\"id\" inner join \"users\" t2 on t1.\"user_id\" = t2.\"id\" order by t0.\"order_id\" asc limit ? offset ?",
+          "sql": "CAST(t0.\"order_id\" AS TEXT) as c0 from \"order_extra\" t0 inner join \"orders\" t1 on t0.\"order_id\" = t1.\"id\" inner join \"users\" t2 on t1.\"user_id\" = t2.\"id\" order by t0.\"order_id\" asc, t1.\"id\" asc, t2.\"id\" asc limit ? offset ?",
           "values": [],
           "labels": ["order_id"]
         }
@@ -1417,7 +1417,7 @@
           "labels": ["id"]
         },
         "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 left join \"orders\" t1 on t0.\"user_id\" = t1.\"id\" order by t0.\"id\" asc limit ? offset ?",
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 left join \"orders\" t1 on t0.\"user_id\" = t1.\"id\" order by t0.\"id\" asc, t1.\"id\" asc limit ? offset ?",
           "values": [],
           "labels": ["id"]
         }
@@ -1474,7 +1474,7 @@
           "labels": ["id"]
         },
         "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" where (CAST(CASE WHEN json_valid(t1.\"email\") THEN CASE json_type(t1.\"email\", ?) WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE json_extract(t1.\"email\", ?) END END AS TEXT) = ?) order by t0.\"id\" asc limit ? offset ?",
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" where (CAST(CASE WHEN json_valid(t1.\"email\") THEN CASE json_type(t1.\"email\", ?) WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE json_extract(t1.\"email\", ?) END END AS TEXT) = ?) order by t0.\"id\" asc, t1.\"id\" asc limit ? offset ?",
           "values": ["$.\"domain\"", "$.\"domain\"", "x"],
           "labels": ["id"]
         }
@@ -1500,7 +1500,7 @@
           "labels": ["id"]
         },
         "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" where (t0.\"created_at\" < t1.\"created_at\") order by t0.\"id\" asc limit ? offset ?",
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" where (t0.\"created_at\" < t1.\"created_at\") order by t0.\"id\" asc, t1.\"id\" asc limit ? offset ?",
           "values": [],
           "labels": ["id"]
         }
@@ -1526,7 +1526,7 @@
           "labels": ["id"]
         },
         "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" where (t1.\"created_at\" >= t0.\"created_at\") order by t0.\"id\" asc limit ? offset ?",
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" where (t1.\"created_at\" >= t0.\"created_at\") order by t0.\"id\" asc, t1.\"id\" asc limit ? offset ?",
           "values": [],
           "labels": ["id"]
         }
@@ -1572,7 +1572,7 @@
           "labels": ["id"]
         },
         "sqlite": {
-          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" where ((t0.\"created_at\" < t1.\"last_login_at\") OR (t1.\"last_login_at\" IS NULL)) order by t0.\"id\" asc limit ? offset ?",
+          "sql": "CAST(t0.\"id\" AS TEXT) as c0 from \"orders\" t0 inner join \"users\" t1 on t0.\"user_id\" = t1.\"id\" where ((t0.\"created_at\" < t1.\"last_login_at\") OR (t1.\"last_login_at\" IS NULL)) order by t0.\"id\" asc, t1.\"id\" asc limit ? offset ?",
           "values": [],
           "labels": ["id"]
         }

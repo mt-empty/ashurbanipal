@@ -294,6 +294,7 @@ class ColMeta:
     # Dialect.value reads it. Never request text.
     cast: str | None = None
     splits_lists: bool = False  # IN is written as an = for each value
+    casts_lists: bool = False  # quoted text in an IN of several values is CAST(… AS CHAR)
     text_ties: bool = False  # value counts break ties by the text, since the type has no order
     collation: str | None = None  # where the catalog reports one of the column's own
     key: KeyKind | None = None
@@ -741,11 +742,7 @@ def join_order_keys(
                     and fixed[lp]
                     and tables[lp].columns[lc].type_name == t.columns[rc].type_name
                     and tables[lp].columns[lc].collation == t.columns[rc].collation
-                    and (
-                        d.reports_collations
-                        or (lc == rc and tables[lp].name == t.name)
-                        or t.columns[rc].column_class == ColumnClass.NUMBER
-                    )
+                    and (d.reports_collations or (lc == rc and tables[lp].name == t.name))
                     for lp, lc, op, rc in ons[p - 1]
                 )
                 for k in t.order_keys
@@ -801,7 +798,11 @@ def _term_sql(term: _Term, d: Dialect, bind: Bind) -> str:
     itself = col.compares_itself(cond.op, values)
     lhs = expr if itself else d.render(expr, col.render)
     if itself and cond.op not in PATTERN_OPS:
-        bound = [d.value(col, v, bind) for v in values]
+        casts = cond.op == "IN" and col.casts_lists and len(values) > 1
+        bound = [
+            f"CAST({d.value(col, v, bind)} AS CHAR)" if casts and isinstance(v, str) else d.value(col, v, bind)
+            for v in values
+        ]
     else:
         bound = [bind(literal_text(v)) for v in values]
     if cond.op == "BETWEEN" and itself and col.column_class == ColumnClass.JSON:
@@ -996,7 +997,6 @@ def _from_item(plan: JoinPlan, d: Dialect, pos: int) -> str:
     return f"{d.quote(t.schema)}.{name} t{pos}" if t.schema is not None else f"{name} t{pos}"
 
 
-# The operator that means the same once the two columns trade sides.
 def _join_from_where(plan: JoinPlan, d: Dialect) -> tuple[str, list[BoundValue]]:
     """`from … [join … on …]… [where …]`, shared by the page and the count."""
 

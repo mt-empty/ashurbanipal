@@ -295,6 +295,8 @@ data class ColMeta(
     val cast: ValueCast = ValueCast.AsTyped,
     /** `IN` is written as an `=` for each value. */
     val splitsLists: Boolean = false,
+    /** Quoted text in an `IN` of several values is `CAST(… AS CHAR)`. */
+    val castsLists: Boolean = false,
     /** Value counts break ties by the text, since the type has no order. */
     val textTies: Boolean = false,
     val render: ColumnRender = CellRender.CAST,
@@ -643,7 +645,14 @@ private fun termSql(t: FilterTerm, d: JoinDialect, binds: Binds): String {
     if (t.path != null) return jsonTermSql(t, t.path, d, binds)
     val native = t.col.comparesNatively(op, t.items)
     val lhs = if (native) t.expr else d.render(t.expr, t.col.render)
-    val values = t.items.map { if (native && op !in PATTERN_OPS) d.value(t.col, it, binds) else binds.add(it.text) }
+    val casts = op == "IN" && t.col.castsLists && t.items.size > 1
+    val values = t.items.map {
+        when {
+            casts && it is FilterLiteral.Text -> "CAST(${d.value(t.col, it, binds)} AS CHAR)"
+            native && op !in PATTERN_OPS -> d.value(t.col, it, binds)
+            else -> binds.add(it.text)
+        }
+    }
     return when {
         // MySQL has no BETWEEN for JSON (warning 1235): it misses rows in the range.
         op == "BETWEEN" && native && t.col.columnClass == ColumnClass.JSON -> "$lhs >= ${values[0]} AND $lhs <= ${values[1]}"
@@ -725,7 +734,7 @@ internal fun joinOrderKeys(tables: List<TableMeta>, ons: List<List<ResolvedPair>
                 val r = t.columns[pair.right]
                 val sameColumn = pair.left == pair.right && tables[pair.leftPos].name == t.name
                 pair.op == "=" && pair.right == k && fixed[pair.leftPos] && l.type == r.type && l.collation == r.collation &&
-                    (d.reportsCollations || sameColumn || l.columnClass == ColumnClass.NUMBER)
+                    (d.reportsCollations || sameColumn)
             }
         }
         if (!bound) t.orderKeys.mapTo(keys) { p to it }

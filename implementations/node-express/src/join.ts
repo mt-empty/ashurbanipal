@@ -255,6 +255,8 @@ export interface ColMeta {
   cast?: string;
   /** `IN` is written as an `=` for each value. */
   splitsLists?: boolean;
+  /** Quoted text in an `IN` of several values is `CAST(… AS CHAR)`. */
+  castsLists?: boolean;
   /** Value counts break ties by the text, since the type has no order. */
   textTies?: boolean;
   /** The column's collation, where the catalog reports one of its own. */
@@ -661,7 +663,11 @@ function termSql({ cond, expr, col, rhs }: FilterTerm, d: JoinDialect, bind: Bin
   if (path !== undefined) return jsonTermSql(op, expr, path, items, d, bind);
   const native = comparesNatively(col, op, items);
   const lhs = native ? expr : d.render(expr, col.render);
-  const values = items.map((v) => (native && !opIsPattern(op) ? d.value(col, v, bind) : bind(literalText(v))));
+  const casts = op === "IN" && col.castsLists === true && items.length > 1;
+  const values = items.map((v) => {
+    if (casts && isText(v)) return `CAST(${d.value(col, v, bind)} AS CHAR)`;
+    return native && !opIsPattern(op) ? d.value(col, v, bind) : bind(literalText(v));
+  });
   // MySQL has no BETWEEN for JSON (warning 1235): it misses rows in the range or rounds 0.5 up to 1.
   if (op === "BETWEEN" && native && col.class === "json") return `${lhs} >= ${values[0]} AND ${lhs} <= ${values[1]}`;
   if (op === "IN" && col.splitsLists) return values.map((v) => `${lhs} = ${v}`).join(" OR ");
@@ -773,7 +779,7 @@ export function joinOrderKeys(tables: TableMeta[], ons: ResolvedPair[][], d: Joi
             fixed[leftPos] &&
             l.type === r.type &&
             l.collation === r.collation &&
-            (d.reportsCollations || sameColumn || l.class === "number")
+            (d.reportsCollations || sameColumn)
           );
         }),
       );

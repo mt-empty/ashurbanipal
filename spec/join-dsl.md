@@ -98,6 +98,8 @@ Notes:
   text. The parser rewrites it to the wire's `left` (earlier table), `op` and
   `right` (this table's column). When the text has them the other way round,
   the operator turns with them: `u.age < o.total` becomes `o.total > u.age`.
+  The turned pair can answer otherwise on SQLite, where the left column's
+  collation decides, and for a Postgres type such as `xid`.
 - **Limits.** At most 8 tables and 16 pairs per `ON`, matching
   `spec/protocol.md` §5.11.1. The parser rejects a 9th table or a 17th pair
   rather than emit an object the server would refuse.

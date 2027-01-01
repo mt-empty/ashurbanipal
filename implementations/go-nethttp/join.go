@@ -379,6 +379,8 @@ type colMeta struct {
 	cast string
 	// splitsLists: IN is written as an = for each value.
 	splitsLists bool
+	// castsLists: quoted text in an IN of several values is CAST(… AS CHAR).
+	castsLists bool
 	// textTies: value counts break ties by the text, since the type has no order.
 	textTies   bool
 	collation  *string // the column's own, where the catalog reports one
@@ -999,7 +1001,9 @@ func termSQL(t filterTerm, d joinDialect, bind func(any) string) string {
 	}
 	values := make([]string, len(items))
 	for i, v := range items {
-		if native && !opIsPattern(c.Op) {
+		if c.Op == "IN" && t.col.castsLists && len(items) > 1 && v.Kind == LiteralText {
+			values[i] = "CAST(" + d.value(t.col, v, bind) + " AS CHAR)"
+		} else if native && !opIsPattern(c.Op) {
 			values[i] = d.value(t.col, v, bind)
 		} else {
 			values[i] = bind(v.Text)
@@ -1371,7 +1375,7 @@ func joinOrderKeys(tables []tableMeta, ons [][]joinOn, d joinDialect) [][2]int {
 				sameColumn := on.leftCol == on.rightCol && tables[on.leftPos].name == t.name
 				return on.op == "=" && on.rightCol == k && fixed[on.leftPos] &&
 					l.typeName == r.typeName && sameCollation(l.collation, r.collation) &&
-					(d.reportsCollations || sameColumn || l.class == classNumber)
+					(d.reportsCollations || sameColumn)
 			})
 		}
 		if !bound {

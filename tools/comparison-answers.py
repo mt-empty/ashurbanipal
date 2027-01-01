@@ -446,6 +446,9 @@ class Mysql:
             if kind.startswith("bit") and re.fullmatch("[01]+", v):
                 return f"b'{v}'"
             sent.append(self.literal(v))
+            # In a list of several, MySQL reads a bound value that is no date as NULL, and this as typed.
+            if kind.startswith(("date", "timestamp")) and condition["op"] == "IN" and len(items(condition)) > 1:
+                return "cast(? as char)"
             return "cast(? as json)" if kind == "json" else "?"
 
         # What the grid shows, where that is not the value's own text.

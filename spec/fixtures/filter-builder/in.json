@@ -164,6 +164,26 @@
       }
     },
     {
+      "name": "in-dates",
+      "table": "products",
+      "conditions": [{"column": "created_on", "op": "IN", "value": ["2016-01-01", "2016-01-02"]}],
+      "expect": {
+        "postgres": {"where": "(\"created_on\" IN ($3::\"pg_catalog\".\"date\", $4::\"pg_catalog\".\"date\"))", "values": ["2016-01-01", "2016-01-02"]},
+        "mysql": {"where": "(`created_on` IN (CAST(? AS CHAR), CAST(? AS CHAR)))", "values": ["2016-01-01", "2016-01-02"]},
+        "sqlite": {"where": "(\"created_on\" IN (?, ?))", "values": ["2016-01-01", "2016-01-02"]}
+      }
+    },
+    {
+      "name": "in-one-date",
+      "table": "products",
+      "conditions": [{"column": "created_on", "op": "IN", "value": ["2016-01-01"]}],
+      "expect": {
+        "postgres": {"where": "(\"created_on\" IN ($3::\"pg_catalog\".\"date\"))", "values": ["2016-01-01"]},
+        "mysql": {"where": "(`created_on` IN (?))", "values": ["2016-01-01"]},
+        "sqlite": {"where": "(\"created_on\" IN (?))", "values": ["2016-01-01"]}
+      }
+    },
+    {
       "name": "in-times",
       "table": "typed_samples",
       "conditions": [{"column": "time_v", "op": "IN", "value": ["12:30:00", "00:00:01"]}],
