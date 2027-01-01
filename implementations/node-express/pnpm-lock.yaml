@@ -37,7 +37,7 @@ importers:
         specifier: ^5.0.1
         version: 5.0.1
       mysql2:
-        specifier: ^3.23.2
+        specifier: ^3.25.0
         version: 3.27.0(@types/node@26.6.12)
       pg:
         specifier: ^8.22.0
