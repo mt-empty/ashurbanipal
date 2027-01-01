@@ -206,6 +206,7 @@ export const JOIN_DIALECT: JoinDialect = {
   },
   page: "key-first",
   numbered: false,
+  reportsCollations: true,
   ilike: "lowered-like",
   likeEscape: "",
   // MySQL doesn't treat `group is null` as grouped when group is an

@@ -144,25 +144,11 @@ def accepted_gap(name: str, kind: str, condition: Condition, got: str | None) ->
         # Text that is no whole number, beside a number that is not whole, takes the column's type.
         odd = [v for v, t in zip(items(condition), texts) if not re.fullmatch(r"\s*[+-]?\d{1,18}\s*", t)]
         return kind in ("smallint", "integer", "bigint") and {type(v) for v in odd} >= {str, dict}
-    if name == "mysql" and kind == "date" and condition["op"] == "IN" and len(texts) > 1:
-        # Rust sends the list as an `=` for each value. With one that is no date, MySQL can refuse
-        # that, and finds no row for its `not`.
-        dates = all(re.fullmatch(r"\d{4}-\d\d-\d\d( .*)?", t) for t in texts)
-        return not dates and (got is None or (got == "" and bool(condition.get("not"))))
     if name.startswith(("mysql", "mariadb")) and condition["op"] == "BETWEEN":
         # A range between two kinds of value is read as the driver sends them.
         bits = r"[01]+" if kind.startswith("bit") else r"(?!)"
         return len({(kind_of(v), isinstance(v, str) and bool(re.fullmatch(bits, v))) for v in items(condition)}) == 2
     return False
-
-
-def accepted_join_gap(name: str, query: dict) -> bool:
-    """Whether docs/adapter-decisions.md accepts another answer for this join."""
-    # The viewer writes a pair's right column first. SQLite compares under that one's collation, and
-    # Postgres has `xid <> integer` but not `integer <> xid`.
-    odd = {"sqlite": "nocase_v", "postgres": "xid_v"}.get(name)
-    pairs = [{p["left"]["column"], p["right"]} for j in query.get("join", {}).get("joins", []) for p in j["on"]]
-    return any(odd in pair and len(pair) == 2 for pair in pairs)
 
 
 def kind_of(value: Value) -> tuple[type, str]:
@@ -967,9 +953,6 @@ def report(name: str, engine, questions: list[Question], wanted: list[set[str | 
                 accepted += 1
                 continue
         if any(same(question, w, got) for w in want):
-            continue
-        if accepted_join_gap(name, question.query):
-            accepted += 1
             continue
         rows = ["refused" if w is None else f"[{w}]" for w in sorted(want, key=str)]
         line = f"{json.dumps(question.query, ensure_ascii=False)}: the database {' or '.join(rows)}, "

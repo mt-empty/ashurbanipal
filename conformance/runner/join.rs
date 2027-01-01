@@ -7,7 +7,9 @@
 //! The §6 timeout bound is not provokable over black-box HTTP (see
 //! `COVERAGE.md`); each port covers the `query_timeout` label in its own tests.
 
-use crate::assert::{assert_exact, assert_problem_code, assert_status, key_cmp};
+use crate::assert::{
+    assert_exact, assert_problem_code, assert_status, key_cmp, ok_or_query_failed,
+};
 use crate::backend::{Backend, SchemaModel};
 use crate::common::TestServer;
 use serde_json::{json, Value};
@@ -1182,6 +1184,37 @@ async fn an_ordering_pair_reads_from_left_to_right() {
         for (a, b) in pairs {
             assert!(holds(a, b), "{a} {op} {b}");
         }
+    }
+}
+
+/// P5.11-DATABASE-DECIDES: a pair reaches the database in the order it was
+/// written, where that changes the answer. SQLite compares under the left
+/// column's collation, and Postgres has `xid <> integer` but not the reverse.
+#[tokio::test]
+async fn a_pair_compares_in_the_order_it_was_written() {
+    let (table, one_way, other_way) = match Backend::current() {
+        Backend::Sqlite => (
+            "comparable_types",
+            ("nocase_v", "=", "varchar_v", Some(2)),
+            ("varchar_v", "=", "nocase_v", Some(1)),
+        ),
+        Backend::Postgres => (
+            "builtin_types",
+            ("xid_v", "!=", "int4_v", Some(0)),
+            ("int4_v", "!=", "xid_v", None),
+        ),
+        Backend::Mysql => return,
+    };
+    let srv = TestServer::spawn().await;
+    for (left, op, right, want) in [one_way, other_way] {
+        let what = format!("{left} {op} {right}");
+        let resp = get_join(&srv, &joined_to_itself(table, left, op, right), &[]).await;
+        let body = ok_or_query_failed(resp, &what).await;
+        assert_eq!(
+            body.map(|b| b["rows"].as_array().unwrap().len()),
+            want,
+            "{what}"
+        );
     }
 }
 

@@ -554,6 +554,11 @@ internal class JoinDialect(
     val value: (ColMeta, FilterLiteral, Binds) -> String,
     /** `native`, `like` or `lowered-like`. */
     val ilike: String,
+    /**
+     * The catalog tells a column's collation. Without it, two text columns can
+     * compare under one that the key's own index does not have.
+     */
+    val reportsCollations: Boolean = true,
     /** Appended to every `LIKE`, so `\` escapes `%`, `_` and itself (`spec/protocol.md` §5.4.2): SQLite has no default escape character. */
     val likeEscape: String = "",
     /** The text at a validated path inside a JSON column expression. */
@@ -710,7 +715,7 @@ internal fun tableWhereClause(conditions: List<FilterItem>, table: TableMeta, d:
  * table already fixed by earlier keys is left out: it cannot change the order
  * (`spec/protocol.md` §5.11.3).
  */
-internal fun joinOrderKeys(tables: List<TableMeta>, ons: List<List<ResolvedPair>>): List<Pair<Int, Int>> {
+internal fun joinOrderKeys(tables: List<TableMeta>, ons: List<List<ResolvedPair>>, d: JoinDialect): List<Pair<Int, Int>> {
     val fixed = mutableListOf<Boolean>()
     val keys = mutableListOf<Pair<Int, Int>>()
     tables.forEachIndexed { p, t ->
@@ -718,7 +723,9 @@ internal fun joinOrderKeys(tables: List<TableMeta>, ons: List<List<ResolvedPair>
             ons[p - 1].any { pair ->
                 val l = tables[pair.leftPos].columns[pair.left]
                 val r = t.columns[pair.right]
-                pair.op == "=" && pair.right == k && fixed[pair.leftPos] && l.type == r.type && l.collation == r.collation
+                val sameColumn = pair.left == pair.right && tables[pair.leftPos].name == t.name
+                pair.op == "=" && pair.right == k && fixed[pair.leftPos] && l.type == r.type && l.collation == r.collation &&
+                    (d.reportsCollations || sameColumn || l.columnClass == ColumnClass.NUMBER)
             }
         }
         if (!bound) t.orderKeys.mapTo(keys) { p to it }
@@ -737,7 +744,7 @@ internal fun joinOrderKeys(tables: List<TableMeta>, ons: List<List<ResolvedPair>
 internal fun buildJoinSelect(plan: JoinPlan, d: JoinDialect): Pair<String, List<Any>> {
     val limit = " limit ? offset ?"
     val (fromWhere, values) = joinFromWhere(plan, d)
-    val keys = joinOrderKeys(plan.tables, plan.ons)
+    val keys = joinOrderKeys(plan.tables, plan.ons, d)
     val orderClause = orderByClause(plan.sort, keys, plan.descending) { planOrderExpr(plan, d, it) }
     val terms = orderTerms(plan.sort, keys)
     val resort = resortClause(plan.sort != null, terms.size, plan.descending) { "s.k$it" }
@@ -859,8 +866,7 @@ private fun joinFromWhere(plan: JoinPlan, d: JoinDialect): Pair<String, List<Any
     val sql = StringBuilder("from ${fromItem(0)}")
     plan.left.forEachIndexed { i, isLeft ->
         val position = i + 1
-        // Right column first: SQLite compares with the left operand's collation, which key pruning (joinOrderKeys) relies on.
-        val on = plan.ons[i].joinToString(" and ") { (lp, lc, op, rc) -> "${alias(position, rc)} ${swappedOp(op)} ${alias(lp, lc)}" }
+        val on = plan.ons[i].joinToString(" and ") { (lp, lc, op, rc) -> "${alias(lp, lc)} ${opSqlKeyword(op)} ${alias(position, rc)}" }
         sql.append(" ${if (isLeft) "left join" else "inner join"} ${fromItem(position)} on $on")
     }
 

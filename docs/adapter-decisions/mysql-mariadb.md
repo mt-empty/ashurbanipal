@@ -177,14 +177,14 @@ Six columns need something of their own:
 - **`TIME` (MySQL):** `IN` runs as an `=` for each value, joined by `OR`. MySQL
   finds no row for a list of bound values (`time_col IN (?, ?)`), even cast to
   `TIME`; written in the SQL the same list works, and so it does on MariaDB.
-- **`DATE` (MySQL):** Rust runs `IN` the same way. MySQL 9.7.4 (not 8.4) runs a
-  reused `date_col IN (?, ?)` with the last run's date in place of a value it
-  can't read, so `IN ('junk', 'junk')` finds the rows of the list before it. Sent
-  that way, a list holding a value that is no date answers otherwise than the
-  list itself: some are refused (error 1525, `IN ('junk', 'other')`), and
-  `NOT date_col IN ('2016-01-01', 'junk')` finds no row (accepted gap). Go,
-  Node, Flask and Spring by default send each list as a new statement, or in the
-  SQL. Spring does reuse one where the host turns on Connector/J's
+- **`DATE` (MySQL):** every list is sent as a new statement, or in the SQL. MySQL
+  9.7.4 (not 8.4) runs a reused `date_col IN (?, ?)` with the last run's date in
+  place of a value it can't read, so `IN ('junk', 'junk')` finds the rows of the
+  list before it. Rust, whose driver keeps statements, prepares one anew for a
+  request with such a list, which costs a round trip. An `=` for each value would
+  not do: MySQL refuses some of those (error 1525) and runs the list. For
+  `NOT date_col IN ('2016-01-01', 'junk')`, MySQL 8.4 finds no row when the
+  values are bound, and the other dates when they are in the SQL. Spring does reuse a statement where the host turns on Connector/J's
   `useServerPrepStmts` and `cachePrepStmts`, and can find those rows (accepted
   gap: with values in the SQL, MySQL refuses `date_col = 'junk'` but runs the
   list, so splitting it would refuse more by default).

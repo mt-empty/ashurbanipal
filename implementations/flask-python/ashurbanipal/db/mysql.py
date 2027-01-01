@@ -334,6 +334,7 @@ _JOIN_DIALECT = Dialect(
     render=_render,
     value=_value,
     placeholder="%s",
+    reports_collations=True,
     ilike="lowered-like",
     page="key-first",
     json_text=_json_text,

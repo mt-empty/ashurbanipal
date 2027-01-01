@@ -78,15 +78,16 @@ func init() {
 }
 
 var mysqlJoinDialect = joinDialect{
-	quote:       quoteIdentMySQL,
-	render:      mysqlRender,
-	value:       mysqlValue,
-	numbered:    false,
-	ilike:       ilikeLoweredLike,
-	page:        pageKeyFirst,
-	jsonText:    mysqlJSONText,
-	jsonValue:   mysqlJSONValue,
-	jsonLiteral: mysqlJSONLiteral,
+	quote:             quoteIdentMySQL,
+	render:            mysqlRender,
+	value:             mysqlValue,
+	numbered:          false,
+	reportsCollations: true,
+	ilike:             ilikeLoweredLike,
+	page:              pageKeyFirst,
+	jsonText:          mysqlJSONText,
+	jsonValue:         mysqlJSONValue,
+	jsonLiteral:       mysqlJSONLiteral,
 	// MySQL doesn't treat `group is null` as grouped when group is an
 	// expression, as for a vector (error 1055), so the groups are
 	// ordered and cut one level out, by g0.k.

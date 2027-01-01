@@ -205,6 +205,11 @@ async fn unreadable_dates_do_not_find_the_rows_of_the_list_before() {
         let found = ask(json!(["junk", "10:30:00"])).await;
         assert!(matches!(found, '0' | 'x'), "round {round} found {found}");
     }
+    // MySQL runs a list of bad dates, though it can refuse an `=` with one of them.
+    if Backend::current() == Backend::Mysql {
+        assert_eq!(ask(json!(["2016-01-01", "junk"])).await, '1');
+        assert_eq!(ask(json!(["junk", "other"])).await, '0');
+    }
 }
 
 /// The count as the fixture writes it: a digit, `x` for a refusal, or `!`.

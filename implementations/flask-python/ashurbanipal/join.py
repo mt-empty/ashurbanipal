@@ -667,6 +667,9 @@ class Dialect:
     # converted, never the column, so an index still serves.
     value: Callable[[ColMeta, FilterLiteral, Bind], str]
     placeholder: str  # "%s" (psycopg, pymysql) or "?" (sqlite3)
+    # The catalog tells a column's collation. Without it, two text columns can
+    # compare under one that the key's own index does not have.
+    reports_collations: bool
     ilike: str  # "native", "like" or "lowered-like"
     # The text at a checked path inside a JSON column expression.
     json_text: Callable[[str, tuple[PathStep, ...], Bind], str]
@@ -717,7 +720,9 @@ def _check_structure(items: Sequence[FilterItem]) -> None:
         raise _FilterParseError(str(e)) from e
 
 
-def join_order_keys(tables: Sequence[TableMeta], ons: Sequence[Sequence[_ResolvedPair]]) -> list[tuple[int, int]]:
+def join_order_keys(
+    tables: Sequence[TableMeta], ons: Sequence[Sequence[_ResolvedPair]], d: Dialect
+) -> list[tuple[int, int]]:
     """Each table's tie-break key as `(position, column)`, in position order.
     A key whose every column an `=` pair binds, at the same type and
     collation, to a table already fixed by earlier keys is left out: it cannot
@@ -736,6 +741,11 @@ def join_order_keys(tables: Sequence[TableMeta], ons: Sequence[Sequence[_Resolve
                     and fixed[lp]
                     and tables[lp].columns[lc].type_name == t.columns[rc].type_name
                     and tables[lp].columns[lc].collation == t.columns[rc].collation
+                    and (
+                        d.reports_collations
+                        or (lc == rc and tables[lp].name == t.name)
+                        or t.columns[rc].column_class == ColumnClass.NUMBER
+                    )
                     for lp, lc, op, rc in ons[p - 1]
                 )
                 for k in t.order_keys
@@ -870,7 +880,7 @@ def build_select(plan: JoinPlan, d: Dialect) -> tuple[str, list[BoundValue]]:
     """
     limit = f" limit {d.placeholder} offset {d.placeholder}"
     from_where, values = _join_from_where(plan, d)
-    keys = join_order_keys(plan.tables, plan.ons)
+    keys = join_order_keys(plan.tables, plan.ons, d)
     order_clause = order_by_clause(plan.sort, keys, plan.descending, lambda t: _plan_order_expr(plan, d, t))
     terms = _order_terms(plan.sort, keys)
     if d.page == "render-after-limit":
@@ -987,9 +997,6 @@ def _from_item(plan: JoinPlan, d: Dialect, pos: int) -> str:
 
 
 # The operator that means the same once the two columns trade sides.
-_SWAPPED_OP: dict[ComparisonOp, str] = {"=": "=", "!=": "!=", "<": ">", "<=": ">=", ">": "<", ">=": "<="}
-
-
 def _join_from_where(plan: JoinPlan, d: Dialect) -> tuple[str, list[BoundValue]]:
     """`from … [join … on …]… [where …]`, shared by the page and the count."""
 
@@ -1002,11 +1009,7 @@ def _join_from_where(plan: JoinPlan, d: Dialect) -> tuple[str, list[BoundValue]]
     sql = f"from {from_item(0)}"
     for i, is_left in enumerate(plan.left):
         position = i + 1
-        # Right column first: SQLite compares with the left operand's collation,
-        # which key pruning (join_order_keys) relies on.
-        on = " and ".join(
-            f"{alias(position, rc)} {_SWAPPED_OP[op]} {alias(lp, lc)}" for lp, lc, op, rc in plan.ons[i]
-        )
+        on = " and ".join(f"{alias(lp, lc)} {op} {alias(position, rc)}" for lp, lc, op, rc in plan.ons[i])
         sql += f" {'left join' if is_left else 'inner join'} {from_item(position)} on {on}"
 
     def terms(items: Sequence[_ResolvedCondition | Group[_ResolvedCondition]]) -> list[_Term | Group[_Term]]:

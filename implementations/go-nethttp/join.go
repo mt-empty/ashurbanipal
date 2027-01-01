@@ -78,9 +78,8 @@ type OnPair struct {
 	Right string
 }
 
-// swappedOps are the operators an on pair may use, each with the SQL operator
-// that means the same once the two columns trade sides.
-var swappedOps = map[string]string{"=": "=", "!=": "!=", "<": ">", "<=": ">=", ">": "<", ">=": "<="}
+// pairOps are the operators an on pair may use, each with its SQL.
+var pairOps = map[string]string{"=": "=", "!=": "!=", "<": "<", "<=": "<=", ">": ">", ">=": ">="}
 
 type JoinEntry struct {
 	Left   bool // false is an inner join
@@ -244,7 +243,7 @@ func ParseJoin(raw string) (JoinSpec, error) {
 			if p.Op == nil || p.Right == nil {
 				return JoinSpec{}, badJoin("join %d: on pair needs left, op and right", position)
 			}
-			if swappedOps[*p.Op] == "" {
+			if pairOps[*p.Op] == "" {
 				return JoinSpec{}, badJoin("join %d: op must be =, !=, <, <=, > or >=, got %q", position, *p.Op)
 			}
 			left, err := p.Left.toPos(fmt.Sprintf("join %d: on.left", position))
@@ -862,7 +861,10 @@ type joinDialect struct {
 	// converted, never the column, so an index still serves.
 	value    func(col colMeta, v FilterLiteral, bind func(any) string) string
 	numbered bool // $n placeholders (Postgres) instead of ?
-	ilike    ilikeStyle
+	// The catalog tells a column's collation. Without it, two text columns can
+	// compare under one that the key's own index does not have.
+	reportsCollations bool
+	ilike             ilikeStyle
 	// likeEscape is appended to every LIKE, so \ escapes %, _ and itself
 	// (spec/protocol.md §5.4.2): SQLite has no default escape character.
 	likeEscape string
@@ -1157,7 +1159,7 @@ func buildJoinSelect(p *joinPlan, d joinDialect) (string, []any) {
 		limit = " limit $1 offset $2"
 	}
 	fromWhere, values := joinFromWhere(p, d, pageFirstParam)
-	keys := joinOrderKeys(p.tables, p.ons)
+	keys := joinOrderKeys(p.tables, p.ons, d)
 	orderClause := orderByClause(p.sort, keys, p.descending, func(k [2]int) string { return planOrderExpr(p, d, k) })
 	terms := orderTerms(p.sort, keys)
 	switch d.page {
@@ -1324,8 +1326,7 @@ func joinFromWhere(p *joinPlan, d joinDialect, firstParam int) (string, []any) {
 		}
 		conds := make([]string, len(p.ons[i]))
 		for k, on := range p.ons[i] {
-			// Right column first: SQLite compares with the left operand's collation, which key pruning (joinOrderKeys) relies on.
-			conds[k] = fmt.Sprintf("%s %s %s", alias(position, on.rightCol), swappedOps[on.op], alias(on.leftPos, on.leftCol))
+			conds[k] = fmt.Sprintf("%s %s %s", alias(on.leftPos, on.leftCol), pairOps[on.op], alias(position, on.rightCol))
 		}
 		sb.WriteString(fmt.Sprintf(" %s %s on %s", kind, fromItem(p, d, position), strings.Join(conds, " and ")))
 	}
@@ -1356,7 +1357,7 @@ func joinFromWhere(p *joinPlan, d joinDialect, firstParam int) (string, []any) {
 // in position order. A key whose every column an = pair binds, at the same
 // type and collation, to a table already fixed by earlier keys is left out:
 // it cannot change the order (spec/protocol.md §5.11.3).
-func joinOrderKeys(tables []tableMeta, ons [][]joinOn) [][2]int {
+func joinOrderKeys(tables []tableMeta, ons [][]joinOn, d joinDialect) [][2]int {
 	fixed := make([]bool, len(tables))
 	var keys [][2]int
 	for p, t := range tables {
@@ -1367,8 +1368,10 @@ func joinOrderKeys(tables []tableMeta, ons [][]joinOn) [][2]int {
 			}
 			bound = slices.ContainsFunc(ons[p-1], func(on joinOn) bool {
 				l, r := tables[on.leftPos].columns[on.leftCol], t.columns[on.rightCol]
+				sameColumn := on.leftCol == on.rightCol && tables[on.leftPos].name == t.name
 				return on.op == "=" && on.rightCol == k && fixed[on.leftPos] &&
-					l.typeName == r.typeName && sameCollation(l.collation, r.collation)
+					l.typeName == r.typeName && sameCollation(l.collation, r.collation) &&
+					(d.reportsCollations || sameColumn || l.class == classNumber)
 			})
 		}
 		if !bound {

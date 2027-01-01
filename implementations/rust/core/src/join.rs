@@ -64,15 +64,14 @@ pub enum PairOp {
 }
 
 impl PairOp {
-    /// The SQL operator that means the same once the two columns trade sides.
-    fn swapped_sql(self) -> &'static str {
+    fn sql(self) -> &'static str {
         match self {
             Self::Eq => "=",
             Self::Ne => "!=",
-            Self::Lt => ">",
-            Self::Le => ">=",
-            Self::Gt => "<",
-            Self::Ge => "<=",
+            Self::Lt => "<",
+            Self::Le => "<=",
+            Self::Gt => ">",
+            Self::Ge => ">=",
         }
     }
 }
@@ -595,6 +594,13 @@ impl Plan {
         !self.kinds.is_empty() || !self.filter.is_empty()
     }
 
+    /// Whether the filter has an `IN` list on a column that `holds` is true of.
+    pub fn has_list_on(&self, holds: impl Fn(&ColMeta) -> bool) -> bool {
+        FilterItem::any(&self.filter, &|c: &ResolvedCondition| {
+            c.op == FilterOp::In && c.path.is_none() && holds(&self.tables[c.pos].columns[c.col])
+        })
+    }
+
     /// The table route's columns, for a plan from [`plan_table`].
     pub fn table_columns(&self) -> Vec<ColumnInfo> {
         self.tables[0]
@@ -846,7 +852,11 @@ pub fn plan_table(table: TableMeta, opts: &crate::db::QueryOpts) -> Result<Plan,
 /// key whose every column an `=` pair binds, at the same type and collation,
 /// to a table already fixed by earlier keys is left out: it cannot change the
 /// order (`spec/protocol.md` §5.11.3).
-fn join_order_keys(tables: &[TableMeta], ons: &[Vec<ResolvedPair>]) -> Vec<(usize, usize)> {
+fn join_order_keys(
+    tables: &[TableMeta],
+    ons: &[Vec<ResolvedPair>],
+    d: &Dialect,
+) -> Vec<(usize, usize)> {
     let mut fixed = Vec::with_capacity(tables.len());
     let mut keys = Vec::new();
     for (p, t) in tables.iter().enumerate() {
@@ -856,11 +866,14 @@ fn join_order_keys(tables: &[TableMeta], ons: &[Vec<ResolvedPair>]) -> Vec<(usiz
                 ons[p - 1].iter().any(|pair| {
                     let l = &tables[pair.left_pos].columns[pair.left];
                     let r = &t.columns[pair.right];
+                    let same_column =
+                        pair.left == pair.right && tables[pair.left_pos].name == t.name;
                     pair.op == PairOp::Eq
                         && pair.right == k
                         && fixed[pair.left_pos]
                         && l.type_name == r.type_name
                         && l.collation == r.collation
+                        && (d.reports_collations || same_column || l.class == ColumnClass::Number)
                 })
             });
         if !bound {
@@ -877,6 +890,9 @@ pub struct Dialect {
     /// The expression reading a column as text.
     pub render: fn(&str, Render) -> String,
     pub value: ValueFn,
+    /// The catalog tells a column's collation. Without it, two text columns can
+    /// compare under one that the key's own index does not have.
+    pub reports_collations: bool,
     /// `$n` placeholders (Postgres) instead of `?`.
     pub numbered: bool,
     pub ilike: IlikeStyle,
@@ -1176,7 +1192,7 @@ pub fn build_select(plan: &Plan, d: &Dialect) -> (String, Vec<BoundValue>) {
         " limit ? offset ?"
     };
     let (from_where, values) = from_where(plan, d, PAGE_FIRST_PARAM);
-    let keys = join_order_keys(&plan.tables, &plan.ons);
+    let keys = join_order_keys(&plan.tables, &plan.ons, d);
     let order_clause = order_by_clause(plan.sort, keys.iter().copied(), plan.descending, |t| {
         plan_order_expr(plan, d, t)
     });
@@ -1388,13 +1404,12 @@ fn from_where(plan: &Plan, d: &Dialect, first_param: usize) -> (String, Vec<Boun
         let position = i + 1;
         let on = plan.ons[i]
             .iter()
-            // Right column first: SQLite compares with the left operand's collation, which key pruning (join_order_keys) relies on.
             .map(|pair| {
                 format!(
                     "{} {} {}",
-                    alias(position, pair.right),
-                    pair.op.swapped_sql(),
-                    alias(pair.left_pos, pair.left)
+                    alias(pair.left_pos, pair.left),
+                    pair.op.sql(),
+                    alias(position, pair.right)
                 )
             })
             .collect::<Vec<_>>()

@@ -190,6 +190,7 @@ _JOIN_DIALECT = Dialect(
     render=_render,
     value=_value,
     placeholder="?",
+    reports_collations=False,
     ilike="like",
     like_escape=" ESCAPE '\\'",
     json_text=_json_text,

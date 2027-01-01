@@ -436,6 +436,7 @@ const DIALECT: Dialect = Dialect {
     quote: quote_ident,
     render,
     value,
+    reports_collations: false,
     numbered: false,
     ilike: IlikeStyle::Like,
     like_escape: " ESCAPE '\\'",

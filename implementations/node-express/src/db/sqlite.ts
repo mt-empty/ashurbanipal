@@ -275,6 +275,7 @@ export const JOIN_DIALECT: JoinDialect = {
   value: (col, v, bind) => bind((typeof v === "string" && col.render === "hex" && hexBytes(v)) || boundLiteral(v)),
   page: "plain",
   numbered: false,
+  reportsCollations: false,
   ilike: "like",
   likeEscape: " ESCAPE '\\'",
   valueCounts: (group, _tie, value, fromWhere) =>

@@ -63,6 +63,7 @@ private fun <T> query(conn: Connection, sql: String, params: List<Any?> = emptyL
 
 internal val SQLITE_DIALECT = JoinDialect(
     quote = ::quoteIdent,
+    reportsCollations = false,
     // hex(NULL) is an empty string, hence the CASE.
     render = { c, render ->
         if (render == CellRender.HEX) "CASE WHEN $c IS NOT NULL THEN '\\x' || lower(hex($c)) END" else "CAST($c AS TEXT)"
