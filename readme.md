@@ -4,7 +4,7 @@
 
 No-bullshit database browser for schemaful databases; self-contained, embeddable, read-only. No separate DB client, no extra credentials, no extra infrastructure, no build step.
 
-https://github.com/user-attachments/assets/f735e646-0172-43fb-aef9-a0271649312d
+https://github.com/user-attachments/assets/37b0f782-3645-4c33-9475-957b2c1c6f85
 
 The library is named after [Ashurbanipal Library](https://en.wikipedia.org/wiki/Library_of_Ashurbanipal).
 
