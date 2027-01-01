@@ -59,6 +59,12 @@ export function writeScript(stills) {
       wait(key);
     }
   };
+  /** The spot of the page under a spot of the video, once the camera rests. */
+  const onStage = (x, y) => {
+    const camera = play.camera.at(-1);
+    const zoom = camera.z * 1.25;
+    return { x: (x - 960) / zoom + camera.x, y: (y - 518) / zoom + camera.y };
+  };
   const ring = (b) => play.rings.push({ at: now, box: b });
   const unring = () => {
     for (const r of play.rings) r.to ??= now;
@@ -83,25 +89,23 @@ export function writeScript(stills) {
   wait(4.3);
 
   // ---- the bug report ----
-  play.window.from = now;
-  play.shots.push({ at: 0, still: "payments" });
+  play.shots.push({ at: 0, still: "found" });
   away();
   wait(0.4);
-  say("QA found a bug: a paid order never ships");
-  play.report = { from: now + 0.3 };
-  wait(4.4);
-  play.report.to = now;
+  say("QA found a bug, and sent a link to the payment");
+  play.report = { from: now };
+  wait(3.4);
   back();
-
-  // ---- find ----
-  say("Find that payment: filter inside JSON, as in SQL");
-  lookAtGrid(250, 1.33, 1.2);
-  go({ x: 420, y: 80 }, 1.2);
-  click("find0", 0.12);
-  type("find");
-  wait(0.35);
-  show("found");
+  go(onStage(900, 612), 1);
+  wait(0.25);
+  play.clicks.push(now);
   wait(0.3);
+  play.report.to = now;
+  play.window.from = now + 0.1;
+  say("The link opens that exact payment");
+  wait(1.1);
+  lookAtGrid(250, 1.33, 1.2);
+  wait(1);
   ring(box("found", "ref"));
   wait(2.1);
   unring();
@@ -166,15 +170,15 @@ export function writeScript(stills) {
   ring(box("order", "status"));
   wait(2);
   unring();
-  say("Open the row to see what points at it");
-  lookAtGrid(200, 1.6);
-  go(middle(box("order", "record")), 1);
-  click("record");
-  look(640, 360, 1.35);
-  wait(1.2);
-  const shipments = box("record", "shipmentsOf");
+  say("Click its id to see what points at it");
+  go(middle(box("order", "id")), 0.9);
+  show("order-hover", 0.12);
+  wait(0.15);
+  click("references");
+  wait(0.9);
+  const shipments = box("references", "shipmentsOf");
   go({ x: shipments.x + 70, y: shipments.y + 14 }, 0.8);
-  show("record-hover", 0.12);
+  show("references-hover", 0.12);
   wait(0.25);
   click("shipment");
   lookAtGrid(200, 1.7);
@@ -238,9 +242,6 @@ export function writeScript(stills) {
   unring();
 
   // ---- share ----
-  // The camera has not moved since the join, so these turn a spot of the video into one of the page.
-  const zoom = 1.22 * 1.25;
-  const onStage = (x, y) => ({ x: (x - 960) / zoom + 240 + 640 / 1.22, y: (y - 518) / zoom + 300 });
   say("Every view has its own link");
   go(onStage(700, 50), 1);
   wait(0.2);
@@ -254,7 +255,7 @@ export function writeScript(stills) {
   wait(1);
   play.share.pasted = now;
   wait(1.4);
-  go(onStage(900, 676), 0.9);
+  go(onStage(900, 746), 0.9);
   wait(0.25);
   play.clicks.push(now);
   wait(0.3);
