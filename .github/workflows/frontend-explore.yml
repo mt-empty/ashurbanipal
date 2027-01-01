@@ -1,6 +1,7 @@
 name: Frontend random exploration
 
-# Bombadil exploration of dbviewer.html on the Postgres seed: docs/e2e-testing-guidelines.md §7.
+# Bombadil exploration of dbviewer.html on the Postgres seed (docs/e2e-testing-guidelines.md §7),
+# and the fast-check properties at 20000 cases each. A failed property prints its seed and path.
 on:
   schedule:
     - cron: "23 3 * * *"
@@ -65,3 +66,36 @@ jobs:
           name: bombadil-results
           path: tools/bombadil/results/
           retention-days: 14
+
+  properties:
+    name: Properties at 20000 cases (${{ matrix.area }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        area: [frontend, node]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.7.13
+          install: false
+      - run: mise run "$AREA:test-props-deep"
+        env:
+          AREA: ${{ matrix.area }}
+
+  report:
+    needs: [explore, properties]
+    # Not failure(): a job that times out counts as cancelled, not failed.
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (needs.explore.result != 'success' || needs.properties.result != 'success') }}
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    uses: ./.github/workflows/_failure-issue.yml
+    with:
+      title: "Frontend random exploration failed"
+      advice: "`docs/e2e-testing-guidelines.md` §7 has how to read, replay and act on a Bombadil finding. For a property, run its test with the printed `FC_SEED` and `FC_PATH`."

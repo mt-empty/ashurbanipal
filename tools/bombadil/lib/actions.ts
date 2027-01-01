@@ -8,7 +8,7 @@ import {
   scroll,
   waitOnce,
 } from "@antithesishq/bombadil/browser/defaults/actions";
-import { columnNames, inJoin, settled } from "./state.ts";
+import { columnNames, firstRowValues, inJoin, settled } from "./state.ts";
 
 // Types a filter into the box and submits it, as Enter would (features/filter-ui.ts submitFilter).
 const applyFilter = registerCustomAction("applyFilter", async (document, _window, text: string) => {
@@ -21,7 +21,8 @@ const applyFilter = registerCustomAction("applyFilter", async (document, _window
 });
 
 // Filters built from the visible columns, valid for any column type, plus one that doesn't
-// parse and one that clears the filter. Random typing rarely writes a filter that applies.
+// parse, one that clears the filter and one for each short value of the first row.
+// Random typing rarely writes a filter that applies.
 const filters = actions(() => {
   if (inJoin.current || !settled.current) return [];
   return [
@@ -32,6 +33,7 @@ const filters = actions(() => {
       applyFilter(`NOT ${c} IS NULL`),
       applyFilter(`${c} =`),
     ]),
+    ...firstRowValues.current.map(({ column, text }) => applyFilter(`${column} = '${text}'`)),
   ];
 });
 

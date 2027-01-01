@@ -39,6 +39,38 @@ export const columnNames = extract((s) =>
   [...s.document.querySelectorAll<HTMLElement>("#thead th[data-col]")].map((th) => th.dataset.col ?? ""),
 );
 
+// Short text cells of the first row, by column, for filters that find at least that row.
+export const firstRowValues = extract((s) =>
+  [...s.document.querySelectorAll<HTMLElement>("#tbody > tr:first-child td[data-col]")].flatMap((td) => {
+    const text = td.querySelector(".cell-text:not(.cell-null)")?.textContent ?? "";
+    return /^[\w.@-]{1,40}$/.test(text) ? [{ column: td.dataset.col ?? "", text }] : [];
+  }),
+);
+
+// The cells that the applied filter excludes, where it is one of lib/actions.ts's on a whole column:
+// a NULL test, or a value that the cell shows. Null for any other filter.
+export const cellsOutsideFilter = extract((s) => {
+  const params = new URLSearchParams(s.window.location.hash.slice(1));
+  const [, no, column, test, value] =
+    /^(NOT )?(\w+) (IS NULL|IS NOT NULL|= '([^']*)')$/.exec(params.get("filter") ?? "") ?? [];
+  if (!column || params.has("join")) return null;
+  const cells = [...s.document.querySelectorAll(`#tbody td[data-col="${column}"] .cell-text`)];
+  return cells
+    .filter((cell) => {
+      const isNull = cell.classList.contains("cell-null");
+      const holds = value === undefined ? isNull === (test === "IS NULL") : !isNull && cell.textContent === value;
+      return holds === (no !== undefined);
+    })
+    .map((cell) => cell.textContent ?? "");
+});
+
+// API answers of 500 and above since the page loaded. A panel shows its own message, not #error's.
+export const serverErrors = extract((s) => {
+  s.window.performance.setResourceTimingBufferSize(100_000);
+  const entries = s.window.performance.getEntriesByType("resource") as PerformanceResourceTiming[];
+  return entries.filter((e) => e.responseStatus >= 500).map((e) => `${e.responseStatus} ${e.name}`);
+});
+
 // What the reader sees of the view, built from the rendered page rather than the URL, so a
 // reload that restores the wrong state shows up: the table, the sort note, the page number,
 // and the first row. The pager's total is left out: it comes from a count the reader asked
