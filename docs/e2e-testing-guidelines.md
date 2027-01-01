@@ -123,7 +123,9 @@ click, type, filter, reload and go back and forward through the viewer for
 and checks the properties in `tools/bombadil/lib/properties.ts` on every state.
 It finds what no spec scripted, such as a race between two quick clicks, but it is
 random, so it is not a regression gate. `frontend-explore.yml` runs it nightly
-and on demand and keeps the trace for 14 days.
+and on demand, keeps the trace for 14 days, and opens an issue when it fails. A
+run that opens fewer than three tables fails too, since it explored too little to
+prove anything.
 
 - **Read the result.** The run prints each failed property once, with the state
   it first failed in, and writes `tools/bombadil/results/summary.txt` and

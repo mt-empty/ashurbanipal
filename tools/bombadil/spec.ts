@@ -7,7 +7,9 @@ export {
   busySettles,
   noConsoleErrors,
   noErrorBanner,
+  noServerErrors,
   noUnhandledRejections,
   pageNeverOverflows,
   reloadKeepsTheView,
+  rowsMatchTheFilter,
 } from "./lib/properties.ts";

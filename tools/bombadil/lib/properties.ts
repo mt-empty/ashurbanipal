@@ -1,6 +1,18 @@
 import { always, eventually, type Formula, next, now, Pure } from "@antithesishq/bombadil";
 import { lastAction } from "@antithesishq/bombadil/browser/defaults/actions";
-import { busy, consoleErrors, errorText, pageSize, rowCount, settled, uncaught, url, viewKey } from "./state.ts";
+import {
+  busy,
+  cellsOutsideFilter,
+  consoleErrors,
+  errorText,
+  pageSize,
+  rowCount,
+  serverErrors,
+  settled,
+  uncaught,
+  url,
+  viewKey,
+} from "./state.ts";
 
 export const noConsoleErrors = always(() => consoleErrors.current.length === 0);
 
@@ -33,6 +45,13 @@ export const noErrorBanner = always(() => {
   const text = errorText.current;
   return text === null || DESIGNED_ERRORS.some((re) => re.test(text));
 });
+
+export const noServerErrors = always(() => serverErrors.current.length === 0);
+
+// The rows on screen are those of the filter in the URL, not of the one before it.
+export const rowsMatchTheFilter = always(
+  () => !settled.current || cellsOutsideFilter.current === null || cellsOutsideFilter.current.length === 0,
+);
 
 export const pageNeverOverflows = always(() => rowCount.current <= pageSize.current);
 

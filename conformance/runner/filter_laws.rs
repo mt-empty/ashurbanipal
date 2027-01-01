@@ -18,6 +18,8 @@ use crate::filter_dsl::fetch;
 
 const TABLES: [&str; 2] = ["comparable_types", "json_docs"];
 const LEAVES: usize = 60;
+/// Enough for [`LEAVES`] even where the database refuses most conditions.
+const MOST_ATTEMPTS: usize = 40 * LEAVES;
 const FILTERS: usize = 250;
 /// The largest random filter, inside the limits of 10 conditions and 3 levels of
 /// groups (`spec/protocol.md` §5.4.2).
@@ -132,10 +134,16 @@ enum Node {
     Group(Vec<Term>),
 }
 
+/// Random conditions, each with a check of its `not`: both are refused or neither
+/// is, they share no row, and for `IS NULL` they find every row between them.
 async fn leaves(srv: &TestServer, table: &str, random: &mut Random) -> Vec<Leaf> {
     let (subjects, conditions) = (subjects(srv, table).await, conditions(table));
+    let every_row = ids(srv, table, &json!([])).await.unwrap();
     let mut out = Vec::new();
-    while out.len() < LEAVES {
+    for _ in 0..MOST_ATTEMPTS {
+        if out.len() == LEAVES {
+            return out;
+        }
         let (subject, _) = random.pick(&subjects);
         let mut condition = with(random.pick(&conditions), subject.clone());
         if subject.get("path").is_none() && random.one_in(5) {
@@ -145,12 +153,29 @@ async fn leaves(srv: &TestServer, table: &str, random: &mut Random) -> Vec<Leaf>
         }
         let not = with(&condition, json!({"not": true}));
         let yes = ids(srv, table, &json!([condition])).await;
-        if let (Some(yes), Some(no)) = (yes, ids(srv, table, &json!([not])).await) {
+        let no = ids(srv, table, &json!([not])).await;
+        assert_eq!(
+            yes.is_none(),
+            no.is_none(),
+            "{table}: {condition} or its `not` is refused, and the other is not"
+        );
+        if let (Some(yes), Some(no)) = (yes, no) {
+            let both: Vec<_> = yes.intersection(&no).collect();
+            assert!(
+                both.is_empty(),
+                "{table}: {condition} and its `not` both find {both:?}"
+            );
+            if condition["op"].as_str().unwrap().ends_with("NULL") {
+                assert_eq!(&yes | &no, every_row, "{table}: {condition} and its `not`");
+            }
             let answer = Answer { yes, no };
             out.push(Leaf { condition, answer });
         }
     }
-    out
+    panic!(
+        "{table}: only {} of {MOST_ATTEMPTS} conditions ran",
+        out.len()
+    );
 }
 
 fn random_filter(random: &mut Random, mut conditions: usize, depth: usize) -> Vec<Term> {

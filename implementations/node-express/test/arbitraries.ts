@@ -1,6 +1,7 @@
 import {
   type FilterLiteral,
   MAX_CONDITIONS,
+  MAX_GROUP_DEPTH,
   MAX_IN_ITEMS,
   MAX_PATH_INDEX,
   MAX_PATH_KEY_BYTES,
@@ -20,9 +21,22 @@ export type WireCondition = {
   column: string;
   op: string;
   value?: FilterLiteral | FilterLiteral[];
+  value_column?: { column: string; join?: number };
   path?: (string | number)[] | null;
   join?: number;
 };
+
+export type WireGroup = { logic?: "AND" | "OR"; not?: boolean; group: WireItem[] };
+export type WireItem = WireCondition | WireGroup;
+
+export const isGroup = (item: WireItem): item is WireGroup => "group" in item;
+
+// The same items with `f` applied to every condition, at any depth.
+export const mapConditions = (items: WireItem[], f: (c: WireCondition) => WireCondition): WireItem[] =>
+  items.map((item) => (isGroup(item) ? { ...item, group: mapConditions(item.group, f) } : f(item)));
+
+export const conditionsOf = (items: WireItem[]): WireCondition[] =>
+  items.flatMap((item) => (isGroup(item) ? conditionsOf(item.group) : [item]));
 
 export const COMPARISON_OPS = ["=", "!=", ">", "<", ">=", "<="] as const;
 export const PATTERN_OPS = ["LIKE", "ILIKE"] as const;
@@ -87,38 +101,72 @@ export function predicate() {
   );
 }
 
+// Puts runs of `conditions` in groups at random, no deeper than the spec allows, and gives every
+// item after the first of its list a `logic`.
+export function grouped(conditions: WireCondition[], depth = 0): fc.Arbitrary<WireItem[]> {
+  const shape = fc.record({
+    size: fc.integer({ min: 1, max: conditions.length }),
+    group: fc.boolean(),
+    not: fc.constantFrom(undefined, false, true),
+    logic: fc.constantFrom<"AND" | "OR">("AND", "OR"),
+  });
+  return shape.chain(({ size, group, not, logic }) => {
+    const inGroup = group && depth < MAX_GROUP_DEPTH;
+    const taken = inGroup ? size : 1;
+    const first: fc.Arbitrary<WireItem> = inGroup
+      ? grouped(conditions.slice(0, taken), depth + 1).map((items) => ({
+          ...(not !== undefined ? { not } : {}),
+          group: items,
+        }))
+      : fc.constant(conditions[0]);
+    if (taken === conditions.length) return first.map((item) => [item]);
+    return fc
+      .tuple(first, grouped(conditions.slice(taken), depth))
+      .map(([item, [next, ...rest]]) => [item, { ...next, logic }, ...rest]);
+  });
+}
+
 interface FilterOptions {
   column?: fc.Arbitrary<string>;
   join?: fc.Arbitrary<number>;
 }
 
-// A spec-valid filter: `logic` absent on the first condition and present after, and
-// `not` and `path` sometimes absent, sometimes their defaults (false, null).
-export function wireFilter({ column = anyString(), join }: FilterOptions = {}): fc.Arbitrary<WireCondition[]> {
-  const condition = fc.record(
-    {
-      logic: fc.constantFrom<"AND" | "OR">("AND", "OR"),
-      not: fc.constantFrom(undefined, false, true),
-      column,
-      predicate: predicate(),
-      path: fc.oneof({ weight: 3, arbitrary: fc.constant(undefined) }, fc.constant(null), path),
-      join: join ?? fc.constant(undefined),
-    },
-    plain,
-  );
-  return fc.array(condition, { minLength: 1, maxLength: MAX_CONDITIONS }).map((cs) =>
-    cs.map(
-      (c, i): WireCondition => ({
-        ...(i > 0 ? { logic: c.logic } : {}),
-        ...(c.not !== undefined ? { not: c.not } : {}),
-        column: c.column,
-        ...c.predicate,
-        ...(c.path !== undefined ? { path: c.path } : {}),
-        ...(c.join !== undefined ? { join: c.join } : {}),
-      }),
-    ),
-  );
+// A spec-valid condition without `logic`: `not` and `path` are sometimes absent, sometimes their
+// defaults (false, null), and a comparison sometimes names another column for its value.
+export function wireCondition({ column = anyString(), join }: FilterOptions = {}): fc.Arbitrary<WireCondition> {
+  const at = join ?? fc.constant(undefined);
+  return fc
+    .record(
+      {
+        not: fc.constantFrom(undefined, false, true),
+        column,
+        predicate: predicate(),
+        path: fc.oneof({ weight: 3, arbitrary: fc.constant(undefined) }, fc.constant(null), path),
+        join: at,
+        other: fc.option(fc.record({ column, join: at }, plain), { freq: 3 }),
+      },
+      plain,
+    )
+    .map(({ not, column, predicate, path, join, other }): WireCondition => {
+      const compares = other && (COMPARISON_OPS as readonly string[]).includes(predicate.op);
+      return {
+        ...(not !== undefined ? { not } : {}),
+        column,
+        ...(compares
+          ? {
+              op: predicate.op,
+              value_column: { column: other.column, ...(other.join !== undefined ? { join: other.join } : {}) },
+            }
+          : predicate),
+        ...(path !== undefined && !(compares && path) ? { path } : {}),
+        ...(join !== undefined ? { join } : {}),
+      };
+    });
 }
+
+// A spec-valid filter: conditions of every kind, some of them in groups.
+export const wireFilter = (options: FilterOptions = {}): fc.Arbitrary<WireItem[]> =>
+  fc.array(wireCondition(options), { minLength: 1, maxLength: MAX_CONDITIONS }).chain((cs) => grouped(cs));
 
 export type WireJoin = {
   table: string;

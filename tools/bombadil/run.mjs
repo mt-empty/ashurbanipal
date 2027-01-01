@@ -94,14 +94,19 @@ function describe(violation) {
   return JSON.stringify((failed.snapshots ?? []).map(({ name, value }) => ({ name, value })));
 }
 
-// The first state each property failed in, with what it saw there.
-async function violations() {
+// The first state each property failed in, with what it saw there, and how far the run got.
+async function readTrace() {
   const reader = spawn(bombadil, ["trace", "--json", trace], { stdio: ["ignore", "pipe", "inherit"] });
   const done = exited(reader);
   const first = new Map();
+  const views = new Set();
+  let states = 0;
   for await (const line of createInterface({ input: reader.stdout })) {
     if (!line.trim()) continue;
     const state = JSON.parse(line);
+    states++;
+    const view = new URLSearchParams(URL.parse(state.metadata.state?.url ?? "")?.hash.slice(1));
+    if (view.has("table")) views.add(`${view.get("schema")}.${view.get("table")}`);
     for (const v of state.metadata.violations ?? []) {
       if (first.has(v.name)) continue;
       first.set(v.name, {
@@ -113,7 +118,7 @@ async function violations() {
   }
   const code = await done;
   if (code !== 0) throw new Error(`bombadil trace exited with ${code}`);
-  return first;
+  return { found: first, states, tables: views.size };
 }
 
 if (replay === trace) throw new Error(`replay a copy, not ${trace}: this run writes its trace there`);
@@ -183,11 +188,16 @@ if (status !== 0 && status !== 2) {
   process.exit(status);
 }
 
-const found = await violations();
+const { found, states, tables } = await readTrace();
+// A run that opened next to nothing proves nothing, whatever the properties say.
+const MIN_TABLES = 3;
+const stuck = !replay && tables < MIN_TABLES;
 const lines =
   found.size === 0 ? ["no property failed"] : [`${found.size} propert${found.size === 1 ? "y" : "ies"} failed:`];
 if (status === 2 && found.size === 0) lines[0] = "bombadil reported a violation, but none was read from the trace";
 for (const [name, v] of found) lines.push(`- ${name}, first at state ${v.index} (${v.url})`, `  saw: ${v.seen}`);
+lines.push(`${states} states, ${tables} tables opened`);
+if (stuck) lines.push(`fewer than ${MIN_TABLES} tables: the run explored too little to count`);
 lines.push(
   "",
   `inspect:   ${bombadil} browser inspect ${trace}`,
@@ -196,4 +206,4 @@ lines.push(
 const summary = lines.join("\n");
 writeFileSync(join(results, "summary.txt"), `${summary}\n`);
 console.log(summary);
-process.exit(found.size === 0 && status === 0 ? 0 : 1);
+process.exit(found.size === 0 && status === 0 && !stuck ? 0 : 1);
