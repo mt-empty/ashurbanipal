@@ -1,0 +1,130 @@
+name: Random comparison answers
+
+# Asks every port random filters on every engine and fails where it finds other rows than the
+# database does: spec/fixtures/README.md, `comparison-answers.json`.
+on:
+  schedule:
+    - cron: "47 3 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/answers-explore.yml"
+      - ".github/workflows/_conformance-behavior.yml"
+      - "tools/comparison-answers.py"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  spring-demo:
+    name: Build the Spring Boot demo
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - run: ./gradlew :demo:bootJar
+        working-directory: implementations/spring-boot-starter
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: spring-demo
+          path: implementations/spring-boot-starter/demo/build/libs/demo-0.0.1.jar
+          if-no-files-found: error
+          retention-days: 7
+
+  explore:
+    name: ${{ matrix.port.name }} on ${{ matrix.database.image || matrix.database.engine }}
+    needs: spring-demo
+    strategy:
+      fail-fast: false
+      matrix:
+        # The default version of each engine, and its newest release.
+        database:
+          - { engine: postgres, image: "" }
+          - { engine: mysql, image: "" }
+          - { engine: mariadb, image: "" }
+          - { engine: sqlite, image: "" }
+          - { engine: postgres, image: "postgres:19.0-alpine" }
+          - { engine: mysql, image: "mysql:9.7.4" }
+          - { engine: mariadb, image: "mariadb:12.3.3" }
+        # `mysql-values`: how the port's driver sends values to MySQL and MariaDB (tools/comparison-answers.py).
+        port:
+          - name: Rust
+            toolchain: rust
+            start: "cargo run -p ashurbanipal-axum --manifest-path implementations/rust/axum/Cargo.toml --features mysql,sqlite --example demo"
+            url: "http://localhost:4000/__ashurbanipal"
+            mysql-values: ""
+            postgres: ""
+            mysql: "DB_BACKEND=mysql DATABASE_URL=$CONFORMANCE_MYSQL_URL"
+            sqlite: "DB_BACKEND=sqlite SQLITE_PATH=sqlite://$CONFORMANCE_SQLITE_PATH"
+          - name: Go
+            toolchain: go
+            start: "cd implementations/go-nethttp && go run -tags sqlite,mysql ./cmd/demo"
+            url: "http://localhost:4000/__ashurbanipal"
+            mysql-values: _values_in_sql
+            postgres: ""
+            mysql: "DB_BACKEND=mysql MYSQL_URL=$CONFORMANCE_MYSQL_URL"
+            sqlite: "DB_BACKEND=sqlite SQLITE_PATH=$CONFORMANCE_SQLITE_PATH"
+          - name: Node
+            toolchain: node
+            start: "cd implementations/node-express && pnpm install --frozen-lockfile && pnpm run demo"
+            url: "http://localhost:4000/__ashurbanipal"
+            mysql-values: _values_in_sql
+            postgres: ""
+            mysql: "DB_BACKEND=mysql MYSQL_URL=$CONFORMANCE_MYSQL_URL"
+            sqlite: "DB_BACKEND=sqlite SQLITE_PATH=$CONFORMANCE_SQLITE_PATH"
+          - name: Flask
+            toolchain: python
+            start: "tools/sync-ports-frontend.sh && cd implementations/flask-python && uv sync --extra postgres --extra mysql && PORT=4000 uv run python demo/app.py"
+            url: "http://localhost:4000/__ashurbanipal"
+            mysql-values: _values_in_sql
+            postgres: ""
+            mysql: "ASHURBANIPAL_BACKEND=mysql MYSQL_TEST_URL=$CONFORMANCE_MYSQL_URL"
+            sqlite: "ASHURBANIPAL_BACKEND=sqlite ASHURBANIPAL_SQLITE_PATH=$CONFORMANCE_SQLITE_PATH"
+          - name: Spring Boot
+            toolchain: java
+            start: "PORT=4100 ASHURBANIPAL_ENABLED=true java -jar $RUNNER_TEMP/demo/demo-0.0.1.jar"
+            url: "http://localhost:4100/__ashurbanipal"
+            mysql-values: _values_in_sql
+            postgres: "SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/ashurbanipal SPRING_DATASOURCE_USERNAME=ashurbanipal SPRING_DATASOURCE_PASSWORD=ashurbanipal"
+            mysql: "SPRING_PROFILES_ACTIVE=backend-mysql SPRING_DATASOURCE_URL=$CONFORMANCE_JDBC_URL SPRING_DATASOURCE_USERNAME=root SPRING_DATASOURCE_PASSWORD=ashurbanipal"
+            sqlite: "SPRING_PROFILES_ACTIVE=backend-sqlite SPRING_DATASOURCE_URL=$CONFORMANCE_JDBC_URL"
+    uses: ./.github/workflows/_conformance-behavior.yml
+    with:
+      backend: ${{ matrix.database.engine }}
+      engine-image: ${{ matrix.database.image }}
+      answers-engine: ${{ matrix.database.engine }}${{ contains(fromJSON('["mysql", "mariadb"]'), matrix.database.engine) && matrix.port.mysql-values || '' }}
+      # New filters every night, and the same ones for every pull request.
+      answers-seed: ${{ github.event_name == 'pull_request' && '1' || github.run_id }}
+      toolchain: ${{ matrix.port.toolchain }}
+      go-version-file: implementations/go-nethttp/go.mod
+      node-version: "26"
+      python-version: "3.12"
+      demo-artifact: ${{ matrix.port.toolchain == 'java' && 'spring-demo' || '' }}
+      rust-cache-key: axum-all-backends
+      start-command: ${{ matrix.port.start }}
+      start-env: ${{ matrix.port[matrix.database.engine == 'mariadb' && 'mysql' || matrix.database.engine] }}
+      health-url: ${{ matrix.port.url }}/api/tables
+      conformance-url: ${{ matrix.port.url }}
+
+  report:
+    needs: [spring-demo, explore]
+    # Not failure(): a job that times out counts as cancelled, not failed.
+    if: ${{ !cancelled() && needs.explore.result != 'success' && github.ref == 'refs/heads/main' }}
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    uses: ./.github/workflows/_failure-issue.yml
+    with:
+      title: "Random comparison answers differ from the database's"
+      advice: "The step \"Compare random conditions\" starts with the command that repeats the run, and then lists one example for each column and operator. Start the port's demo on that engine, then run it with `mise run conformance:explore-answers`."

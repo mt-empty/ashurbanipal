@@ -1,7 +1,8 @@
 name: _conformance-behavior
 
 # Reusable layer-3 behaviour-conformance job: start a demo, run the conformance kit
-# against it over HTTP, upload the report.
+# against it over HTTP, upload the report. With `answers-engine` it asks the demo random
+# conditions instead (answers-explore.yml).
 
 on:
   workflow_call:
@@ -53,9 +54,10 @@ on:
         required: true
         type: string
       report-name:
-        description: "Artifact name for the uploaded conformance-report.json"
-        required: true
+        description: "Artifact name for the uploaded conformance-report.json (required unless answers-engine is set)"
+        required: false
         type: string
+        default: ""
       backend:
         description: >-
           Database the demo browses: postgres | postgres-readonly | mysql |
@@ -76,6 +78,19 @@ on:
         required: false
         type: boolean
         default: false
+      answers-engine:
+        description: >-
+          Instead of the kit, ask the demo random conditions and compare each
+          answer with the database's own: the engine as
+          tools/comparison-answers.py names it.
+        required: false
+        type: string
+        default: ""
+      answers-seed:
+        description: "The random seed for answers-engine"
+        required: false
+        type: string
+        default: "1"
       engine-image:
         description: >-
           Docker image to run instead of the backend's default, to test
@@ -93,7 +108,7 @@ permissions:
 
 jobs:
   conformance:
-    name: conformance kit (layer 3, behavior — external-URL path)
+    name: ${{ inputs.answers-engine == '' && 'conformance kit (layer 3, behavior — external-URL path)' || 'random conditions' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -201,21 +216,23 @@ jobs:
       # The runner is the same Rust binary for every port, so one build serves all of them.
       # ImageOS is in the key because the binary links the runner image's glibc.
       - id: runner-key
+        if: inputs.answers-engine == ''
         run: echo "image=${ImageOS}-${RUNNER_ARCH}" >> "$GITHUB_OUTPUT"
 
       - id: runner-cache
+        if: inputs.answers-engine == ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .conformance-runner
           key: conformance-runner-${{ steps.runner-key.outputs.image }}-${{ hashFiles('conformance/runner/**', 'conformance/seed/VERSION', 'spec/fixtures/**', 'implementations/rust/Cargo.lock', 'implementations/rust/**/Cargo.toml') }}
 
-      - if: inputs.toolchain == 'rust' || steps.runner-cache.outputs.cache-hit != 'true'
+      - if: inputs.toolchain == 'rust' || (inputs.answers-engine == '' && steps.runner-cache.outputs.cache-hit != 'true')
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
 
       # The first job to finish saves the cache for every job with the same key.
-      - if: inputs.toolchain == 'rust' || steps.runner-cache.outputs.cache-hit != 'true'
+      - if: inputs.toolchain == 'rust' || (inputs.answers-engine == '' && steps.runner-cache.outputs.cache-hit != 'true')
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: "implementations/rust -> target"
@@ -225,7 +242,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build the conformance runner
-        if: steps.runner-cache.outputs.cache-hit != 'true'
+        if: inputs.answers-engine == '' && steps.runner-cache.outputs.cache-hit != 'true'
         run: bash conformance/runner/build-runner.sh .conformance-runner
 
       - name: Download the built demo
@@ -254,7 +271,19 @@ jobs:
           INPUTS_START_COMMAND: ${{ inputs.start-command }}
           INPUTS_HEALTH_URL: ${{ inputs.health-url }}
 
+      - name: Compare random conditions with the database's own answers
+        if: inputs.answers-engine != ''
+        env:
+          INPUTS_ANSWERS_ENGINE: ${{ inputs.answers-engine }}
+          INPUTS_ANSWERS_SEED: ${{ inputs.answers-seed }}
+          INPUTS_CONFORMANCE_URL: ${{ inputs.conformance-url }}
+        run: |
+          export MYSQL_TEST_URL="${CONFORMANCE_MYSQL_URL:-}" MARIADB_TEST_URL="${CONFORMANCE_MYSQL_URL:-}"
+          python3 -I tools/comparison-answers.py explore "$INPUTS_ANSWERS_ENGINE" "$INPUTS_CONFORMANCE_URL" \
+            --seed "$INPUTS_ANSWERS_SEED" --count 50000
+
       - name: Run the conformance kit against it (layer 3, behavior)
+        if: inputs.answers-engine == ''
         env:
           ASHURBANIPAL_CONFORMANCE_URL: ${{ inputs.conformance-url }}
           CONFORMANCE_RUNNER: ${{ github.workspace }}/.conformance-runner
@@ -268,7 +297,7 @@ jobs:
         run: kill -- -"$(cat /tmp/demo.pid)" 2>/dev/null || true
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: always() && inputs.answers-engine == ''
         with:
           name: ${{ inputs.report-name }}
           path: conformance-report.json

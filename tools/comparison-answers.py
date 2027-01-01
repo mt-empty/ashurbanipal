@@ -9,8 +9,8 @@ spec is right.
     comparison-answers.py record
         Writes spec/fixtures/comparison-answers.json (spec/fixtures/README.md).
     comparison-answers.py explore ENGINE URL [--seed N] [--count N]
-        Asks a running viewer random conditions and prints each answer that is not the database's
-        own. ENGINE is postgres, mysql, mariadb or sqlite; URL is the viewer's, prefix included.
+        Asks a running viewer random conditions, and fails where it finds other rows than the
+        database does. ENGINE is postgres, mysql, mariadb or sqlite; URL is the viewer's, prefix included.
         `mysql_values_in_sql` and `mariadb_values_in_sql` are the same servers, for a viewer whose
         driver writes the values into the SQL text. They answer some conditions another way then.
 
@@ -30,7 +30,6 @@ import sqlite3
 import subprocess
 import sys
 import urllib.parse
-from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -107,20 +106,65 @@ TEXTS = [
     *["", " 1", "1 ", "2016-01-01", "2016-01-01 10:30:00", '{"a": 1}', '"b"', "POINT(1 1)", "10.0.0.1"],
 ]
 PATTERNS = ["b", "B", "1%", "%0", "_", "%", "", "%b%", "é", "\\x3%", "2016%", "a\\_b", "O'x%", "{%"]
+# Places in the documents of `json_docs`, some of which no row has.
+PATHS: list[list[str | int]] = [
+    *(["kinds", k] for k in JSON_KINDS),
+    *([k] for k in ("status", "n", "flag", "price", "nested", "arr", "a.b", "a b", "*", "ü", "absent")),
+    *(["nested", "k"], ["arr", 0], ["arr", 0, "user id"], ["arr", 1], ["arr", "0"], ["kinds", "absent"]),
+]
+JSON_TEXTS = ["failed", "FAILED", "V", "star", "space", "dot", "umlaut", "42", "9", n("42"), n("9")]
 
 
-def drawn(rng: random.Random) -> Condition:
-    """A random condition; half the lists hold one kind of value and half any."""
-    op = rng.choice([*OPS, "IN", "BETWEEN", "LIKE", "ILIKE", "IS NULL"])
+def drawn(rng: random.Random, own: list[Value]) -> Condition:
+    """A random condition, half of them on values of the column's `own`. Half the lists hold one
+    kind of value and half any."""
+    op = rng.choice([*OPS, "IN", "BETWEEN", "LIKE", "ILIKE", "IS NULL", "IS NOT NULL"])
     condition: Condition = {"op": op}
     if op in ("LIKE", "ILIKE"):
-        condition["value"] = rng.choice(PATTERNS)
-    elif op != "IS NULL":
+        condition["value"] = rng.choice([*PATTERNS, *(v for v in own if isinstance(v, str))])
+    elif op not in ("IS NULL", "IS NOT NULL"):
         numbers = [n(d) for d in NUMBERS]
         pool = rng.choice([numbers, TEXTS, [*numbers, *TEXTS, True, False]])
+        if own and rng.random() < 0.5:
+            pool = rng.choice([own, [*own, *own, *pool]])
         size = {"IN": rng.randint(1, 4), "BETWEEN": 2}.get(op)
         condition["value"] = [rng.choice(pool) for _ in range(size)] if size else rng.choice(pool)
     return {**condition, "not": True} if rng.random() < 0.15 else condition
+
+
+def accepted_gap(name: str, kind: str, condition: Condition, got: str | None) -> bool:
+    """Whether docs/adapter-decisions/ accepts this answer of the viewer where the database gives another."""
+    texts = [as_text(v) for v in items(condition)]
+    if name == "postgres" and got is None:
+        if kind.startswith("reg"):
+            # Postgres compares these by OID, so it reads a number with a sign or a space around it.
+            return any(re.fullmatch(r"\s*[+-]?\d+\s*", t) and not t.isdecimal() for t in texts)
+        # Text that is no whole number, beside a number that is not whole, takes the column's type.
+        odd = [v for v, t in zip(items(condition), texts) if not re.fullmatch(r"\s*[+-]?\d{1,18}\s*", t)]
+        return kind in ("smallint", "integer", "bigint") and {type(v) for v in odd} >= {str, dict}
+    if name == "mysql" and kind == "date" and condition["op"] == "IN" and len(texts) > 1:
+        # Rust sends the list as an `=` for each value. With one that is no date, MySQL can refuse
+        # that, and finds no row for its `not`.
+        dates = all(re.fullmatch(r"\d{4}-\d\d-\d\d( .*)?", t) for t in texts)
+        return not dates and (got is None or (got == "" and bool(condition.get("not"))))
+    if name.startswith(("mysql", "mariadb")) and condition["op"] == "BETWEEN":
+        # A range between two kinds of value is read as the driver sends them.
+        bits = r"[01]+" if kind.startswith("bit") else r"(?!)"
+        return len({(kind_of(v), isinstance(v, str) and bool(re.fullmatch(bits, v))) for v in items(condition)}) == 2
+    return False
+
+
+def kind_of(value: Value) -> tuple[type, str]:
+    """A value's form, where `1` and `2.5` are of one kind and `1`, `'1'`, `1e0` and `'b'` of four."""
+    text = as_text(value)
+    form = (
+        "digits"
+        if re.fullmatch(r"[+-]?\d+(\.\d*)?|\.\d+", text)
+        else "exponent"
+        if isinstance(value, dict)
+        else "other"
+    )
+    return type(value), form
 
 
 def quoted(text: str) -> str:
@@ -137,10 +181,19 @@ def hex_bytes(value: Value) -> str | None:
     return match and f"X'{match[1]}'"
 
 
-def numbered(out: str, size: int) -> list[int | None]:
-    """The count printed beside each question's number; a refused one printed nothing."""
-    found = {int(i): int(rows) for i, rows in re.findall(r"^(\d+)[|\t](\d+)$", out, re.MULTILINE)}
+# What is asked of each source: its number, then how many rows it has. An engine's `IDS` asks which.
+COUNT = "select {}, count(*) from {}"
+
+
+def numbered(out: str, size: int) -> list[str | None]:
+    """The answer printed beside each question's number; a refused one printed nothing."""
+    found = {int(i): answer for i, answer in re.findall(r"^(\d+)[|\t](.*)$", out, re.MULTILINE)}
     return [found.get(i) for i in range(size)]
+
+
+def json_path(path: list[str | int]) -> str:
+    """The path as MySQL, MariaDB and SQLite write it."""
+    return "$" + "".join(f"[{step}]" if isinstance(step, int) else f'."{step}"' for step in path)
 
 
 def bare(value: Value) -> str:
@@ -197,6 +250,8 @@ def parts(condition: Condition, lhs_of, value_of, guard: str = "{}") -> str:
 class Postgres:
     tables = ("builtin_types", "comparable_types")
     quote = '"'
+    IDS = "select {}, coalesce(string_agg(id::text, ',' order by id), '') from {}"
+    question = COUNT
 
     def __init__(self) -> None:
         self.url = os.environ["DATABASE_URL"]
@@ -209,11 +264,11 @@ class Postgres:
         self.cast = dict(line.rsplit("|", 1) for line in rows.splitlines())
         # `=` for a type without one compares the text (§5.4.2).
         names = [(t, c) for t, types in self.types.items() for c in types]
-        found = self.counts([f'{t} where "{c}" = "{c}"' for t, c in names])
+        found = self.answers([f'{t} where "{c}" = "{c}"' for t, c in names])
         self.no_equality = {name for name, rows in zip(names, found) if rows is None}
         # `LIKE` reads the text where the type has none of its own, and for bytes, which it would
         # not read as the grid shows them.
-        found = self.counts([f"""{t} where "{c}" like 'x'""" for t, c in names])
+        found = self.answers([f"""{t} where "{c}" like 'x'""" for t, c in names])
         self.like = {(t, c) for (t, c), rows in zip(names, found) if rows is not None and self.types[t][c] != "bytea"}
 
     def psql(self, sql: str) -> str:
@@ -230,20 +285,20 @@ class Postgres:
         )
         return dict(line.split("|") for line in rows.splitlines())
 
-    def counts(self, froms: list[str]) -> list[int | None]:
-        out = self.psql("".join(f"select {i}, count(*) from {f};\n" for i, f in enumerate(froms)))
+    def answers(self, froms: list[str]) -> list[str | None]:
+        out = self.psql("".join(self.question.format(i, f) + ";\n" for i, f in enumerate(froms)))
         return numbered(out, len(froms))
 
-    def ask(self, table: str, asked: list[tuple[str, Condition]]) -> list[int | str | None]:
+    def ask(self, table: str, asked: list[tuple[str, Condition]]) -> list[set[str | None]]:
         """As written; where Postgres refuses that, with each value cast to the column's type."""
         as_written, cast, from_text = (
-            self.counts([f"{table} where {self.where(table, c, x, how)}" for c, x in asked])
+            self.answers([f"{table} where {self.where(table, c, x, how)}" for c, x in asked])
             for how in ("bare", "cast", "text")
         )
         answers = [b if a is None else a for a, b in zip(as_written, cast)]
         # Some drivers send a value as `text`, which `regclass` reads as a name only.
         kinds = [self.types[table][c] for c, _ in asked]
-        return [VARIES if k == "regclass" and t != b else a for k, a, b, t in zip(kinds, answers, cast, from_text)]
+        return [{a, b, t} if k == "regclass" and t != b else {a} for k, a, b, t in zip(kinds, answers, cast, from_text)]
 
     def where(self, table: str, column: str, condition: Condition, how: str) -> str:
         lhs, kind = f'"{column}"', self.types[table][column]
@@ -268,11 +323,14 @@ class Postgres:
             return written(f"{lhs}::text", condition, [quoted(as_text(v)) for v in items(condition)])
         return written(lhs, condition, [value(v) for v in items(condition)])
 
-    def json(self, kind: str, condition: Condition) -> str:
+    def json(self, column: str, path: list[str | int], condition: Condition) -> str:
+        *steps, last = [str(s) if isinstance(s, int) else quoted(s) for s in path]
+        inside = "".join(f" -> {s}" for s in steps)
+
         def lhs(values: list[Value]) -> str:
             if not values or isinstance(values[0], str):
-                return f"(doc -> 'kinds' ->> '{kind}')"
-            return f"nullif(doc -> 'kinds' -> '{kind}', 'null')"
+                return f"({column}{inside} ->> {last})"
+            return f"nullif({column}::jsonb{inside} -> {last}, 'null')"
 
         return parts(condition, lhs, lambda v: quoted(v) if isinstance(v, str) else f"to_jsonb({bare(v)})")
 
@@ -280,6 +338,8 @@ class Postgres:
 class Mysql:
     tables = ("comparable_types",)
     quote = "`"
+    IDS = "select {}, coalesce(group_concat(id order by id), '') from {}"
+    question = COUNT
 
     def __init__(self, variable: str, values_in_sql: bool = False) -> None:
         self.url, self.values_in_sql = urllib.parse.urlparse(os.environ[variable]), values_in_sql
@@ -296,22 +356,22 @@ class Mysql:
         command += ["--default-character-set=utf8mb4", url.path[1:]]
         return subprocess.run(command, input=sql, capture_output=True, text=True, env=env, check=False).stdout
 
-    def counts(self, froms: list[str]) -> list[int | None]:
+    def answers(self, froms: list[str]) -> list[str | None]:
         return self.sent([(f, []) for f in froms])
 
-    def sent(self, froms: list[tuple[str, list[str]]], names: str = "utf8mb4") -> list[int | None]:
+    def sent(self, froms: list[tuple[str, list[str]]], names: str = "utf8mb4") -> list[str | None]:
         """Each source with the SQL of the values for its `?`s, sent as a driver does: bound, or
         written into the text on a connection that has `set names` run. Each statement is prepared
         anew, since one keeps the types it first ran with."""
         if self.values_in_sql:
             texts = ["".join(map("".join, zip(f.split("?"), [*values, ""], strict=True))) for f, values in froms]
-            asked = "".join(f"select {i}, count(*) from {t};\n" for i, t in enumerate(texts))
+            asked = "".join(self.question.format(i, t) + ";\n" for i, t in enumerate(texts))
             return numbered(self.run(f"set names {names};\n{asked}"), len(froms))
         sql = []
         for i, (source, values) in enumerate(froms):
             names = [f"@v{k}" for k in range(len(values))]
             sql += [f"set {name} = {value};" for name, value in zip(names, values)]
-            sql += [f"prepare s from {self.literal(f'select {i}, count(*) from {source}')};"]
+            sql += [f"prepare s from {self.literal(self.question.format(i, source))};"]
             sql += [f"execute s{' using ' if names else ''}{', '.join(names)};", "deallocate prepare s;"]
         return numbered(self.run("\n".join(sql)), len(froms))
 
@@ -319,18 +379,24 @@ class Mysql:
     def literal(text: str) -> str:
         return quoted(text.replace("\\", "\\\\"))
 
-    def ask(self, table: str, asked: list[tuple[str, Condition]]) -> list[int | str | None]:
+    def ask(self, table: str, asked: list[tuple[str, Condition]]) -> list[set[str | None]]:
         typed, bound = (self.sent([self.where(table, c, x, b) for c, x in asked]) for b in (False, True))
         # A year, a date or a time reads some numbers its own way (1 as 2001) only where the SQL
         # text holds them, not where a driver binds them. Any other type must give the typed answer.
         own_way = ("year", "date", "time")
-        varies = [self.types[table][c].startswith(own_way) and a != b for (c, _), a, b in zip(asked, typed, bound)]
+        found = [
+            {a, b} if self.types[table][c].startswith(own_way) else {a} for (c, _), a, b in zip(asked, typed, bound)
+        ]
         if self.values_in_sql:
-            # MySQL compares text that is no time under the connection's collation, the driver's choice.
-            froms = [self.where(table, c, x, True) for c, x in asked]
+            # The driver's choice: the connection's collation, under which MySQL compares text that is
+            # no time, and how bytes are written. Beside a number, a bare `X'ff'` is a number too.
+            froms = [
+                (sql, [f"_binary {v}" if v.startswith("X'") else v for v in values])
+                for sql, values in (self.where(table, c, x, True) for c, x in asked)
+            ]
             other = self.sent(froms, "utf8mb4 collate utf8mb4_general_ci")
-            varies = [v or a != b for v, a, b in zip(varies, bound, other)]
-        return [VARIES if v else a for v, a in zip(varies, typed)]
+            found = [f if a == b else f | {a, b} for f, a, b in zip(found, bound, other)]
+        return found
 
     def where(self, table: str, column: str, condition: Condition, bound: bool) -> tuple[str, list[str]]:
         kind, sent = self.types[table][column], []
@@ -381,8 +447,8 @@ class Mysql:
             sql = written(lhs, condition, [value(v) for v in items(condition)])
         return f"{table} where {sql}", sent
 
-    def json(self, kind: str, condition: Condition) -> str:
-        value = f"json_extract(doc, '$.kinds.{kind}')"
+    def json(self, column: str, path: list[str | int], condition: Condition) -> str:
+        value = f"json_extract({column}, {self.literal(json_path(path))})"
         text = f"json_unquote({value})"
         # A JSON null is NULL, whatever it is compared with.
         guard = f"case when json_type({value}) <> 'NULL' then {{}} end"
@@ -403,6 +469,8 @@ class Mysql:
 class Sqlite:
     tables = ("comparable_types",)
     quote = '"'
+    IDS = "select {}, coalesce(group_concat(id), '') from (select id from {} order by id)"
+    question = COUNT
 
     def __init__(self) -> None:
         self.db = sqlite3.connect(":memory:", check_same_thread=False)
@@ -410,11 +478,11 @@ class Sqlite:
         rows = self.db.execute("pragma table_info(comparable_types)")
         self.types = {"comparable_types": {row[1]: row[2] for row in rows if row[1] != "id"}}
 
-    def counts(self, froms: list[str]) -> list[int | None]:
-        return [self.db.execute(f"select count(*) from {f}").fetchone()[0] for f in froms]
+    def answers(self, froms: list[str]) -> list[str | None]:
+        return [str(self.db.execute(self.question.format(i, f)).fetchone()[1]) for i, f in enumerate(froms)]
 
-    def ask(self, table: str, asked: list[tuple[str, Condition]]) -> list[int | str | None]:
-        return self.counts([f"{table} where {self.where(table, c, x)}" for c, x in asked])
+    def ask(self, table: str, asked: list[tuple[str, Condition]]) -> list[set[str | None]]:
+        return [{a} for a in self.answers([f"{table} where {self.where(table, c, x)}" for c, x in asked])]
 
     def where(self, table: str, column: str, condition: Condition) -> str:
         lhs, kind, values = f'"{column}"', self.types[table][column], items(condition)
@@ -433,11 +501,11 @@ class Sqlite:
 
         return written(lhs, condition, [value(v) for v in values])
 
-    def json(self, kind: str, condition: Condition) -> str:
-        path = f"doc, '$.kinds.{kind}'"
-        value = f"json_extract({path})"
+    def json(self, column: str, path: list[str | int], condition: Condition) -> str:
+        at = f"{column}, {quoted(json_path(path))}"
+        value = f"json_extract({at})"
         # A JSON boolean extracts as 1 or 0.
-        text = f"cast(case when json_type({path}) in ('true', 'false') then json_type({path}) else {value} end as text)"
+        text = f"cast(case when json_type({at}) in ('true', 'false') then json_type({at}) else {value} end as text)"
         condition = {**condition, "op": "LIKE"} if condition["op"] == "ILIKE" else condition
         return parts(
             condition,
@@ -456,11 +524,9 @@ ENGINES = {
 }
 
 
-def digit(rows: int | str | None) -> str:
-    if isinstance(rows, str):
-        return rows
-    assert rows is None or rows < 10, f"{rows} rows don't fit in one character"
-    return REFUSED if rows is None else str(rows)
+def digit(rows: str | None) -> str:
+    assert rows is None or len(rows) == 1, f"{rows} rows don't fit in one character"
+    return REFUSED if rows is None else rows
 
 
 def answers(engine, changed: dict[str, list]) -> dict:
@@ -468,15 +534,15 @@ def answers(engine, changed: dict[str, list]) -> dict:
     for table in engine.tables:
         columns = list(engine.types[table])
         name = {c: f"{engine.quote}{c}{engine.quote}" for c in columns}
-        equals = engine.counts([f"{table} where {name[a]} = {name[b]}" for a in columns for b in columns])
-        joined = engine.counts(
+        equals = engine.answers([f"{table} where {name[a]} = {name[b]}" for a in columns for b in columns])
+        joined = engine.answers(
             [f"{table} a join {table} b on a.{name[c]} {op} b.{name[c]}" for c in columns for op in OPS]
         )
         asked = CONDITIONS[:BUILTIN_CONDITIONS] if table == "builtin_types" else CONDITIONS
         pairs = [(c, x) for c in columns for x in asked]
         compared = [
-            VARIES if x.get("value") in changed.get(c, []) else rows
-            for (c, x), rows in zip(pairs, engine.ask(table, pairs))
+            VARIES if len(found) > 1 or x.get("value") in changed.get(c, []) else next(iter(found))
+            for (c, x), found in zip(pairs, engine.ask(table, pairs))
         ]
         tables[table] = {
             "columns": columns,
@@ -484,8 +550,10 @@ def answers(engine, changed: dict[str, list]) -> dict:
             "joined_to_itself": by_column(columns, joined),
             "with_a_value": by_column(columns, compared),
         }
-    asked = [f"json_docs where id = 1 and {engine.json(k, x)}" for k in JSON_KINDS for x in JSON_CONDITIONS]
-    return {"tables": tables, "json_kinds": by_column(JSON_KINDS, engine.counts(asked))}
+    asked = [
+        f"json_docs where id = 1 and {engine.json('doc', ['kinds', k], x)}" for k in JSON_KINDS for x in JSON_CONDITIONS
+    ]
+    return {"tables": tables, "json_kinds": by_column(JSON_KINDS, engine.answers(asked))}
 
 
 def by_column(columns: list[str], rows: list) -> dict[str, str]:
@@ -511,45 +579,132 @@ def record() -> None:
     print(f"wrote {OUT.relative_to(ROOT)}")
 
 
+class Viewer:
+    """One connection to the viewer. It gives up after three requests in a row without an answer."""
+
+    def __init__(self, url: str) -> None:
+        self.base = urllib.parse.urlparse(url)
+        self.connection = http.client.HTTPConnection(self.base.netloc, timeout=30)
+        self.failures = 0
+
+    def rows(
+        self, table: str, conditions: list[Condition] | tuple[()] = ()
+    ) -> list[dict[str, str | None]] | str | None:
+        """The rows found, None for a refusal by the database, or what went wrong."""
+        if self.failures == 3:
+            return NOT_ASKED
+        query = {"table": table, "filter": json.dumps(conditions)}
+        try:
+            self.connection.request("GET", f"{self.base.path}/api/tables/data?{urllib.parse.urlencode(query)}")
+            response = self.connection.getresponse()
+            body = json.load(response)
+        except (OSError, http.client.HTTPException, ValueError) as error:
+            self.connection.close()
+            self.failures += 1
+            return f"no answer ({type(error).__name__})"
+        self.failures = 0
+        if response.status == 200:
+            return body["rows"]
+        return None if body.get("code") == "query_failed" else f"error {response.status} ({body.get('title')})"
+
+    def ids(self, table: str, conditions: list[Condition]) -> str | None:
+        rows = self.rows(table, conditions)
+        return ",".join(sorted((str(r["id"]) for r in rows), key=int)) if isinstance(rows, list) else rows
+
+
+NOT_ASKED = "not asked"
+
+
+def own_values(rows: list[dict[str, str | None]], column: str) -> list[Value]:
+    """A column's cells as the grid shows them, and as numbers where they read as one."""
+    cells = sorted({cell for row in rows if (cell := row[column]) is not None})
+    return [*cells, *(n(c) for c in cells if re.fullmatch(r"-?\d+(\.\d+)?", c))]
+
+
 def explore(name: str, url: str, seed: int, count: int) -> int:
     """How many of `count` random conditions the viewer answers unlike the database."""
-    rng, engine, base = random.Random(seed), ENGINES[name](), urllib.parse.urlparse(url)
-    # Three in four ask a column, the rest a JSON value by its path.
-    paths = count // 4
-    columns = [(rng.choice(list(engine.types["comparable_types"])), drawn(rng)) for _ in range(count - paths)]
-    kinds = [(rng.choice(JSON_KINDS), drawn(rng)) for _ in range(paths)]
-    asked = [("comparable_types", [{"column": c, **x}]) for c, x in columns]
-    first = {"column": "id", "op": "=", "value": n("1")}
-    asked += [("json_docs", [first, {"logic": "AND", "column": "doc", "path": ["kinds", k], **x}]) for k, x in kinds]
+    # First, so that a run that crashes or hangs can be repeated.
+    print(f"{Path(__file__).name} explore {name} {url} --seed {seed} --count {count}", flush=True)
+    rng, engine, first = random.Random(seed), ENGINES[name](), Viewer(url)
+    own: dict[tuple[str, str], list[Value]] = {}
+    for table in engine.tables:
+        rows = first.rows(table)
+        assert isinstance(rows, list) and rows, f"{table}: {rows}"
+        own.update({(table, c): own_values(rows, c) for c in engine.types[table]})
 
-    def viewer(chunk: list[tuple[str, list[Condition]]]) -> list[int | str | None]:
-        connection, out = http.client.HTTPConnection(base.netloc), []
-        for table, conditions in chunk:
-            query = {"table": table, "filter": json.dumps(conditions)}
-            connection.request("GET", f"{base.path}/api/tables/count?{urllib.parse.urlencode(query)}")
-            response = connection.getresponse()
-            body = json.load(response)
-            refused = body.get("code") == "query_failed"
-            out.append(body["count"] if response.status == 200 else None if refused else f"error {response.status}")
+    # Three in four ask a column, the rest a place in a JSON document.
+    questions: list[tuple[str, str, Condition]] = []
+    for i in range(count):
+        if i % 4:
+            table, column = rng.choice(list(own))
+            questions.append((table, column, drawn(rng, own[table, column])))
+        else:
+            place = {"path": rng.choice(PATHS), **drawn(rng, JSON_TEXTS)}
+            questions.append(("json_docs", rng.choice(["doc", "doc_json"]), place))
+
+    # SQLite refuses any question that reaches the document of row 6, which is no JSON.
+    readable = [{"column": "id", "op": "<", "value": n("6")}] if name == "sqlite" else []
+
+    def viewer(chunk: list[tuple[str, str, Condition]]) -> list[str | None]:
+        connection = Viewer(url)
+        out = []
+        for table, column, x in chunk:
+            before = readable if table == "json_docs" else []
+            out.append(
+                connection.ids(table, [*before, {"column": column, **x, **({"logic": "AND"} if before else {})}])
+            )
         return out
 
     # Several connections, so that the viewer reuses its own for one condition after another.
     size = -(-count // 8)
     with ThreadPoolExecutor(8) as pool:
-        found = [x for part in pool.map(viewer, [asked[i : i + size] for i in range(0, count, size)]) for x in part]
-    wanted = engine.ask("comparable_types", columns)
-    wanted += engine.counts([f"json_docs where id = 1 and {engine.json(k, x)}" for k, x in kinds])
-    wrong = [(c[-1], w, f) for (_, c), w, f in zip(asked, wanted, found) if w != VARIES and w != f]
-    for condition, want, got in sorted(wrong, key=lambda w: len(str(w[0])))[:40]:
-        rows = ["refused" if r is None else r for r in (want, got)]
-        print(f"{json.dumps(condition)}: the database finds {rows[0]}, the viewer {rows[1]}")
-    print(f"{name}, seed {seed}: {len(wrong)} of {count} answers differ")
-    # Not compared, so listed: a wrong answer can hide among them.
-    skipped = Counter(f"{c} {x['op']}" for (c, x), w in zip(columns, wanted) if w == VARIES)
-    if skipped:
-        print(f"skipped {skipped.total()}, where the database reads a sent value another way than a typed one:")
-        print("  " + ", ".join(f"{what} ({times})" for what, times in skipped.most_common()))
-    return len(wrong)
+        found = [x for part in pool.map(viewer, [questions[i : i + size] for i in range(0, count, size)]) for x in part]
+
+    engine.question = engine.IDS
+    wanted: list[set[str | None]] = [set()] * count
+    for table in engine.tables:
+        at = [i for i, q in enumerate(questions) if q[0] == table]
+        for i, answers in zip(at, engine.ask(table, [questions[i][1:] for i in at])):
+            wanted[i] = answers
+    at = [i for i, q in enumerate(questions) if q[0] == "json_docs"]
+    rows = "json_docs where id < 6 and" if readable else "json_docs where"
+    paths = [f"{rows} {engine.json(c, x['path'], x)}" for _, c, x in (questions[i] for i in at)]
+    for i, answer in zip(at, engine.answers(paths)):
+        wanted[i] = {answer}
+    return report(name, engine, questions, wanted, found)
+
+
+def report(name: str, engine, questions, wanted: list[set[str | None]], found: list[str | None]) -> int:
+    """Prints one example for each column and operator that differs, and returns how many answers do."""
+    wrong: dict[tuple[str, str, str], list[str]] = {}
+    accepted = unasked = 0
+    compared: dict[str, bool] = {}
+    for (table, column, x), want, got in zip(questions, wanted, found):
+        if got == NOT_ASKED:
+            unasked += 1
+            continue
+        if items(x) and not pattern(x) and table != "json_docs":
+            compared[f"{table}.{column}"] = compared.get(f"{table}.{column}", False) or want != {None}
+        if got in want:
+            continue
+        if table != "json_docs" and accepted_gap(name, engine.types[table][column], x, got):
+            accepted += 1
+            continue
+        rows = ["refused" if w is None else f"rows [{w}]" for w in sorted(want, key=str)]
+        said = "refuses" if got is None else f"finds rows [{got}]" if re.fullmatch(r"[\d,]*", got) else f"gives {got}"
+        line = f"{json.dumps({'column': column, **x}, ensure_ascii=False)}: {' or '.join(rows)}, the viewer {said}"
+        wrong.setdefault((table, column, str(x["op"])), []).append(line)
+    for (table, column, op), lines in sorted(wrong.items(), key=lambda w: -len(w[1])):
+        print(f"{len(lines)} x {table}.{column} {op}, such as\n  {min(lines, key=len)}")
+    differ = sum(map(len, wrong.values()))
+    print(f"{name}: {differ} of {len(questions)} answers differ")
+    if accepted:
+        print(f"{accepted} more differ by an accepted gap (docs/adapter-decisions/)")
+    if unasked:
+        print(f"{unasked} not asked: the viewer stopped answering")
+    if never := [c for c, ran in compared.items() if not ran]:
+        print(f"no comparison ran on: {', '.join(never)}")
+    return differ + unasked
 
 
 def main() -> None:

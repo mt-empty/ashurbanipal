@@ -179,7 +179,10 @@ Six columns need something of their own:
   `TIME`; written in the SQL the same list works, and so it does on MariaDB.
 - **`DATE` (MySQL):** Rust runs `IN` the same way. MySQL 9.7.4 (not 8.4) runs a
   reused `date_col IN (?, ?)` with the last run's date in place of a value it
-  can't read, so `IN ('junk', 'junk')` finds the rows of the list before it. Go,
+  can't read, so `IN ('junk', 'junk')` finds the rows of the list before it. Sent
+  that way, a list holding a value that is no date answers otherwise than the
+  list itself: some are refused (error 1525, `IN ('junk', 'other')`), and
+  `NOT date_col IN ('2016-01-01', 'junk')` finds no row (accepted gap). Go,
   Node, Flask and Spring by default send each list as a new statement, or in the
   SQL. Spring does reuse one where the host turns on Connector/J's
   `useServerPrepStmts` and `cachePrepStmts`, and can find those rows (accepted
@@ -212,9 +215,13 @@ Six columns need something of their own:
   into the SQL text gets other answers from MySQL: an error (1525) for text that
   is no date, and other rows for some text beside a `TIME` or a `YEAR`
   (`time_v != 'b'` finds every row, and none when bound), which MySQL compares
-  under the connection's collation. A port sends values as
+  under the connection's collation. Bytes beside a number (`blob_col BETWEEN
+  '\xff' AND 2`) are a number too where the driver writes them as `X'ff'`. A port sends values as
   its driver does by default, and `spec/fixtures/comparison-answers.json` has both
   sets of answers.
+- `BETWEEN` two kinds of value (a number and quoted text, `1e0` and `5`) can find
+  other rows than the same range typed in SQL, because the engine picks one type
+  for all three from how the driver sends them (accepted gap).
 - A zero date (`0000-00-00`) does not filter back to its row where the
   `NO_ZERO_DATE` mode refuses it (accepted gap). `IS NULL` on a `NOT NULL` date
   column also matches it, since MySQL treats it as NULL there.
