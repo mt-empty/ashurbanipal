@@ -5,6 +5,44 @@ Notable changes to the `ashurbanipal-actix-web` adapter. Format follows
 version is tracked separately in `spec/CHANGELOG.md`. Changes before 0.3.0 are
 not tracked here — see the git history.
 
+## [0.20.0] - 2027-01-01
+
+### Features
+
+- *(frontend)* Bound long values in the record view and hold previous/next still (#507)
+- *(frontend)* Remove the SQL INSERT copy button (#509)
+- *(ports)* Show binary columns as hex and filter them by their bytes (#511)
+- *(ports)* Show MySQL and MariaDB BIT columns as digits and filter them as numbers (#512)
+- *(protocol)* [**breaking**] Let the database decide every comparison (#520)
+- *(protocol)* [**breaking**] Send filter values as typed and let the database read them (#520)
+- *(protocol)* [**breaking**] Compare JSON numbers and booleans as values (#520)
+- *(protocol)* Join on `!=`, `<`, `<=`, `>` and `>=` as well as `=` (#520)
+- *(protocol)* Report MySQL and MariaDB warnings with the rows and the counts (#520)
+- *(frontend)* Put likely columns and operators first in the join and filter menus (#521)
+- *(protocol)* [**breaking**] Let the database decide which tables open (#524)
+- *(protocol)* Join up to 8 tables, with up to 16 pairs per `ON` (#524)
+- *(rust)* [**breaking**] `DbSource::count_table` and `count_join` return a `RowCount`, `FilterValue` holds `FilterLiteral`s, and `DbError::NotReadable` replaces `NotAllowedKind::NotReadable` (#520, #524)
+- *(frontend)* Show the API reference as a foldable JSON tree (#534)
+- *(frontend)* Close every window about the view on Back and Forward (#536)
+
+### Bug Fixes
+
+- *(ports)* Compare an xml column as text in filters (#508)
+- *(ports)* List SQLite generated columns and hide shadow tables (#513)
+- *(ports)* Keep the readable part of damaged text (#514)
+- *(rust)* Find the rows for a list of times on MySQL (#520)
+- *(rust)* Keep MySQL 9 from finding an earlier list's dates (#522)
+- *(frontend)* Keep open record and value windows independent of the view behind them (#535)
+- Send join pairs in the request's order, and answer MySQL date lists as the database does (#545)
+
+### Security
+
+- *(rust)* Require actix-web 4.24.2, actix-http 3.23.3 and Rust 1.95 in the actix-web port (#537)
+
+### Documentation
+
+- Correct the notes on what can write in a read-only transaction (#523)
+
 ## [0.19.0] - 2026-12-24
 
 ### Features

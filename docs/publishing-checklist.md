@@ -12,13 +12,13 @@ separate gates.
 
 | Port | Package / coordinate | Registry | Latest | Tag prefix | Publish workflow |
 |---|---|---|---|---|---|
-| Rust core | `ashurbanipal` | crates.io | 0.19.0 | `ashurbanipal-v*` | `rust-core-publish.yml` |
-| Rust / Axum | `ashurbanipal-axum` | crates.io | 0.19.0 | `ashurbanipal-axum-v*` | `rust-axum-publish.yml` |
-| Rust / Actix-web | `ashurbanipal-actix-web` | crates.io | 0.19.0 | `ashurbanipal-actix-web-v*` | `rust-actix-web-publish.yml` |
-| Node / Express | `ashurbanipal-node-express` | npm | 0.19.0 | `ashurbanipal-node-express-v*` | `node-express-publish.yml` |
-| Python / Flask | `ashurbanipal-flask` | PyPI | 0.19.0 | `ashurbanipal-flask-v*` | `flask-python-publish.yml` |
-| Spring Boot | `io.github.mt-empty:ashurbanipal-spring-boot-starter` | Maven Central | 0.19.0 | `ashurbanipal-spring-boot-starter-v*` | `spring-boot-starter-publish.yml` |
-| Go / net-http | `github.com/mt-empty/ashurbanipal/implementations/go-nethttp` | proxy.golang.org | 0.19.0 | `implementations/go-nethttp/v*` | `go-nethttp-publish.yml` |
+| Rust core | `ashurbanipal` | crates.io | 0.20.0 | `ashurbanipal-v*` | `rust-core-publish.yml` |
+| Rust / Axum | `ashurbanipal-axum` | crates.io | 0.20.0 | `ashurbanipal-axum-v*` | `rust-axum-publish.yml` |
+| Rust / Actix-web | `ashurbanipal-actix-web` | crates.io | 0.20.0 | `ashurbanipal-actix-web-v*` | `rust-actix-web-publish.yml` |
+| Node / Express | `ashurbanipal-node-express` | npm | 0.20.0 | `ashurbanipal-node-express-v*` | `node-express-publish.yml` |
+| Python / Flask | `ashurbanipal-flask` | PyPI | 0.20.0 | `ashurbanipal-flask-v*` | `flask-python-publish.yml` |
+| Spring Boot | `io.github.mt-empty:ashurbanipal-spring-boot-starter` | Maven Central | 0.20.0 | `ashurbanipal-spring-boot-starter-v*` | `spring-boot-starter-publish.yml` |
+| Go / net-http | `github.com/mt-empty/ashurbanipal/implementations/go-nethttp` | proxy.golang.org | 0.20.0 | `implementations/go-nethttp/v*` | `go-nethttp-publish.yml` |
 
 **Latest** is the target set in the release commit, not necessarily what's on
 the registries yet — a port goes live only when its tag is pushed, so
