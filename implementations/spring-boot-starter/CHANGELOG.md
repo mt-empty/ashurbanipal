@@ -5,6 +5,39 @@ Notable changes to the Kotlin/Spring Boot starter. Format follows
 version is tracked separately in `spec/CHANGELOG.md`. Changes before 0.3.0 are
 not tracked here — see the git history.
 
+## [0.20.0] - 2027-01-01
+
+### Features
+
+- *(frontend)* Bound long values in the record view and hold previous/next still (#507)
+- *(frontend)* Remove the SQL INSERT copy button (#509)
+- *(ports)* Show binary columns as hex and filter them by their bytes (#511)
+- *(ports)* Show MySQL and MariaDB BIT columns as digits and filter them as numbers (#512)
+- *(protocol)* [**breaking**] Let the database decide every comparison (#520)
+- *(protocol)* [**breaking**] Send filter values as typed and let the database read them (#520)
+- *(protocol)* [**breaking**] Compare JSON numbers and booleans as values (#520)
+- *(protocol)* Join on `!=`, `<`, `<=`, `>` and `>=` as well as `=` (#520)
+- *(protocol)* Report MySQL and MariaDB warnings with the rows and the counts (#520)
+- *(frontend)* Put likely columns and operators first in the join and filter menus (#521)
+- *(protocol)* [**breaking**] Let the database decide which tables open (#524)
+- *(protocol)* Join up to 8 tables, with up to 16 pairs per `ON` (#524)
+- *(spring)* [**breaking**] `countTable` and `countJoin` of a `DbSource` return a `RowCount`, `OnPair` has an `op`, and `NotReadableException` replaces `NotAllowedKind.NOT_READABLE` (#520, #524)
+- *(frontend)* Show the API reference as a foldable JSON tree (#534)
+- *(frontend)* Close every window about the view on Back and Forward (#536)
+
+### Bug Fixes
+
+- *(ports)* Compare an xml column as text in filters (#508)
+- *(ports)* List SQLite generated columns and hide shadow tables (#513)
+- *(ports)* Keep the readable part of damaged text (#514)
+- *(spring)* Run each operation in its own transaction, so MySQL and MariaDB accept a request inside one the host has open (#524)
+- *(frontend)* Keep open record and value windows independent of the view behind them (#535)
+- Send join pairs in the request's order, and answer MySQL date lists as the database does (#545)
+
+### Documentation
+
+- Correct the notes on what can write in a read-only transaction (#523)
+
 ## [0.19.0] - 2026-12-24
 
 ### Features
