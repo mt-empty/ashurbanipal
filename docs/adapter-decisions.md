@@ -362,7 +362,10 @@ joined column compares as it does on its own table (§5.4.2).
 out the database default, so an explicit one on either side keeps the key.
 SQLite's catalog has none at all; there the rule is safe only because every port
 writes the pair's right column first, turning `<` and `>` with it, and SQLite
-compares with the left operand's collation, the key column's own. A join that includes a table with no
+compares with the left operand's collation, the key column's own. So a pair
+can answer otherwise than as typed: `a.nocase_col = b.col` compares exactly on
+SQLite, and Postgres runs `int_col != xid_col` only the other way round
+(accepted gap). A join that includes a table with no
 tie-break key still MAY repeat or skip rows (tie-break keys, above).
 
 **A table's own `schema` (§5.11.1).** Checked against the §5.7 list in the

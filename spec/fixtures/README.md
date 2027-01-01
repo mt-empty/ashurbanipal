@@ -127,14 +127,15 @@ and record again: every column type meets every condition.
 A new engine version may answer differently. Record it again and read the diff.
 
 `mise run conformance:explore-answers <engine> <url>` asks a running viewer
-thousands of random conditions on `comparable_types` and prints every answer that
-is not the database's own. `answers-explore.yml` does this every night for each
-port and engine; its log names the seed to repeat a run with. Run it yourself
-after changing how a condition is built, and add what it finds to `conditions`.
-An answer that `docs/adapter-decisions/` accepts goes in the script's
-`accepted_gap`. The suite's own random filters
-(`conformance/runner/filter_laws.rs`) need no recorded answer: they check one
-answer of the viewer against others.
+thousands of random questions and prints every answer that is not the database's
+own: conditions on every column and on JSON paths, two columns compared, groups
+of conditions, sorted pages, joins, and value counts of a join.
+`answers-explore.yml` does this every night for each port and engine; its log
+names the seed to repeat a run with. Run it yourself after changing how a
+condition is built, and add what it finds to `conditions`. An answer that
+`docs/adapter-decisions/` accepts goes in the script's `accepted_gap`. The
+suite's own random filters (`conformance/runner/filter_laws.rs`) need no recorded
+answer: they check one answer of the viewer against others.
 
 ## `filter-builder/` — backend AST validation + table-route WHERE building, per engine
 

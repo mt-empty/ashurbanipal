@@ -24,7 +24,7 @@ description = "record how each database itself compares its column types into sp
 run = "python3 -I tools/comparison-answers.py record"
 
 ["conformance:explore-answers"]
-description = "ask a running viewer random conditions on every column type and print each answer that is not the database's own, e.g. `mise run conformance:explore-answers postgres http://localhost:4000/__ashurbanipal --seed 7`; nightly in CI, not in `conformance` or `check`"
+description = "ask a running viewer random filters, sorted pages, joins and value counts, and print each answer that is not the database's own, e.g. `mise run conformance:explore-answers postgres http://localhost:4000/__ashurbanipal --seed 7`; nightly in CI, not in `conformance` or `check`"
 run = "python3 -I tools/comparison-answers.py explore"
 
 ["conformance:test"]

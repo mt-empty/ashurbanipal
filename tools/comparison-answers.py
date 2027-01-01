@@ -9,7 +9,7 @@ spec is right.
     comparison-answers.py record
         Writes spec/fixtures/comparison-answers.json (spec/fixtures/README.md).
     comparison-answers.py explore ENGINE URL [--seed N] [--count N]
-        Asks a running viewer random conditions, and fails where it finds other rows than the
+        Asks a running viewer random filters, pages, joins and counts, and fails where it finds other rows than the
         database does. ENGINE is postgres, mysql, mariadb or sqlite; URL is the viewer's, prefix included.
         `mysql_values_in_sql` and `mariadb_values_in_sql` are the same servers, for a viewer whose
         driver writes the values into the SQL text. They answer some conditions another way then.
@@ -30,7 +30,9 @@ import sqlite3
 import subprocess
 import sys
 import urllib.parse
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -154,6 +156,15 @@ def accepted_gap(name: str, kind: str, condition: Condition, got: str | None) ->
     return False
 
 
+def accepted_join_gap(name: str, query: dict) -> bool:
+    """Whether docs/adapter-decisions.md accepts another answer for this join."""
+    # The viewer writes a pair's right column first. SQLite compares under that one's collation, and
+    # Postgres has `xid <> integer` but not `integer <> xid`.
+    odd = {"sqlite": "nocase_v", "postgres": "xid_v"}.get(name)
+    pairs = [{p["left"]["column"], p["right"]} for j in query.get("join", {}).get("joins", []) for p in j["on"]]
+    return any(odd in pair and len(pair) == 2 for pair in pairs)
+
+
 def kind_of(value: Value) -> tuple[type, str]:
     """A value's form, where `1` and `2.5` are of one kind and `1`, `'1'`, `1e0` and `'b'` of four."""
     text = as_text(value)
@@ -251,6 +262,10 @@ class Postgres:
     tables = ("builtin_types", "comparable_types")
     quote = '"'
     IDS = "select {}, coalesce(string_agg(id::text, ',' order by id), '') from {}"
+    LISTED = "select {}, coalesce(string_agg(k, ',' order by n), '') from ({}) q"
+    # Without `distinct`, which sorts, and some types that group have no order.
+    GROUP_IDS = "string_agg({0}, ' ')"
+    TEXT = "text"
     question = COUNT
 
     def __init__(self) -> None:
@@ -286,8 +301,16 @@ class Postgres:
         return dict(line.split("|") for line in rows.splitlines())
 
     def answers(self, froms: list[str]) -> list[str | None]:
-        out = self.psql("".join(self.question.format(i, f) + ";\n" for i, f in enumerate(froms)))
-        return numbered(out, len(froms))
+        return self.statements([self.question.format("{}", f) for f in froms])
+
+    def statements(self, asked: list[str]) -> list[str | None]:
+        """The answers to whole statements, each with `{}` for its number."""
+        out = self.psql("".join(sql.replace("{}", str(i), 1) + ";\n" for i, sql in enumerate(asked)))
+        return numbered(out, len(asked))
+
+    @staticmethod
+    def joined(*texts: str) -> str:
+        return " || ".join(texts)
 
     def ask(self, table: str, asked: list[tuple[str, Condition]]) -> list[set[str | None]]:
         """As written; where Postgres refuses that, with each value cast to the column's type."""
@@ -339,6 +362,9 @@ class Mysql:
     tables = ("comparable_types",)
     quote = "`"
     IDS = "select {}, coalesce(group_concat(id order by id), '') from {}"
+    LISTED = "select {}, coalesce(group_concat(k order by n), '') from ({}) q"
+    GROUP_IDS = "group_concat(distinct {0} order by {0} separator ' ')"
+    TEXT = "char"
     question = COUNT
 
     def __init__(self, variable: str, values_in_sql: bool = False) -> None:
@@ -354,10 +380,20 @@ class Mysql:
         command = ["mysql", "-h", url.hostname, "-P", str(url.port), "-u", url.username, "-N", "--force"]
         env = {**os.environ, "MYSQL_PWD": urllib.parse.unquote(url.password or "")}
         command += ["--default-character-set=utf8mb4", url.path[1:]]
+        sql = f"set group_concat_max_len = 1000000;\n{sql}"
         return subprocess.run(command, input=sql, capture_output=True, text=True, env=env, check=False).stdout
 
     def answers(self, froms: list[str]) -> list[str | None]:
         return self.sent([(f, []) for f in froms])
+
+    def statements(self, asked: list[str]) -> list[str | None]:
+        return numbered(
+            self.run("".join(sql.replace("{}", str(i), 1) + ";\n" for i, sql in enumerate(asked))), len(asked)
+        )
+
+    @staticmethod
+    def joined(*texts: str) -> str:
+        return f"concat({', '.join(texts)})"
 
     def sent(self, froms: list[tuple[str, list[str]]], names: str = "utf8mb4") -> list[str | None]:
         """Each source with the SQL of the values for its `?`s, sent as a driver does: bound, or
@@ -470,6 +506,9 @@ class Sqlite:
     tables = ("comparable_types",)
     quote = '"'
     IDS = "select {}, coalesce(group_concat(id), '') from (select id from {} order by id)"
+    LISTED = "select {}, coalesce(group_concat(k), '') from (select k from ({}) order by n)"
+    GROUP_IDS = "replace(group_concat(distinct {0}), ',', ' ')"
+    TEXT = "text"
     question = COUNT
 
     def __init__(self) -> None:
@@ -479,7 +518,12 @@ class Sqlite:
         self.types = {"comparable_types": {row[1]: row[2] for row in rows if row[1] != "id"}}
 
     def answers(self, froms: list[str]) -> list[str | None]:
-        return [str(self.db.execute(self.question.format(i, f)).fetchone()[1]) for i, f in enumerate(froms)]
+        return self.statements([self.question.format("{}", f) for f in froms])
+
+    def statements(self, asked: list[str]) -> list[str | None]:
+        return [str(self.db.execute(sql.replace("{}", "0", 1)).fetchone()[1]) for sql in asked]
+
+    joined = staticmethod(Postgres.joined)
 
     def ask(self, table: str, asked: list[tuple[str, Condition]]) -> list[set[str | None]]:
         return [{a} for a in self.answers([f"{table} where {self.where(table, c, x)}" for c, x in asked])]
@@ -587,15 +631,13 @@ class Viewer:
         self.connection = http.client.HTTPConnection(self.base.netloc, timeout=30)
         self.failures = 0
 
-    def rows(
-        self, table: str, conditions: list[Condition] | tuple[()] = ()
-    ) -> list[dict[str, str | None]] | str | None:
-        """The rows found, None for a refusal by the database, or what went wrong."""
+    def get(self, route: str, query: dict[str, object]) -> dict | str | None:
+        """The answer, None for a refusal by the database, or what went wrong."""
         if self.failures == 3:
             return NOT_ASKED
-        query = {"table": table, "filter": json.dumps(conditions)}
+        sent = {k: v if isinstance(v, (str, int)) else json.dumps(v) for k, v in query.items()}
         try:
-            self.connection.request("GET", f"{self.base.path}/api/tables/data?{urllib.parse.urlencode(query)}")
+            self.connection.request("GET", f"{self.base.path}/api/tables/{route}?{urllib.parse.urlencode(sent)}")
             response = self.connection.getresponse()
             body = json.load(response)
         except (OSError, http.client.HTTPException, ValueError) as error:
@@ -604,15 +646,28 @@ class Viewer:
             return f"no answer ({type(error).__name__})"
         self.failures = 0
         if response.status == 200:
-            return body["rows"]
-        return None if body.get("code") == "query_failed" else f"error {response.status} ({body.get('title')})"
-
-    def ids(self, table: str, conditions: list[Condition]) -> str | None:
-        rows = self.rows(table, conditions)
-        return ",".join(sorted((str(r["id"]) for r in rows), key=int)) if isinstance(rows, list) else rows
+            return body
+        refused = body.get("code") in ("query_failed", "unsortable_column", "ungroupable_column")
+        return None if refused else f"error {response.status} ({body.get('title')})"
 
 
 NOT_ASKED = "not asked"
+
+
+@dataclass
+class Question:
+    """One request to the viewer, and what it asks of the database."""
+
+    # What differences are counted by.
+    about: str
+    route: str
+    query: dict[str, object]
+    # The viewer's answer in the form that the database gives its own.
+    read: Callable[[dict], str]
+    # A whole statement, or a table with its column and condition.
+    source: str | tuple[str, str, Condition]
+    # A second statement whose answer is as good, or "".
+    also: str = ""
 
 
 def own_values(rows: list[dict[str, str | None]], column: str) -> list[Value]:
@@ -621,41 +676,261 @@ def own_values(rows: list[dict[str, str | None]], column: str) -> list[Value]:
     return [*cells, *(n(c) for c in cells if re.fullmatch(r"-?\d+(\.\d+)?", c))]
 
 
+def ids(body: dict) -> str:
+    return ",".join(sorted((str(r["id"]) for r in body["rows"]), key=int))
+
+
+def ids_in_order(body: dict) -> str:
+    return ",".join(r["id"] for r in body["rows"])
+
+
+def joined_ids(limit: int) -> Callable[[dict], str]:
+    """Each row's ids in both tables. The database is asked for one row more than `limit`."""
+
+    def read(body: dict) -> str:
+        first, second = (c["name"] for c in body["columns"])
+        rows = [f"{r[first]}:{r[second] or '-'}" for r in body["rows"]]
+        assert len(rows) <= limit
+        return ",".join(rows) + ("+" if body["has_more"] else "")
+
+    return read
+
+
+# Tables with rows enough for several pages, and with repeated values for the key to order.
+PAGED = ["users", "orders", "events", "payments", "products", "reviews", "sessions", "support_tickets"]
+
+
+class Asker:
+    """Draws random questions for one engine from the seed's tables."""
+
+    def __init__(self, rng: random.Random, engine, viewer: Viewer) -> None:
+        self.rng, self.engine, self.cells = rng, engine, {}
+        self.small, self.columns = list(engine.tables), {}
+        for table in [*self.small, *PAGED]:
+            body = viewer.get("data", {"table": table, "limit": 50})
+            assert isinstance(body, dict) and body["rows"], f"{table}: {body}"
+            self.columns[table] = [c["name"] for c in body["columns"]]
+            self.cells[table] = body["rows"]
+        self.own = {(t, c): own_values(self.cells[t], c) for t in self.small for c in self.columns[t] if c != "id"}
+
+    def name(self, column: str) -> str:
+        return f"{self.engine.quote}{column}{self.engine.quote}"
+
+    def text(self, sql: str) -> str:
+        return f"cast({sql} as {self.engine.TEXT})"
+
+    def draw(self) -> Question:
+        kinds = [self.value, self.json_value, self.two_columns, self.several, self.page, self.join, self.join_values]
+        return self.rng.choices(kinds, [45, 15, 5, 10, 8, 10, 7])[0]()
+
+    def value(self) -> Question:
+        table, column = self.rng.choice(list(self.own))
+        x = drawn(self.rng, self.own[table, column])
+        query = {"table": table, "filter": [{"column": column, **x}]}
+        return Question(f"{table}.{column} {x['op']}", "data", query, ids, (table, column, x))
+
+    def json_value(self) -> Question:
+        column, path = self.rng.choice(["doc", "doc_json"]), self.rng.choice(PATHS)
+        x = drawn(self.rng, JSON_TEXTS)
+        conditions: list[Condition] = [{"column": column, "path": path, **x}]
+        sql, also = self.engine.json(column, path, x), ""
+        source = f"json_docs where {sql}"
+        if isinstance(self.engine, Sqlite):
+            # SQLite refuses any question that reaches the document of row 6, which is no JSON.
+            conditions = [{"column": "id", "op": "<", "value": n("6")}, {"logic": "AND", **conditions[0]}]
+            source = f"json_docs where id < 6 and {sql}"
+        if isinstance(self.engine, Mysql):
+            also = self.in_list("json_docs", sql)
+        query = {"table": "json_docs", "filter": conditions}
+        about = f"json_docs.{column} {x['op']}"
+        return Question(about, "data", query, ids, self.engine.IDS.format("{}", source), also)
+
+    def two_columns(self) -> Question:
+        table, op = self.rng.choice(self.small), self.rng.choice(OPS)
+        a, b = (self.rng.choice(self.columns[table]) for _ in "ab")
+        x: Condition = {"column": a, "op": op, "value_column": {"column": b}}
+        source = f"{table} where {self.name(a)} {op} {self.name(b)}"
+        sql = self.engine.IDS.format("{}", source)
+        return Question(f"{table} column {op} column", "data", {"table": table, "filter": [x]}, ids, sql)
+
+    def one_of_several(self, table: str) -> tuple[Condition, str]:
+        """A condition that the database runs as written, and its SQL."""
+        if table == "json_docs":
+            column, path = self.rng.choice(["doc", "doc_json"]), self.rng.choice(PATHS)
+            x = drawn(self.rng, JSON_TEXTS)
+            return {"column": column, "path": path, **x}, self.engine.json(column, path, x)
+        column, no = self.rng.choice(self.columns[table]), self.rng.random() < 0.2
+        x: Condition = {"op": self.rng.choice(["IS NULL", "IS NOT NULL", *OPS[:2]])}
+        sql = f"{self.name(column)} {x['op']}"
+        if x["op"] in OPS:
+            other = self.rng.choice(self.columns[table])
+            # A column always compares with itself, where its type compares at all.
+            other = self.rng.choice([column, other])
+            x["value_column"], sql = {"column": other}, f"{sql} {self.name(other)}"
+        return {"column": column, **x, **({"not": True} if no else {})}, f"not ({sql})" if no else sql
+
+    def group(self, table: str, size: int, depth: int) -> tuple[list[Condition], str]:
+        """`size` conditions joined by AND and OR, some of them in groups."""
+        filter, sql = [], ""
+        while size > 0:
+            inner = self.rng.randint(1, size) if depth < 3 and self.rng.random() < 0.3 else 0
+            if inner:
+                conditions, inside = self.group(table, inner, depth + 1)
+                no = self.rng.random() < 0.4
+                item, text = {"group": conditions, **({"not": True} if no else {})}, f"{'not ' if no else ''}({inside})"
+            else:
+                item, text = self.one_of_several(table)
+            size -= inner or 1
+            if filter:
+                item["logic"] = self.rng.choice(["AND", "OR"])
+                text = f" {item['logic']} {text}"
+            filter.append(item)
+            sql += text
+        return filter, sql
+
+    def several(self) -> Question:
+        table = self.rng.choice([*self.small, "json_docs"])
+        # Groups nest at most three deep, and SQLite's documents take one more around the filter.
+        wrapped = table == "json_docs" and isinstance(self.engine, Sqlite)
+        conditions, sql = self.group(table, self.rng.randint(2, 6), int(wrapped))
+        source, also = f"{table} where {sql}", ""
+        if wrapped:
+            conditions = [{"column": "id", "op": "<", "value": n("6")}, {"logic": "AND", "group": conditions}]
+            source = f"{table} where id < 6 and ({sql})"
+        if isinstance(self.engine, Mysql):
+            also = self.in_list(table, sql)
+        query = {"table": table, "filter": conditions}
+        return Question(f"{table} several conditions", "data", query, ids, self.engine.IDS.format("{}", source), also)
+
+    @staticmethod
+    def in_list(table: str, sql: str) -> str:
+        """The rows of a condition, asked outside a WHERE: in one, MySQL 8.4 can find a row for both
+        a condition on JSON and its `not`."""
+        return f"select {{}}, coalesce(group_concat(case when {sql} then id end order by id), '') from {table}"
+
+    def listed(self, key: str, source: str, order: str, limit: int, offset: int) -> str:
+        """A statement for the keys of one page of `source`, in order."""
+        page = f"select {key} as k, row_number() over (order by {order}) as n from {source}"
+        page += f" order by {order} limit {limit} offset {offset}"
+        return self.engine.LISTED.format("{}", page)
+
+    def page(self) -> Question:
+        table = self.rng.choice([*self.small, *PAGED, *PAGED])
+        limit, offset = self.rng.randint(1, 50), self.rng.choice([0, self.rng.randint(0, 60), self.rng.randint(0, 400)])
+        query: dict[str, object] = {"table": table, "limit": limit, "offset": offset}
+        order, about = "id", "no sort"
+        if self.rng.random() < 0.9:
+            column, way = self.rng.choice(self.columns[table]), self.rng.choice(["asc", "desc"])
+            query |= {"sort": column, "order": way}
+            order = f"id {way}" if column == "id" else f"{self.name(column)} {way}, id {way}"
+            about = f"sorted by {column}"
+        sql = self.listed(self.text("id"), table, order, limit, offset)
+        return Question(f"{table} {about}", "data", query, ids_in_order, sql)
+
+    def joined(self) -> tuple[str, str, dict, str]:
+        """Two tables, their join as the viewer takes it, and as SQL with `a` and `b`."""
+        a = self.rng.choice(self.small)
+        b = self.rng.choice([*self.small, *self.small, "users", "products"])
+        on, sql = [], []
+        for _ in range(self.rng.choice([1, 1, 1, 2])):
+            left, op, right = self.rng.choice(self.columns[a]), self.rng.choice(OPS), self.rng.choice(self.columns[b])
+            on.append({"left": {"join": 0, "column": left}, "op": op, "right": right})
+            sql.append(f"a.{self.name(left)} {op} b.{self.name(right)}")
+        kind = self.rng.choice(["inner", "left"])
+        join = {"table": a, "joins": [{"type": kind, "table": b, "on": on}]}
+        return a, b, join, f"{a} a {kind} join {b} b on {' and '.join(sql)}"
+
+    def filtered(self, a: str, b: str) -> tuple[list[Condition], str]:
+        """Sometimes a filter that compares columns of either table."""
+        if self.rng.random() < 0.7:
+            return [], ""
+        sides = [(i, self.rng.choice(self.columns[t])) for i, t in self.rng.choices([(0, a), (1, b)], k=2)]
+        (i, left), (j, right) = sides
+        op = self.rng.choice(OPS)
+        x: Condition = {"column": left, "join": i, "op": op, "value_column": {"column": right, "join": j}}
+        return [x], f" where {'ab'[i]}.{self.name(left)} {op} {'ab'[j]}.{self.name(right)}"
+
+    def join(self) -> Question:
+        a, b, join, source = self.joined()
+        conditions, where = self.filtered(a, b)
+        limit, offset = self.rng.randint(1, 10), self.rng.choice([0, 0, self.rng.randint(0, 12)])
+        join["columns"] = [{"join": 0, "column": "id"}, {"join": 1, "column": "id"}]
+        query: dict[str, object] = {"join": join, "filter": conditions, "limit": limit, "offset": offset}
+        way, order = "", ["a.id", "b.id"]
+        if self.rng.random() < 0.6:
+            at, way = self.rng.randrange(2), self.rng.choice(["asc", "desc"])
+            column = self.rng.choice(self.columns[(a, b)[at]])
+            query |= {"sort": column, "sort_join": at, "order": way}
+            order = [f"{'ab'[at]}.{self.name(column)}", *order]
+        key = self.engine.joined(self.text("a.id"), "':'", f"coalesce({self.text('b.id')}, '-')")
+        ordered = ", ".join(f"{o} {way}" for o in dict.fromkeys(order))
+        sql = self.listed(key, source + where, ordered, limit + 1, offset)
+        return Question(f"{join['joins'][0]['type']} join", "join", query, joined_ids(limit), sql)
+
+    def join_values(self) -> Question:
+        """How many rows of a join hold each value of a column, each as the ids that hold it."""
+        a, b, join, source = self.joined()
+        conditions, where = self.filtered(a, b)
+        # Only a small table's rows are all known, and fit the route's 25 values.
+        at = self.rng.randrange(2) if b in self.small else 0
+        table, side = (a, b)[at], "ab"[at]
+        column = self.rng.choice(self.columns[table])
+        query = {"join": join, "filter": conditions, "column": column, "column_join": at}
+        value = f"{side}.{self.name(column)}"
+        held = f"case when {value} is null then 'null' else {self.engine.GROUP_IDS.format(self.text(side + '.id'))} end"
+        groups = f"select {self.engine.joined(self.text('count(*)'), repr(':'), held)} as k, 0 as n"
+        sql = self.engine.LISTED.format("{}", f"{groups} from {source}{where} group by {value}")
+
+        def read(body: dict) -> str:
+            # A value stands for the rows of its table that show it.
+            shown = {}
+            for row in self.cells[table]:
+                shown.setdefault(row[column], []).append(row["id"])
+            groups = [
+                f"{v['count']}:{'null' if v['value'] is None else ' '.join(shown.get(v['value'], ['?']))}"
+                for v in body["values"]
+            ]
+            right = body["group_count"] == len(groups) and body["matching_rows"] == sum(
+                v["count"] for v in body["values"]
+            )
+            return ",".join(groups) + ("" if right else " and other totals")
+
+        return Question("value counts of a join", "join/value-counts", query, read, sql)
+
+
+def same(question: Question, want: str | None, got: str | None) -> bool:
+    if want is None or got is None or question.route != "join/value-counts":
+        limit = question.query.get("limit")
+        if question.route == "join" and want is not None and isinstance(limit, int):
+            rows = want.split(",")
+            want = ",".join(rows[:limit]) + ("+" if len(rows) > limit else "")
+        return want == got
+    # In any order: a value shows some of its group's rows, since equal values can read differently.
+    groups = [(count, set(held.split())) for count, _, held in (g.partition(":") for g in want.split(",")) if held]
+    for count, _, held in (g.partition(":") for g in got.split(",") if g):
+        found = next((g for g in groups if g[0] == count and g[1] & set(held.split())), None)
+        if found is None:
+            return False
+        groups.remove(found)
+    return not groups and not got.endswith("totals")
+
+
 def explore(name: str, url: str, seed: int, count: int) -> int:
-    """How many of `count` random conditions the viewer answers unlike the database."""
+    """How many of `count` random questions the viewer answers unlike the database."""
     # First, so that a run that crashes or hangs can be repeated.
     print(f"{Path(__file__).name} explore {name} {url} --seed {seed} --count {count}", flush=True)
-    rng, engine, first = random.Random(seed), ENGINES[name](), Viewer(url)
-    own: dict[tuple[str, str], list[Value]] = {}
-    for table in engine.tables:
-        rows = first.rows(table)
-        assert isinstance(rows, list) and rows, f"{table}: {rows}"
-        own.update({(table, c): own_values(rows, c) for c in engine.types[table]})
+    engine = ENGINES[name]()
+    asker = Asker(random.Random(seed), engine, Viewer(url))
+    questions = [asker.draw() for _ in range(count)]
 
-    # Three in four ask a column, the rest a place in a JSON document.
-    questions: list[tuple[str, str, Condition]] = []
-    for i in range(count):
-        if i % 4:
-            table, column = rng.choice(list(own))
-            questions.append((table, column, drawn(rng, own[table, column])))
-        else:
-            place = {"path": rng.choice(PATHS), **drawn(rng, JSON_TEXTS)}
-            questions.append(("json_docs", rng.choice(["doc", "doc_json"]), place))
-
-    # SQLite refuses any question that reaches the document of row 6, which is no JSON.
-    readable = [{"column": "id", "op": "<", "value": n("6")}] if name == "sqlite" else []
-
-    def viewer(chunk: list[tuple[str, str, Condition]]) -> list[str | None]:
-        connection = Viewer(url)
-        out = []
-        for table, column, x in chunk:
-            before = readable if table == "json_docs" else []
-            out.append(
-                connection.ids(table, [*before, {"column": column, **x, **({"logic": "AND"} if before else {})}])
-            )
+    def viewer(chunk: list[Question]) -> list[str | None]:
+        connection, out = Viewer(url), []
+        for question in chunk:
+            body = connection.get(question.route, question.query)
+            out.append(question.read(body) if isinstance(body, dict) else body)
         return out
 
-    # Several connections, so that the viewer reuses its own for one condition after another.
+    # Several connections, so that the viewer reuses its own for one question after another.
     size = -(-count // 8)
     with ThreadPoolExecutor(8) as pool:
         found = [x for part in pool.map(viewer, [questions[i : i + size] for i in range(0, count, size)]) for x in part]
@@ -663,39 +938,45 @@ def explore(name: str, url: str, seed: int, count: int) -> int:
     engine.question = engine.IDS
     wanted: list[set[str | None]] = [set()] * count
     for table in engine.tables:
-        at = [i for i, q in enumerate(questions) if q[0] == table]
-        for i, answers in zip(at, engine.ask(table, [questions[i][1:] for i in at])):
+        at = [i for i, q in enumerate(questions) if q.source[0] == table]
+        for i, answers in zip(at, engine.ask(table, [questions[i].source[1:] for i in at])):
             wanted[i] = answers
-    at = [i for i, q in enumerate(questions) if q[0] == "json_docs"]
-    rows = "json_docs where id < 6 and" if readable else "json_docs where"
-    paths = [f"{rows} {engine.json(c, x['path'], x)}" for _, c, x in (questions[i] for i in at)]
-    for i, answer in zip(at, engine.answers(paths)):
+    at = [i for i, q in enumerate(questions) if isinstance(q.source, str)]
+    for i, answer in zip(at, engine.statements([questions[i].source for i in at])):
         wanted[i] = {answer}
+    at = [i for i, q in enumerate(questions) if q.also]
+    for i, answer in zip(at, engine.statements([questions[i].also for i in at])):
+        wanted[i] |= {answer}
     return report(name, engine, questions, wanted, found)
 
 
-def report(name: str, engine, questions, wanted: list[set[str | None]], found: list[str | None]) -> int:
-    """Prints one example for each column and operator that differs, and returns how many answers do."""
-    wrong: dict[tuple[str, str, str], list[str]] = {}
+def report(name: str, engine, questions: list[Question], wanted: list[set[str | None]], found: list[str | None]) -> int:
+    """Prints one example for each kind of question that differs, and returns how many answers do."""
+    wrong: dict[str, list[str]] = {}
     accepted = unasked = 0
     compared: dict[str, bool] = {}
-    for (table, column, x), want, got in zip(questions, wanted, found):
+    for question, want, got in zip(questions, wanted, found):
         if got == NOT_ASKED:
             unasked += 1
             continue
-        if items(x) and not pattern(x) and table != "json_docs":
-            compared[f"{table}.{column}"] = compared.get(f"{table}.{column}", False) or want != {None}
-        if got in want:
+        if isinstance(question.source, tuple):
+            table, column, x = question.source
+            if items(x) and not pattern(x):
+                compared[f"{table}.{column}"] = compared.get(f"{table}.{column}", False) or want != {None}
+            if got not in want and accepted_gap(name, engine.types[table][column], x, got):
+                accepted += 1
+                continue
+        if any(same(question, w, got) for w in want):
             continue
-        if table != "json_docs" and accepted_gap(name, engine.types[table][column], x, got):
+        if accepted_join_gap(name, question.query):
             accepted += 1
             continue
-        rows = ["refused" if w is None else f"rows [{w}]" for w in sorted(want, key=str)]
-        said = "refuses" if got is None else f"finds rows [{got}]" if re.fullmatch(r"[\d,]*", got) else f"gives {got}"
-        line = f"{json.dumps({'column': column, **x}, ensure_ascii=False)}: {' or '.join(rows)}, the viewer {said}"
-        wrong.setdefault((table, column, str(x["op"])), []).append(line)
-    for (table, column, op), lines in sorted(wrong.items(), key=lambda w: -len(w[1])):
-        print(f"{len(lines)} x {table}.{column} {op}, such as\n  {min(lines, key=len)}")
+        rows = ["refused" if w is None else f"[{w}]" for w in sorted(want, key=str)]
+        line = f"{json.dumps(question.query, ensure_ascii=False)}: the database {' or '.join(rows)}, "
+        line += f"the viewer {'refused' if got is None else f'[{got}]'}"
+        wrong.setdefault(question.about, []).append(line)
+    for about, lines in sorted(wrong.items(), key=lambda w: -len(w[1])):
+        print(f"{len(lines)} x {about}, such as\n  {min(lines, key=len)}")
     differ = sum(map(len, wrong.values()))
     print(f"{name}: {differ} of {len(questions)} answers differ")
     if accepted:
