@@ -118,7 +118,9 @@ false and the grid shows `0.1`. So a number a `real` cannot hold (`real_col >
 (accepted gap).
 
 Every other number is cast like text, so `sku = 123` finds the text `123`,
-where Postgres itself has no `text = integer`.
+where Postgres itself has no `text = integer`. A `reg…` column (`regproc`,
+`regtype`) refuses a number with a sign or a space around it, which Postgres,
+comparing by OID, reads (accepted gap).
 
 **What has no comparison.** The column catalog query asks `pg_operator`
 whether the search path has an `=` for the type, or for a type it is implicitly
