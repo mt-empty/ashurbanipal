@@ -15,12 +15,12 @@
     "test": "node --test 'test/**/*.test.ts'"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.2",
-    "@electric-sql/pglite": "0.5.13",
-    "@types/node": "^26.6.5",
+    "@biomejs/biome": "^2.6.12",
+    "@electric-sql/pglite": "0.6.4",
+    "@types/node": "^26.6.12",
     "@types/pg": "^8.23.1",
     "esbuild": "^0.28.2",
     "fast-check": "^5.0.1",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   }
 }
