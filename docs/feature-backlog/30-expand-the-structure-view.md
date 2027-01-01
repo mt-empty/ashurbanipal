@@ -76,8 +76,8 @@ extra.
 Differences go in the engine's page in `docs/adapter-decisions/`.
 
 - **Postgres:** nullability and defaults from `pg_attribute` and
-  `pg_attrdef`; enum labels from `pg_enum`, for the type §5.4.1's
-  `enum_type` names, so a domain over an enum works; view text from
+  `pg_attrdef`; enum labels from `pg_enum`, for the column's type or, for a
+  domain, the type beneath it, as §5.4.1's `class` does; view text from
   `pg_get_viewdef()`. Enum values matter most here, because `type` shows
   only the enum's name. `attgenerated` and `attidentity` in `pg_attribute`
   give the two flags. `pg_attrdef` holds a generated column's expression
@@ -153,6 +153,14 @@ an extra grant from the host.
 
 ## 8. Open questions
 
+- **Columns the role can't read.** List every column the catalog shows, or
+  only the readable ones, as §5.4.1 does? Suggested: every column. The
+  dialog opens for a table the role can't read, and names its primary key
+  (tested on Postgres, 2027-01-01), so leaving columns out would show a key on
+  a column missing from the list. On MySQL and MariaDB the catalog itself
+  hides a column the role has no privilege on, while `statistics` (§5) still
+  names it in the key. Suggested there: accept that the key can name a column
+  the list lacks, and record it in the engine's page.
 - **Long column lists.** A table with 60 columns would push indexes and
   foreign keys far down the dialog. Collapsible sections, jump links or
   two columns side by side? Settle it on the design canvas board (§6).

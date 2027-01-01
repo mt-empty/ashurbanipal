@@ -39,11 +39,11 @@ Follow-ups add opt-in epoch-time and UUID views for other columns (§8).
   not valid ISO. Once a value parses, we can set one.
 - `frontend/src/lib/json-tree.ts` — the JSON tree in the cell popover
   (`showCellPop` in `grid.ts`) and the record view does not use
-  `formatCellValue`. `foldJson` turns each string into a scalar (plain or
-  UUID) and `scalarSpan` builds its `<span>`. The text is the quoted JSON
-  string, so the raw string is not kept on the node today.
+  `formatCellValue`. `foldDoc` turns each string into a scalar node (plain or
+  UUID) and `scalarSpan` builds its `<span>`. The node's `text` is the quoted
+  JSON string and its `value` the unquoted one.
 - `buildCell` in `grid.ts` — copy (`copyText(raw, …)`) and "filter by
-  this value" (`eqClause(columnKey(col), raw)`) use the **raw** string.
+  this value" (`eqClause(name, raw, col.class)`) use the **raw** string.
   Tier 1 leaves both alone.
 
 ## 4. What the wire carries
@@ -121,14 +121,15 @@ UTC: 2026-10-14 01:33:58.296095 Z
 ### 5.3 What does not change
 
 - Cell text, column widths (`features/column-widths.ts`), sorting.
-- **Copy** and **filter by this value** keep the stored text. A localized
-  string would not pass the server's value check (`spec/protocol.md`
-  §5.4.2), and the stored text always filters back to its row.
+- **Copy** and **filter by this value** keep the stored text, which always
+  filters back to its row. Postgres finds the same row from a localized string
+  with an offset, but SQLite text and JSON strings compare as text.
 - Typed filters compare timestamps in their own type, in the session
   zone. A user who types `created_at > 2026-10-14 00:00` gets the host's
-  session-zone meaning, not their browser's; an offset is honored only on
-  a `timestamptz` column (`spec/protocol.md` §5.4.2).
-- Common values. JSON text, copy, and the JSON/SQL copy buttons keep the
+  session-zone meaning, not their browser's. The database reads the value:
+  Postgres uses an offset on a `timestamptz` column and ignores it on a
+  `timestamp` one (tested 2027-01-01).
+- Common values. JSON text, copy, and the JSON copy button keep the
   stored string.
 
 ### 5.4 Parsing
@@ -168,8 +169,8 @@ if it matches strict RFC 3339 date-time:
 - `frontend/src/lib/format.ts` — split the timestamp class from plain
   `date`; add the local/UTC formatter; `formatCellValue` sets `title` and
   `datetime`.
-- `frontend/src/lib/json-tree.ts` — keep the raw string on the scalar
-  node; `scalarSpan` sets `title` when it qualifies. `format.ts` and
+- `frontend/src/lib/json-tree.ts` — `scalarSpan` also takes the node's
+  `value` and sets `title` when it qualifies. `format.ts` and
   `json-tree.ts` are both leaves with no runtime imports (each keeps its
   own copy of `UUID_RE` for that reason), so the offset parser and the
   strict RFC 3339 test for JSON go in a small new leaf module that both
@@ -234,8 +235,8 @@ keep the stored text, as in every tier.
   so the user must choose the unit. Shown in the same local and UTC form
   as §5.2. This covers a date stored as a Unix-time integer, which shows
   as a plain number today (story 77 §7).
-- **UUID.** A 16-byte binary value shown in dashed uuid form. Needs
-  binary values on the wire as hex first (story 77 §2).
+- **UUID.** A 16-byte binary value shown in dashed uuid form. The wire
+  carries it as hex (`spec/protocol.md` §5.4.3).
 
 **Out of scope for all tiers:** looser date shapes inside JSON, translating typed filters (needs
 `AT TIME ZONE` in SQL, a protocol change), an arbitrary timezone picker

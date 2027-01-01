@@ -15,10 +15,15 @@ Clicking a composite-FK cell already filters on every column pair. Three gaps re
 
 `findForeignKey` (`frontend/src/lib/join-types.ts`) suggests an `ON` pair
 from single-column `references` only. A composite FK should suggest all its
-pairs (§5.11.1 allows up to 3). Today the form leaves both columns at
+pairs (§5.11.1 allows up to 16). Today the form leaves both columns at
 "choose column", while a single-column key is filled in. Both callers need it: the form
-(`features/join-form.ts`) and the SQL text (`features/join-sql.ts`). The
-structure lookup is cached per table (`features/structure.ts`).
+(`features/join-form.ts`), which fills in one pair, and the SQL text
+(`features/join-sql.ts`). The structure lookup is cached per table
+(`features/structure.ts`).
+
+The column menu has the same gap. `likelyColumns` puts a foreign key's column
+first and the form tags it "FK", but both ask `keyBetween`
+(`lib/join-types.ts`), which knows single-column keys only.
 
 ## 2. Links in a join view
 
@@ -37,7 +42,8 @@ e2e test needs a mocked response or a seed change.
 
 ## Done means
 
-- The three gaps closed, with unit tests for `findForeignKey` and the full
+- The three gaps closed, with unit tests for `findForeignKey`,
+  `keyBetween` and `likelyColumns`, and the full
   three-browser e2e suite.
 
 ## Where the pairs come from

@@ -16,6 +16,10 @@ how to build it. The other rough edges in §2 are smaller.
   has a section. Each entry is a button, `→ orders (user_id)`, that switches
   to the referencing table with `from = row[to]` seeded as a filter. An
   entry is disabled, with a title, when a pair's value in this row is NULL.
+- From a PK cell of a composite key, an entry also offers the clicked column's
+  pair alone, in a side menu.
+- A referencing table the role can't read is listed too (§5.9). Opening it
+  shows the database's refusal.
 - A PK cell is a link (dotted underline, against the solid underline of FK
   cells) only when the table has referrers or the lookup failed. Its title
   gives the count ("referenced by 3 tables"). A PK that is also an FK, and a
@@ -48,6 +52,8 @@ how to build it. The other rough edges in §2 are smaller.
 - Group by referencing table (several constraints from one table), by
   schema, or keep the flat list?
 - Does the PK-cell link stay, change, or move to the header?
+- Does the side-menu option on a composite key show no row-presence mark, or
+  get its own check (§6.2)? Suggested: no mark.
 
 ## 4. Touchpoints
 
@@ -88,7 +94,13 @@ If a real database shows this is too slow, a batched route with one
 
 - Show the list at once, then mark each entry as its answer arrives. An
   entry without rows is muted but stays clickable. A failed or timed-out
-  check shows as unknown, not as empty.
+  check shows as unknown, not as empty. A `not_readable` answer gets its own
+  mark, "can't be read", since trying again won't help.
+- The same mark goes on a table whose foreign-key column alone is unreadable.
+  Its column list leaves that column out (§5.4.1), so the check is refused with
+  a different 400, for an unknown column.
+- The side-menu option on a composite key runs a wider filter than its entry,
+  so the entry's answer doesn't hold for it (§3).
 - Limit how many checks run at once. They use the host's own connection
   pool (`docs/design.md` §10).
 - The answer depends on the row, so it needs its own cache, apart from the
@@ -98,8 +110,9 @@ If a real database shows this is too slow, a batched route with one
 
 ### 6.3 Checks
 
-- E2E: an entry with rows, one without, and a failed check, across two
-  records with different referencing rows.
+- E2E: an entry with rows, one without, a failed check, a table the role
+  can't read and one whose foreign-key column it can't read, across two records with different referencing rows. An empty composite entry's side-menu
+  option is not marked empty by its entry's answer.
 
 ## 7. Out of scope
 

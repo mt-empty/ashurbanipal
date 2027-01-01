@@ -51,6 +51,10 @@ image on another site can't send one, and the query stays out of access logs.
 2. **Read-only, with the usual time limit.** On MySQL and MariaDB this must be
    `set session transaction read only`, which stops `DROP TABLE`. `start
    transaction read only` doesn't. On SQLite the file is opened read-only.
+   **On Postgres it ends with a rollback, never a commit or autocommit.** Before
+   Postgres 19, reading a foreign table can write on another server from inside
+   a read-only transaction, and the rollback undoes that row
+   (`docs/adapter-decisions/postgres.md` §6, with what it can't undo).
 3. **One statement.** The driver must refuse a second one.
 4. **Wrapped,** in one form that works on all four engines:
 
@@ -121,6 +125,8 @@ Writing data, several statements at once, and queries saved on the server.
   refused on every port and engine, even when the connection's user owns the
   tables.
 - A lock taken by a query is gone once it ends.
+- On Postgres 18, a query on a foreign table whose remote view writes leaves no
+  remote row, on every port.
 - `docs/design.md` §2 and §6 and `spec/protocol.md` §6 say what changes with
   this on: safety then rests on the database user the host chooses. Each
   port's README shows how to create one.
